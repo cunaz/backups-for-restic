@@ -69,11 +69,26 @@ final class DatabaseExchangeTest extends TestCase {
 		if ( null === $admin ) {
 			self::markTestSkipped( 'No local MySQL or MariaDB server.' );
 		}
-		$this->admin    = $admin;
+		$this->admin = $admin;
+		$this->build( 'utf8mb4' );
+	}
+
+	/**
+	 * Builds the suite's site: its database and the site's connection in one character set, as
+	 * WordPress's DB_CHARSET sets the connection, the backup of the site's first state, the site
+	 * as it is since the backup, and the verified import of the backup. A site that the test
+	 * built before is removed first.
+	 *
+	 * @param string               $charset  utf8mb4, or latin1 for a site whose tables and connection use it.
+	 * @param array<string,string> $snapshot Options of the backup that differ from this suite's.
+	 */
+	private function build( string $charset, array $snapshot = [] ): void {
+		$this->remove();
 		$this->database = 'bfr_exchange_' . bin2hex( random_bytes( 6 ) );
-		$admin->execute( 'CREATE DATABASE `' . $this->database . '` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci' );
+		$this->admin->execute( 'CREATE DATABASE `' . $this->database . '` CHARACTER SET ' . ( 'utf8mb4' === $charset ? 'utf8mb4 COLLATE utf8mb4_unicode_ci' : $charset ) );
 		$db = MysqliConnection::connect( $this->database );
 		self::assertNotNull( $db );
+		self::assertTrue( $db->mysqli->set_charset( $charset ) );
 		$this->db        = $db;
 		$this->direct    = new Direct( $db->mysqli );
 		$this->directory = TempDir::create( 'database-exchange' );
@@ -82,7 +97,7 @@ final class DatabaseExchangeTest extends TestCase {
 		$db->execute( 'CREATE TABLE wp_usermeta (umeta_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,user_id BIGINT UNSIGNED NOT NULL,meta_key VARCHAR(255),meta_value LONGTEXT,KEY user_id (user_id)) ENGINE=InnoDB' );
 		$db->execute( 'CREATE TABLE wp_posts (id INT PRIMARY KEY,title TEXT) ENGINE=InnoDB COMMENT=\'posts comment\'' );
 		$db->execute( 'CREATE TABLE wp_snapshot_only (id INT PRIMARY KEY) ENGINE=InnoDB' );
-		$options = [
+		$options = $snapshot + [
 			'home'                                => 'snapshot-home',
 			'siteurl'                             => 'snapshot-url',
 			'cron'                                => self::events( 'snapshot_event' ),
@@ -138,11 +153,18 @@ final class DatabaseExchangeTest extends TestCase {
 	}
 
 	protected function tearDown(): void {
+		$this->remove();
+	}
+
+	/** Removes the site that the test built, its database and its files. */
+	private function remove(): void {
 		if ( '' !== $this->database ) {
 			$this->admin->execute( 'DROP DATABASE IF EXISTS `' . $this->database . '`' );
+			$this->database = '';
 		}
 		if ( '' !== $this->directory ) {
 			TempDir::remove( $this->directory );
+			$this->directory = '';
 		}
 	}
 
@@ -2487,5 +2509,88 @@ final class DatabaseExchangeTest extends TestCase {
 		);
 		self::assertTrue( $services['changes']->preview_undo( $applied->id, 1 )['applicable'] );
 		self::assertSame( [ 'database_account' ], $services['changes']->preview_undo( $applied->id, 2 )['blockers'] );
+	}
+
+	/**
+	 * An option of the site as WordPress reads it over the site's connection, unserialized.
+	 *
+	 * @param string $table Options table.
+	 * @param string $name  Option name.
+	 */
+	private function as_wordpress_reads( string $table, string $name ): mixed {
+		return unserialize( (string) $this->db->rows( 'SELECT option_value FROM `' . $table . '` WHERE option_name=' . self::text( $name ) )[0]['option_value'] );
+	}
+
+	public function test_a_site_in_latin1_reads_the_roles_and_plugins_of_both_generations_as_wordpress_does(): void {
+		$this->mysql_only();
+		// WordPress stores the UTF-8 bytes of PHP's strings unchanged in latin1 columns when its
+		// connection uses latin1 too, and reads them back unchanged: a role and a capability whose
+		// names are not ASCII, and the path of a plugin whose directory is not.
+		$editor  = [
+			'redacteur' => [
+				'name'         => 'Rédacteur',
+				'capabilities' => [
+					'read'                => true,
+					'éditer_les_articles' => true,
+				],
+			],
+		];
+		$backup  = WordPressRoles::defaults() + $editor;
+		$plugins = [ 'plügin/plügin.php' ];
+		$this->build(
+			'latin1',
+			[
+				'wp_user_roles'  => serialize( $backup ),
+				'active_plugins' => serialize( $plugins ),
+			]
+		);
+		// The site since the backup: the role lost its capability whose name is not ASCII.
+		$earlier              = WordPressRoles::defaults();
+		$earlier['redacteur'] = [
+			'name'         => 'Rédacteur',
+			'capabilities' => [ 'read' => true ],
+		];
+		$this->option( 'wp_user_roles', serialize( $earlier ) );
+		$services = $this->services();
+		// Before, the rehearsal, the undo's review and the exchange read these values in the
+		// utf8mb4 of the restore's session: the server converted every byte above 0x7F into two,
+		// the lengths that serialize() wrote no longer matched, and the values were refused as
+		// ones that WordPress does not write.
+		$review = $services['changes']->preview( $services['source']->id, 1 );
+		self::assertTrue( $review['applicable'], implode( ',', $review['blockers'] ) );
+		$roles = array_column( $review['roles']['entries'], null, 'role' );
+		self::assertSame( [ 'redacteur' ], array_keys( $roles ) );
+		self::assertSame( [ 'éditer_les_articles' ], $roles['redacteur']['added']['entries'] );
+		self::assertSame( [ 'plügin/plügin.php' ], array_column( $review['plugins']['activated']['entries'], 'plugin' ) );
+		$applied = self::advance( $services['runner'], $services['changes']->start_apply( $services['source']->id, 1, $review['digest'] ) );
+		self::assertSame( JobState::Succeeded, $applied->state, $applied->error?->message ?? '' );
+		self::assertSame( $backup, $this->as_wordpress_reads( 'wp_options', 'wp_user_roles' ) );
+		self::assertSame( [ ...$plugins, self::OWN ], $this->as_wordpress_reads( 'wp_options', 'active_plugins' ), 'This plugin was added to the backup\'s list in the bytes that WordPress reads.' );
+		$services['clock']->seconds += 10;
+		$undo                        = $services['changes']->preview_undo( $applied->id, 1 );
+		self::assertTrue( $undo['applicable'], implode( ',', $undo['blockers'] ) );
+		$undone = self::advance( $services['runner'], $services['changes']->start_undo( $applied->id, 1, $undo['digest'] ) );
+		self::assertSame( JobState::Succeeded, $undone->state, $undone->error?->message ?? '' );
+		self::assertSame( $earlier, $this->as_wordpress_reads( 'wp_options', 'wp_user_roles' ) );
+	}
+
+	public function test_this_plugin_is_added_in_the_bytes_that_wordpress_writes_where_its_connection_converts(): void {
+		$this->mysql_only();
+		// Tables in latin1 and a connection in utf8mb4, as on a site whose DB_CHARSET is utf8 and
+		// whose tables are older: the server converts what WordPress writes into latin1 and what
+		// it reads back into UTF-8. The backup's list names a plugin whose path is not ASCII.
+		$plugins = [ 'plügin/plügin.php' ];
+		$this->build( 'latin1', [ 'active_plugins' => (string) mb_convert_encoding( serialize( $plugins ), 'Windows-1252', 'UTF-8' ) ] );
+		self::assertTrue( $this->db->mysqli->set_charset( 'utf8mb4' ) );
+		$services = $this->services();
+		$review   = $services['changes']->preview( $services['source']->id, 1 );
+		self::assertTrue( $review['applicable'], implode( ',', $review['blockers'] ) );
+		self::assertTrue( $review['plugin']['added'] );
+		$applied = self::advance( $services['runner'], $services['changes']->start_apply( $services['source']->id, 1, $review['digest'] ) );
+		self::assertSame( JobState::Succeeded, $applied->state, $applied->error?->message ?? '' );
+		// Before, the list was written as the bytes that PHP holds, which the server stored
+		// unconverted: WordPress then read every letter that is not ASCII as two, and its lengths
+		// no longer matched.
+		self::assertSame( [ ...$plugins, self::OWN ], $this->as_wordpress_reads( 'wp_options', 'active_plugins' ) );
 	}
 }

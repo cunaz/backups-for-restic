@@ -45,9 +45,62 @@ final readonly class WordPressState {
 	/**
 	 * Creates a state preserver on the exchange connection.
 	 *
-	 * @param Connection $connection Non-reconnecting SQL session.
+	 * @param Connection  $connection Non-reconnecting SQL session.
+	 * @param string|null $charset The character set in which WordPress receives results on this
+	 *                             site (charset(), read before a Session sets its own), in which
+	 *                             the serialized values are read and written; null for what this
+	 *                             session receives now, which is the same outside a Session.
 	 */
-	public function __construct( private Connection $connection ) {
+	public function __construct( private Connection $connection, private ?string $charset = null ) {
+	}
+
+	/**
+	 * The character set in which WordPress receives the results of its own connection, which
+	 * wpdb sets from DB_CHARSET. A Session reads in utf8mb4: on a site in latin1 the server would
+	 * turn each byte above 0x7F of a stored value into two, and the lengths that serialize()
+	 * wrote would no longer match. Call it on the site's connection outside a Session. The
+	 * server's utf8mb3, which only takes characters that utf8mb4 encodes the same way and is
+	 * deprecated by name, is read as utf8mb4; results that the server does not convert as the
+	 * stored bytes.
+	 *
+	 * @param Connection $connection The site's connection, outside a Session.
+	 * @return string A character set name, or binary for the stored bytes.
+	 * @throws DatabaseFailed If the server reports a name that is not one.
+	 */
+	public static function charset( Connection $connection ): string {
+		$name = $connection->rows( 'SELECT @@SESSION.character_set_results AS results' )[0]['results'] ?? null;
+		if ( null === $name ) {
+			return 'binary';
+		}
+		if ( 1 !== preg_match( '/\A[a-z0-9_]{1,32}\z/', $name ) ) {
+			throw new DatabaseFailed( 'The database connection of the site uses a character set that the restore cannot name.' );
+		}
+		return in_array( $name, [ 'utf8', 'utf8mb3' ], true ) ? 'utf8mb4' : $name;
+	}
+
+	/**
+	 * A column's value in the bytes that WordPress receives on this site.
+	 *
+	 * @param string $column Quoted or plain column name.
+	 * @return string SQL expression.
+	 */
+	private function read( string $column ): string {
+		return match ( $this->charset ) {
+			null     => $column,
+			'binary' => 'CAST(' . $column . ' AS BINARY)',
+			default  => 'CAST(CONVERT(' . $column . ' USING ' . $this->charset . ') AS BINARY)',
+		};
+	}
+
+	/**
+	 * A value for a column, given in the bytes that WordPress sends on this site, so that the
+	 * server stores it as it stores what WordPress writes.
+	 *
+	 * @param string $value Bytes.
+	 * @return string SQL expression.
+	 */
+	private function written( string $value ): string {
+		return null === $this->charset || 'binary' === $this->charset ? Session::literal( $value ) : 'CONVERT(' . Session::literal( $value ) . ' USING ' . $this->charset . ')';
 	}
 
 	/**
@@ -190,7 +243,8 @@ final readonly class WordPressState {
 	 * @return string|int|null Stored value; its length in bytes if longer than the limit; null if the table holds no such option or more than one.
 	 */
 	public function option( string $table, string $name, int $limit ): string|int|null {
-		return self::bounded( $this->connection->rows( 'SELECT LENGTH(option_value) AS stored_bytes,IF(LENGTH(option_value)<=' . $limit . ',option_value,NULL) AS stored_value FROM ' . SqlFormatter::identifier( $table ) . ' WHERE option_name=' . Session::literal( $name ) . ' LIMIT 2' ) );
+		$value = $this->read( 'option_value' );
+		return self::bounded( $this->connection->rows( 'SELECT LENGTH(' . $value . ') AS stored_bytes,IF(LENGTH(' . $value . ')<=' . $limit . ',' . $value . ',NULL) AS stored_value FROM ' . SqlFormatter::identifier( $table ) . ' WHERE option_name=' . Session::literal( $name ) . ' LIMIT 2' ) );
 	}
 
 	/**
@@ -202,7 +256,8 @@ final readonly class WordPressState {
 	 * @return string|int|null Stored value; its length in bytes if longer than RoleMap reads; null if absent or stored more than once.
 	 */
 	public function capabilities( string $prefix, int $admin ): string|int|null {
-		return self::bounded( $this->connection->rows( 'SELECT LENGTH(meta_value) AS stored_bytes,IF(LENGTH(meta_value)<=' . RoleMap::MAX_OWN_BYTES . ',meta_value,NULL) AS stored_value FROM ' . SqlFormatter::identifier( $prefix . 'usermeta' ) . ' WHERE user_id=' . $admin . ' AND meta_key=' . Session::literal( $prefix . 'capabilities' ) . ' LIMIT 2' ) );
+		$value = $this->read( 'meta_value' );
+		return self::bounded( $this->connection->rows( 'SELECT LENGTH(' . $value . ') AS stored_bytes,IF(LENGTH(' . $value . ')<=' . RoleMap::MAX_OWN_BYTES . ',' . $value . ',NULL) AS stored_value FROM ' . SqlFormatter::identifier( $prefix . 'usermeta' ) . ' WHERE user_id=' . $admin . ' AND meta_key=' . Session::literal( $prefix . 'capabilities' ) . ' LIMIT 2' ) );
 	}
 
 	/**
@@ -252,7 +307,7 @@ final readonly class WordPressState {
 		if ( $list->has( $plugin ) ) {
 			return false;
 		}
-		$changed = $this->connection->execute( 'UPDATE ' . SqlFormatter::identifier( $table ) . ' SET option_value=' . Session::literal( $list->with( $plugin )->stored() ) . ' WHERE option_name=' . Session::literal( 'active_plugins' ) );
+		$changed = $this->connection->execute( 'UPDATE ' . SqlFormatter::identifier( $table ) . ' SET option_value=' . $this->written( $list->with( $plugin )->stored() ) . ' WHERE option_name=' . Session::literal( 'active_plugins' ) );
 		if ( 1 !== $changed ) {
 			throw new DatabaseFailed( 'This plugin could not be added to the active plugins of the private generation.' );
 		}

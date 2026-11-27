@@ -77,3 +77,5 @@ BackupsForRestic\Tests\Database\DatabaseExchangeTest::test_a_binding_whose_owner
 # The review of an undo under the site's policy and the requests that run the exchange: each
 # needs an exchange or its undo, so they call mysql_only() too.
 BackupsForRestic\Tests\Database\DatabaseExchangeTest::test_an_undo_review_that_the_sites_policy_blocks_answers_with_its_blockers
+BackupsForRestic\Tests\Database\DatabaseExchangeTest::test_a_site_in_latin1_reads_the_roles_and_plugins_of_both_generations_as_wordpress_does
+BackupsForRestic\Tests\Database\DatabaseExchangeTest::test_this_plugin_is_added_in_the_bytes_that_wordpress_writes_where_its_connection_converts

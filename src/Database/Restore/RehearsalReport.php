@@ -42,9 +42,11 @@ final readonly class RehearsalReport {
 	 * @throws DatabaseFailed If the completed ledger and imported shadows do not match the inventory.
 	 */
 	public function read( Manifest $manifest, OwnedTables $owned ): array {
+		// Before the Session sets its own: the bytes of the two options as WordPress reads them.
+		$received = WordPressState::charset( $this->connection );
 		return $owned->locked(
 			$manifest,
-			function () use ( $manifest, $owned ): array {
+			function () use ( $manifest, $owned, $received ): array {
 				if ( ! $owned->exists( $owned->progress() ) ) {
 					throw new DatabaseFailed( 'The completed database rehearsal lost its import ledger.' );
 				}
@@ -162,7 +164,7 @@ final readonly class RehearsalReport {
 				}
 				$inspection = ( new SwapCatalog( $this->connection ) )->inspect( array_column( $manifest->tables, 'name' ) );
 				return [
-					'wordpress_state'    => $this->wordpress_state( $manifest, $owned ),
+					'wordpress_state'    => $this->wordpress_state( $manifest, $owned, $received ),
 					'content_digest'     => Ledger::content_digest( $this->connection, $owned, $manifest ),
 					'swap_preflight'     => [
 						'blockers'                     => array_values( array_unique( [ ...$inspection['blockers'], ...array_column( $findings, 'code' ) ] ) ),
@@ -182,15 +184,17 @@ final readonly class RehearsalReport {
 	}
 
 	/**
-	 * The snapshot's role map and list of active plugins as they are stored, base64-encoded; the
-	 * length in bytes of a value longer than the review reads; or null where the snapshot's
-	 * options table lacks the option, holds it more than once, or lacks the standard columns.
+	 * The snapshot's role map and list of active plugins as they are stored, in the bytes that
+	 * WordPress reads on this site, base64-encoded; the length in bytes of a value longer than the
+	 * review reads; or null where the snapshot's options table lacks the option, holds it more
+	 * than once, or lacks the standard columns.
 	 *
 	 * @param Manifest    $manifest Validated dump.
 	 * @param OwnedTables $owned Completed rehearsal's private objects.
+	 * @param string      $received The character set in which WordPress receives results on this site (WordPressState::charset()).
 	 * @return array{user_roles:string|int|null,active_plugins:string|int|null} Stored values.
 	 */
-	private function wordpress_state( Manifest $manifest, OwnedTables $owned ): array {
+	private function wordpress_state( Manifest $manifest, OwnedTables $owned, string $received ): array {
 		$number = array_search( $manifest->prefix . 'options', array_column( $manifest->tables, 'name' ), true );
 		$values = [
 			'user_roles'     => null,
@@ -204,7 +208,7 @@ final readonly class RehearsalReport {
 		if ( ! in_array( 'option_name', $columns, true ) || ! in_array( 'option_value', $columns, true ) ) {
 			return $values;
 		}
-		$state  = new WordPressState( $this->connection );
+		$state  = new WordPressState( $this->connection, $received );
 		$values = [
 			'user_roles'     => $state->option( $table, $manifest->prefix . 'user_roles', RoleMap::MAX_BYTES ),
 			'active_plugins' => $state->option( $table, 'active_plugins', PluginList::MAX_BYTES ),

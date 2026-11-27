@@ -124,9 +124,10 @@ final readonly class TableExchange {
 	 * @throws DatabaseFailed If any occupied source, schema, dependency or witness changed.
 	 */
 	public function run( ExchangePlan $plan, int $admin, bool $undo, Continuity $continuity, ?string $authority = null ): void {
+		$received = WordPressState::charset( $this->connection );
 		$plan->owned->locked(
 			null,
-			function () use ( $plan, $admin, $undo, $continuity, $authority ): void {
+			function () use ( $plan, $admin, $undo, $continuity, $authority, $received ): void {
 				$facts  = $this->destination( $plan );
 				$from   = $undo ? 'applied' : 'prepared';
 				$to     = $undo ? 'undone' : 'applied';
@@ -140,9 +141,9 @@ final readonly class TableExchange {
 				$expected = $plan->positions( $from );
 				$this->barrier->hold(
 					array_keys( $expected ),
-					function () use ( $plan, $admin, $undo, $continuity, $facts, $from, $to, $authority ): void {
+					function () use ( $plan, $admin, $undo, $continuity, $facts, $from, $to, $authority, $received ): void {
 						[ $targets, $rename ] = $this->moves( $plan, $facts, $from, $undo );
-						$state                = new WordPressState( $this->connection );
+						$state                = new WordPressState( $this->connection, $received );
 						if ( null !== $authority && ! hash_equals( $authority, $state->authority( $plan->document['prefix'], $admin ) ) ) {
 							DatabaseFailed::raise( 'The confirming administrator, their permissions or the live roles or active plugins changed after the database review.', [ 'code' => 'database_exchange_changed' ] );
 						}
@@ -173,9 +174,10 @@ final readonly class TableExchange {
 	 * @throws DatabaseFailed If the private options table was replaced, or with the code database_plugins_invalid if its list is not one that WordPress writes.
 	 */
 	public function activate( ExchangePlan $plan, bool $undo, string $plugin ): bool {
+		$received = WordPressState::charset( $this->connection );
 		return $plan->owned->locked(
 			null,
-			function () use ( $plan, $undo, $plugin ): bool {
+			function () use ( $plan, $undo, $plugin, $received ): bool {
 				$facts = $this->destination( $plan );
 				if ( $this->witness( $plan, $facts ) !== ( $undo ? 'applied' : 'prepared' ) ) {
 					return false;
@@ -188,11 +190,11 @@ final readonly class TableExchange {
 				$id    = $undo ? $plan->document['pairs'][ $number ]['before'] : $plan->document['pairs'][ $number ]['after'];
 				return $this->barrier->hold(
 					[ $table ],
-					function () use ( $facts, $table, $id, $plugin ): bool {
+					function () use ( $facts, $table, $id, $plugin, $received ): bool {
 						if ( null === $id || ( $this->catalog->identities( $facts, [ $table ] )[ $table ] ?? null ) !== $id ) {
 							throw new DatabaseFailed( 'The private options table of the database exchange was replaced.' );
 						}
-						return ( new WordPressState( $this->connection ) )->activate( $table, $plugin );
+						return ( new WordPressState( $this->connection, $received ) )->activate( $table, $plugin );
 					}
 				);
 			}
@@ -213,14 +215,15 @@ final readonly class TableExchange {
 	 * @throws DatabaseFailed With the code database_exchange_rebuilt if a retained table was rebuilt.
 	 */
 	public function review_undo( ExchangePlan $plan, int $admin ): array {
+		$received = WordPressState::charset( $this->connection );
 		return $plan->owned->locked(
 			null,
-			function () use ( $plan, $admin ): array {
+			function () use ( $plan, $admin, $received ): array {
 				$facts       = $this->destination( $plan );
 				$current     = $this->observed( $this->rebuilt_witness( $plan, $facts ) ?? $plan, $facts );
 				[ $targets ] = $this->moves( $current, $facts, 'applied', true );
 				$prefix      = $plan->document['prefix'];
-				$state       = new WordPressState( $this->connection );
+				$state       = new WordPressState( $this->connection, $received );
 				$state->check( $prefix, $targets, $admin );
 				return [
 					$current,
