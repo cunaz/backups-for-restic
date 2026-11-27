@@ -297,6 +297,64 @@ final class RestoreJobTest extends TestCase {
 	}
 
 	/**
+	 * The check of the confirming account fails closed in both directions. A capability that only
+	 * a filter grants, here one of a must-use plugin, lets WordPress admit the account, but under
+	 * the backup's roles as stored it counts as missing; a plugin that the backup starts is not
+	 * loaded at the review at all, so its filters cannot count either. A capability that a filter
+	 * of the running site takes away makes WordPress's own answer refuse the account, although the
+	 * roles as stored still give it.
+	 *
+	 * @param string $restore Restore job with the rehearsal.
+	 */
+	#[Depends( 'test_a_database_preview_verifies_the_dump_and_removes_its_private_tables' )]
+	public function test_the_review_counts_no_capability_that_only_a_filter_grants_and_refuses_one_that_a_filter_takes_away( string $restore ): void {
+		$plugins = TestSite::root() . '/wp-content/mu-plugins';
+		$filter  = $plugins . '/bfr-capability-filter.php';
+		$away    = $plugins . '/bfr-capability-taken-away';
+		$editor  = TestSite::user( 'bfr-filtered-editor', 'editor' );
+		file_put_contents(
+			$filter,
+			'<?php
+			add_filter(
+				"user_has_cap",
+				static function ( array $allcaps, array $caps, array $args, WP_User $user ): array {
+					if ( "bfr-filtered-editor" === $user->user_login ) {
+						foreach ( [ "manage_options", "edit_users", "promote_users", "update_core" ] as $capability ) {
+							$allcaps[ $capability ] = true;
+						}
+					}
+					if ( "admin" === $user->user_login && is_file( ' . var_export( $away, true ) . ' ) ) {
+						$allcaps["promote_users"] = false;
+					}
+					return $allcaps;
+				},
+				10,
+				4
+			);'
+		);
+		try {
+			[ $status, $granted, $raw ] = TestSite::api( 'POST', '/restores/' . $restore . '/database/plan', null, $editor );
+			self::assertSame( 200, $status, $raw );
+			self::assertNotContains( 'database_account', $granted['blockers'], 'WordPress gives the editor every capability through the filter.' );
+			self::assertContains( 'database_admin_capabilities', $granted['blockers'], $raw );
+			self::assertSame( [ 'manage_options', 'edit_users', 'promote_users', 'update_core' ], $granted['missing_capabilities'] );
+			self::assertFalse( $granted['applicable'] );
+			touch( $away );
+			[ $status, $taken, $raw ] = TestSite::api( 'POST', '/restores/' . $restore . '/database/plan' );
+			self::assertSame( 200, $status, $raw );
+			self::assertContains( 'database_account', $taken['blockers'], $raw );
+			self::assertSame( [], $taken['missing_capabilities'], 'Under the roles as stored, the administrator keeps every capability.' );
+			self::assertFalse( $taken['applicable'] );
+		} finally {
+			unlink( $filter );
+			if ( is_file( $away ) ) {
+				unlink( $away );
+			}
+			TestSite::php( 'require_once ABSPATH . "wp-admin/includes/user.php"; wp_delete_user( get_user_by( "login", "bfr-filtered-editor" )->ID );' );
+		}
+	}
+
+	/**
 	 * After an exchange the generation that is live keeps its own scheduled events. WordPress
 	 * reads them from the database again, and the heartbeat is scheduled if they lack it, as the
 	 * events of a backup made before this plugin was installed do. The same holds for roles.
