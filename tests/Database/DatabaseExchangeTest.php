@@ -2032,7 +2032,7 @@ final class DatabaseExchangeTest extends TestCase {
 		$services = $this->services();
 		$expected = $services['changes']->preview( $services['source']->id, 1 );
 		self::assertTrue( $expected['applicable'], implode( ',', $expected['blockers'] ) );
-		// As the server's settings, an account's init_connect or code that ran earlier in the
+		// As the server's settings, its init_connect or code that ran earlier in the
 		// request can leave it. On MySQL 8 it cuts SHOW as well as SELECT, without an error.
 		$this->db->execute( 'SET SESSION sql_select_limit = 1' );
 		$preview = $services['changes']->preview( $services['source']->id, 1 );

@@ -447,31 +447,36 @@ without the record is still checked batch by batch (ADR 0035).
 ### Session settings
 
 The restore works on the site's own connection, the one that WordPress opened. What the
-server's settings, the account's `init_connect` or code that ran earlier in the request
-left on that session can change the result of a statement without an error, or make a
-statement fail. The restore sets each setting of the first kind, in one place: the
-`Session` that these parts of the restore run in: the import's ticks, the rehearsal's report,
-the review's inspection (`SwapCatalog::review()`), the plan of the exchange, the exchange and
-its undo, cleanup and expiry; some reads run outside it (below). `Session` saves the
-session's values first and gives them
-back when it ends, so neither WordPress nor other code meets the restore's settings. Until
+server's settings, its `init_connect` or code that ran earlier in the request left on that
+session can change the result of a statement without an error, or make a statement fail. The
+restore sets each setting of the first kind, in one place: the `Session` that these parts of
+the restore run in: the import's ticks, the rehearsal's report, the review's inspection
+(`SwapCatalog::review()`), the plan of the exchange, the exchange and its undo, cleanup and
+expiry; some reads run outside it (below). `Session` saves the session's values first and gives
+them back when it ends, so neither WordPress nor other code meets the restore's settings. Until
 2026-11-27 it set only the character set, the SQL mode, the time zone and the checks of the
 import. On MySQL 8.4.11, with the setting below on the session, the restore without it did
 what each line says; the database suite shows each case, on MariaDB 11.4.13 as well where a
-line names it. Every setting is one that both servers take without a warning, which the
-restore port refuses like any other: where they differ, `Session` asks the server which
-variable it has instead of trying one and ignoring its error.
+line names it. Where the servers differ, `Session` asks the server which variables it has
+(`SHOW SESSION VARIABLES`, once the row limit is lifted) instead of trying one and ignoring its
+error. A server may warn about the statement that sets a variable that it deprecates: `Session`
+accepts that one warning once the variable reads back as set (`sql_mode`, `sql_notes`,
+`explicit_defaults_for_timestamp`), and every other warning, of its own statements as of the
+dump's, still refuses.
 
 - `sql_select_limit` is set to its largest value, the server's default; `DEFAULT` would be
   the server's own setting again. A limit cuts `SELECT` and, on MySQL 8 and MariaDB, `SHOW`
-  short without an error, unless a statement has a `LIMIT` of its own. With a limit of 1 the review saw one
-  of the account's grants and one of its session settings and named missing privileges and
-  disabled InnoDB table locks that were there; the plan of the exchange, the exchange itself
-  and an expiry refused for the same reasons, and the rehearsal's report lost the backup's
-  role map and list of active plugins (the columns of its options table were cut to the
-  first) and all but one of the tables with a CHECK constraint. The list of live tables that
-  the check against the InnoDB dictionary compares had no `LIMIT` either, so a limit above
-  the number of grants could hide a live table from it.
+  short without an error, unless a statement has a `LIMIT` of its own. With a limit of 1 the
+  review saw one of the account's grants and one of its session settings and named missing
+  privileges and disabled InnoDB table locks that were there; the plan of the exchange, the
+  exchange itself and an expiry refused for the same reasons, and the rehearsal's report lost
+  the backup's role map and list of active plugins (the columns of its options table were cut
+  to the first) and all but one of the tables with a CHECK constraint. The list of live tables
+  that the check against the InnoDB dictionary compares had no `LIMIT` either, so a limit above
+  the number of grants could hide a live table from it. The reads that run before `Session`
+  lifts the limit or after it gives it back have a `LIMIT` of their own: its read of the
+  settings, the importer's read of `max_allowed_packet` and the release of the import's lock.
+  Under a limit of 0, `Session` refused with the text about autocommit, which was on.
 - `completion_type` is set to `NO_CHAIN`, and the `Session`'s own `ROLLBACK` statements say
   `AND NO CHAIN NO RELEASE`. With `CHAIN` the guard's `ROLLBACK` began a new transaction: the
   next `Session` of the same request refused with error 1568, and the site's session stayed
@@ -479,19 +484,22 @@ variable it has instead of trying one and ignoring its error.
   committed. With `RELEASE` the guard's `ROLLBACK` closed the connection.
 - Notes count as warnings. With `sql_notes` at 0 a note does not count as a warning, which
   the restore port refuses: a value that the server changed with a note, as a time that a
-  DATE column drops, was imported. MySQL has `sql_notes` only, and `Session` sets it to 1.
-  MariaDB has `note_verbosity` as well (from 10.6.16), records a note only when both let it,
-  and answers every `SET` of `sql_notes` with warning 1287, deprecated (11.4.13): setting
-  `sql_notes` there, as the first version of this did, refused every import on MariaDB.
-  `Session` asks with `SHOW SESSION VARIABLES WHERE Variable_name IN ('note_verbosity',
-  'sql_notes')`, once the row limit is lifted, and on a server with `note_verbosity` sets that
-  to `basic`, the notes that MariaDB gave before it; `unusable_keys` and `explain` add notes
-  about keys that a statement cannot use. With `note_verbosity` empty, MariaDB's documented
-  way to switch notes off, the restore without it imported the changed value. `sql_notes` is
-  left alone there: if it is off, nothing switches notes on without the warning, and
-  `Session` refuses with `database_restore_notes` before the step's first statement and gives
-  every setting back. A server that reports neither variable, or a value other than `ON` or
-  `OFF`, is refused as well.
+  DATE column drops, was imported. MySQL has `sql_notes` only. MariaDB has `note_verbosity` as
+  well (from 10.6.16) and records a note only when both let it: with `note_verbosity` empty,
+  its documented way to switch notes off, or with `sql_notes` at 0, the restore without these
+  settings imported the changed value. `Session` sets `note_verbosity` to `basic` where the
+  server has it, the notes that MariaDB gave before it (`unusable_keys` and `explain` add notes
+  about keys that a statement cannot use), and switches `sql_notes` on where it is off.
+  MariaDB 11.4.13 and 11.8 answer that statement with warning 1287, deprecated, and MariaDB
+  10.11.19 with none; the warning is accepted once `sql_notes` reads back as on, and `close()`
+  gives the value back the same way. Only a `Session` with the dump's manifest, that of an
+  import tick, of the rehearsal's report or of the plan of an exchange, refuses when notes
+  cannot be made to count (`database_restore_notes`): a server that reports neither variable,
+  a value other than `ON` or `OFF`, or `sql_notes` that does not read back as on. A `Session`
+  without one, for cleanup, the review, the exchange, its undo or expiry, does not refuse for
+  notes; it still switches them on where it can. The first version of this, in the same pull
+  request, refused `sql_notes` off on MariaDB in every `Session` (below, "A condition that
+  lasts").
 - `sql_safe_updates` is set to 0. With 1 the copy of the protected options, which selects by a
   part of their names that no key serves, was refused with error 1175 under the write locks.
 
@@ -517,14 +525,58 @@ authority (`WordPressState::authority()`), which the exchange reads again inside
 behind a stored binding (`SwapCatalog::facts()`); the packet limit that the importer reads
 before it takes its lock; and the drain's lookup of its own account and its list of sessions
 (above). Each returns one row or has a `LIMIT` of its own, so a row limit of 1 or more cuts
-none of them, which the review under a limit of 1 shows on both servers; under a limit of 0
-they find nothing, and the read or the `Session` of the same request refuses. The live
-tables and the account are read as bytes (`CAST(… AS BINARY)`): a site whose connection uses
-latin1 would otherwise get a table or account name in another script as question marks, so
-that the review listed a live table under a name it does not have and the drain matched no
-session of an account whose name is not in latin1, and waited for none. The authority's
-fingerprints are computed by the server; the role map, the plugins and the capabilities come
-in the connection's character set, as WordPress reads them.
+none of them, which the review under a limit of 1 shows on both servers. Under a limit of 0
+the reads without a `LIMIT` find nothing: the three single-row reads of `authority()` then make
+the review block with `database_admin_collision`, which is closed but names the wrong cause.
+The live tables and the account are read as bytes (`CAST(… AS BINARY)`): a site whose
+connection uses latin1 would otherwise get a table or account name in another script as
+question marks, so that the review listed a live table under a name it does not have and the
+drain matched no session of an account whose name is not in latin1, and waited for none. The
+authority's fingerprints are computed by the server; the role map, the plugins and the
+capabilities come in the connection's character set, as WordPress reads them.
+
+### A condition that lasts
+
+A rehearsal records its binding before its first statement (`DatabasePreview::bind()`), and a
+finished job with a binding holds every later job, scheduled backups included
+(`database_exchange_cleanup`), until its cleanup has removed the tables that it names. A
+condition of the server, of its `init_connect` or of its configuration that makes `Session`
+refuse, and lasts, must not reach both the import and that cleanup. The first version of the
+notes above did: on MariaDB 11.4 and 10.11, with `sql_notes` off, the first tick refused, then
+the cleanup, which only drops tables, so that one rehearsal stopped every later job for as long
+as the server kept the setting, which a site on shared hosting cannot change.
+
+Two rules hold it now. `bind()` opens and closes a `Session` for the import before it records
+anything, so that a condition that refuses an import ends the rehearsal before there is a
+binding; and a `Session` without the dump's manifest refuses only for what its own statements
+need. Each refusal of `Session`'s constructor, on MySQL 8.4.11 and MariaDB 11.4.13:
+
+- **No row for the settings** (a row limit of 0): not a refusal any more; the read has a
+  `LIMIT` of its own, and `Session` lifts the limit. The destination that the binding records
+  and that every tick and every cleanup compares is read in a `Session` too. A rehearsal and
+  its cleanup run under a row limit of 0 (tested). Before, the first read found no row and
+  refused with the text about autocommit, in the first tick and, while the limit lasted, in
+  every cleanup.
+- **Autocommit off**: refused by every `Session`. With it off, every statement of a request
+  opens a transaction that the DROP of a cleanup would commit, and nothing that WordPress
+  writes is kept, so it lasts on no site that works. A rehearsal that meets it ends at
+  `bind()` and leaves nothing (tested); a cleanup that meets it in one request goes through in
+  the heartbeat's next (tested). Before, `bind()` recorded the binding without a `Session`: the
+  first tick refused, and while the condition lasted, so did every cleanup.
+- **A transaction of someone else** (the guard's `SET TRANSACTION READ WRITE` fails with
+  1568): refused, and of the moment: it protects that transaction from the implicit commit of a
+  DROP. A rehearsal that meets it ends at `bind()` (tested); before, its first tick refused and
+  a later cleanup went through.
+- **A setting that cannot be read, or a value that is not a number or a switch**: refused;
+  neither server gives one, and the values are written into the statements of `close()`. The
+  `Session` before the binding meets it first.
+- **A setting that it cannot make**: of what `Session` sets, only `sql_notes` (MariaDB 11.4
+  and 11.8), `explicit_defaults_for_timestamp` set off and WordPress's legacy SQL modes warn,
+  and those warnings are accepted once the value reads back. Notes that cannot be made to
+  count refuse only a `Session` with the dump's manifest, and only such a `Session` sets
+  `explicit_defaults_for_timestamp`. The `Session` before the binding meets anything else
+  first. Before this pull request, only the SQL mode that `close()` gives back warned, and
+  `close()` accepted that warning as it does now.
 
 ### Several generations
 

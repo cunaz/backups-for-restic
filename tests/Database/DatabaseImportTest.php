@@ -460,7 +460,7 @@ final class DatabaseImportTest extends TestCase {
 	}
 
 	/**
-	 * A row limit as the server's settings, an account's init_connect or code that ran earlier
+	 * A row limit as the server's settings, its init_connect or code that ran earlier
 	 * in the request leave it on the site's session. Each test has a connection of its own, so
 	 * what a test sets ends with it.
 	 */

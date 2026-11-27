@@ -802,19 +802,25 @@ All notable changes are documented here. The format follows
   time of the tests. On the same code the gate kills 80.69 % of its mutants and 84.59 % of the
   covered ones, where it reported 81.58 % to 81.86 % and 85.52 % to 85.81 %.
 - The database restore sets what the site's database session could otherwise change without
-  an error. A row limit that the server's settings, an account's `init_connect` or code
-  earlier in the request left on the session cut what the review, the exchange and expiry
-  read: the review named missing privileges and InnoDB table locks that were there, and the
-  rehearsal's report lost the backup's role map. A completion type of `CHAIN` left the
-  site's session in a transaction after a rehearsal tick, so that WordPress's later writes
-  in that request were not committed, and `RELEASE` closed the connection. Notes that did
-  not count as warnings let a value that the server changed be imported; on MariaDB the
-  restore makes them count through `note_verbosity`, and it stops with
-  `database_restore_notes` on a session whose `sql_notes` is off, since MariaDB warns
-  whenever `sql_notes` is set. The safe-updates mode refused the exchange's copy of the
-  protected options. The review and the wait for other connections read table and account
-  names as bytes, so that a latin1 connection no longer turns a name in another script into
-  question marks.
+  an error. A row limit that the server's settings, its `init_connect` or code earlier in
+  the request left on the session cut what the review, the exchange and expiry read: the
+  review named missing privileges and InnoDB table locks that were there, and the
+  rehearsal's report lost the backup's role map; under a row limit of 0 every restore
+  stopped with a text about autocommit. A completion type of `CHAIN` left the site's session
+  in a transaction after a rehearsal tick, so that WordPress's later writes in that request
+  were not committed, and `RELEASE` closed the connection. Notes that did not count as
+  warnings let a value that the server changed be imported: the restore now switches
+  `sql_notes` on where it is off, and on MariaDB sets `note_verbosity` as well, and accepts
+  the warning of MariaDB 11.4 and 11.8 that `sql_notes` is deprecated once it reads back as
+  on. An import that cannot make notes count stops with `database_restore_notes`; a
+  cleanup, a review, an exchange, an undo or an expiry does not stop for notes. The
+  safe-updates mode refused the exchange's copy of the protected options. The review and the
+  wait for other connections read table and account names as bytes, so that a latin1
+  connection no longer turns a name in another script into question marks.
+- A database rehearsal opens the session of its import before it records anything, so that a
+  setting of the server that refuses the import ends the rehearsal with nothing to clean up.
+  Before, such a setting could also refuse the cleanup, and the finished rehearsal then held
+  every later job, scheduled backups included, for as long as the setting lasted.
 - The database import uses what the dump's manifest records about each table. A dump with a
   statement larger than the 16 MiB that the import reads, or than the database server's
   `max_allowed_packet` takes, is refused before the first statement
