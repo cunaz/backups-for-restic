@@ -97,8 +97,12 @@ final class Session {
 	 */
 	public function __construct( private readonly Connection $connection, ?Manifest $manifest ) {
 		$fields = array_map( static fn ( string $name ): string => '@@SESSION.' . $name . ' AS ' . $name, self::VARIABLES );
-		$rows   = $connection->rows( 'SELECT @@SESSION.autocommit AS autocommit, ' . implode( ', ', $fields ) );
-		if ( 1 !== count( $rows ) || ( $rows[0]['autocommit'] ?? null ) !== '1' ) {
+		// A LIMIT of its own: a row limit of 0 left on the session returns no row otherwise.
+		$rows = $connection->rows( 'SELECT @@SESSION.autocommit AS autocommit, ' . implode( ', ', $fields ) . ' LIMIT 1' );
+		if ( 1 !== count( $rows ) ) {
+			throw new DatabaseFailed( 'A database session setting could not be read before restore.' );
+		}
+		if ( ( $rows[0]['autocommit'] ?? null ) !== '1' ) {
 			throw new DatabaseFailed( 'Database restore requires an idle connection with autocommit enabled.' );
 		}
 		$previous = [];

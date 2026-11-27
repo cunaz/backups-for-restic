@@ -206,7 +206,7 @@ final readonly class OwnedTables {
 		$locked  = false;
 		$failed  = false;
 		try {
-			$acquired = $this->connection->rows( 'SELECT GET_LOCK(' . $lock . ', 1) AS acquired' );
+			$acquired = $this->connection->rows( 'SELECT GET_LOCK(' . $lock . ', 1) AS acquired LIMIT 1' );
 			if ( ( $acquired[0]['acquired'] ?? null ) !== '1' ) {
 				JobConflict::raise( 'Another request is working on this staged database.', [ 'code' => 'database_restore_busy' ] );
 			}
@@ -225,7 +225,8 @@ final readonly class OwnedTables {
 			}
 			if ( $locked ) {
 				try {
-					$released = $this->connection->rows( 'SELECT RELEASE_LOCK(' . $lock . ') AS released' );
+					// A LIMIT of its own: close() gave the session its row limit back.
+					$released = $this->connection->rows( 'SELECT RELEASE_LOCK(' . $lock . ') AS released LIMIT 1' );
 					if ( ( $released[0]['released'] ?? null ) !== '1' ) {
 						throw new DatabaseFailed( 'The database import lock could not be released.' );
 					}

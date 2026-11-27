@@ -42,7 +42,7 @@ final class TableImporterLimitsTest extends TestCase {
 
 			public function rows( string $sql ): array {
 				$this->statements[] = $sql;
-				if ( 'SELECT @@SESSION.max_allowed_packet AS packet' === $sql ) {
+				if ( 'SELECT @@SESSION.max_allowed_packet AS packet LIMIT 1' === $sql ) {
 					return [ [ 'packet' => (string) $this->packet ] ];
 				}
 				throw new \LogicException( 'The import went on: ' . $sql );
@@ -103,7 +103,7 @@ final class TableImporterLimitsTest extends TestCase {
 		try {
 			( new TableImporter( $server, $manifest, $this->directory, self::TOKEN ) )->tick( 16 );
 		} catch ( DatabaseFailed $refused ) {
-			self::assertSame( [ 'SELECT @@SESSION.max_allowed_packet AS packet' ], $server->statements, 'Nothing but the limit was asked for, and no statement was sent.' );
+			self::assertSame( [ 'SELECT @@SESSION.max_allowed_packet AS packet LIMIT 1' ], $server->statements, 'Nothing but the limit was asked for, and no statement was sent.' );
 			return $refused;
 		}
 		self::fail( 'The import was not refused.' );

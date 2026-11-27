@@ -498,6 +498,24 @@ final class DatabaseImportTest extends TestCase {
 		self::assertContains( 'wordpress_tables', $blockers );
 	}
 
+	/**
+	 * A row limit of 0, as code earlier in the request or the server's init_connect leaves it:
+	 * the Session reads its settings with a LIMIT of its own and lifts the limit. Before, it
+	 * refused with "Database restore requires an idle connection with autocommit enabled".
+	 */
+	public function test_a_row_limit_of_0_left_on_the_session_does_not_keep_the_import_from_running(): void {
+		$importer = $this->importer( StagedDump::write( $this->directory ) );
+		$this->db->execute( 'SET SESSION sql_select_limit = 0' );
+		try {
+			$this->finish( $importer );
+			$limit = $this->db->rows( 'SELECT @@SESSION.sql_select_limit AS rows_limit LIMIT 1' )[0]['rows_limit'];
+		} finally {
+			$this->db->execute( 'SET SESSION sql_select_limit = DEFAULT' );
+		}
+		self::assertSame( '0', $limit, 'The session has its own limit back.' );
+		self::assertSame( '4', $this->db->rows( 'SELECT COUNT(*) AS n FROM `' . $importer->tables->shadow( 0 ) . '`' )[0]['n'] );
+	}
+
 	/** @return iterable<string, array{string}> */
 	public static function completions(): iterable {
 		yield 'chained' => [ 'CHAIN' ];
@@ -623,7 +641,7 @@ final class DatabaseImportTest extends TestCase {
 			public function __construct( private Connection $site ) {}
 
 			public function rows( string $sql ): array {
-				return 'SELECT @@SESSION.max_allowed_packet AS packet' === $sql ? [ [ 'packet' => '16384' ] ] : $this->site->rows( $sql );
+				return 'SELECT @@SESSION.max_allowed_packet AS packet LIMIT 1' === $sql ? [ [ 'packet' => '16384' ] ] : $this->site->rows( $sql );
 			}
 
 			public function execute( string $sql ): int {

@@ -225,7 +225,8 @@ final readonly class TableImporter {
 	 * @throws DatabaseFailed If the server reports no usable limit.
 	 */
 	private function packet(): int {
-		$value = $this->connection->rows( 'SELECT @@SESSION.max_allowed_packet AS packet' )[0]['packet'] ?? '';
+		// A LIMIT of its own: it runs before the Session lifts a row limit of the session.
+		$value = $this->connection->rows( 'SELECT @@SESSION.max_allowed_packet AS packet LIMIT 1' )[0]['packet'] ?? '';
 		if ( 1 !== preg_match( '/\A[1-9][0-9]{0,12}\z/', $value ) ) {
 			throw new DatabaseFailed( 'The database server reported no usable max_allowed_packet.' );
 		}

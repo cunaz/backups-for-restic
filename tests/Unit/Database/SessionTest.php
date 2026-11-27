@@ -47,6 +47,27 @@ final class SessionTest extends TestCase {
 		}
 	}
 
+	/** An explicit LIMIT beats the session's row limit on MySQL and MariaDB. */
+	public function test_the_settings_are_read_with_a_limit_of_their_own(): void {
+		$db = $this->connection();
+		new Session( $db, StagedDump::write( $this->directory ) );
+		self::assertStringStartsWith( 'SELECT @@SESSION.autocommit AS autocommit, ', $db->reads[0] );
+		self::assertStringEndsWith( ' LIMIT 1', $db->reads[0] );
+	}
+
+	/** Before, a row limit of 0 met the text about autocommit, which was on. */
+	public function test_a_read_of_the_settings_that_returns_no_row_refuses_without_naming_autocommit(): void {
+		$db        = $this->connection();
+		$db->empty = true;
+		try {
+			new Session( $db, StagedDump::write( $this->directory ) );
+			self::fail( 'A session whose settings could not be read was used.' );
+		} catch ( DatabaseFailed $refused ) {
+			self::assertSame( 'A database session setting could not be read before restore.', $refused->getMessage() );
+			self::assertSame( [], $db->writes );
+		}
+	}
+
 	public function test_cleanup_attempts_rollback_and_every_setting_even_if_one_fails(): void {
 		$db         = $this->connection();
 		$session    = new Session( $db, StagedDump::write( $this->directory ) );
@@ -341,7 +362,12 @@ final class SessionTest extends TestCase {
 			public array $values = [];
 			/** @var list<string> Variables that a SET does not change. */
 			public array $stuck = [];
+			/** @var list<string> Every read, in order. */
+			public array $reads = [];
+			/** Whether the read of the settings returns no row, as a row limit of 0 makes it. */
+			public bool $empty = false;
 			public function rows( string $sql ): array {
+				$this->reads[] = $sql;
 				if ( str_starts_with( $sql, 'SHOW ' ) ) {
 					Assert::assertSame( "SHOW SESSION VARIABLES WHERE Variable_name IN ('note_verbosity', 'sql_notes')", $sql );
 					$this->shown[] = count( $this->writes );
@@ -349,6 +375,9 @@ final class SessionTest extends TestCase {
 				}
 				if ( 1 === preg_match( '/\ASELECT @@SESSION\.([a-z_]+) AS value LIMIT 1\z/', $sql, $read ) ) {
 					return [ [ 'value' => $this->values[ $read[1] ] ?? null ] ];
+				}
+				if ( $this->empty ) {
+					return [];
 				}
 				return [
 					[
