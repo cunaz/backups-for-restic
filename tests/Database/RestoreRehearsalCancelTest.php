@@ -3,6 +3,7 @@ declare( strict_types=1 );
 
 namespace BackupsForRestic\Tests\Database;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use BackupsForRestic\Connection\RepositoryAccess;
 use BackupsForRestic\Crypto\SystemRandom;
@@ -10,6 +11,7 @@ use BackupsForRestic\Database\Dump\Table;
 use BackupsForRestic\Database\Restore\MysqliConnection as RestoreConnection;
 use BackupsForRestic\Engine\Backup\BackupPlan;
 use BackupsForRestic\Engine\Identity;
+use BackupsForRestic\Exception\DatabaseFailed;
 use BackupsForRestic\Exception\JobConflict;
 use BackupsForRestic\Jobs\Backup\BackupServices;
 use BackupsForRestic\Jobs\Backup\BackupSteps;
@@ -279,6 +281,92 @@ final class RestoreRehearsalCancelTest extends TestCase {
 		$done = $this->drive( $job );
 
 		self::assertSame( JobState::Succeeded, $done->state, (string) $done->error?->message );
+		$this->assert_nothing_left( $done );
+	}
+
+	/**
+	 * A row limit of 0 for every read of the site's session, as the server's init_connect can
+	 * set it: the rehearsal's own reads have a LIMIT of their own or run in a Session, which lifts
+	 * it, also the destination that every tick and every cleanup compares.
+	 */
+	public function test_a_rehearsal_and_its_cleanup_under_a_row_limit_of_0_leave_nothing_behind(): void {
+		$this->db->execute( 'SET SESSION sql_select_limit = 0' );
+		try {
+			$services = $this->services();
+			$job      = $this->bound( $services );
+			$done     = $this->drive( $job );
+			$limit    = $this->db->rows( 'SELECT @@SESSION.sql_select_limit AS rows_limit LIMIT 1' )[0]['rows_limit'];
+		} finally {
+			$this->db->execute( 'SET SESSION sql_select_limit = DEFAULT' );
+		}
+		self::assertSame( '0', $limit, 'The session has its own limit back.' );
+		self::assertSame( JobState::Succeeded, $done->state, (string) $done->error?->message );
+		self::assertSame( 20, $done->result['database_tables'] ?? null );
+		$this->assert_nothing_left( $done );
+	}
+
+	/** @return iterable<string, array{string}> */
+	public static function sessions_that_refuse_an_import(): iterable {
+		yield 'autocommit off' => [ 'SET SESSION autocommit = 0' ];
+		yield 'a transaction of someone else' => [ 'START TRANSACTION' ];
+	}
+
+	/**
+	 * A condition of the session that refuses an import ends the rehearsal before it records its
+	 * binding: nothing is left that its cleanup would have to remove, under the condition or later.
+	 *
+	 * @param string $statement Leaves the condition on the site's session.
+	 */
+	#[DataProvider( 'sessions_that_refuse_an_import' )]
+	public function test_a_rehearsal_that_meets_a_session_that_refuses_an_import_records_no_binding( string $statement ): void {
+		$request    = RestoreRequest::from_input( str_repeat( 'ab', 32 ), [ '/site' ], false, true );
+		$job        = $this->jobs->create( JobType::Restore, 'manual', $this->clock->seconds, $request->to_data() );
+		$services   = $this->services();
+		$job->state = JobState::Running;
+		$job->step  = 'restoring';
+		$this->stage( $job );
+		$this->db->execute( $statement );
+		try {
+			( $services->preview ?? self::fail( 'No preview.' ) )()->bind( $services, $job, self::SPOOL . '/manifest.json', 'https://example.com', null );
+			self::fail( 'A rehearsal was bound on a session that refuses an import.' );
+		} catch ( DatabaseFailed $refused ) {
+			self::assertSame( 'database_restore_failed', $refused->context()['code'] ?? null, $refused->getMessage() );
+		} finally {
+			$this->db->execute( 'ROLLBACK' );
+			$this->db->execute( 'SET SESSION autocommit = 1' );
+		}
+		self::assertArrayNotHasKey( 'database_binding', $job->data );
+		$job->state = JobState::Failed;
+		$this->jobs->save( $job );
+		$this->assert_nothing_left( $job );
+	}
+
+	/**
+	 * A cleanup that meets autocommit off, which a site's writes do not survive, so that it is of
+	 * the moment, as code earlier in the request leaves it: the cleanup of that request is refused
+	 * and keeps the binding, and the heartbeat's next request removes the tables and the binding.
+	 */
+	public function test_a_cleanup_that_meets_autocommit_off_goes_through_in_the_next_request(): void {
+		$services = $this->services();
+		$job      = $this->bound( $services );
+		self::assertFalse( ( $services->preview ?? self::fail( 'No preview.' ) )()->advance( $services, $job, 0.0 ) );
+		$this->jobs->save( $job );
+		$this->runner( $services )->cancel( $job->id );
+		$this->db->execute( 'SET SESSION autocommit = 0' );
+		try {
+			$done = $this->drive( $job );
+		} finally {
+			$this->db->execute( 'SET SESSION autocommit = 1' );
+		}
+		self::assertSame( JobState::Failed, $done->state );
+		self::assertArrayHasKey( 'database_binding', $done->data, 'The cleanup of that request was refused.' );
+		// As Container::clean_database_previews() does, until the cleanup reaches its end.
+		$preview = ( $this->services()->preview ?? self::fail( 'No preview.' ) )();
+		$tick    = 0;
+		do {
+			$cleaned = $preview->clean( $done, microtime( true ) + 5.0 );
+			$this->jobs->save( $done );
+		} while ( ! $cleaned && ++$tick < 20 );
 		$this->assert_nothing_left( $done );
 	}
 }
