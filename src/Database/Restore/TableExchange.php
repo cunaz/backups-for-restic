@@ -162,22 +162,24 @@ final readonly class TableExchange {
 
 	/**
 	 * Adds this plugin to the list of active plugins of the generation that the exchange will
-	 * bring live, in that generation's private options table: the imported table for an apply,
-	 * the retained one for an undo. It runs before the exchange takes its write barrier over
-	 * the live tables. A write lock on the private table alone keeps a replacement out between
-	 * its identity check and the write. Once the exchange has moved, nothing is written.
+	 * bring live, and leaves the other copies of this plugin out of it, in that generation's
+	 * private options table: the imported table for an apply, the retained one for an undo. It
+	 * runs before the exchange takes its write barrier over the live tables. A write lock on the
+	 * private table alone keeps a replacement out between its identity check and the write.
+	 * Once the exchange has moved, nothing is written.
 	 *
-	 * @param ExchangePlan $plan Persisted plan, for an undo with its confirmed identities.
-	 * @param bool         $undo Whether the retained generation comes back.
-	 * @param string       $plugin This plugin's path in active_plugins.
-	 * @return bool Whether the entry was added.
-	 * @throws DatabaseFailed If the private options table was replaced, or with the code database_plugins_invalid if its list is not one that WordPress writes.
+	 * @param ExchangePlan                        $plan Persisted plan, for an undo with its confirmed identities.
+	 * @param bool                                $undo Whether the retained generation comes back.
+	 * @param Continuity                          $continuity This plugin's path and the copies of it that the review found.
+	 * @param \Closure(list<string>):list<string> $copies The entries of a list that name another copy of this plugin now.
+	 * @return bool Whether the list was written.
+	 * @throws DatabaseFailed If the private options table was replaced, or with the code database_plugins_invalid if its list is not one that WordPress writes, or database_exchange_changed if it names other copies than the review found.
 	 */
-	public function activate( ExchangePlan $plan, bool $undo, string $plugin ): bool {
+	public function activate( ExchangePlan $plan, bool $undo, Continuity $continuity, \Closure $copies ): bool {
 		$received = WordPressState::charset( $this->connection );
 		return $plan->owned->locked(
 			null,
-			function () use ( $plan, $undo, $plugin, $received ): bool {
+			function () use ( $plan, $undo, $continuity, $copies, $received ): bool {
 				$facts = $this->destination( $plan );
 				if ( $this->witness( $plan, $facts ) !== ( $undo ? 'applied' : 'prepared' ) ) {
 					return false;
@@ -190,11 +192,11 @@ final readonly class TableExchange {
 				$id    = $undo ? $plan->document['pairs'][ $number ]['before'] : $plan->document['pairs'][ $number ]['after'];
 				return $this->barrier->hold(
 					[ $table ],
-					function () use ( $facts, $table, $id, $plugin, $received ): bool {
+					function () use ( $facts, $table, $id, $continuity, $copies, $received ): bool {
 						if ( null === $id || ( $this->catalog->identities( $facts, [ $table ] )[ $table ] ?? null ) !== $id ) {
 							throw new DatabaseFailed( 'The private options table of the database exchange was replaced.' );
 						}
-						return ( new WordPressState( $this->connection, $received ) )->activate( $table, $plugin );
+						return ( new WordPressState( $this->connection, $received ) )->activate( $table, $continuity, $copies );
 					}
 				);
 			}

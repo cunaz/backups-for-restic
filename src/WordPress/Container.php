@@ -454,9 +454,32 @@ final class Container {
 				static fn (): array => [ RestRoutes::capability(), ...RestRoutes::DATABASE_CAPABILITIES ],
 				// The test that wp_get_active_and_valid_plugins() applies to each entry.
 				static fn ( string $plugin ): bool => 0 === validate_file( $plugin ) && str_ends_with( $plugin, '.php' ) && file_exists( WP_PLUGIN_DIR . '/' . $plugin ),
+				$this->copy_of_this_plugin( ... ),
 				static fn ( string $job ): bool => FileMaintenanceGate::admitted_for() === $job
 			)
 		);
+	}
+
+	/**
+	 * Whether a path of the list of active plugins names a copy of this plugin, which WordPress
+	 * would load next to this one: a file on the site whose plugin header has this plugin's text
+	 * domain, read as WordPress reads plugin headers, so that a copy in a renamed folder or with
+	 * a renamed main file is found and no other plugin is; or, where the site has no file at the
+	 * path, a main file named as this one is, since a copy can be put there afterwards, as a
+	 * restore of the backup's files would. A path that WordPress would never load is none.
+	 *
+	 * @param string $path Path below the plugins directory.
+	 * @return bool Whether it names a copy.
+	 */
+	private function copy_of_this_plugin( string $path ): bool {
+		if ( 0 !== validate_file( $path ) || ! str_ends_with( $path, '.php' ) ) {
+			return false;
+		}
+		$file = WP_PLUGIN_DIR . '/' . $path;
+		if ( ! is_file( $file ) ) {
+			return basename( $path ) === basename( $this->plugin_file );
+		}
+		return 'backups-for-restic' === get_file_data( $file, [ 'domain' => 'Text Domain' ] )['domain'];
 	}
 
 	/**

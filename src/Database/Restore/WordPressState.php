@@ -292,22 +292,34 @@ final readonly class WordPressState {
 
 	/**
 	 * Adds this plugin at the end of the list of active plugins in a private options table, if
-	 * the list lacks it, and commits. The caller holds a write lock on that one private table and
-	 * has verified its identity; the live tables stay unlocked. A list that the entry would take
-	 * beyond what PluginList reads is left as it is, so that nothing is written that the exchange
-	 * could not read back.
+	 * the list lacks it, leaves out the other copies of this plugin that the review found in it,
+	 * and commits. The caller holds a write lock on that one private table and has verified its
+	 * identity; the live tables stay unlocked. A list that the entry would take beyond what
+	 * PluginList reads is left as it is, so that nothing is written that the exchange could not
+	 * read back. So is a list that names other copies than the review found: a copy whose file
+	 * appeared or went since, or whose header changed, was not reviewed.
 	 *
-	 * @param string $table Verified private options table.
-	 * @param string $plugin This plugin's path, one that PluginList::entry() accepts.
-	 * @return bool Whether the entry was added.
-	 * @throws DatabaseFailed With the code database_plugins_invalid if the list is not one that WordPress writes, database_plugins_too_large if it is or would become longer than PluginList reads; without one if the write fails.
+	 * @param string                              $table Verified private options table.
+	 * @param Continuity                          $continuity This plugin's path, null where WordPress loads it otherwise, and the reviewed copies.
+	 * @param \Closure(list<string>):list<string> $copies The entries of a list that name another copy of this plugin now.
+	 * @return bool Whether the list was written.
+	 * @throws DatabaseFailed With the code database_plugins_invalid if the list is not one that WordPress writes, database_plugins_too_large if it is or would become longer than PluginList reads, database_exchange_changed if it names other copies than the review found; without one if the write fails.
 	 */
-	public function activate( string $table, string $plugin ): bool {
-		$list = PluginList::parse( $this->option( $table, 'active_plugins', PluginList::MAX_BYTES ) );
-		if ( $list->has( $plugin ) ) {
+	public function activate( string $table, Continuity $continuity, \Closure $copies ): bool {
+		$list     = PluginList::parse( $this->option( $table, 'active_plugins', PluginList::MAX_BYTES ) );
+		$found    = $copies( $list->entries );
+		$reviewed = $continuity->copies;
+		sort( $found, SORT_STRING );
+		sort( $reviewed, SORT_STRING );
+		if ( $found !== $reviewed ) {
+			DatabaseFailed::raise( 'The list of active plugins of the generation that the exchange brings live names other copies of this plugin than the review found.', [ 'code' => 'database_exchange_changed' ] );
+		}
+		$target = $list->except( $continuity->copies );
+		$target = null === $continuity->plugin ? $target : $target->with( $continuity->plugin );
+		if ( $target->entries === $list->entries ) {
 			return false;
 		}
-		$changed = $this->connection->execute( 'UPDATE ' . SqlFormatter::identifier( $table ) . ' SET option_value=' . $this->written( $list->with( $plugin )->stored() ) . ' WHERE option_name=' . Session::literal( 'active_plugins' ) );
+		$changed = $this->connection->execute( 'UPDATE ' . SqlFormatter::identifier( $table ) . ' SET option_value=' . $this->written( $target->stored() ) . ' WHERE option_name=' . Session::literal( 'active_plugins' ) );
 		if ( 1 !== $changed ) {
 			throw new DatabaseFailed( 'This plugin could not be added to the active plugins of the private generation.' );
 		}
@@ -320,7 +332,8 @@ final readonly class WordPressState {
 	 * fresh option/meta row IDs, and preserve the administrator's primary user ID. The roles,
 	 * the active plugins and the scheduled events of the generation that becomes live stay.
 	 * Under its roles the approving administrator must keep every capability that a database
-	 * restore needs, and its list of active plugins must hold this plugin.
+	 * restore needs, and its list of active plugins must hold this plugin and none of the
+	 * other copies of it that the review found.
 	 *
 	 * @param string               $prefix Current WordPress table prefix.
 	 * @param array<string,string> $targets Logical names mapped to private destination tables.
@@ -334,8 +347,12 @@ final readonly class WordPressState {
 		if ( [] !== $this->missing( $prefix, $target, $admin, $continuity->capabilities ) ) {
 			DatabaseFailed::raise( 'Under the roles of the generation that the exchange brings live, the approving administrator would lack a capability that a database restore needs.', [ 'code' => 'database_admin_capabilities' ] );
 		}
-		if ( null !== $continuity->plugin && ! PluginList::parse( $this->option( $target, 'active_plugins', PluginList::MAX_BYTES ) )->has( $continuity->plugin ) ) {
+		$plugins = PluginList::parse( $this->option( $target, 'active_plugins', PluginList::MAX_BYTES ) );
+		if ( null !== $continuity->plugin && ! $plugins->has( $continuity->plugin ) ) {
 			DatabaseFailed::raise( 'The active plugins of the generation that the exchange brings live lack this plugin.', [ 'code' => 'database_plugins_invalid' ] );
+		}
+		if ( [] !== array_filter( $continuity->copies, $plugins->has( ... ) ) ) {
+			DatabaseFailed::raise( 'The active plugins of the generation that the exchange brings live name another copy of this plugin.', [ 'code' => 'database_plugins_invalid' ] );
 		}
 		$names   = array_map( Session::literal( ... ), self::OPTIONS );
 		$options = 'option_name IN (' . implode( ',', $names ) . ')';

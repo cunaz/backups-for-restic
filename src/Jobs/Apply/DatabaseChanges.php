@@ -769,7 +769,7 @@ final readonly class DatabaseChanges implements StepProvider {
 	 * @param Job  $owner Owning apply.
 	 * @param int  $user Initiating administrator.
 	 * @param bool $pinned A queued undo pins the original window.
-	 * @return array{preview:Preview,authority:string,rebound:array{after:array<int,string>,witness:string|null},capabilities:list<string>} Undo review, private binding and the capabilities checked.
+	 * @return array{preview:Preview,authority:string,rebound:array{after:array<int,string>,witness:string|null},capabilities:list<string>,copies:list<string>} Undo review, private binding, the capabilities checked and the copies of this plugin that the undo leaves out.
 	 * @throws JobConflict If the recovery window expired.
 	 */
 	private function undo_review( Job $owner, int $user, bool $pinned ): array {
@@ -790,6 +790,7 @@ final readonly class DatabaseChanges implements StepProvider {
 		$authority = '';
 		$state     = DatabaseReview::blank( $this->site->plugin );
 		$required  = [];
+		$copies    = [];
 		if ( $this->prefix !== $plan->document['prefix'] ) {
 			$blockers[] = 'wordpress_environment';
 		}
@@ -805,6 +806,7 @@ final readonly class DatabaseChanges implements StepProvider {
 				$facts    = $this->reviews->state( $connection, $user, $retained['roles'], $retained['plugins'] );
 				$state    = $facts['state'];
 				$required = $facts['capabilities'];
+				$copies   = $facts['copies'];
 				$blockers = [ ...$blockers, ...$facts['blockers'] ];
 				if ( [] === $blockers ) {
 					$authority = ( new WordPressState( $connection ) )->authority( $this->prefix, $user );
@@ -828,6 +830,7 @@ final readonly class DatabaseChanges implements StepProvider {
 				'witness' => $plan->document['witness'] !== $recorded->document['witness'] ? $plan->document['witness'] : null,
 			],
 			'capabilities' => $required,
+			'copies'       => $copies,
 		];
 	}
 
@@ -924,9 +927,10 @@ final readonly class DatabaseChanges implements StepProvider {
 		if ( JobType::DatabaseUndo === $job->type ) {
 			$review = $this->undo_review( $this->original( self::field( $job, 'apply' ) ), $user, true );
 			self::confirmed( $review['preview'], $digest );
-			$job->data['authority']    = $review['authority'];
-			$job->data['rebound']      = $review['rebound'];
-			$job->data['capabilities'] = $review['capabilities'];
+			$job->data['authority']     = $review['authority'];
+			$job->data['rebound']       = $review['rebound'];
+			$job->data['capabilities']  = $review['capabilities'];
+			$job->data['plugin_copies'] = $review['copies'];
 			return true;
 		}
 		$connection = ( $this->connection )();
@@ -944,6 +948,7 @@ final readonly class DatabaseChanges implements StepProvider {
 			];
 			$job->data['authority']      = $review['authority'];
 			$job->data['capabilities']   = $review['capabilities'];
+			$job->data['plugin_copies']  = $review['copies'];
 			$job->data['source_path']    = $review['path'];
 			$job->data['content']        = $review['content'];
 			$job->data['ids']            = $review['target']['ids'];
@@ -1073,11 +1078,8 @@ final readonly class DatabaseChanges implements StepProvider {
 		}
 		$entered = $job->data['database_maintenance'] ?? null;
 		if ( ! is_float( $entered ) && ! is_int( $entered ) ) {
-			$plugin = $this->continuity( $job )->plugin;
-			if ( null !== $plugin ) {
-				// On the private target only; the live tables are neither locked nor written.
-				$exchange->activate( $plan, $undo, $plugin );
-			}
+			// On the private target only; the live tables are neither locked nor written.
+			$exchange->activate( $plan, $undo, $this->continuity( $job ), $this->site->copies( ... ) );
 			$this->permitted( $plan, $user );
 			$this->maintenance->enter( $job->id, $directory, self::grant( $job ), self::WINDOW );
 			$job->data['database_maintenance'] = microtime( true );
@@ -1383,7 +1385,9 @@ final readonly class DatabaseChanges implements StepProvider {
 
 	/**
 	 * The capabilities that the review checked for the approving administrator, from the job,
-	 * with this plugin's path. A job confirmed before the review compared the roles and plugins
+	 * with this plugin's path and the other copies of this plugin that the review found in the
+	 * list of active plugins of the generation that becomes live, which the exchange leaves out
+	 * of it. A job confirmed before the review compared the roles and plugins
 	 * of both generations has none and has to be reviewed again. So does one whose capabilities
 	 * are no longer those that the site requires: a filter of the backup capability may have
 	 * changed since the review, and the exchange checks the administrator under the other
@@ -1395,7 +1399,9 @@ final readonly class DatabaseChanges implements StepProvider {
 	 */
 	private function continuity( Job $job ): Continuity {
 		try {
-			$reviewed = Continuity::of( $job->data['capabilities'] ?? null, $this->site->plugin );
+			// A job confirmed before the review named other copies of this plugin has none stored:
+			// the exchange then finds any such copy changed since the review.
+			$reviewed = Continuity::of( $job->data['capabilities'] ?? null, $this->site->plugin, $job->data['plugin_copies'] ?? [] );
 		} catch ( InvalidArgument ) {
 			JobConflict::raise( 'This database change was confirmed before its review compared the roles and active plugins of both generations.', [ 'code' => 'database_exchange_changed' ] );
 		}

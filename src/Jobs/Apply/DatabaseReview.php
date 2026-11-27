@@ -42,7 +42,7 @@ defined( 'ABSPATH' ) || exit;
  * @phpstan-type Plugins array{entries:list<array{plugin:string,file:bool}>,more:int}
  * @phpstan-type Role array{role:string,change:string,added:Listing,removed:Listing,denials_added:Listing,denials_removed:Listing}
  * @phpstan-type Roles array{entries:list<Role>,more:int,readable:bool}
- * @phpstan-type PluginChanges array{deactivated:Plugins,activated:Plugins,readable:bool}
+ * @phpstan-type PluginChanges array{deactivated:Plugins,activated:Plugins,copies:Plugins,readable:bool}
  * @phpstan-type State array{kept:list<string>,restored:list<string>,plugin:array{entry:string|null,added:bool},plugins:PluginChanges,roles:Roles,missing_capabilities:list<string>}
  * @phpstan-type Preview array{restore:string,digest:string,applicable:bool,entries:list<Entry>,blockers:list<string>,missing_privileges:list<string>,kept:list<string>,restored:list<string>,plugin:array{entry:string|null,added:bool},plugins:PluginChanges,roles:Roles,missing_capabilities:list<string>}
  * @phpstan-type Target array{database:string,uuid:string,ids:array<string,string>,schemas:array<string,string>}
@@ -89,7 +89,7 @@ final readonly class DatabaseReview {
 	 * @param int          $user Confirming WordPress user ID.
 	 * @param list<string> $policy Site-specific blockers.
 	 * @param bool         $retained Whether a queued change pins the source.
-	 * @return array{preview:Preview,source:StagedDatabase,path:string,content:string,authority:string,target:Target,capabilities:list<string>}
+	 * @return array{preview:Preview,source:StagedDatabase,path:string,content:string,authority:string,target:Target,capabilities:list<string>,copies:list<string>}
 	 * @throws JobConflict If the report or staging lacks its original verified binding, or the rehearsal predates the comparison of roles and plugins.
 	 */
 	public function read( Connection $connection, string $restore, int $user, array $policy, bool $retained ): array {
@@ -165,6 +165,7 @@ final readonly class DatabaseReview {
 			'state'        => self::blank( $this->site->plugin ),
 			'blockers'     => [],
 			'capabilities' => [],
+			'copies'       => [],
 		];
 		$blockers  = [ ...$blockers, ...$facts['blockers'] ];
 		$authority = '';
@@ -190,6 +191,7 @@ final readonly class DatabaseReview {
 			'content'      => $report['content_digest'],
 			'target'       => $target,
 			'capabilities' => $facts['capabilities'],
+			'copies'       => $facts['copies'],
 		];
 	}
 
@@ -208,11 +210,16 @@ final readonly class DatabaseReview {
 	 * exchange discards them: if one cannot be read, the review says so (readable: false) and
 	 * lists everything of the other generation instead.
 	 *
+	 * An entry of that generation's list that names another copy of this plugin
+	 * (ExchangeSite::copies()) stays out of the active plugins: two copies would load each
+	 * other's code, the first one in the list for every class. The review lists such copies
+	 * apart, each with whether its file is on the site, and not among the plugins that start.
+	 *
 	 * @param Connection      $connection Current session.
 	 * @param int             $user Approving administrator.
 	 * @param string|int|null $roles Stored role map of the generation that becomes live, its length if too long, or null.
 	 * @param string|int|null $plugins Stored list of active plugins of that generation, its length if too long, or null.
-	 * @return array{state:State,blockers:list<string>,capabilities:list<string>} Facts for the review, refusal codes and the capabilities checked.
+	 * @return array{state:State,blockers:list<string>,capabilities:list<string>,copies:list<string>} Facts for the review, refusal codes, the capabilities checked and the copies that the exchange leaves out.
 	 */
 	public function state( Connection $connection, int $user, string|int|null $roles, string|int|null $plugins ): array {
 		$live    = new WordPressState( $connection );
@@ -231,6 +238,7 @@ final readonly class DatabaseReview {
 				'state'        => $state,
 				'blockers'     => [ 'database_account' ],
 				'capabilities' => [],
+				'copies'       => [],
 			];
 		}
 		$blockers = [];
@@ -238,6 +246,10 @@ final readonly class DatabaseReview {
 		$own      = self::required( static fn (): array => RoleMap::own( $current['own'] ), $blockers );
 		$after    = self::required( static fn (): PluginList => PluginList::parse( $plugins ), $blockers );
 		$plugin   = $continuity->plugin;
+		$copies   = null === $after ? [] : $this->site->copies( $after->entries );
+		if ( null !== $after ) {
+			$after = $after->except( $copies );
+		}
 		if ( null !== $after && null !== $plugin ) {
 			$state['plugin']['added'] = ! $after->has( $plugin );
 			// The exchange adds this plugin's entry, and the list has to stay one that it reads.
@@ -268,6 +280,7 @@ final readonly class DatabaseReview {
 			$state['plugins'] = [
 				'deactivated' => self::bounded( $now->without( $after ), $file ),
 				'activated'   => self::bounded( $after->without( $now ), $file ),
+				'copies'      => self::bounded( $copies, $file ),
 				'readable'    => null !== $now_plugins,
 			];
 		}
@@ -275,6 +288,7 @@ final readonly class DatabaseReview {
 			'state'        => $state,
 			'blockers'     => $blockers,
 			'capabilities' => $continuity->capabilities,
+			'copies'       => $copies,
 		];
 	}
 
@@ -332,6 +346,7 @@ final readonly class DatabaseReview {
 			'plugins'              => [
 				'deactivated' => $none,
 				'activated'   => $none,
+				'copies'      => $none,
 				'readable'    => true,
 			],
 			'roles'                => $none + [ 'readable' => true ],

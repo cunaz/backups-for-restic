@@ -52,7 +52,7 @@ final class DatabaseReviewTest extends TestCase {
 	 * @param list<string> $files Plugin paths whose file exists.
 	 * @param list<string> $capabilities Capabilities that a restore needs.
 	 */
-	private function reviewer( array $files = [], array $capabilities = self::ASKED, ?string $plugin = self::OWN ): DatabaseReview {
+	private function reviewer( array $files = [], array $capabilities = self::ASKED, ?string $plugin = self::OWN, ?\Closure $copy = null ): DatabaseReview {
 		$jobs = new JobStore( $this->directory . '/jobs', new Redactor(), new FixedRandom() );
 		return new DatabaseReview(
 			$jobs,
@@ -66,6 +66,7 @@ final class DatabaseReviewTest extends TestCase {
 					$this->looked[] = $path;
 					return in_array( $path, $files, true );
 				},
+				$copy ?? static fn ( string $path ): bool => false,
 				static fn ( string $job ): bool => false
 			)
 		);
@@ -192,6 +193,10 @@ final class DatabaseReviewTest extends TestCase {
 							'file'   => false,
 						],
 					],
+					'more'    => 0,
+				],
+				'copies'      => [
+					'entries' => [],
 					'more'    => 0,
 				],
 				'readable'    => true,

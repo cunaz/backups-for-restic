@@ -214,6 +214,15 @@ final class DatabaseExchangeTest extends TestCase {
 		return Continuity::of( [ 'manage_options', ...WordPressRoles::DATABASE ], $plugin );
 	}
 
+	/**
+	 * The copies of this plugin that a site without any finds in a list of active plugins.
+	 *
+	 * @param list<string> $entries Paths.
+	 * @return list<string> None.
+	 */
+	private static function no_copies( array $entries ): array {
+		return [];
+	}
 
 	private function plan(): ExchangePlan {
 		$owned  = $this->importer->tables;
@@ -443,7 +452,7 @@ final class DatabaseExchangeTest extends TestCase {
 	 *
 	 * @return array{changes:DatabaseChanges,runner:Runner,jobs:JobStore,staging:Staging,clock:FrozenClock,source:Job,files:string,site:string}
 	 */
-	private function services( ?SessionDrain $drain = null, ?\Closure $refresh = null, ?\Closure $connection = null, ?\Closure $capabilities = null, ?\Closure $admitted = null ): array {
+	private function services( ?SessionDrain $drain = null, ?\Closure $refresh = null, ?\Closure $connection = null, ?\Closure $capabilities = null, ?\Closure $admitted = null, ?\Closure $copy = null, ?\Closure $installed = null ): array {
 		$clock   = new FrozenClock();
 		$random  = new SystemRandom();
 		$jobs    = new JobStore( $this->directory . '/jobs', new Redactor(), $random );
@@ -486,7 +495,7 @@ final class DatabaseExchangeTest extends TestCase {
 			$refresh ?? static function (): void {},
 			// Every tick after the one that entered maintenance stands for a request that
 			// WordPress booted in it and that the maintenance gate admitted, unless a test says.
-			new ExchangeSite( self::OWN, $capabilities ?? static fn (): array => [ 'manage_options', ...WordPressRoles::DATABASE ], static fn ( string $plugin ): bool => self::LATER_PLUGIN === $plugin, $admitted ?? static fn ( string $job ): bool => true ),
+			new ExchangeSite( self::OWN, $capabilities ?? static fn (): array => [ 'manage_options', ...WordPressRoles::DATABASE ], $installed ?? static fn ( string $plugin ): bool => self::LATER_PLUGIN === $plugin, $copy ?? static fn ( string $path ): bool => false, $admitted ?? static fn ( string $job ): bool => true ),
 			$drain ?? new SessionDrain( 0.05, 10.0, 5.0, 0.02, 0.1 )
 		);
 		return [
@@ -1484,8 +1493,8 @@ final class DatabaseExchangeTest extends TestCase {
 			self::assertSame( 'database_plugins_invalid', $refused->context()['code'] ?? null );
 			self::assertSame( 'prepared', $worker->status( $plan ) );
 		}
-		self::assertTrue( $worker->activate( $plan, false, self::OWN ) );
-		self::assertFalse( $worker->activate( $plan, false, self::OWN ) );
+		self::assertTrue( $worker->activate( $plan, false, self::continuity( self::OWN ), self::no_copies( ... ) ) );
+		self::assertFalse( $worker->activate( $plan, false, self::continuity( self::OWN ), self::no_copies( ... ) ) );
 		self::assertSame( serialize( [ self::SNAPSHOT_PLUGIN, self::OWN ] ), $this->options( $shadow )['active_plugins'] );
 		// A list that has this plugin already stays as the backup stored it.
 		$listed = serialize(
@@ -1495,20 +1504,20 @@ final class DatabaseExchangeTest extends TestCase {
 			]
 		);
 		$this->private_option( $shadow, 'active_plugins', $listed );
-		self::assertFalse( $worker->activate( $plan, false, self::OWN ) );
+		self::assertFalse( $worker->activate( $plan, false, self::continuity( self::OWN ), self::no_copies( ... ) ) );
 		self::assertSame( $listed, $this->options( $shadow )['active_plugins'] );
 		self::assertSame( serialize( [ self::OWN, self::LATER_PLUGIN ] ), $this->options()['active_plugins'], 'The live list is not touched before the exchange.' );
 		$worker->run( $plan, 1, false, self::continuity( self::OWN ) );
 		self::assertSame( $listed, $this->options()['active_plugins'] );
 		// Once the generation is live, nothing is written to it from here.
 		$this->option( 'active_plugins', serialize( [ self::SNAPSHOT_PLUGIN ] ) );
-		self::assertFalse( $worker->activate( $plan, false, self::OWN ) );
+		self::assertFalse( $worker->activate( $plan, false, self::continuity( self::OWN ), self::no_copies( ... ) ) );
 		self::assertSame( serialize( [ self::SNAPSHOT_PLUGIN ] ), $this->options()['active_plugins'] );
 		// The undo adds it to the earlier generation, which has it already.
-		self::assertFalse( $worker->activate( $plan, true, self::OWN ) );
+		self::assertFalse( $worker->activate( $plan, true, self::continuity( self::OWN ), self::no_copies( ... ) ) );
 		$retained = self::private_options( $plan, 'retained' );
 		$this->private_option( $retained, 'active_plugins', serialize( [ self::LATER_PLUGIN ] ) );
-		self::assertTrue( $worker->activate( $plan, true, self::OWN ) );
+		self::assertTrue( $worker->activate( $plan, true, self::continuity( self::OWN ), self::no_copies( ... ) ) );
 		self::assertSame( serialize( [ self::LATER_PLUGIN, self::OWN ] ), $this->options( $retained )['active_plugins'] );
 		$worker->run( $plan, 1, true, self::continuity( self::OWN ) );
 		self::assertSame( serialize( [ self::LATER_PLUGIN, self::OWN ] ), $this->options()['active_plugins'] );
@@ -1522,7 +1531,7 @@ final class DatabaseExchangeTest extends TestCase {
 		$this->db->execute( 'CREATE TABLE `' . $shadow . '` LIKE moved_shadow' );
 		$this->db->execute( 'INSERT INTO `' . $shadow . '` SELECT * FROM moved_shadow' );
 		try {
-			( new TableExchange( $this->direct ) )->activate( $plan, false, self::OWN );
+			( new TableExchange( $this->direct ) )->activate( $plan, false, self::continuity( self::OWN ), self::no_copies( ... ) );
 			self::fail( 'This plugin was written into a table that replaced the private one.' );
 		} catch ( DatabaseFailed $refused ) {
 			self::assertStringContainsString( 'replaced', $refused->getMessage() );
@@ -1835,7 +1844,7 @@ final class DatabaseExchangeTest extends TestCase {
 		$broken = 'a:1:{i:0;s:9:"hello.php";';
 		$this->private_option( $shadow, 'active_plugins', $broken );
 		try {
-			( new TableExchange( $this->direct ) )->activate( $plan, false, self::OWN );
+			( new TableExchange( $this->direct ) )->activate( $plan, false, self::continuity( self::OWN ), self::no_copies( ... ) );
 			self::fail( 'A broken list of active plugins was extended.' );
 		} catch ( DatabaseFailed $refused ) {
 			self::assertSame( 'database_plugins_invalid', $refused->context()['code'] ?? null );
@@ -1851,7 +1860,7 @@ final class DatabaseExchangeTest extends TestCase {
 		$list = serialize( ActivePlugins::of_length( PluginList::MAX_BYTES - 8 ) );
 		$this->private_option( $shadow, 'active_plugins', $list );
 		try {
-			( new TableExchange( $this->direct ) )->activate( $plan, false, self::OWN );
+			( new TableExchange( $this->direct ) )->activate( $plan, false, self::continuity( self::OWN ), self::no_copies( ... ) );
 			self::fail( 'This plugin was added to a list too long to read back.' );
 		} catch ( DatabaseFailed $refused ) {
 			self::assertSame( 'database_plugins_too_large', $refused->context()['code'] ?? null );
@@ -2688,5 +2697,84 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertSame( JobState::Succeeded, $applied->state, $applied->error?->message ?? '' );
 		self::assertSame( 2, $refreshed['count'] );
 		self::assertSame( 'snapshot-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
+	}
+
+	/** A copy of this plugin in another folder, whose file is on the site. */
+	private const string COPY = 'backups-for-restic-0.2/backups-for-restic.php';
+
+	/** A copy of this plugin in a folder that the site does not have. */
+	private const string GONE = 'bfr-old/backups-for-restic.php';
+
+	public function test_another_copy_of_this_plugin_in_the_backups_list_is_named_by_the_review_and_stays_inactive(): void {
+		$this->mysql_only();
+		$this->build( 'utf8mb4', [ 'active_plugins' => serialize( [ self::COPY, self::SNAPSHOT_PLUGIN, self::GONE ] ) ] );
+		$services = $this->services(
+			copy: static fn ( string $path ): bool => in_array( $path, [ self::COPY, self::GONE ], true ),
+			installed: static fn ( string $path ): bool => in_array( $path, [ self::COPY, self::LATER_PLUGIN ], true )
+		);
+		$review   = $services['changes']->preview( $services['source']->id, 1 );
+		self::assertTrue( $review['applicable'], implode( ',', $review['blockers'] ) );
+		// Before, both started next to this plugin, and the first in the list, the copy, gave every
+		// class to both: the running plugin would have run the copy's code.
+		self::assertSame(
+			[
+				'entries' => [
+					[
+						'plugin' => self::COPY,
+						'file'   => true,
+					],
+					[
+						'plugin' => self::GONE,
+						'file'   => false,
+					],
+				],
+				'more'    => 0,
+			],
+			$review['plugins']['copies']
+		);
+		self::assertSame( [ self::SNAPSHOT_PLUGIN ], array_column( $review['plugins']['activated']['entries'], 'plugin' ) );
+		self::assertTrue( $review['plugin']['added'] );
+		$applied = self::advance( $services['runner'], $services['changes']->start_apply( $services['source']->id, 1, $review['digest'] ) );
+		self::assertSame( JobState::Succeeded, $applied->state, $applied->error?->message ?? '' );
+		self::assertSame( [ self::COPY, self::GONE ], $applied->data['plugin_copies'] );
+		self::assertSame( serialize( [ self::SNAPSHOT_PLUGIN, self::OWN ] ), $this->options()['active_plugins'] );
+	}
+
+	public function test_another_copy_of_this_plugin_in_the_earlier_list_stays_inactive_after_the_undo(): void {
+		$this->mysql_only();
+		// The running site's list names a copy of this plugin besides this one, as after a move of
+		// the plugin to another folder whose earlier folder was kept.
+		$this->option( 'active_plugins', serialize( [ self::COPY, self::OWN, self::LATER_PLUGIN ] ) );
+		$services = $this->services( copy: static fn ( string $path ): bool => self::COPY === $path );
+		$applied  = self::applied( $services );
+		$undo     = $services['changes']->preview_undo( $applied->id, 1 );
+		self::assertTrue( $undo['applicable'], implode( ',', $undo['blockers'] ) );
+		self::assertSame( [ self::COPY ], array_column( $undo['plugins']['copies']['entries'], 'plugin' ) );
+		self::assertSame( [ self::LATER_PLUGIN ], array_column( $undo['plugins']['activated']['entries'], 'plugin' ) );
+		$undone = self::advance( $services['runner'], $services['changes']->start_undo( $applied->id, 1, $undo['digest'] ) );
+		self::assertSame( JobState::Succeeded, $undone->state, $undone->error?->message ?? '' );
+		self::assertSame( serialize( [ self::OWN, self::LATER_PLUGIN ] ), $this->options()['active_plugins'] );
+	}
+
+	public function test_a_copy_of_this_plugin_that_appears_after_the_review_stops_the_exchange_before_maintenance(): void {
+		$this->mysql_only();
+		$this->build( 'utf8mb4', [ 'active_plugins' => serialize( [ self::COPY, self::SNAPSHOT_PLUGIN ] ) ] );
+		$appeared = new \ArrayObject( [ 'copy' => false ] );
+		$services = $this->services( copy: static fn ( string $path ): bool => $appeared['copy'] && self::COPY === $path );
+		$review   = $services['changes']->preview( $services['source']->id, 1 );
+		self::assertTrue( $review['applicable'], implode( ',', $review['blockers'] ) );
+		self::assertSame( [], $review['plugins']['copies']['entries'] );
+		$queued = $services['changes']->start_apply( $services['source']->id, 1, $review['digest'] );
+		$job    = self::advance( $services['runner'], $queued, static fn ( Job $job ): bool => 'preflight' !== $job->step );
+		self::assertSame( [], $job->data['plugin_copies'] );
+		self::assertArrayNotHasKey( 'database_maintenance', $job->data );
+		// Its folder is put on the site, with this plugin's header, after the confirmation and its
+		// preflight, while the import runs. The exchange finds it on the private target.
+		$appeared['copy'] = true;
+		$stopped          = self::advance( $services['runner'], $job );
+		self::assertSame( JobState::Failed, $stopped->state );
+		self::assertSame( 'database_exchange_changed', $stopped->error?->code );
+		self::assertFileDoesNotExist( $services['site'] . '/.maintenance' );
+		self::assertSame( 'live-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
 	}
 }
