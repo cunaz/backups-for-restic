@@ -516,6 +516,34 @@ final class DatabaseImportTest extends TestCase {
 		self::assertSame( '4', $this->db->rows( 'SELECT COUNT(*) AS n FROM `' . $importer->tables->shadow( 0 ) . '`' )[0]['n'] );
 	}
 
+	/**
+	 * explicit_defaults_for_timestamp off, as configuration files of MySQL 5.7 and MariaDB before
+	 * 10.10 leave it: the first TIMESTAMP NOT NULL column without a default got DEFAULT
+	 * CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP in the shadow, and so changed on every UPDATE
+	 * after an exchange, as the backup's table did not; no warning said so.
+	 */
+	public function test_a_timestamp_column_keeps_its_definition_under_implicit_timestamp_defaults(): void {
+		$this->db->execute( 'CREATE TABLE wp_events (id INT PRIMARY KEY, happened TIMESTAMP NOT NULL) ENGINE=InnoDB' );
+		$this->db->execute( "INSERT INTO wp_events VALUES (1, '2026-01-01 00:00:00')" );
+		$manifest = $this->stage_dump();
+		$importer = $this->importer( $manifest );
+		// Setting it off warns that it is deprecated, on MySQL 8.4 and on MariaDB 11.4.
+		$this->db->execute( 'SET SESSION explicit_defaults_for_timestamp = 0' );
+		try {
+			$this->finish( $importer );
+			$implicit = $this->db->rows( 'SELECT @@SESSION.explicit_defaults_for_timestamp AS v' )[0]['v'];
+		} finally {
+			$this->db->execute( 'SET SESSION explicit_defaults_for_timestamp = 1' );
+		}
+		self::assertSame( '0', $implicit, 'The session has its own setting back.' );
+		$column = function ( string $table ): string {
+			$create = $this->db->rows( 'SHOW CREATE TABLE `' . $table . '`' )[0]['Create Table'] ?? '';
+			self::assertSame( 1, preg_match( '/`happened` [^\n]*/', $create, $match ), $create );
+			return rtrim( $match[0], ',' );
+		};
+		self::assertSame( $column( 'wp_events' ), $column( $importer->tables->shadow( 0 ) ) );
+	}
+
 	/** @return iterable<string, array{string}> */
 	public static function completions(): iterable {
 		yield 'chained' => [ 'CHAIN' ];

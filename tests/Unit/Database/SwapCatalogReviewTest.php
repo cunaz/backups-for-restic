@@ -51,7 +51,7 @@ final class SwapCatalogReviewTest extends TestCase {
 						],
 					];
 				}
-				if ( "SHOW SESSION VARIABLES WHERE Variable_name IN ('note_verbosity', 'sql_notes')" === $sql ) {
+				if ( "SHOW SESSION VARIABLES WHERE Variable_name IN ('explicit_defaults_for_timestamp', 'note_verbosity', 'sql_notes')" === $sql ) {
 					return [
 						[
 							'Variable_name' => 'sql_notes',

@@ -25,7 +25,8 @@ defined( 'ABSPATH' ) || exit;
  * without an error: a row limit, which cuts SELECT and SHOW short; notes that do not count as
  * warnings, which the port refuses; the safe-updates mode, under which a generated statement
  * is refused; a completion type under which COMMIT and ROLLBACK chain a new transaction or
- * close the connection. Its own ROLLBACK statements name the completion.
+ * close the connection; and for an import, TIMESTAMP columns with implicit defaults. Its own
+ * ROLLBACK statements name the completion.
  *
  * Where the servers differ, the Session asks the server which variables it has (detect()) and
  * does not try one and ignore its error. A server may warn about the statement that sets a
@@ -38,20 +39,23 @@ defined( 'ABSPATH' ) || exit;
 final class Session {
 
 	private const array VARIABLES = [ 'character_set_client', 'character_set_connection', 'character_set_results', 'collation_connection', 'time_zone', 'foreign_key_checks', 'unique_checks', 'sql_quote_show_create', 'sql_select_limit', 'sql_safe_updates', 'completion_type', 'sql_mode' ];
-	private const array BOOLEANS  = [ 'foreign_key_checks', 'unique_checks', 'sql_quote_show_create', 'sql_notes', 'sql_safe_updates' ];
+	private const array BOOLEANS  = [ 'foreign_key_checks', 'unique_checks', 'sql_quote_show_create', 'sql_notes', 'sql_safe_updates', 'explicit_defaults_for_timestamp' ];
 
 	/**
 	 * The variables that one server has and another lacks or deprecates: MySQL has sql_notes;
-	 * MariaDB has note_verbosity as well from 10.6.16 and records a note only when both let it.
+	 * MariaDB has note_verbosity as well from 10.6.16 and records a note only when both let it;
+	 * both deprecate explicit_defaults_for_timestamp.
 	 */
-	private const string DETECT = "SHOW SESSION VARIABLES WHERE Variable_name IN ('note_verbosity', 'sql_notes')";
+	private const string DETECT = "SHOW SESSION VARIABLES WHERE Variable_name IN ('explicit_defaults_for_timestamp', 'note_verbosity', 'sql_notes')";
 
 	/**
 	 * The variables whose own warning, when the Session sets them, is accepted once they read
-	 * back as set: MySQL warns when WordPress's legacy SQL modes are set again (1681); MariaDB
-	 * 11.4 and 11.8 warn that sql_notes is deprecated when it is set (1287), 10.11 does not.
+	 * back as set: MySQL warns when WordPress's legacy SQL modes are set again (1681), MySQL 8.4
+	 * and MariaDB 11.4 that explicit_defaults_for_timestamp is deprecated when it is set off
+	 * (1287), and MariaDB 11.4 and 11.8 that sql_notes is deprecated when it is set (1287);
+	 * MariaDB 10.11 gives no warning for sql_notes.
 	 */
-	private const array ACCEPTED = [ 'sql_mode', 'sql_notes' ];
+	private const array ACCEPTED = [ 'sql_mode', 'sql_notes', 'explicit_defaults_for_timestamp' ];
 
 	/** The notes that MariaDB gave before note_verbosity; the others are about unused keys. */
 	private const string VERBOSITY = 'basic';
@@ -180,9 +184,10 @@ final class Session {
 	 * limit is lifted, since it cuts SHOW as well, and sets what the Session needs of them.
 	 *
 	 * @param bool $import Whether the Session imports rows: only then does a note change what it
-	 *                     does.
+	 *                     does, and only then does it create tables.
 	 * @throws DatabaseFailed If an import cannot make notes count as warnings (code
-	 *                        database_restore_notes).
+	 *                        database_restore_notes) or cannot create TIMESTAMP columns without
+	 *                        implicit defaults.
 	 */
 	private function detect( bool $import ): void {
 		$found = [];
@@ -197,6 +202,12 @@ final class Session {
 			if ( $import ) {
 				DatabaseFailed::raise( $refused->getMessage(), [ 'code' => 'database_restore_notes' ], $refused );
 			}
+		}
+		if ( $import && 'OFF' === ( $found['explicit_defaults_for_timestamp'] ?? null ) ) {
+			// Off, the first TIMESTAMP NOT NULL column without a default that a CREATE names gets
+			// DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, which the dump's has not.
+			$this->detected['explicit_defaults_for_timestamp'] = '0';
+			$this->set( 'explicit_defaults_for_timestamp', '1', '1' );
 		}
 	}
 

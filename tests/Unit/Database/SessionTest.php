@@ -224,6 +224,30 @@ final class SessionTest extends TestCase {
 		self::assertContains( 'SET SESSION sql_notes = 0', $cleanup->writes );
 	}
 
+	/**
+	 * Off, a CREATE gives the first TIMESTAMP NOT NULL column without a default implicit defaults
+	 * that the dump's definition has not: an import switches it on, and close() gives it back with
+	 * the warning that setting it off gives on MySQL 8.4 and MariaDB 11.4 (1287).
+	 */
+	public function test_an_import_switches_implicit_timestamp_defaults_off_and_gives_the_setting_back(): void {
+		$db          = $this->connection();
+		$db->notes[] = [
+			'Variable_name' => 'explicit_defaults_for_timestamp',
+			'Value'         => 'OFF',
+		];
+		$db->warn    = [ 'SET SESSION explicit_defaults_for_timestamp = 0' ];
+		$session     = new Session( $db, StagedDump::write( $this->directory ) );
+		self::assertSame( 'SET SESSION explicit_defaults_for_timestamp = 1', $db->writes[6] );
+		$db->writes = [];
+		$session->close();
+		self::assertContains( 'SET SESSION explicit_defaults_for_timestamp = 0', $db->writes );
+		self::assertSame( '0', $db->values['explicit_defaults_for_timestamp'] );
+		$cleanup        = $this->connection();
+		$cleanup->notes = $db->notes;
+		( new Session( $cleanup, null ) )->close();
+		self::assertDoesNotMatchRegularExpression( '/explicit_defaults_for_timestamp/', implode( "\n", $cleanup->writes ), 'A Session that imports nothing creates no table.' );
+	}
+
 	/** A warning for a variable that is not ACCEPTED refuses, also when close() gives it back. */
 	public function test_a_warning_of_another_setting_refuses_its_statement(): void {
 		$db       = $this->connection();
@@ -369,7 +393,7 @@ final class SessionTest extends TestCase {
 			public function rows( string $sql ): array {
 				$this->reads[] = $sql;
 				if ( str_starts_with( $sql, 'SHOW ' ) ) {
-					Assert::assertSame( "SHOW SESSION VARIABLES WHERE Variable_name IN ('note_verbosity', 'sql_notes')", $sql );
+					Assert::assertSame( "SHOW SESSION VARIABLES WHERE Variable_name IN ('explicit_defaults_for_timestamp', 'note_verbosity', 'sql_notes')", $sql );
 					$this->shown[] = count( $this->writes );
 					return $this->notes;
 				}
