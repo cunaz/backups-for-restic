@@ -20,16 +20,20 @@ defined( 'ABSPATH' ) || exit;
  * The one place where the restore sets the session for its own statements (ADR 0043, "Session
  * settings"): the import, the rehearsal's report, the review's inspection, the exchange, its
  * undo and expiry all run in a Session. Besides the character set, SQL mode, time zone and
- * checks of the import, it lifts what the server's settings, the account's init_connect or
- * code that ran earlier in the request can leave on the site's session and what would change
- * a result without an error: a row limit, which cuts SELECT and SHOW short; notes that do not
- * count as warnings, which the port refuses; the safe-updates mode, under which a generated
- * statement is refused; and a completion type under which COMMIT and ROLLBACK chain a new
- * transaction or close the connection. Its own ROLLBACK statements name the completion.
+ * checks of the import, it lifts what the server's settings, its init_connect or code that ran
+ * earlier in the request can leave on the site's session and what would change a result
+ * without an error: a row limit, which cuts SELECT and SHOW short; notes that do not count as
+ * warnings, which the port refuses; the safe-updates mode, under which a generated statement
+ * is refused; a completion type under which COMMIT and ROLLBACK chain a new transaction or
+ * close the connection. Its own ROLLBACK statements name the completion.
  *
- * Every setting is one that both MySQL and MariaDB take without a warning, which the port
- * would refuse as well. Where the servers differ, the Session asks the server which variable
- * it has (notes()) and does not try one and ignore its error.
+ * Where the servers differ, the Session asks the server which variables it has (detect()) and
+ * does not try one and ignore its error. A server may warn about the statement that sets a
+ * variable it deprecates (ACCEPTED): that one warning is accepted once the variable reads back
+ * as set, and every other warning still refuses. A Session that imports nothing, for cleanup,
+ * the review or expiry, never refuses for what only an import needs, so that a condition of
+ * the server that lasts cannot keep a rehearsal's tables, and with them the binding that holds
+ * every later job.
  */
 final class Session {
 
@@ -37,11 +41,17 @@ final class Session {
 	private const array BOOLEANS  = [ 'foreign_key_checks', 'unique_checks', 'sql_quote_show_create', 'sql_notes', 'sql_safe_updates' ];
 
 	/**
-	 * The variables that decide whether a note counts as a warning: MySQL has sql_notes only;
-	 * MariaDB has note_verbosity as well from 10.6.16, records a note only when both let it, and
-	 * warns that sql_notes is deprecated whenever it is set (11.4.13 and 11.8).
+	 * The variables that one server has and another lacks or deprecates: MySQL has sql_notes;
+	 * MariaDB has note_verbosity as well from 10.6.16 and records a note only when both let it.
 	 */
-	private const string NOTES = "SHOW SESSION VARIABLES WHERE Variable_name IN ('note_verbosity', 'sql_notes')";
+	private const string DETECT = "SHOW SESSION VARIABLES WHERE Variable_name IN ('note_verbosity', 'sql_notes')";
+
+	/**
+	 * The variables whose own warning, when the Session sets them, is accepted once they read
+	 * back as set: MySQL warns when WordPress's legacy SQL modes are set again (1681); MariaDB
+	 * 11.4 and 11.8 warn that sql_notes is deprecated when it is set (1287), 10.11 does not.
+	 */
+	private const array ACCEPTED = [ 'sql_mode', 'sql_notes' ];
 
 	/** The notes that MariaDB gave before note_verbosity; the others are about unused keys. */
 	private const string VERBOSITY = 'basic';
@@ -63,11 +73,11 @@ final class Session {
 	private readonly array $previous;
 
 	/**
-	 * The previous value of the variable that notes() set, restored before the others.
+	 * The previous values of the variables that detect() set, restored before the others.
 	 *
 	 * @var array<string, string>
 	 */
-	private array $notes = [];
+	private array $detected = [];
 
 	/**
 	 * Whether close already restored the session.
@@ -80,9 +90,10 @@ final class Session {
 	 * Takes exclusive use of the caller's connection until close, without a global change.
 	 *
 	 * @param Connection    $connection Non-reconnecting database session.
-	 * @param Manifest|null $manifest Validated dump, or null during cleanup.
-	 * @throws DatabaseFailed If settings cannot be read, a foreign transaction is active, notes cannot be
-	 *                        made to count as warnings (code database_restore_notes), or setup fails.
+	 * @param Manifest|null $manifest Validated dump of an import, or null for a Session that imports nothing.
+	 * @throws DatabaseFailed If settings cannot be read, a foreign transaction is active, an import
+	 *                        cannot make notes count as warnings (code database_restore_notes), or
+	 *                        setup fails.
 	 */
 	public function __construct( private readonly Connection $connection, ?Manifest $manifest ) {
 		$fields = array_map( static fn ( string $name ): string => '@@SESSION.' . $name . ' AS ' . $name, self::VARIABLES );
@@ -116,7 +127,7 @@ final class Session {
 			// completion type that chains or releases. The largest limit is the server's default;
 			// DEFAULT would be the server's setting again.
 			$connection->execute( "SET SESSION sql_mode = 'NO_AUTO_VALUE_ON_ZERO', time_zone = " . self::literal( $manifest->time_zone ?? '+00:00' ) . ', foreign_key_checks = 1, unique_checks = 1, sql_quote_show_create = 1, sql_select_limit = 18446744073709551615, sql_safe_updates = 0, completion_type = 0' );
-			$this->notes();
+			$this->detect( null !== $manifest );
 		} catch ( \Throwable $error ) {
 			$this->close();
 			throw $error;
@@ -139,20 +150,16 @@ final class Session {
 		} catch ( \Throwable $error ) {
 			$first = $error;
 		}
-		foreach ( $this->notes + $this->previous as $name => $value ) {
+		foreach ( $this->detected + $this->previous as $name => $value ) {
 			try {
 				// Boolean variables accept numeric 0/1 or the names OFF/ON, numeric ones the
 				// number. Hex string literals containing the characters "0"/"1" are not those
 				// numbers, and in a numeric setting a hex literal is the number of its bytes.
 				$literal = in_array( $name, self::BOOLEANS, true ) || in_array( $name, self::NUMBERS, true ) ? $value : ( null === $value ? 'NULL' : self::literal( $value ) );
-				try {
+				if ( in_array( $name, self::ACCEPTED, true ) ) {
+					$this->set( $name, (string) $literal, (string) $value );
+				} else {
 					$this->connection->execute( 'SET SESSION ' . $name . ' = ' . $literal );
-				} catch ( DatabaseFailed $failure ) {
-					// MySQL warns when WordPress's existing legacy SQL modes are set again.
-					// Read back the exact setting before accepting that metadata-only warning.
-					if ( 'sql_mode' !== $name || ! isset( $failure->context()['warnings'] ) || $value !== ( $this->connection->rows( 'SELECT @@SESSION.sql_mode AS mode' )[0]['mode'] ?? null ) ) {
-						throw $failure;
-					}
 				}
 			} catch ( \Throwable $error ) {
 				$first ??= $error;
@@ -165,36 +172,80 @@ final class Session {
 	}
 
 	/**
-	 * Makes a note count as a warning, which the port refuses: otherwise a value that the server
-	 * changed with a note, as a time that a DATE column drops, was imported. Runs after the row
-	 * limit is lifted, since it cuts SHOW as well. On a server with note_verbosity, sql_notes is
-	 * left as it is: setting it warns there.
+	 * Asks the server for the variables that the servers do not share (DETECT), after the row
+	 * limit is lifted, since it cuts SHOW as well, and sets what the Session needs of them.
 	 *
-	 * @throws DatabaseFailed If the server reports neither variable or an unexpected value, or
-	 *                        if sql_notes is off on a server that has note_verbosity.
+	 * @param bool $import Whether the Session imports rows: only then does a note change what it
+	 *                     does.
+	 * @throws DatabaseFailed If an import cannot make notes count as warnings (code
+	 *                        database_restore_notes).
 	 */
-	private function notes(): void {
+	private function detect( bool $import ): void {
 		$found = [];
-		foreach ( $this->connection->rows( self::NOTES ) as $row ) {
+		foreach ( $this->connection->rows( self::DETECT ) as $row ) {
 			$found[ $row['Variable_name'] ?? '' ] = $row['Value'] ?? null;
 		}
+		try {
+			$this->notes( $found );
+		} catch ( DatabaseFailed $refused ) {
+			// No note can change what a Session does that imports nothing: cleanup only drops the
+			// tables that its binding names.
+			if ( $import ) {
+				DatabaseFailed::raise( $refused->getMessage(), [ 'code' => 'database_restore_notes' ], $refused );
+			}
+		}
+	}
+
+	/**
+	 * Makes a note count as a warning, which the port refuses: otherwise a value that the server
+	 * changed with a note, as a time that a DATE column drops, was imported. MariaDB records a
+	 * note only when note_verbosity has basic notes and sql_notes is on; MySQL has sql_notes only.
+	 *
+	 * @param array<string, string|null> $found What the server reports of DETECT.
+	 * @throws DatabaseFailed If the server reports neither variable or an unexpected value, or if
+	 *                        sql_notes does not read back as on once set.
+	 */
+	private function notes( array $found ): void {
 		$notes = $found['sql_notes'] ?? null;
 		if ( ! in_array( $notes, [ null, 'ON', 'OFF' ], true ) ) {
-			throw new DatabaseFailed( 'A database boolean setting has an unexpected value.' );
+			throw new DatabaseFailed( 'The database server reports sql_notes with an unexpected value, so the restore could not tell whether a note counts as a warning.' );
 		}
-		if ( isset( $found['note_verbosity'] ) ) {
-			if ( 'OFF' === $notes ) {
-				DatabaseFailed::raise( 'The database session does not record notes (sql_notes is off), and this server warns whenever sql_notes is set, so the restore could not see a value that the server changes with a note.', [ 'code' => 'database_restore_notes' ] );
-			}
-			$this->notes = [ 'note_verbosity' => $found['note_verbosity'] ];
-			$this->connection->execute( "SET SESSION note_verbosity = '" . self::VERBOSITY . "'" );
-			return;
-		}
-		if ( null === $notes ) {
+		if ( null === $notes && ! isset( $found['note_verbosity'] ) ) {
 			throw new DatabaseFailed( 'The database server reports no setting that makes a note count as a warning.' );
 		}
-		$this->notes = [ 'sql_notes' => 'ON' === $notes ? '1' : '0' ];
-		$this->connection->execute( 'SET SESSION sql_notes = 1' );
+		if ( isset( $found['note_verbosity'] ) ) {
+			$this->connection->execute( "SET SESSION note_verbosity = '" . self::VERBOSITY . "'" );
+			$this->detected['note_verbosity'] = $found['note_verbosity'];
+		}
+		if ( 'OFF' === $notes ) {
+			$this->detected['sql_notes'] = '0';
+			try {
+				$this->set( 'sql_notes', '1', '1' );
+			} catch ( DatabaseFailed $refused ) {
+				DatabaseFailed::raise( 'The database session does not record notes (sql_notes is off), and the server did not let the restore switch them on, so it could not see a value that the server changes with a note.', [], $refused );
+			}
+		}
+	}
+
+	/**
+	 * Sets a variable of ACCEPTED, and accepts the warning that the server gives for that
+	 * statement once the variable reads back as the value: the warning is about the variable,
+	 * not about a value of the dump.
+	 *
+	 * @param string $name     Variable of ACCEPTED.
+	 * @param string $literal  SQL literal of the value.
+	 * @param string $expected The value as the server reads it back.
+	 * @throws DatabaseFailed If the server refuses the statement, or warns and does not read back the value.
+	 */
+	private function set( string $name, string $literal, string $expected ): void {
+		try {
+			$this->connection->execute( 'SET SESSION ' . $name . ' = ' . $literal );
+		} catch ( DatabaseFailed $failure ) {
+			// A LIMIT of its own: close() can have given the session its row limit back already.
+			if ( ! isset( $failure->context()['warnings'] ) || $expected !== ( $this->connection->rows( 'SELECT @@SESSION.' . $name . ' AS value LIMIT 1' )[0]['value'] ?? null ) ) {
+				throw $failure;
+			}
+		}
 	}
 
 	/**

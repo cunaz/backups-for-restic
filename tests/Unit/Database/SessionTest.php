@@ -142,7 +142,8 @@ final class SessionTest extends TestCase {
 		self::assertSame( "SET SESSION note_verbosity = ''", $db->writes[1] );
 	}
 
-	public function test_sql_notes_off_on_a_server_with_note_verbosity_refuses_with_its_code_and_gives_the_session_back(): void {
+	/** As MariaDB has it: note_verbosity next to sql_notes, which is off. */
+	private function mariadb_notes_off(): object {
 		$db        = $this->connection();
 		$db->notes = [
 			[
@@ -154,17 +155,65 @@ final class SessionTest extends TestCase {
 				'Value'         => 'OFF',
 			],
 		];
+		// MariaDB 11.4 and 11.8 warn that sql_notes is deprecated, both ways (1287).
+		$db->warn = [ 'SET SESSION sql_notes = 1', 'SET SESSION sql_notes = 0' ];
+		return $db;
+	}
+
+	/**
+	 * The one warning of the statement that sets sql_notes is accepted once sql_notes reads back
+	 * as on, and again when close() gives it back: no refusal, which kept a rehearsal's binding
+	 * where the cleanup's Session refused as well.
+	 */
+	public function test_sql_notes_off_is_switched_on_and_given_back_also_where_the_server_warns_about_it(): void {
+		$db      = $this->mariadb_notes_off();
+		$session = new Session( $db, StagedDump::write( $this->directory ) );
+		self::assertSame( [ "SET SESSION note_verbosity = 'basic'", 'SET SESSION sql_notes = 1' ], array_slice( $db->writes, 5 ) );
+		self::assertSame( '1', $db->values['sql_notes'] );
+		$db->writes = [];
+		$session->close();
+		self::assertSame( 'SET SESSION note_verbosity = ' . Session::literal( 'basic,explain' ), $db->writes[1] );
+		self::assertSame( 'SET SESSION sql_notes = 0', $db->writes[2] );
+		self::assertSame( '0', $db->values['sql_notes'] );
+		self::assertCount( 15, $db->writes );
+	}
+
+	/**
+	 * Where sql_notes does not read back as on, an import refuses with a code of its own; a
+	 * Session that imports nothing, for cleanup, the review or expiry, goes on, since no note can
+	 * change what it does.
+	 */
+	public function test_sql_notes_that_stays_off_refuses_an_import_and_no_session_that_imports_nothing(): void {
+		$db                      = $this->mariadb_notes_off();
+		$db->stuck               = [ 'sql_notes' ];
+		$db->values['sql_notes'] = '0';
 		try {
 			new Session( $db, StagedDump::write( $this->directory ) );
-			self::fail( 'A session that records no notes was used.' );
+			self::fail( 'An import ran on a session that records no notes.' );
 		} catch ( DatabaseFailed $refused ) {
 			self::assertSame( 'database_restore_notes', $refused->context()['code'] ?? null );
+			self::assertStringNotContainsString( 'whenever', $refused->getMessage() );
 		}
-		// The guard, the two settings and the cleanup, which gives every setting back.
-		self::assertCount( 18, $db->writes );
-		self::assertSame( 'ROLLBACK AND NO CHAIN NO RELEASE', $db->writes[5] );
-		self::assertContains( 'SET SESSION sql_select_limit = 1', $db->writes );
-		self::assertDoesNotMatchRegularExpression( '/sql_notes|note_verbosity/', implode( "\n", $db->writes ) );
+		self::assertContains( 'SET SESSION sql_select_limit = 1', $db->writes, 'The session got its settings back.' );
+		$cleanup                      = $this->mariadb_notes_off();
+		$cleanup->stuck               = [ 'sql_notes' ];
+		$cleanup->values['sql_notes'] = '0';
+		$session                      = new Session( $cleanup, null );
+		$session->close();
+		self::assertContains( 'SET SESSION sql_notes = 0', $cleanup->writes );
+	}
+
+	/** A warning for a variable that is not ACCEPTED refuses, also when close() gives it back. */
+	public function test_a_warning_of_another_setting_refuses_its_statement(): void {
+		$db       = $this->connection();
+		$session  = new Session( $db, StagedDump::write( $this->directory ) );
+		$db->warn = [ 'SET SESSION completion_type = ' . Session::literal( 'CHAIN' ) ];
+		try {
+			$session->close();
+			self::fail( 'A warning was accepted for a variable that the server does not deprecate.' );
+		} catch ( DatabaseFailed $refused ) {
+			self::assertSame( 1, $refused->context()['warnings'] ?? null );
+		}
 	}
 
 	/** @return iterable<string, array{list<array<string, string>>}> */
@@ -194,17 +243,21 @@ final class SessionTest extends TestCase {
 
 	/** @param list<array<string, string>> $notes What the server reports. */
 	#[DataProvider( 'unreadable_notes' )]
-	public function test_notes_that_the_server_does_not_report_as_a_switch_refuse_and_give_the_session_back( array $notes ): void {
+	public function test_notes_that_the_server_does_not_report_as_a_switch_refuse_an_import_only( array $notes ): void {
 		$db        = $this->connection();
 		$db->notes = $notes;
 		try {
 			new Session( $db, StagedDump::write( $this->directory ) );
-			self::fail( 'A session whose notes are unknown was used.' );
+			self::fail( 'An import ran on a session whose notes are unknown.' );
 		} catch ( DatabaseFailed $refused ) {
-			self::assertArrayNotHasKey( 'code', $refused->context() );
+			self::assertSame( 'database_restore_notes', $refused->context()['code'] ?? null );
 		}
 		self::assertCount( 18, $db->writes );
 		self::assertDoesNotMatchRegularExpression( '/sql_notes|note_verbosity/', implode( "\n", $db->writes ) );
+		$cleanup        = $this->connection();
+		$cleanup->notes = $notes;
+		( new Session( $cleanup, null ) )->close();
+		self::assertDoesNotMatchRegularExpression( '/sql_notes/', implode( "\n", $cleanup->writes ), 'Nothing of an unknown switch is set or given back.' );
 	}
 
 	public function test_an_import_reads_in_the_time_zone_that_the_dump_recorded_and_everything_else_in_utc(): void {
@@ -282,11 +335,20 @@ final class SessionTest extends TestCase {
 			];
 			/** @var list<int> How many statements had been sent when the notes were read. */
 			public array $shown = [];
+			/** @var list<string> Statements that the server carries out and answers with a warning. */
+			public array $warn = [];
+			/** @var array<string, string> Variables as they read back: what was set, unless a test holds one. */
+			public array $values = [];
+			/** @var list<string> Variables that a SET does not change. */
+			public array $stuck = [];
 			public function rows( string $sql ): array {
 				if ( str_starts_with( $sql, 'SHOW ' ) ) {
 					Assert::assertSame( "SHOW SESSION VARIABLES WHERE Variable_name IN ('note_verbosity', 'sql_notes')", $sql );
 					$this->shown[] = count( $this->writes );
 					return $this->notes;
+				}
+				if ( 1 === preg_match( '/\ASELECT @@SESSION\.([a-z_]+) AS value LIMIT 1\z/', $sql, $read ) ) {
+					return [ [ 'value' => $this->values[ $read[1] ] ?? null ] ];
 				}
 				return [
 					[
@@ -310,6 +372,12 @@ final class SessionTest extends TestCase {
 				$this->writes[] = $sql;
 				if ( $this->refuse === $sql ) {
 					throw new DatabaseFailed( 'Simulated database refusal.' );
+				}
+				if ( 1 === preg_match( '/\ASET SESSION ([a-z_]+) = ([01])\z/', $sql, $set ) && ! in_array( $set[1], $this->stuck, true ) ) {
+					$this->values[ $set[1] ] = $set[2];
+				}
+				if ( in_array( $sql, $this->warn, true ) ) {
+					throw new DatabaseFailed( 'Simulated warning.', [ 'warnings' => 1 ] );
 				}
 				return 0;
 			}

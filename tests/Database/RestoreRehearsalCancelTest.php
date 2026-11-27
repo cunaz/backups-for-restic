@@ -10,6 +10,7 @@ use BackupsForRestic\Database\Dump\Table;
 use BackupsForRestic\Database\Restore\MysqliConnection as RestoreConnection;
 use BackupsForRestic\Engine\Backup\BackupPlan;
 use BackupsForRestic\Engine\Identity;
+use BackupsForRestic\Exception\JobConflict;
 use BackupsForRestic\Jobs\Backup\BackupServices;
 use BackupsForRestic\Jobs\Backup\BackupSteps;
 use BackupsForRestic\Jobs\Job;
@@ -190,5 +191,94 @@ final class RestoreRehearsalCancelTest extends TestCase {
 		self::assertCount( 2, $done->warnings );
 		self::assertStringContainsString( 'database rehearsal stopped', $done->warnings[0] );
 		self::assertStringContainsString( 'the ZIP was not built', $done->warnings[1] );
+	}
+
+	/**
+	 * A rehearsal of the staged dump, bound and saved as the step restoring leaves it once every
+	 * file is staged.
+	 */
+	private function bound( RestoreServices $services ): Job {
+		$request = RestoreRequest::from_input( str_repeat( 'ab', 32 ), [ '/site' ], false, true );
+		$job     = $this->jobs->create( JobType::Restore, 'manual', $this->clock->seconds, $request->to_data() );
+		$this->stage( $job );
+		$job->state = JobState::Running;
+		$job->step  = 'restoring';
+		( $services->preview ?? self::fail( 'No preview.' ) )()->bind( $services, $job, self::SPOOL . '/manifest.json', 'https://example.com', null );
+		$job->progress = [ 'phase' => 'database_import' ];
+		mkdir( $this->directory . '/private/jobs/' . $job->id . '/restore', 0700 );
+		file_put_contents( $this->directory . '/private/jobs/' . $job->id . '/restore/entries.jsonl', "{}\n" );
+		$this->jobs->save( $job );
+		return $job;
+	}
+
+	/** Ticks the runner until the job ends. */
+	private function drive( Job $job ): Job {
+		for ( $tick = 0; $tick < 40; ++$tick ) {
+			$this->runner( $this->services() )->tick( 5.0 );
+			$done = $this->jobs->get( $job->id );
+			if ( null === $done || $done->state->is_terminal() ) {
+				break;
+			}
+		}
+		$done = $this->jobs->get( $job->id );
+		self::assertNotNull( $done );
+		return $done;
+	}
+
+	/**
+	 * No table and no binding of the rehearsal is left, so that the job store lets every other job
+	 * start: a binding that stays refuses each of them with database_exchange_cleanup.
+	 */
+	private function assert_nothing_left( Job $done ): void {
+		self::assertSame( [], $this->rehearsal_tables(), 'The tables of the rehearsal are gone.' );
+		self::assertArrayNotHasKey( 'database_binding', $done->data );
+		try {
+			$this->jobs->create( JobType::Backup, 'schedule', $this->clock->seconds );
+		} catch ( JobConflict $refused ) {
+			self::fail( 'A backup job was refused: ' . $refused->getMessage() );
+		}
+	}
+
+	/** As a server's configuration, its init_connect or a plugin earlier in the request leaves it. */
+	private function notes_off(): void {
+		self::assertTrue( $this->db->mysqli->query( 'SET SESSION sql_notes = 0' ), 'MariaDB 11.4 warns that sql_notes is deprecated, and sets it.' );
+		self::assertSame( '0', $this->db->rows( 'SELECT @@SESSION.sql_notes AS notes' )[0]['notes'] );
+	}
+
+	/**
+	 * On a session with sql_notes off. Before, on MariaDB the Session refused the first tick with
+	 * database_restore_notes and then the cleanup, which drops tables only: the job kept its
+	 * binding, and every later job, scheduled backups included, was refused.
+	 */
+	public function test_a_rehearsal_on_a_session_with_sql_notes_off_imports_and_leaves_nothing_behind(): void {
+		$services = $this->services();
+		$job      = $this->bound( $services );
+		$this->notes_off();
+
+		$done = $this->drive( $job );
+
+		self::assertSame( JobState::Succeeded, $done->state, (string) $done->error?->message );
+		self::assertSame( 20, $done->result['database_tables'] ?? null, 'Every table was imported and reported.' );
+		$this->assert_nothing_left( $done );
+		self::assertSame( '0', $this->db->rows( 'SELECT @@SESSION.sql_notes AS notes' )[0]['notes'], 'The session has its own setting back.' );
+	}
+
+	/**
+	 * A rehearsal that created tables while notes counted, then is cancelled and cleaned up in a
+	 * request with sql_notes off. Before, on MariaDB its tables stayed, with the binding.
+	 */
+	public function test_a_cleanup_on_a_session_with_sql_notes_off_removes_the_tables_and_the_binding(): void {
+		$services = $this->services();
+		$job      = $this->bound( $services );
+		self::assertFalse( ( $services->preview ?? self::fail( 'No preview.' ) )()->advance( $services, $job, 0.0 ) );
+		self::assertNotSame( [], $this->rehearsal_tables(), 'It has tables of its own by now.' );
+		$this->jobs->save( $job );
+		$this->runner( $services )->cancel( $job->id );
+		$this->notes_off();
+
+		$done = $this->drive( $job );
+
+		self::assertSame( JobState::Succeeded, $done->state, (string) $done->error?->message );
+		$this->assert_nothing_left( $done );
 	}
 }

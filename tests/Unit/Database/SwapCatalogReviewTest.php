@@ -94,7 +94,8 @@ final class SwapCatalogReviewTest extends TestCase {
 		$cleanup = array_slice( $server->writes, array_search( 'ROLLBACK AND NO CHAIN NO RELEASE', array_slice( $server->writes, 3 ), true ) + 3 );
 		self::assertSame( 'ROLLBACK AND NO CHAIN NO RELEASE', $cleanup[0] );
 		self::assertContains( 'SET SESSION sql_select_limit = 1', $cleanup, 'The session has its own row limit back.' );
-		self::assertCount( 14, $cleanup );
+		// The ROLLBACK and the twelve settings; sql_notes is on, so it is neither set nor given back.
+		self::assertCount( 13, $cleanup );
 	}
 
 	public function test_a_cleanup_that_fails_after_a_failed_inspection_does_not_hide_it(): void {

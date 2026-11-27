@@ -569,19 +569,18 @@ final class DatabaseImportTest extends TestCase {
 	}
 
 	/**
-	 * MariaDB records a note only when sql_notes lets it as well, and the restore cannot switch
-	 * sql_notes on without the warning: it refuses with a code of its own before a batch.
+	 * MariaDB records a note only when sql_notes lets it as well. The Session switches it on and
+	 * accepts the one warning of that statement (1287 on 11.4 and 11.8, none on 10.11) once it
+	 * reads back as on; before, it refused every import there, and its cleanup as well.
 	 */
-	public function test_sql_notes_off_refuses_on_mariadb_and_makes_the_note_count_on_mysql(): void {
+	public function test_sql_notes_off_is_switched_on_for_the_import_and_the_note_refuses_its_batch(): void {
 		$importer = $this->noted();
-		$mariadb  = $this->verbosity();
 		$this->db->execute( 'SET SESSION sql_notes = 0' );
 		try {
 			$importer->tick( 1 );
 			self::fail( 'A value that the server changed with a note was imported.' );
 		} catch ( DatabaseFailed $refused ) {
-			$context = $refused->context();
-			self::assertSame( $mariadb ? [ 'code' => 'database_restore_notes' ] : [ 'warnings' => 1 ], $context, $refused->getMessage() );
+			self::assertSame( [ 'warnings' => 1 ], $refused->context(), $refused->getMessage() );
 		}
 		self::assertSame( '0', $this->db->rows( 'SELECT @@SESSION.sql_notes AS notes' )[0]['notes'] );
 		$this->assert_nothing_imported( $importer );
