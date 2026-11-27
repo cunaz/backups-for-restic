@@ -502,6 +502,22 @@ dump's, still refuses.
   lasts").
 - `sql_safe_updates` is set to 0. With 1 the copy of the protected options, which selects by a
   part of their names that no key serves, was refused with error 1175 under the write locks.
+- `explicit_defaults_for_timestamp` is switched on for an import where it is off, the
+  default of MariaDB before 10.10 and a setting that configuration files from MySQL 5.7 can
+  still make. Off, the first `TIMESTAMP NOT NULL` column without a default that a CREATE
+  names got `DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP`, which the dump's
+  definition has not, without a warning, and after an exchange the live table changed that
+  column on every UPDATE. Setting it off warns that it is deprecated (1287, MySQL 8.4 and
+  MariaDB 11.4), which `close()` accepts once the value reads back. A `Session` without the
+  dump's manifest leaves it alone.
+
+`sql_generate_invisible_primary_key` (MySQL 8.0.30 and later) gives every table that the server
+creates without a primary key an invisible one, a column `my_row_id`. Only an account with
+`SESSION_VARIABLES_ADMIN` may switch it off for its session, and the site's account cannot (1227
+on MySQL 8.4.11), so the restore leaves it alone: the review of an apply reads it inside its
+`Session` and answers `invisible_primary_key`, which the page shows and the review's digest
+binds, and which blocks nothing. A table of the backup without a primary key then comes live
+with that column.
 
 The settings of the second kind stay the server's. A statement that one of them stops ends
 the operation with an error, as a lost connection does, and nothing is left half done:

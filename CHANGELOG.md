@@ -821,6 +821,16 @@ All notable changes are documented here. The format follows
   setting of the server that refuses the import ends the rehearsal with nothing to clean up.
   Before, such a setting could also refuse the cleanup, and the finished rehearsal then held
   every later job, scheduled backups included, for as long as the setting lasted.
+- The database import creates `TIMESTAMP` columns as the dump defines them. With
+  `explicit_defaults_for_timestamp` off, the default of MariaDB before 10.10 and a setting
+  that configuration files from MySQL 5.7 can still make, the server gave the first
+  `TIMESTAMP NOT NULL` column without a default `DEFAULT CURRENT_TIMESTAMP ON UPDATE
+  CURRENT_TIMESTAMP`, without a warning, and after an exchange the live table changed that
+  column on every update. The import switches it on for its own session.
+- The review of a database apply says when the server gives every table that it creates
+  without a primary key an invisible one (`sql_generate_invisible_primary_key`,
+  `invisible_primary_key`), which the site's account cannot switch off: a table of the
+  backup without a primary key then comes live with a column `my_row_id`. It blocks nothing.
 - The database import uses what the dump's manifest records about each table. A dump with a
   statement larger than the 16 MiB that the import reads, or than the database server's
   `max_allowed_packet` takes, is refused before the first statement
