@@ -409,8 +409,12 @@ options. Use the destination's recovery kit to reconnect backups if its salts di
 
 ### When a rehearsal refuses the dump
 
-A rehearsal checks the dump before it imports a row, and it refuses some dumps. The restore
-job says why, and its log has the details. Each case has a way on:
+A rehearsal checks the dump before it imports a row, and it refuses some dumps. Its check of
+the statements' sizes needs the sizes that the dump's manifest records: a manifest without
+them, from an earlier version or of a database with very many tables, is checked batch by
+batch, and such a refusal can then come after earlier tables were imported, as can one for a
+table's definition, which is checked just before it is sent. The restore job says why, and its
+log has the details; the rehearsal's cleanup removes what it imported. Each case has a way on:
 
 - **No database in the snapshot** (`database_not_in_snapshot`): the backup ran with the
   database switched off in its settings, or another program made the snapshot. The job stops
@@ -446,14 +450,17 @@ job says why, and its log has the details. Each case has a way on:
   Replace the beginning, the hex value from the first query and the new name with your own.
   A plugin that created the table under that name expects it there: rename it only when you
   know what uses it.
-- **A statement too large for the import or the server** (`database_restore_too_large`,
-  `database_restore_packet_limit`): the backup holds a row whose statement is larger than the
-  16 MiB that the plugin's import reads, or than the database server's `max_allowed_packet`.
-  The rehearsal stops before it sends a statement, and the log names the table, the size and
-  the `max_allowed_packet` that the import needs. A table's definition (its CREATE) that is
-  larger than `max_allowed_packet` stops it the same way. Ask the host to raise `max_allowed_packet`
-  and rehearse again, or import by hand with a client and a server whose packet limit is at
-  least as large (step 5 of Scenario B).
+- **A statement too large for the import** (`database_restore_too_large`): the backup holds
+  a row whose statement is larger than the 16 MiB that the plugin's import reads. The log
+  names the table and the size. No setting of the server changes that limit: import the
+  database by hand with a client (step 5 of Scenario B), which takes a statement of any size
+  that the server's `max_allowed_packet` allows.
+- **A statement too large for the server** (`database_restore_packet_limit`): a row's
+  statement, or a table's definition (its CREATE), is larger than the database server's
+  `max_allowed_packet` allows. The log names the table, the size and the `max_allowed_packet`
+  that the import needs. Ask the host to raise `max_allowed_packet` and rehearse again, or
+  import by hand with a client and a server whose packet limit is at least as large (step 5
+  of Scenario B).
 - **A duplicate key** (`database_restore_duplicate`): two rows of a table have the same value
   in a unique key. The log names the table and says whether the backup read it at more than
   one moment; a row that was deleted and inserted again with a new key in between is then in
