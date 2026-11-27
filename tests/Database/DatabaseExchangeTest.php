@@ -214,6 +214,7 @@ final class DatabaseExchangeTest extends TestCase {
 		return Continuity::of( [ 'manage_options', ...WordPressRoles::DATABASE ], $plugin );
 	}
 
+
 	private function plan(): ExchangePlan {
 		$owned  = $this->importer->tables;
 		$digest = $owned->locked( $this->manifest, fn () => Ledger::content_digest( $this->direct, $owned, $this->manifest ) );
@@ -442,7 +443,7 @@ final class DatabaseExchangeTest extends TestCase {
 	 *
 	 * @return array{changes:DatabaseChanges,runner:Runner,jobs:JobStore,staging:Staging,clock:FrozenClock,source:Job,files:string,site:string}
 	 */
-	private function services( ?SessionDrain $drain = null, ?\Closure $refresh = null, ?\Closure $connection = null, ?\Closure $capabilities = null ): array {
+	private function services( ?SessionDrain $drain = null, ?\Closure $refresh = null, ?\Closure $connection = null, ?\Closure $capabilities = null, ?\Closure $admitted = null ): array {
 		$clock   = new FrozenClock();
 		$random  = new SystemRandom();
 		$jobs    = new JobStore( $this->directory . '/jobs', new Redactor(), $random );
@@ -483,7 +484,9 @@ final class DatabaseExchangeTest extends TestCase {
 			static fn ( int $id ): array => 1 === $id ? [] : [ 'database_account' ],
 			new FileMaintenance( $site ),
 			$refresh ?? static function (): void {},
-			new ExchangeSite( self::OWN, $capabilities ?? static fn (): array => [ 'manage_options', ...WordPressRoles::DATABASE ], static fn ( string $plugin ): bool => self::LATER_PLUGIN === $plugin ),
+			// Every tick after the one that entered maintenance stands for a request that
+			// WordPress booted in it and that the maintenance gate admitted, unless a test says.
+			new ExchangeSite( self::OWN, $capabilities ?? static fn (): array => [ 'manage_options', ...WordPressRoles::DATABASE ], static fn ( string $plugin ): bool => self::LATER_PLUGIN === $plugin, $admitted ?? static fn ( string $job ): bool => true ),
 			$drain ?? new SessionDrain( 0.05, 10.0, 5.0, 0.02, 0.1 )
 		);
 		return [
@@ -2592,5 +2595,98 @@ final class DatabaseExchangeTest extends TestCase {
 		// unconverted: WordPress then read every letter that is not ASCII as two, and its lengths
 		// no longer matched.
 		self::assertSame( [ ...$plugins, self::OWN ], $this->as_wordpress_reads( 'wp_options', 'active_plugins' ) );
+	}
+
+	public function test_the_exchange_runs_only_in_a_request_that_wordpress_booted_in_its_maintenance(): void {
+		$this->mysql_only();
+		$admitted = new \ArrayObject( [ 'job' => null ] );
+		$services = $this->services( admitted: static fn ( string $job ): bool => $admitted['job'] === $job );
+		$job      = self::before_swap( $services );
+		$plan     = DatabaseGeneration::load( $this->direct, $job )->exchange();
+		// The tick that enters maintenance ends there, and every tick of a request that holds the
+		// plugins of the generation that is live goes no further: such a request would go on
+		// with them after the exchange. Before, the first tick ran the exchange.
+		for ( $tick = 0; $tick < 3; ++$tick ) {
+			$job = $services['runner']->tick( 0.08 )->job;
+			self::assertNotNull( $job );
+			self::assertSame( JobState::Running, $job->state );
+			self::assertSame( 'swapping_database', $job->step );
+			self::assertTrue( $services['changes']->awaits_admission( $job ) );
+			self::assertFileExists( $services['site'] . '/.maintenance' );
+			self::assertSame( 'prepared', ( new TableExchange( $this->direct ) )->status( $plan ) );
+			self::assertSame( 'live-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
+		}
+		self::assertArrayNotHasKey( 'database_swapping_at', $job->data );
+		// A request that the maintenance of this job admitted runs it: it loads only this plugin.
+		$admitted['job'] = $job->id;
+		self::assertFalse( $services['changes']->awaits_admission( $job ) );
+		$applied = self::advance( $services['runner'], $job );
+		self::assertSame( JobState::Succeeded, $applied->state, $applied->error?->message ?? '' );
+		self::assertSame( 'snapshot-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
+		self::assertFileDoesNotExist( $services['site'] . '/.maintenance' );
+		self::assertArrayNotHasKey( 'database_maintenance', $applied->data );
+		$log = $services['jobs']->log( $applied )->read( 50 );
+		self::assertContains( 'The site is in maintenance; the database exchange waits for a request that WordPress starts in it, which loads only this plugin.', array_column( $log, 'message' ) );
+		$ran = array_values( array_filter( $log, static fn ( array $entry ): bool => 'The database exchange ran in a request that WordPress started in maintenance.' === $entry['message'] ) );
+		self::assertCount( 1, $ran );
+		self::assertIsFloat( $ran[0]['context']['seconds'] ?? null, 'The log says how long the site was in maintenance.' );
+	}
+
+	public function test_maintenance_that_no_admitted_request_reaches_ends_and_stops_the_job_before_a_change(): void {
+		$this->mysql_only();
+		$services = $this->services( admitted: static fn ( string $job ): bool => false );
+		$private  = $this->private_tables();
+		$job      = self::before_swap( $services );
+		$job      = $services['runner']->tick( 0.08 )->job;
+		self::assertNotNull( $job );
+		$marker = $services['site'] . '/.maintenance';
+		self::assertFileExists( $marker );
+		// The window passes. The marker no longer holds the site nor admits a request; core
+		// gets a time ten minutes old.
+		$entered = $job->data['database_maintenance'] ?? null;
+		self::assertIsFloat( $entered );
+		$job->data['database_maintenance'] = $entered - DatabaseChanges::WINDOW;
+		$services['jobs']->save( $job );
+		self::assertTrue( touch( $marker, time() - DatabaseChanges::WINDOW ) );
+		clearstatcache( true );
+		$upgrading = null;
+		require $marker;
+		self::assertIsFloat( $upgrading );
+		self::assertLessThanOrEqual( time() - 600, $upgrading );
+		// The next tick, of any request, leaves maintenance and ends the job with its own code.
+		$stopped = self::advance( $services['runner'], $job );
+		self::assertSame( JobState::Failed, $stopped->state );
+		self::assertSame( 'database_exchange_unadmitted', $stopped->error?->code );
+		self::assertFalse( $stopped->error->retryable );
+		self::assertFileDoesNotExist( $marker );
+		self::assertSame( 'live-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
+		self::assertSame( $private, $this->private_tables(), 'The cleanup removed the import, and the rehearsal\'s tables are this suite\'s.' );
+	}
+
+	public function test_a_request_whose_exchange_may_have_committed_drops_what_it_cached_before_it_goes_on(): void {
+		$this->mysql_only();
+		[ $provider, $wire ] = $this->requests();
+		$refreshed           = new \ArrayObject( [ 'count' => 0 ] );
+		$services            = $this->services(
+			refresh: static function () use ( $refreshed ): void {
+				++$refreshed['count'];
+			},
+			connection: $provider
+		);
+		$job                 = self::before_swap( $services );
+		$wire['lose']        = static function (): void {};
+		$job                 = self::advance( $services['runner'], $job, static fn ( Job $job ): bool => null === $wire['lose'] );
+		// The RENAME committed and its reply was lost. Before the request goes on, for example
+		// to schedule the next tick in the cron array, it drops what it cached of the options:
+		// that cron array was the earlier generation's. Before, it went on with it.
+		self::assertSame( 1, $refreshed['count'] );
+		self::assertSame( 'swapping_database', $job->step );
+		self::assertFileDoesNotExist( $services['site'] . '/.maintenance' );
+		++$wire['request'];
+		$services['clock']->seconds = $job->not_before + 1;
+		$applied                    = self::advance( $services['runner'], $job );
+		self::assertSame( JobState::Succeeded, $applied->state, $applied->error?->message ?? '' );
+		self::assertSame( 2, $refreshed['count'] );
+		self::assertSame( 'snapshot-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
 	}
 }

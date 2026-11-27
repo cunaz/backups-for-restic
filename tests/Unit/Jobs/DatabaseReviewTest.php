@@ -65,7 +65,8 @@ final class DatabaseReviewTest extends TestCase {
 				function ( string $path ) use ( $files ): bool {
 					$this->looked[] = $path;
 					return in_array( $path, $files, true );
-				}
+				},
+				static fn ( string $job ): bool => false
 			)
 		);
 	}

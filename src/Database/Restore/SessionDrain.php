@@ -57,15 +57,6 @@ final readonly class SessionDrain {
 	}
 
 	/**
-	 * Seconds a tick should have left before it enters maintenance for the wait.
-	 *
-	 * @return float Grace period plus the minimum wait.
-	 */
-	public function budget(): float {
-		return $this->grace + $this->minimum;
-	}
-
-	/**
 	 * Waits until the account has had no other session in the site's database for the quiet
 	 * interval, looking first after the grace period. The wait ends at the tick's deadline,
 	 * but never later than the bound and never sooner than the minimum. A session list that

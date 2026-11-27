@@ -163,6 +163,7 @@ final class FileMaintenanceTest extends TestCase {
 					self::assertSame( [], $boot['hooks'], $name );
 					self::assertSame( self::ACTIVE, $boot['plugins'], $name );
 					self::assertNull( $boot['ready'], $name );
+					self::assertNull( $boot['admitted'], $name );
 				}
 			}
 		} finally {
@@ -204,6 +205,7 @@ final class FileMaintenanceTest extends TestCase {
 			foreach ( $requests as $name => $request ) {
 				$boot = self::boot( $root, $request );
 				self::assertSame( 0.0, $boot['upgrading'], $name );
+				self::assertSame( self::ID, $boot['admitted'], $name . ': the request knows that the job admitted it.' );
 				self::assertSame( [ self::PLUGIN ], $boot['plugins'], $name );
 				self::assertSame( dirname( __DIR__, 3 ) . '/src/WordPress', $boot['theme'], $name );
 				self::assertSame(
@@ -259,10 +261,48 @@ final class FileMaintenanceTest extends TestCase {
 				$boot = self::boot( $root, $request );
 				self::assertSame( (float) filemtime( $root . '/.maintenance' ), $boot['upgrading'], $name );
 				self::assertSame( [], $boot['hooks'], $name );
+				self::assertNull( $boot['admitted'], $name );
 				self::assertSame( self::ACTIVE, $boot['plugins'], $name );
 				self::assertSame( '/themes/site', $boot['theme'], $name );
 				self::assertTrue( $boot['stores']['update_option'], $name );
 			}
+		} finally {
+			TempDir::remove( $root );
+		}
+	}
+
+	public function test_a_marker_that_expires_sooner_admits_until_then_and_hands_core_a_time_ten_minutes_old(): void {
+		$root = TempDir::create( 'maintenance' );
+		try {
+			$this->enter( $root, '', 120 );
+			$marker = $root . '/.maintenance';
+			self::assertStringContainsString( ',(int) $upgrading,120);', (string) file_get_contents( $marker ) );
+			$boot = self::boot( $root, [ 'doing_cron' => true ] );
+			self::assertSame( 0.0, $boot['upgrading'] );
+			self::assertSame( self::ID, $boot['admitted'] );
+			self::assertTrue( touch( $marker, time() - 120 ) );
+			foreach ( [
+				[ 'doing_cron' => true ],
+				[ 'server' => [ 'REQUEST_URI' => '/' ] ],
+				[
+					'cli'  => true,
+					'argv' => [ 'wp', 'backups-for-restic', 'tick' ],
+				],
+			] as $request ) {
+				$boot = self::boot( $root, $request );
+				// Core's own check, ten minutes after this time, ends maintenance for every request.
+				self::assertLessThanOrEqual( time() - 600, $boot['upgrading'] );
+				self::assertSame( [], $boot['hooks'] );
+				self::assertNull( $boot['admitted'] );
+				self::assertSame( self::ACTIVE, $boot['plugins'] );
+			}
+			// A marker of core's ten minutes, and one rendered by an earlier version, keep them.
+			$dir = $root . '/jobs/' . self::ID;
+			( new FileMaintenance( $root ) )->release( self::ID, $dir );
+			$this->enter( $root . '/again' );
+			self::assertStringContainsString( ',(int) $upgrading);', (string) file_get_contents( $root . '/again/.maintenance' ) );
+			self::assertTrue( touch( $root . '/again/.maintenance', time() - 120 ) );
+			self::assertSame( 0.0, self::boot( $root . '/again', [ 'doing_cron' => true ] )['upgrading'] );
 		} finally {
 			TempDir::remove( $root );
 		}
@@ -523,10 +563,10 @@ final class FileMaintenanceTest extends TestCase {
 	 * @param string $grant Control grant, empty for a job from the command line.
 	 * @return string Private job directory.
 	 */
-	private function enter( string $root, string $grant = '' ): string {
+	private function enter( string $root, string $grant = '', int $expiry = FileMaintenanceGate::CORE_EXPIRY ): string {
 		$dir = $root . '/jobs/' . self::ID;
 		mkdir( $dir, 0700, true );
-		( new FileMaintenance( $root, self::PLUGIN, self::API, self::ADMIN ) )->enter( self::ID, $dir, $grant );
+		( new FileMaintenance( $root, self::PLUGIN, self::API, self::ADMIN ) )->enter( self::ID, $dir, $grant, $expiry );
 		return $dir;
 	}
 

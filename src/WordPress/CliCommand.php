@@ -279,6 +279,19 @@ final class CliCommand {
 		}
 		$report = Cron::tick( $this->container, null, false );
 		\WP_CLI::line( $report->status . ( null === $report->job ? '' : ' ' . $report->job->id . ' ' . $report->job->state->value . ' ' . $report->job->step ) );
+		if ( null !== $report->job && $this->container->database_changes()->awaits_admission( $report->job ) ) {
+			\WP_CLI::line( self::admission_needed() );
+		}
+	}
+
+	/**
+	 * What a run says when the database exchange of the active job waits for a request that
+	 * WordPress starts in maintenance, which this process is not.
+	 *
+	 * @return string Text.
+	 */
+	private static function admission_needed(): string {
+		return __( 'The site is in maintenance for the database exchange, which runs only in a request that WordPress starts in maintenance and that loads only Backups for restic: the next WP-Cron run, the open Restores tab, or "wp backups-for-restic tick" run again. This process started before maintenance and loaded the other plugins, so it does not run the exchange.', 'backups-for-restic' );
 	}
 
 	/**
@@ -897,7 +910,9 @@ final class CliCommand {
 	/**
 	 * Ticks until no job is left. While another tick is at work, for example one that a
 	 * request to wp-cron.php started, this waits for it: that tick's report names no job, and
-	 * the job is not done because somebody else is working on it.
+	 * the job is not done because somebody else is working on it. A database exchange that
+	 * waits for a request that WordPress starts in maintenance ends the run, unless this process
+	 * is one (DatabaseChanges::awaits_admission()).
 	 *
 	 * @param float $budget Seconds per tick.
 	 */
@@ -906,6 +921,13 @@ final class CliCommand {
 			$report = $this->container->runner()->tick( $budget );
 			if ( null !== $report->job ) {
 				\WP_CLI::line( $report->job->state->value . ' ' . Messages::step( $report->job->step ) );
+				if ( $this->container->database_changes()->awaits_admission( $report->job ) ) {
+					// Its session would keep the exchange waiting: the process ends, and WP-Cron
+					// can start the next tick at once where loopback requests are on.
+					\WP_CLI::line( self::admission_needed() );
+					Cron::chain( $this->container );
+					return;
+				}
 			}
 			if ( 'waiting' === $report->status || 'busy' === $report->status ) {
 				sleep( 5 );

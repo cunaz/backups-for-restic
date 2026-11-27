@@ -863,14 +863,42 @@ final class RestRoutes {
 			return ! $undo && 'backups_for_restic_database_exchange_changed' === $review->get_error_code() ? ( $this->unreviewable( $request ) ?? $review ) : $review;
 		}
 		[ $id, $digest ] = $review;
+		// The exchange runs in a request that WordPress starts in maintenance; the page's tick is
+		// one with this job's control token, as for a file change (FileMaintenanceGate).
+		$control = bin2hex( $this->container->random()->bytes( 32 ) );
 		try {
 			$service = $this->container->database_changes();
-			$job     = $undo ? $service->start_undo( $id, get_current_user_id(), $digest ) : $service->start_apply( $id, get_current_user_id(), $digest );
+			$job     = $undo ? $service->start_undo( $id, get_current_user_id(), $digest, hash( 'sha256', $control ) ) : $service->start_apply( $id, get_current_user_id(), $digest, hash( 'sha256', $control ) );
 		} catch ( InvalidArgument | JobConflict $refused ) {
 			return $this->plan_error( $refused );
 		}
 		Cron::chain( $this->container );
-		return $this->respond( [ 'job' => $this->job_summary( $job ) ], 201, true );
+		return self::controlled(
+			$this->respond(
+				[
+					'job'           => $this->job_summary( $job ),
+					'control_token' => $control,
+				],
+				201,
+				true
+			),
+			$control
+		);
+	}
+
+	/**
+	 * Gives the client that confirmed a live change the control token of its job, which
+	 * maintenance admits to the job's routes before WordPress performs its ordinary
+	 * authentication and capability checks: as a cookie for the admin page, and in the answer
+	 * for a client that sends it as a header. Only the initiating client gets it.
+	 *
+	 * @param \WP_REST_Response $response Answer.
+	 * @param string            $control Control token.
+	 * @return \WP_REST_Response The answer with the cookie.
+	 */
+	private static function controlled( \WP_REST_Response $response, string $control ): \WP_REST_Response {
+		$response->header( 'Set-Cookie', 'bfr_file_control=' . $control . '; Path=/; Max-Age=' . DAY_IN_SECONDS . '; HttpOnly; SameSite=Strict' . ( is_ssl() ? '; Secure' : '' ) );
+		return $response;
 	}
 
 	/**
@@ -1142,18 +1170,17 @@ final class RestRoutes {
 			return $this->file_error( $refused );
 		}
 		Cron::chain( $this->container );
-		// Maintenance permits this job's control requests before WordPress performs its
-		// ordinary authentication and capability checks. Only the initiating client gets the token.
-		$response = $this->respond(
-			[
-				'job'           => $this->job_summary( $job ),
-				'control_token' => $control,
-			],
-			201,
-			true
+		return self::controlled(
+			$this->respond(
+				[
+					'job'           => $this->job_summary( $job ),
+					'control_token' => $control,
+				],
+				201,
+				true
+			),
+			$control
 		);
-		$response->header( 'Set-Cookie', 'bfr_file_control=' . $control . '; Path=/; Max-Age=' . DAY_IN_SECONDS . '; HttpOnly; SameSite=Strict' . ( is_ssl() ? '; Secure' : '' ) );
-		return $response;
 	}
 
 	/**

@@ -20,6 +20,17 @@ final class FileMaintenanceGate {
 	/** The plugin's WP-CLI command. CliCommand registers it under this name. */
 	public const string COMMAND = 'backups-for-restic';
 
+	/** Seconds after its last renewal at which core ends maintenance under any marker. */
+	public const int CORE_EXPIRY = 600;
+
+	/**
+	 * The job whose marker admitted this request when WordPress booted it, or null: such a
+	 * request loads only this plugin and releases only its events, for as long as it runs.
+	 *
+	 * @var string|null
+	 */
+	private static ?string $admitted = null;
+
 	/**
 	 * Called by the marker. Only the controller's requests may boot before cleanup.
 	 *
@@ -29,13 +40,15 @@ final class FileMaintenanceGate {
 	 * @param string $api Absolute namespace URL as computed by this installation.
 	 * @param string $admin Absolute admin.php URL of the plugin.
 	 * @param int    $updated Last successful heartbeat of the marker.
+	 * @param int    $expiry Seconds after the last heartbeat at which the marker stops holding the site in maintenance, at most core's ten minutes; a marker of an earlier version has none.
 	 * @return float Timestamp for core's maintenance check; zero admits this request.
 	 */
-	public static function stamp( string $id, string $grant, string $plugin, string $api, string $admin, int $updated ): float {
+	public static function stamp( string $id, string $grant, string $plugin, string $api, string $admin, int $updated, int $expiry = self::CORE_EXPIRY ): float {
 		// An expired marker must relinquish the cron queue and extension bootstrap
-		// as well as allowing normal public requests through core's grace period.
-		if ( time() - $updated >= 600 ) {
-			return (float) $updated;
+		// as well as allowing normal public requests through core's grace period. A marker
+		// that expires sooner gives core a time that is ten minutes old.
+		if ( time() - $updated >= max( 1, min( self::CORE_EXPIRY, $expiry ) ) ) {
+			return (float) min( $updated, time() - self::CORE_EXPIRY );
 		}
 		if ( defined( 'WP_CLI' ) && true === WP_CLI ) {
 			// WP-CLI switches core's maintenance check off for every command, so a command
@@ -63,7 +76,20 @@ final class FileMaintenanceGate {
 		// scheduled for the first normal cron boot after the job ends. A request that is
 		// not a cron request can still run cron, for example with ALTERNATE_WP_CRON.
 		add_filter( 'pre_get_ready_cron_jobs', self::ready_events( ... ), PHP_INT_MAX );
+		self::$admitted = $id;
 		return 0.0;
+	}
+
+	/**
+	 * The job whose maintenance admitted this request when WordPress booted it: the request
+	 * loads only this plugin, no theme, and releases only this plugin's events. Null for a
+	 * request that booted outside maintenance, or that the marker did not admit; a request
+	 * keeps the answer after the marker is gone.
+	 *
+	 * @return string|null Job ID.
+	 */
+	public static function admitted_for(): ?string {
+		return self::$admitted;
 	}
 
 	/**

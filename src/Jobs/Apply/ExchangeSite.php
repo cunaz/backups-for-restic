@@ -16,8 +16,10 @@ defined( 'ABSPATH' ) || exit;
 
 /**
  * What the database cannot tell: this plugin's path in the list of active plugins, the
- * capabilities that a database restore needs of its administrator, and whether WordPress finds
- * the file of a plugin path. WordPress supplies all three (Container::database_changes()).
+ * capabilities that a database restore needs of its administrator, whether WordPress finds
+ * the file of a plugin path, and whether this request is one that WordPress booted in the
+ * maintenance of a job and that the maintenance gate admitted. WordPress supplies all four
+ * (Container::database_changes()).
  */
 final readonly class ExchangeSite {
 
@@ -27,9 +29,11 @@ final readonly class ExchangeSite {
 	 * @param string|null             $plugin This plugin's path in active_plugins, or null if WordPress loads it otherwise.
 	 * @param \Closure():list<string> $capabilities The configured backup capability and the four that a database restore adds.
 	 * @param \Closure(string):bool   $installed Whether WordPress would load a path of active_plugins: valid, a PHP file, present.
+	 * @param \Closure(string):bool   $admitted Whether the maintenance of this job admitted this request when WordPress booted it, so that it loads only this plugin (FileMaintenanceGate::admitted_for()).
 	 */
-	public function __construct( public ?string $plugin, public \Closure $capabilities, public \Closure $installed ) {
+	public function __construct( public ?string $plugin, public \Closure $capabilities, public \Closure $installed, public \Closure $admitted ) {
 	}
+
 
 	/**
 	 * The capabilities and the path, checked.

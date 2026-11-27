@@ -98,6 +98,8 @@ echo json_encode(
 		],
 		'ready'     => apply_filters( 'pre_get_ready_cron_jobs', null ),
 		'theme'     => apply_filters( 'template_directory', '/themes/site' ),
+		// The marker loaded the gate; nothing else did.
+		'admitted'  => class_exists( \BackupsForRestic\WordPress\FileMaintenanceGate::class, false ) ? \BackupsForRestic\WordPress\FileMaintenanceGate::admitted_for() : null,
 	],
 	JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION
 );

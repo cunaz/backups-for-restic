@@ -453,7 +453,8 @@ final class Container {
 				$this->listed_plugin(),
 				static fn (): array => [ RestRoutes::capability(), ...RestRoutes::DATABASE_CAPABILITIES ],
 				// The test that wp_get_active_and_valid_plugins() applies to each entry.
-				static fn ( string $plugin ): bool => 0 === validate_file( $plugin ) && str_ends_with( $plugin, '.php' ) && file_exists( WP_PLUGIN_DIR . '/' . $plugin )
+				static fn ( string $plugin ): bool => 0 === validate_file( $plugin ) && str_ends_with( $plugin, '.php' ) && file_exists( WP_PLUGIN_DIR . '/' . $plugin ),
+				static fn ( string $job ): bool => FileMaintenanceGate::admitted_for() === $job
 			)
 		);
 	}

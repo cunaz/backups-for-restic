@@ -227,11 +227,6 @@ final class SessionDrainTest extends TestCase {
 		self::assertSame( [ 0.2 ], array_values( array_unique( array_slice( $this->slept, 1 ) ) ), 'The drain polls five times a second.' );
 	}
 
-	public function test_the_budget_covers_the_grace_period_and_the_minimum_wait(): void {
-		self::assertSame( 7.0, ( new SessionDrain() )->budget() );
-		self::assertSame( 0.75, ( new SessionDrain( 0.25, 9.0, 0.5 ) )->budget() );
-	}
-
 	public function test_completeness_tolerates_two_spoiled_readings_but_not_three(): void {
 		$server = $this->server( [ [ '7' ] ], null, [ [ '4', '3' ], [ '4', '3' ], [ '4', '4' ] ] );
 		self::assertSame( [ '7' ], ( new SwapCatalog( $server ) )->sessions( 'site' ) );

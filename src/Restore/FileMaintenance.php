@@ -12,6 +12,7 @@ namespace BackupsForRestic\Restore;
 use BackupsForRestic\Exception\StorageFailed;
 use BackupsForRestic\Jobs\JobStore;
 use BackupsForRestic\Storage\Files;
+use BackupsForRestic\WordPress\FileMaintenanceGate;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -45,9 +46,10 @@ final readonly class FileMaintenance {
 	 * @param string $id Job ID.
 	 * @param string $directory Private job directory.
 	 * @param string $grant SHA-256 of the scoped control token, empty for CLI.
+	 * @param int    $expiry Seconds after a renewal at which the marker stops holding the site in maintenance, at most core's ten minutes (FileMaintenanceGate::stamp()). The first tick renders it into the marker.
 	 * @throws StorageFailed If the job cannot take or refresh maintenance, or this server could keep running an earlier marker.
 	 */
-	public function enter( string $id, string $directory, string $grant ): void {
+	public function enter( string $id, string $directory, string $grant, int $expiry = FileMaintenanceGate::CORE_EXPIRY ): void {
 		$this->require_directory( $id, $directory );
 		if ( '' !== $grant && 1 !== preg_match( '/\A[0-9a-f]{64}\z/', $grant ) ) {
 			StorageFailed::raise( 'The maintenance control grant is invalid.', [ 'code' => 'maintenance_failed' ] );
@@ -67,7 +69,7 @@ final readonly class FileMaintenance {
 			// produces PHP string literals even when a path contains quote characters.
 			// phpcs:disable WordPress.PHP.DevelopmentFunctions.error_log_var_export -- Generate quoted PHP literals for the core maintenance file.
 			$args   = array_map( static fn ( string $value ): string => var_export( $value, true ), [ $id, $grant, $this->plugin, $this->api, $this->admin ] );
-			$script = '<?php $upgrading = (float) filemtime(__FILE__); if (is_file(' . var_export( $gate, true ) . ')) { require_once ' . var_export( $gate, true ) . '; $upgrading = \BackupsForRestic\WordPress\FileMaintenanceGate::stamp(' . implode( ',', $args ) . ',(int) $upgrading); }' . "\n";
+			$script = '<?php $upgrading = (float) filemtime(__FILE__); if (is_file(' . var_export( $gate, true ) . ')) { require_once ' . var_export( $gate, true ) . '; $upgrading = \BackupsForRestic\WordPress\FileMaintenanceGate::stamp(' . implode( ',', $args ) . ',(int) $upgrading' . ( FileMaintenanceGate::CORE_EXPIRY === $expiry ? '' : ',' . $expiry ) . '); }' . "\n";
 			// phpcs:enable WordPress.PHP.DevelopmentFunctions.error_log_var_export
 			Files::write_atomic( $proof, hash( 'sha256', $script ) );
 			Files::write_atomic( $temp, $script );
