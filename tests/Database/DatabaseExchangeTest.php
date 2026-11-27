@@ -2147,7 +2147,9 @@ final class DatabaseExchangeTest extends TestCase {
 		$endpoint = is_string( $endpoint ) && '' !== $endpoint ? $endpoint : 'localhost';
 		$this->admin->execute( 'CREATE USER ' . $account . " IDENTIFIED BY '" . $password . "'" );
 		try {
-			$this->admin->execute( 'GRANT SELECT ON `' . str_replace( '_', '\\_', $this->database ) . '`.* TO ' . $account );
+			// With partial_revokes on, a database grant matches its name literally.
+			$wildcards = '0' === $this->admin->rows( 'SELECT @@GLOBAL.partial_revokes AS enabled' )[0]['enabled'];
+			$this->admin->execute( 'GRANT SELECT ON `' . ( $wildcards ? str_replace( '_', '\\_', $this->database ) : $this->database ) . '`.* TO ' . $account );
 			// PROCESS shows the sessions of every account, so that the list can be shown complete.
 			$this->admin->execute( 'GRANT PROCESS ON *.* TO ' . $account );
 			$own = new \mysqli( $endpoint, $user, $password, $this->database );
