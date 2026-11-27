@@ -5,6 +5,7 @@ namespace BackupsForRestic\Tests\Unit\Database;
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use BackupsForRestic\Database\Restore\CreateStatement;
 use BackupsForRestic\Database\Restore\TableFile;
 use BackupsForRestic\Exception\FormatException;
 use BackupsForRestic\Exception\StorageFailed;
@@ -90,6 +91,35 @@ final class TableFileTest extends TestCase {
 				$batch = $file->batch( $file->position(), $rows );
 				$rows += $batch?->rows ?? 0;
 			}
+		} finally {
+			$file->close();
+		}
+	}
+
+	/**
+	 * A header line is read with the bound of a definition, CreateStatement::MAX_BYTES, not with
+	 * the 16 MiB of a row's statement: a definition one byte longer is refused as it is read.
+	 */
+	public function test_a_definition_line_is_read_with_the_bound_of_a_definition(): void {
+		$sql      = (string) preg_replace( '/^CREATE TABLE .*$/m', 'CREATE TABLE `wp_rows` (`a` int COMMENT \'' . str_repeat( 'x', CreateStatement::MAX_BYTES ) . '\') ENGINE=InnoDB;', StagedDump::table() );
+		$manifest = StagedDump::write( $this->directory, $sql );
+		try {
+			new TableFile( $this->directory, $manifest, 0, 'shadow', 'owner' );
+			self::fail( 'A definition beyond its bound was read.' );
+		} catch ( FormatException $refused ) {
+			self::assertSame( 'A staged database statement is missing, too large or unfinished.', $refused->getMessage() );
+		}
+	}
+
+	/** A row's statement keeps the bound of the importer, 16 MiB, beyond that of a definition. */
+	public function test_a_row_statement_longer_than_a_definition_is_read(): void {
+		$value    = str_repeat( 'y', CreateStatement::MAX_BYTES + 1 );
+		$sql      = str_replace( "(1,'same')", "(1,'" . $value . "')", StagedDump::table() );
+		$manifest = StagedDump::write( $this->directory, StagedDump::with_updated_trailer( $sql ) );
+		$file     = new TableFile( $this->directory, $manifest, 0, 'shadow', 'owner' );
+		try {
+			$batch = $file->batch( $file->data_offset, 0 );
+			self::assertGreaterThan( CreateStatement::MAX_BYTES, strlen( $batch?->sql ?? '' ) );
 		} finally {
 			$file->close();
 		}

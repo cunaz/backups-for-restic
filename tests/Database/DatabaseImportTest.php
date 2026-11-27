@@ -15,7 +15,6 @@ use BackupsForRestic\Database\Restore\RehearsalReport;
 use BackupsForRestic\Database\Restore\SwapCatalog;
 use BackupsForRestic\Database\Restore\MysqliConnection as RestoreConnection;
 use BackupsForRestic\Database\Restore\Session as RestoreSession;
-use BackupsForRestic\Database\Restore\TableFile;
 use BackupsForRestic\Database\Restore\TableImporter;
 use BackupsForRestic\Exception\DatabaseFailed;
 use BackupsForRestic\Exception\FormatException;
@@ -682,19 +681,32 @@ final class DatabaseImportTest extends TestCase {
 		return [] !== $this->db->rows( 'SELECT 1 AS present FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=' . RestoreSession::literal( $table ) );
 	}
 
-	/** Before, the import created its ledger and the first table and sent the definition. */
-	public function test_a_definition_beyond_max_allowed_packet_is_refused_before_the_ledger_and_any_table(): void {
-		$importer = new TableImporter( $this->reporting_16_kib(), $this->wide(), $this->directory, $this->token );
+	/**
+	 * A definition beyond max_allowed_packet is refused just before it is sent, at its table, with
+	 * the table in the context: the server took no statement beyond its limit, the tables before
+	 * it stay in their private shadows until the cleanup drops them, and a run with a larger limit
+	 * imports the rest. Before, the import sent the definition, and the server refused it (1153).
+	 */
+	public function test_a_definition_beyond_max_allowed_packet_is_refused_at_its_table_and_a_larger_limit_imports_the_rest(): void {
+		$manifest = $this->wide();
+		$importer = new TableImporter( $this->reporting_16_kib(), $manifest, $this->directory, $this->token );
 		try {
-			$importer->tick( 16 );
-			self::fail( 'The import of a definition beyond the packet limit began.' );
+			for ( $tick = 0; $tick < 10; ++$tick ) {
+				$importer->tick( 16 );
+			}
+			self::fail( 'A definition beyond the packet limit was sent.' );
 		} catch ( DatabaseFailed $refused ) {
 			self::assertSame( 'database_restore_packet_limit', $refused->context()['code'] ?? null, $refused->getMessage() );
 			self::assertSame( 'wp_wide', $refused->context()['table'] ?? null );
 			self::assertMatchesRegularExpression( '/\AThe CREATE statement of a table of the dump needs 2[0-9]{4} bytes of SQL and a max_allowed_packet of at least 2[0-9]{4} bytes; the database server allows 16384 bytes\. It was not sent\.\z/', $refused->getMessage() );
 		}
-		self::assertFalse( $this->present( $importer->tables->progress() ), 'The ledger was not created.' );
-		self::assertFalse( $this->present( $importer->tables->shadow( 0 ) ), 'No table was imported.' );
+		self::assertTrue( $this->present( $importer->tables->progress() ) );
+		self::assertSame( [ [ 'id' => '1' ], [ 'id' => '2' ] ], $this->db->rows( 'SELECT id FROM `' . $importer->tables->shadow( 0 ) . '` ORDER BY id' ), 'The first table was imported.' );
+		self::assertFalse( $this->present( $importer->tables->shadow( 1 ) ) );
+		// The server's own limit, as a run of the rehearsal after the host raised it.
+		$this->finish( $this->importer( $manifest ) );
+		self::assertTrue( $this->present( $importer->tables->shadow( 1 ) ) );
+		self::assertSame( [ [ 'id' => '1' ], [ 'id' => '2' ] ], $this->db->rows( 'SELECT id FROM `' . $importer->tables->shadow( 0 ) . '` ORDER BY id' ) );
 	}
 
 	/** Before, the import sent the definition. */
@@ -714,28 +726,6 @@ final class DatabaseImportTest extends TestCase {
 		}
 		self::assertSame( [ [ 'id' => '1' ], [ 'id' => '2' ] ], $this->db->rows( 'SELECT id FROM `' . $importer->tables->shadow( 0 ) . '` ORDER BY id' ) );
 		self::assertFalse( $this->present( $importer->tables->shadow( 1 ) ) );
-	}
-
-	/** As for the largest statement: of two definitions of the same size the first table is named. */
-	public function test_of_two_definitions_of_the_same_size_beyond_the_limit_the_first_table_is_named(): void {
-		$this->db->execute( 'CREATE TABLE wp_wide1 ' . self::columns() . ' ENGINE=InnoDB' );
-		$this->db->execute( 'CREATE TABLE wp_wide2 ' . self::columns() . ' ENGINE=InnoDB' );
-		$manifest = $this->stage_dump();
-		$importer = new TableImporter( $this->reporting_16_kib(), $manifest, $this->directory, $this->token );
-		$lengths  = [];
-		foreach ( [ 0, 1 ] as $number ) {
-			$file      = new TableFile( $this->directory, $manifest, $number, $importer->tables->shadow( $number ), $importer->tables->owner );
-			$lengths[] = strlen( $file->create->sql );
-			$file->close();
-		}
-		self::assertSame( $lengths[0], $lengths[1], 'The two definitions are of the same size.' );
-		try {
-			$importer->tick( 16 );
-			self::fail( 'The import of a definition beyond the packet limit began.' );
-		} catch ( DatabaseFailed $refused ) {
-			self::assertSame( 'database_restore_packet_limit', $refused->context()['code'] ?? null, $refused->getMessage() );
-			self::assertSame( 'wp_wide1', $refused->context()['table'] ?? null );
-		}
 	}
 
 	/** @return iterable<string, array{array<string,mixed>|null, string}> */
