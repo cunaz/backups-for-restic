@@ -355,6 +355,64 @@ final class RestoreJobTest extends TestCase {
 	}
 
 	/**
+	 * The confirmation of a live database apply for the rehearsal of a snapshot that holds no
+	 * database dump, which no review could give a token: the route answers what the review route
+	 * answers for that restore. Before, it refused the missing token first, with
+	 * database_exchange_changed, as if a review had changed.
+	 *
+	 * @param string $snapshot A snapshot with the database; the test makes one without.
+	 */
+	#[Depends( 'test_a_backup_for_the_restore' )]
+	public function test_the_apply_route_answers_what_the_review_answers_for_a_snapshot_without_a_database( string $snapshot ): void {
+		TestSite::idle( 600 );
+		[ $status, , $raw ] = TestSite::api( 'PUT', '/settings', [ 'values' => [ 'backup.database.enabled' => false ] ] );
+		self::assertSame( 200, $status, $raw );
+		try {
+			$backup = TestSite::wait_for( TestSite::start(), 1800 );
+		} finally {
+			[ $status, , $raw ] = TestSite::api( 'PUT', '/settings', [ 'values' => [ 'backup.database.enabled' => true ] ] );
+			self::assertSame( 200, $status, $raw );
+		}
+		self::assertSame( 'succeeded', $backup['state'], (string) json_encode( $backup['error'] ) );
+		self::assertNotSame( $snapshot, $backup['result']['snapshot'] );
+		TestSite::idle( 600 );
+		[ $status, $started, $raw ] = TestSite::api(
+			'POST',
+			'/jobs',
+			[
+				'type'             => 'restore',
+				'snapshot'         => (string) $backup['result']['snapshot'],
+				'paths'            => [ self::fixture() . '/' . self::FILE ],
+				'database_preview' => true,
+			]
+		);
+		self::assertSame( 201, $status, $raw );
+		$restore = (string) $started['job']['id'];
+		self::assertSame( 'failed', TestSite::wait_for( $restore, 1800 )['state'] );
+		[ $reviewed, $review, $raw ] = TestSite::api( 'POST', '/restores/' . $restore . '/database/plan' );
+		self::assertSame( 409, $reviewed, $raw );
+		self::assertNotSame( 'backups_for_restic_database_exchange_changed', $review['code'] ?? null, $raw );
+		foreach ( [ [], [ 'digest' => str_repeat( 'a', 64 ) ], [ 'digest' => str_repeat( 'a', 64 ), 'review_token' => 'not-a-token' ] ] as $partial ) {
+			[ $status, $refused, $raw ] = TestSite::api(
+				'POST',
+				'/restores/' . $restore . '/database/apply',
+				[
+					'reviewed'      => true,
+					'site_url'      => TestSite::url(),
+					'user_password' => TestSite::ADMIN_PASSWORD,
+				] + $partial
+			);
+			self::assertSame( $reviewed, $status, $raw );
+			self::assertSame( $review['code'] ?? null, $refused['code'] ?? null, $raw );
+			self::assertSame( $review['message'] ?? null, $refused['message'] ?? null, $raw );
+		}
+		// The shape of the confirmation is still checked first.
+		[ $status, $refused, $raw ] = TestSite::api( 'POST', '/restores/' . $restore . '/database/apply', [ 'reviewed' => true ] );
+		self::assertSame( 400, $status, $raw );
+		self::assertSame( 'backups_for_restic_live_confirmation', $refused['code'] ?? null, $raw );
+	}
+
+	/**
 	 * After an exchange the generation that is live keeps its own scheduled events. WordPress
 	 * reads them from the database again, and the heartbeat is scheduled if they lack it, as the
 	 * events of a backup made before this plugin was installed do. The same holds for roles.

@@ -857,7 +857,10 @@ final class RestRoutes {
 	private function start_database_change( \WP_REST_Request $request, bool $undo ): \WP_REST_Response|\WP_Error {
 		$review = $this->confirmed_plan( $request, $undo ? 'undo' : 'apply', true );
 		if ( $review instanceof \WP_Error ) {
-			return $review;
+			// A confirmation without the digest and token of a review: a restore that the review
+			// refuses, such as the rehearsal of a snapshot that holds no database dump, is answered
+			// with that refusal, not as a review that changed.
+			return ! $undo && 'backups_for_restic_database_exchange_changed' === $review->get_error_code() ? ( $this->unreviewable( $request ) ?? $review ) : $review;
 		}
 		[ $id, $digest ] = $review;
 		try {
@@ -868,6 +871,23 @@ final class RestRoutes {
 		}
 		Cron::chain( $this->container );
 		return $this->respond( [ 'job' => $this->job_summary( $job ) ], 201, true );
+	}
+
+	/**
+	 * What the review of a database apply answers for the restore that a refused confirmation
+	 * names, where it refuses that restore: the confirmation of a restore that cannot be reviewed
+	 * says what is the case, as the review route does.
+	 *
+	 * @param \WP_REST_Request<array<string, mixed>> $request Request.
+	 * @return \WP_Error|null The review's refusal, or null where the review accepts the restore.
+	 */
+	private function unreviewable( \WP_REST_Request $request ): ?\WP_Error {
+		try {
+			$this->container->database_changes()->preview( Decoded::string( $request->get_url_params()['id'] ?? null ), get_current_user_id() );
+		} catch ( InvalidArgument | JobConflict $refused ) {
+			return $this->plan_error( $refused );
+		}
+		return null;
 	}
 
 	/**
