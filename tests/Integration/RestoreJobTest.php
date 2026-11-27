@@ -504,7 +504,7 @@ final class RestoreJobTest extends TestCase {
 		self::assertNotSame( $snapshot, $backup['result']['snapshot'] );
 		TestSite::idle( 600 );
 		$database                   = TestSite::private_dir() . '/spool/database';
-		$expected                   = 'The database dump of this backup has a table or view named "wp_bfr_po\u202ests", with a character that does not print as itself, so the database rehearsal did not import it.';
+		$expected                   = 'The database dump of this backup has a table or view named "wp_bfr_po\u202ests", with a character that does not print as itself or with a dot, a slash or a backslash, so the database rehearsal did not import it.';
 		[ $status, $started, $raw ] = TestSite::api(
 			'POST',
 			'/jobs',

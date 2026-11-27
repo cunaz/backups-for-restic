@@ -303,9 +303,13 @@ final class ManifestTest extends TestCase {
 		yield 'a backslash' => [ 'wp_other\\posts' ];
 	}
 
-	/** They print as themselves; the staged file layout does not take them. */
+	/**
+	 * MySQL accepts them in a name, and the restore does not: refused with database_restore_name
+	 * and the name escaped, as the other names are. Before, the generic refusal of a format, which
+	 * the job reported as a repository that the plugin cannot read.
+	 */
 	#[DataProvider( 'names_with_the_characters_of_a_path' )]
-	public function test_a_name_with_the_characters_of_a_path_is_refused_as_outside_the_format( string $name ): void {
+	public function test_a_name_with_the_characters_of_a_path_is_refused_with_its_name_escaped( string $name ): void {
 		$data                      = self::data();
 		$data['tables'][0]['name'] = $name;
 		$data['tables'][0]['file'] = ( new \BackupsForRestic\Database\Dump\Table( $name, '', [], null, [] ) )->file();
@@ -313,8 +317,9 @@ final class ManifestTest extends TestCase {
 			Manifest::parse( json_encode( $data, JSON_THROW_ON_ERROR ), 'wp_' );
 			self::fail( 'A table name with the characters of a path was accepted.' );
 		} catch ( FormatException $refused ) {
-			self::assertSame( 'The database dump contains a table name outside this site or the supported name format.', $refused->getMessage() );
-			self::assertArrayNotHasKey( 'code', $refused->context() );
+			self::assertSame( 'database_restore_name', $refused->context()['code'] ?? null );
+			self::assertSame( Manifest::quoted( $name ), $refused->context()['table'] ?? null );
+			self::assertSame( 'The database dump contains a table or view whose name has a dot, a slash or a backslash; it is not restored.', $refused->getMessage() );
 		}
 		self::assertTrue( Manifest::printable( $name ) );
 	}

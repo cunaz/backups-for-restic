@@ -197,8 +197,16 @@ final readonly class Manifest {
 				]
 			);
 		}
+		// A dot, a slash or a backslash, which MySQL accepts in a name: refused as well, and named
+		// as the other names are, not as a dump that the plugin cannot read.
 		if ( 1 === preg_match( '/[.\\\\\/]/', $name ) ) {
-			throw new FormatException( 'The database dump contains a table name outside this site or the supported name format.' );
+			FormatException::raise(
+				'The database dump contains a table or view whose name has a dot, a slash or a backslash; it is not restored.',
+				[
+					'code'  => 'database_restore_name',
+					'table' => self::quoted( $name ),
+				]
+			);
 		}
 	}
 

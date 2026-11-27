@@ -287,7 +287,7 @@ final class JobMessagesTest extends TestCase {
 		self::assertStringContainsString( 'rename the table on the site, or leave it out of the backup', $general['hint'] );
 		$job->data['database_refused_name'] = '"wp_po\\u202ests"';
 		$named                              = Messages::job_failure( $job );
-		self::assertSame( 'The database dump of this backup has a table or view named "wp_po\\u202ests", with a character that does not print as itself, so the database rehearsal did not import it.', $named['message'] );
+		self::assertSame( 'The database dump of this backup has a table or view named "wp_po\\u202ests", with a character that does not print as itself or with a dot, a slash or a backslash, so the database rehearsal did not import it.', $named['message'] );
 		self::assertSame( $general['hint'], $named['hint'] );
 		// The name of another code's job is not used.
 		$job->error = new JobError( 'database_restore_format', 'The SQL dump could not be verified.', false );
