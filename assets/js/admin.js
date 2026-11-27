@@ -2239,6 +2239,7 @@
 					...databaseState( plan, undo ),
 					plan.entries.length ? table : null,
 					...plan.blockers.map( ( code ) => notice( 'warning', findingText( labels, code ) ) ),
+					plan.invisible_primary_key ? notice( 'info', __( 'The database server adds an invisible primary key, a column named my_row_id, to every table that it creates without one (sql_generate_invisible_primary_key), and this site’s database account cannot switch that off. A table of the backup without a primary key comes live with that column, which the backup’s table does not have.', 'backups-for-restic' ) ) : null,
 					plan.missing_privileges.length ? detailTable( 'bfr-database-privileges', [ [ __( 'Missing database privileges', 'backups-for-restic' ), plan.missing_privileges.join( ', ' ) ] ] ) : null,
 					! plan.write_allowed ? notice( 'info', __( 'This account cannot apply or undo live database changes.', 'backups-for-restic' ) ) : null,
 					! canApply && plan.write_allowed && ! plan.blockers.length ? notice( 'info', __( 'No database changes can be applied from this review.', 'backups-for-restic' ) ) : null,

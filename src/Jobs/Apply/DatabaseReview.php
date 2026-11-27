@@ -44,8 +44,8 @@ defined( 'ABSPATH' ) || exit;
  * @phpstan-type Role array{role:string,change:string,added:Listing,removed:Listing,denials_added:Listing,denials_removed:Listing}
  * @phpstan-type Roles array{entries:list<Role>,more:int,readable:bool}
  * @phpstan-type PluginChanges array{deactivated:Plugins,activated:Plugins,readable:bool}
- * @phpstan-type State array{kept:list<string>,restored:list<string>,plugin:array{entry:string|null,added:bool},plugins:PluginChanges,roles:Roles,missing_capabilities:list<string>}
- * @phpstan-type Preview array{restore:string,digest:string,applicable:bool,entries:list<Entry>,blockers:list<string>,missing_privileges:list<string>,kept:list<string>,restored:list<string>,plugin:array{entry:string|null,added:bool},plugins:PluginChanges,roles:Roles,missing_capabilities:list<string>}
+ * @phpstan-type State array{kept:list<string>,restored:list<string>,plugin:array{entry:string|null,added:bool},plugins:PluginChanges,roles:Roles,missing_capabilities:list<string>,invisible_primary_key?:bool}
+ * @phpstan-type Preview array{restore:string,digest:string,applicable:bool,entries:list<Entry>,blockers:list<string>,missing_privileges:list<string>,kept:list<string>,restored:list<string>,plugin:array{entry:string|null,added:bool},plugins:PluginChanges,roles:Roles,missing_capabilities:list<string>,invisible_primary_key?:bool}
  * @phpstan-type Target array{database:string,uuid:string,ids:array<string,string>,schemas:array<string,string>}
  */
 final readonly class DatabaseReview {
@@ -190,7 +190,9 @@ final readonly class DatabaseReview {
 			'schemas'  => $review['schemas'],
 		];
 		return [
-			'preview'      => self::summary( $restore, $user, $entries, $blockers, $inspection['missing_privileges'], [ 'apply', $sha, $target, $authority, $facts['capabilities'] ], $facts['state'] ),
+			// Whether the tables of the backup without a primary key come live with an invisible one,
+			// which the server adds and the site's account cannot switch off; not a blocker.
+			'preview'      => self::summary( $restore, $user, $entries, $blockers, $inspection['missing_privileges'], [ 'apply', $sha, $target, $authority, $facts['capabilities'] ], $facts['state'] + [ 'invisible_primary_key' => $review['invisible_keys'] ] ),
 			'source'       => $source,
 			'authority'    => $authority,
 			'path'         => $report['source_directory'],

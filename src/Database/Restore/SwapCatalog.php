@@ -371,13 +371,14 @@ final readonly class SwapCatalog {
 	 * grants, the settings and the list of live tables short without an error.
 	 *
 	 * @param list<string> $names Logical site tables in the snapshot.
-	 * @return array{inspection:Inspection,schemas:array<string,string>} Current live bindings.
+	 * @return array{inspection:Inspection,schemas:array<string,string>,invisible_keys:bool} Current live bindings, and whether the server gives a table without a primary key an invisible one (invisible_keys()).
 	 * @throws \Throwable If the inspection fails, or the session cannot be set or given back.
 	 */
 	public function review( array $names ): array {
 		$session = new Session( $this->connection, null );
 		try {
 			$inspection = $this->inspect( $names );
+			$invisible  = $this->invisible_keys();
 			$schemas    = [];
 			if ( [] === $inspection['blockers'] ) {
 				try {
@@ -400,9 +401,23 @@ final readonly class SwapCatalog {
 		}
 		$session->close();
 		return [
-			'inspection' => $inspection,
-			'schemas'    => $schemas,
+			'inspection'     => $inspection,
+			'schemas'        => $schemas,
+			'invisible_keys' => $invisible,
 		];
+	}
+
+	/**
+	 * Whether the server gives every table that it creates without a primary key an invisible
+	 * one, my_row_id (sql_generate_invisible_primary_key, MySQL 8.0.30 and later). Only an account
+	 * with SESSION_VARIABLES_ADMIN may switch it off for its session; the site's account cannot
+	 * (1227 on MySQL 8.4), so a table of the backup without a primary key comes live with a
+	 * column that the backup's has not. MariaDB has no such variable.
+	 *
+	 * @return bool Whether the server adds such keys for this session.
+	 */
+	public function invisible_keys(): bool {
+		return 'ON' === ( $this->connection->rows( "SHOW SESSION VARIABLES WHERE Variable_name = 'sql_generate_invisible_primary_key'" )[0]['Value'] ?? null );
 	}
 
 	/**

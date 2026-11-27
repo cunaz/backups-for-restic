@@ -2113,6 +2113,29 @@ final class DatabaseExchangeTest extends TestCase {
 		);
 	}
 
+	/**
+	 * A server that gives a table created without a primary key an invisible one, my_row_id: the
+	 * account of a site cannot switch that off (1227 on MySQL 8.4), so the review of an apply says
+	 * it, blocks nothing for it, and binds it in its digest. MariaDB has no such variable.
+	 */
+	public function test_the_review_says_that_the_server_adds_an_invisible_primary_key(): void {
+		$services = $this->services();
+		$without  = $services['changes']->preview( $services['source']->id, 1 );
+		self::assertFalse( $without['invisible_primary_key'] );
+		if ( ( new SwapCatalog( $this->direct ) )->facts()['mariadb'] ) {
+			return;
+		}
+		$this->db->execute( 'SET SESSION sql_generate_invisible_primary_key = ON' );
+		try {
+			$with = $services['changes']->preview( $services['source']->id, 1 );
+		} finally {
+			$this->db->execute( 'SET SESSION sql_generate_invisible_primary_key = OFF' );
+		}
+		self::assertTrue( $with['invisible_primary_key'] );
+		self::assertSame( $without['blockers'], $with['blockers'] );
+		self::assertNotSame( $without['digest'], $with['digest'] );
+	}
+
 	public function test_the_session_list_finds_an_account_named_in_another_script_on_a_latin1_connection(): void {
 		$this->mysql_only();
 		$user = 'bfr_тест_' . bin2hex( random_bytes( 4 ) );
