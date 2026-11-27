@@ -530,4 +530,48 @@ final class RestoreJobTest extends TestCase {
 			TestSite::idle( 600 );
 		}
 	}
+
+	/**
+	 * A table of 61 Cyrillic letters after the prefix, which MySQL takes: its dump file gets a name
+	 * of at most 255 bytes, so that a restore of the whole snapshot stages the database directory,
+	 * and the rehearsal imports the table. Before, the backup succeeded, and every restore of the
+	 * whole snapshot failed at staging with repository_damaged.
+	 *
+	 * @param string $snapshot A snapshot before the table existed.
+	 */
+	#[Depends( 'test_a_backup_for_the_restore' )]
+	public function test_a_table_with_a_long_name_in_another_script_is_backed_up_restored_whole_and_rehearsed( string $snapshot ): void {
+		TestSite::idle( 600 );
+		$db = MysqliConnection::connect( MysqliConnection::environment( 'BFR_DB_NAME', 'bfr_site' ) );
+		self::assertNotNull( $db );
+		$name = 'wp_' . str_repeat( 'ж', 61 );
+		$db->execute( 'CREATE TABLE `' . $name . '` (id INT PRIMARY KEY) ENGINE=InnoDB' );
+		$db->execute( 'INSERT INTO `' . $name . '` VALUES (1),(2),(3)' );
+		try {
+			$backup = TestSite::wait_for( TestSite::start(), 1800 );
+		} finally {
+			$db->execute( 'DROP TABLE `' . $name . '`' );
+		}
+		self::assertSame( 'succeeded', $backup['state'], (string) json_encode( $backup['error'] ) );
+		self::assertNotSame( $snapshot, $backup['result']['snapshot'] );
+		TestSite::idle( 600 );
+		[ $status, $started, $raw ] = TestSite::api(
+			'POST',
+			'/jobs',
+			[
+				'type'             => 'restore',
+				'snapshot'         => (string) $backup['result']['snapshot'],
+				'database_preview' => true,
+			]
+		);
+		self::assertSame( 201, $status, $raw );
+		$job = TestSite::wait_for( (string) $started['job']['id'], 3600 );
+		self::assertSame( 'succeeded', $job['state'], (string) json_encode( $job['error'] ) );
+		$report = json_decode( (string) file_get_contents( TestSite::private_dir() . '/' . $job['result']['database_report'] ), true, flags: JSON_THROW_ON_ERROR );
+		$tables = array_column( $report['tables'], null, 'name' );
+		self::assertArrayHasKey( $name, $tables );
+		self::assertSame( 3, $tables[ $name ]['snapshot_rows'] );
+		self::assertSame( [], $db->rows( "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_COMMENT LIKE 'backups-for-restic-restore/1:%'" ) );
+		TestSite::idle( 600 );
+	}
 }

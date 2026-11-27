@@ -278,6 +278,24 @@ final class ManifestTest extends TestCase {
 		}
 	}
 
+	/**
+	 * A name of 61 Cyrillic letters after the prefix, which MySQL takes: its dump file has the
+	 * name that the dump gives it, of at most 255 bytes, and the manifest accepts that file only;
+	 * the file name that an earlier dump gave it, 377 bytes, is refused.
+	 */
+	public function test_a_long_name_is_restored_from_the_file_of_at_most_255_bytes_that_the_dump_names(): void {
+		$name                      = 'wp_' . str_repeat( 'ж', 61 );
+		$data                      = self::data();
+		$data['tables'][0]['name'] = $name;
+		$data['tables'][0]['file'] = ( new \BackupsForRestic\Database\Dump\Table( $name, '', [], null, [] ) )->file();
+		self::assertLessThanOrEqual( 255, strlen( $data['tables'][0]['file'] ) );
+		self::assertSame( $name, Manifest::parse( json_encode( $data, JSON_THROW_ON_ERROR ), 'wp_' )->tables[0]['name'] );
+		$data['tables'][0]['file'] = '010-' . rawurlencode( $name ) . '.sql';
+		self::assertSame( 377, strlen( $data['tables'][0]['file'] ) );
+		$this->expectException( FormatException::class );
+		Manifest::parse( json_encode( $data, JSON_THROW_ON_ERROR ), 'wp_' );
+	}
+
 	/** @return iterable<string, array{string}> */
 	public static function names_with_the_characters_of_a_path(): iterable {
 		yield 'a dot' => [ 'wp_other.posts' ];
