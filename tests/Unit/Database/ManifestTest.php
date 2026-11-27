@@ -319,6 +319,37 @@ final class ManifestTest extends TestCase {
 		self::assertTrue( Manifest::printable( $name ) );
 	}
 
+	/**
+	 * Every code point of Manifest::INVISIBLE, the default-ignorable ones that render as nothing
+	 * and still count as letters, marks or symbols: each single one and each of a range, so that
+	 * none can leave the list without a failing test.
+	 *
+	 * @return iterable<string, array{int}>
+	 */
+	public static function invisible_code_points(): iterable {
+		$points = [ 0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x180B, 0x180C, 0x180D, 0x180F, 0x3164, 0xFFA0, ...range( 0xFE00, 0xFE0F ) ];
+		self::assertCount( 27, $points );
+		foreach ( $points as $point ) {
+			yield sprintf( 'U+%04X', $point ) => [ $point ];
+		}
+	}
+
+	#[DataProvider( 'invisible_code_points' )]
+	public function test_each_invisible_code_point_is_refused_and_escaped( int $point ): void {
+		$name                      = 'wp_po' . mb_chr( $point, 'UTF-8' ) . 'sts';
+		$data                      = self::data();
+		$data['tables'][0]['name'] = $name;
+		$data['tables'][0]['file'] = ( new \BackupsForRestic\Database\Dump\Table( $name, '', [], null, [] ) )->file();
+		try {
+			Manifest::parse( json_encode( $data, JSON_THROW_ON_ERROR ), 'wp_' );
+			self::fail( 'A name with an invisible character was accepted.' );
+		} catch ( FormatException $refused ) {
+			self::assertSame( 'database_restore_name', $refused->context()['code'] ?? null );
+			self::assertSame( '"wp_po' . sprintf( '\\u%04x', $point ) . 'sts"', $refused->context()['table'] ?? null );
+		}
+		self::assertFalse( Manifest::printable( $name ) );
+	}
+
 	public function test_a_view_whose_name_does_not_print_as_itself_is_refused_too(): void {
 		$data          = self::data();
 		$data['views'] = [ "wp_ti\u{200B}tles" ];
