@@ -2134,8 +2134,8 @@
 			].filter( ( [ listing ] ) => listing.entries.length );
 			return lists.length ? el( 'div', {}, lists.flatMap( ( [ listing, label ] ) => [ el( 'p', {}, [ label ] ), names( listing ) ] ) ) : '–';
 		}
-		function plugins( listing, text ) {
-			if ( ! listing.entries.length ) {
+		function plugins( listing, text, missing ) {
+			if ( ! listing || ! listing.entries.length ) {
 				return null;
 			}
 			return el( 'div', {}, [
@@ -2144,7 +2144,7 @@
 					el( 'thead', {}, [ el( 'tr', {}, [ el( 'th', { scope: 'col' }, [ __( 'Plugin', 'backups-for-restic' ) ] ), el( 'th', { scope: 'col' }, [ __( 'File on this site', 'backups-for-restic' ) ] ) ] ) ] ),
 					el( 'tbody', {}, listing.entries.map( ( entry ) => el( 'tr', {}, [
 						el( 'td', {}, [ el( 'code', {}, [ untrusted( entry.plugin ) ] ) ] ),
-						el( 'td', {}, [ entry.file ? __( 'Yes', 'backups-for-restic' ) : __( 'No: WordPress skips this plugin', 'backups-for-restic' ) ] ),
+						el( 'td', {}, [ entry.file ? __( 'Yes', 'backups-for-restic' ) : missing || __( 'No: WordPress skips this plugin', 'backups-for-restic' ) ] ),
 					] ) ) ),
 				] ),
 				more( listing ),
@@ -2188,7 +2188,14 @@
 			added,
 			...unreadable.map( ( text ) => notice( 'warning', text ) ),
 			plugins( plan.plugins.deactivated, __( 'Active now and inactive afterwards. WordPress does not run their deactivation routines.', 'backups-for-restic' ) ),
-			plugins( plan.plugins.activated, __( 'Inactive now and active afterwards. WordPress does not run their activation routines and skips a plugin whose file is missing. Such a plugin can change what accounts may do, also on the pages of Backups for restic, for example by filtering capabilities or the capability that Backups for restic requires. If your account then lacks access, deactivate that plugin on the Plugins screen.', 'backups-for-restic' ) ),
+			plugins( plan.plugins.activated, __( 'Inactive now and active afterwards. WordPress does not run their activation routines and skips a plugin whose file is missing. Such a plugin can change what accounts may do, also on the pages of Backups for restic, for example by filtering capabilities, the capability that Backups for restic requires or whether files may be changed, which takes the capability update_core away. This review checks your account under the roles as they are stored, without the filters of any plugin, and does not count a capability that only a filter grants. If your account then lacks access, deactivate that plugin on the Plugins screen; where your account can no longer open that screen, rename the plugin’s folder on the server, which deactivates it.', 'backups-for-restic' ) ),
+			plugins(
+				plan.plugins.copies,
+				undo
+					? __( 'Other copies of Backups for restic that the earlier database lists as active, for example in a folder from which the plugin was moved. They stay inactive: WordPress would load both copies, and the one that comes first would give its code to both.', 'backups-for-restic' )
+					: __( 'Other copies of Backups for restic that the backup lists as active, for example in a folder of an earlier installation. They stay inactive: WordPress would load both copies, and the one that comes first would give its code to both.', 'backups-for-restic' ),
+				__( 'No: kept out all the same, since a copy can be put there later', 'backups-for-restic' ),
+			),
 			roles,
 			plan.missing_capabilities.length ? detailTable( 'bfr-database-capabilities', [ [ __( 'Capabilities your account would lack afterwards', 'backups-for-restic' ), textList( plan.missing_capabilities ) ] ] ) : null,
 		];
