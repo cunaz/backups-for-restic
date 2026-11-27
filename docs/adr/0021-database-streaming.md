@@ -210,6 +210,25 @@ tick, at most about one tick of 20 seconds: an `ALTER TABLE` on that table, and 
 that queue behind it, wait that long. `mysqldump --single-transaction` holds it for the
 whole dump.
 
+## File names of at most 255 bytes (2026-11-27)
+
+A table's file is `010-`, its name with each byte outside `[A-Za-z0-9_$-]` percent-encoded,
+and `.sql` (`Table::file()`): 11 bytes and six for each Cyrillic letter after `wp_`, nine for
+each CJK one. MySQL takes 64 characters, so a name of more than 40 Cyrillic or 27 CJK letters
+gave a file name beyond the 255 bytes that filesystems take. The backup succeeded and said
+nothing, and no restore of the whole snapshot could stage its database directory afterwards:
+the staging refuses such a name as `repository_damaged`.
+
+A name whose file name fits keeps it, so the names of every dump that worked stay as they were.
+A longer one keeps as many of its characters, encoded, as fit before a tilde and the first 32
+hex digits of the SHA-256 of the whole name; for `wp_` and 61 Cyrillic letters ж:
+`010-wp_%D0%B6…%D0%B6~d851f9b4abb80bbe8891c57f13960224.sql`.
+Every other file name has the tilde encoded, so no two tables of a dump share a file; the cut
+falls between characters, and a name that is not UTF-8 is cut between its bytes. The manifest
+maps each name to its file as before, and the restore accepts for a table only the file name
+that `Table::file()` gives its name. A snapshot of an earlier version with such a name still
+cannot be staged with its database directory (docs/06).
+
 ## Alternatives considered
 - **Single dump file spooled to disk** (ADR 0005): plaintext on disk, restart from zero,
   poorer deduplication.

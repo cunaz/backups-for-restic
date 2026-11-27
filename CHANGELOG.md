@@ -831,6 +831,13 @@ All notable changes are documented here. The format follows
   without a primary key an invisible one (`sql_generate_invisible_primary_key`,
   `invisible_primary_key`), which the site's account cannot switch off: a table of the
   backup without a primary key then comes live with a column `my_row_id`. It blocks nothing.
+- The database dump gives every table a file name of at most 255 bytes. A table name of more
+  than 40 Cyrillic or 27 Chinese letters after the prefix gave a longer one, which no
+  filesystem takes: the backup succeeded, but no restore of the whole snapshot could stage
+  it, and the job said that the repository contained data that the plugin could not read. A
+  name whose file name fits keeps it; a longer one is cut between its characters and ends
+  with a hash of the whole name. A snapshot made before still holds the long name, and
+  docs/06 describes how to restore its database.
 - The database import uses what the dump's manifest records about each table. A dump with a
   statement larger than the 16 MiB that the import reads, or than the database server's
   `max_allowed_packet` takes, is refused before the first statement

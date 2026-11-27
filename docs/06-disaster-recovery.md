@@ -371,6 +371,28 @@ database directory from the staging ZIP there. Create an empty recovery database
 give its account access only to that database. Each table dump starts with a
 `DROP TABLE IF EXISTS` statement. Keep the current live database available for rollback.
 
+A snapshot made before 2026-11-27 of a site with a table whose name is long in another
+script, more than 40 Cyrillic or 27 Chinese letters after `wp_`, holds that table's file
+under a name of more than 255 bytes, which no filesystem takes. The plugin cannot stage the
+database directory of such a snapshot: a restore of the whole snapshot stops with "The
+repository contains data the plugin cannot read", although the repository is intact. Restore
+the site's files with a selection that leaves out the plugin's `spool` folder, and the
+database as this scenario describes. `tar -xf` writes every other file of the archive and
+stops at that one with "File name too long"; write it under a shorter name, which the import
+below takes as it takes the others:
+
+```bash
+tar -xf database.tar || true
+tar -tf database.tar | grep -E '/[^/]{256,}$' | while IFS= read -r member; do
+    short="$(dirname -- "$member")/010-long-$(printf '%s' "$member" | sha256sum | cut -c1-16).sql"
+    tar -xOf database.tar -- "$member" > "$short"
+    echo "$member -> $short"
+done
+```
+
+Later backups give such a table a file name of at most 255 bytes, which the plugin stages and
+restores ([ADR 0021](adr/0021-database-streaming.md)).
+
 In Bash, change into the directory containing `000-header.sql` and `manifest.json`.
 Check the table file names against the manifest, then import in name order using one
 database connection. Replace `recovery_user` and `recovery_database` with the account

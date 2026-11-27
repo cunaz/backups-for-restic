@@ -647,6 +647,11 @@ snapshot the database appears as a directory:
 
 Neither manifest carries hashes of files: restic authenticates every byte it restores, and a
 running SHA-256 cannot be carried across ticks ([ADR 0021](adr/0021-database-streaming.md)).
+A table's file is named `010-`, its name with each byte outside `[A-Za-z0-9_$-]`
+percent-encoded, and `.sql`. Where that takes more than 255 bytes, a name of more than 40
+Cyrillic or 27 Chinese letters after `wp_`, the file keeps as many encoded characters as fit
+and ends with `~`, 32 hex digits of the SHA-256 of the whole name and `.sql`; the manifest
+maps each name to its file, and the restore accepts only the file that the name gives.
 
 Format `backups-for-restic-dump/1`: one SQL statement per line, escaped values, hex-encoded
 binary, ≈ 1 MiB `INSERT` batches, and a trailer line `-- end table rows=<n> bytes=<n>` per
