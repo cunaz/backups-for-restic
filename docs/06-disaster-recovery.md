@@ -448,6 +448,8 @@ log has the details; the rehearsal's cleanup removes what it imported. Each case
   control character, a space other than the ordinary one, a character beyond the Basic
   Multilingual Plane, or a space at its end. Such a name can read as another one wherever it
   is shown, so since 2026-11-27 the plugin does not import such a dump; earlier versions did.
+  A name with a dot, a slash or a backslash, which MySQL accepts as well, is refused the same
+  way; earlier versions refused it as a dump that they could not read.
   The job's message and its log name the table in double quotes with escapes such as
   `\u202e`. Names in other scripts, with their accents and marks, are not affected. If the
   site needs that table, import the database by hand as above: open the snapshot again,

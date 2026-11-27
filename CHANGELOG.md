@@ -340,7 +340,10 @@ All notable changes are documented here. The format follows
   escaped. This changes what a restore accepts: earlier versions rehearsed and applied such a
   dump. The job and its log name the table escaped. A site that needs such a table restores
   its database by hand with the command-line client, or renames the table or leaves it out of
-  its backups before the next one (docs/06). Names in other scripts are not affected.
+  its backups before the next one (docs/06). Names in other scripts are not affected. A
+  name with a dot, a slash or a backslash, which MySQL accepts as well, is refused with the
+  same code and named the same way; earlier versions refused it without a code, and the job
+  said that the repository contained data that the plugin could not read.
 
 ### Fixed
 - The review and the discard of a database binding answer what is the case: a binding that was

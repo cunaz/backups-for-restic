@@ -229,11 +229,12 @@ The refusal has the code `database_restore_name`. It comes from `Manifest::parse
 the rehearsal or the apply sends a statement. Its context names the table as the page shows
 such a name, in double quotes with Go's escapes and the invisible characters above escaped
 as well (`Manifest::quoted()`), so that the log shows only printable characters; the
-rehearsal's job keeps that name, and its texts give it. The older check of the characters of
-a path comes after the check of printable characters: `.`, `/` and `\`, which print as
-themselves, are refused as outside the format of the staged files, without the code. Until
-the review of this change that check also held the ASCII controls and ran first, so that a
-name with a tab was refused without the code and without its name. A rehearsal or a review
+rehearsal's job keeps that name, and its texts give it. The check of the characters of a path
+comes after the check of printable characters: `.`, `/` and `\`, which print as themselves and
+which MySQL accepts in a name, are refused with the same code and the name escaped. Until the
+review of this change that check also held the ASCII controls and ran first, and it refused
+without the code, so that the job reported such a name as a repository that the plugin cannot
+read. A rehearsal or a review
 made before the change meets the same refusal when the review or the apply reads the staged
 manifest again. A site that needs such a table restores the database by hand with the
 command-line client, which imports any name that MySQL accepts, or renames the table, or
