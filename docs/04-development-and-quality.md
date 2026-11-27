@@ -186,6 +186,17 @@ backup roots, exclusions and the database dump. The database suite also imports 
 shadow tables. The file-plan tests exercise path policy and preconditions, and the
 WordPress integration suite verifies live application and undo (§5.2–5.3).
 
+The suite runs in one process under a memory limit of 128 MiB (`phpunit.xml.dist`), and with
+opcache off that process keeps the compiled code of every class it has loaded. The steps of a
+job take their memory budget from PHP's limit and from the memory that the process has
+reserved (`Engine\MemoryBudget`), so late in the suite they measured the suite, not a request:
+with 92 to 94 MiB reserved, their index had the last 2 to 4 MiB of the 96 that the budget
+allows, and one more test class before them made 25 of them refuse it as too large for the
+host, on PHP 8.3 and not on 8.4 (2026-11-27). The tests of the job steps therefore run under
+twice that limit (`tests/Support/RoomOfARequest`), the room that a request has beside its
+index. Tests about a limit set one of their own, relative to the memory in use or in a
+process of their own.
+
 ### 5.2 Conformance suite (restic CLI + rest-server)
 
 Defined in [ADR 0023](adr/0023-restic-cli-as-conformance-oracle.md): PHP-written
@@ -246,8 +257,9 @@ the database.
 
 The CI database matrix uses MySQL 8.4.13 and MariaDB 11.4.13, pinned by image digest. Every
 test of the suite skips when no server answers, so CI compares the skipped tests with
-`tests/Skips` (§6): none may skip on MySQL, and on MariaDB exactly the eight cases of the
-atomic exchange, which is MySQL-only by design. Shadow-import tests compare table
+`tests/Skips` (§6): none may skip on MySQL, and on MariaDB exactly the cases that
+`tests/Skips/database-mariadb.txt` lists, which need the atomic exchange, MySQL-only by
+design. Shadow-import tests compare table
 checksums, including invisible columns and expression defaults, and check that live tables
 stay unchanged. A parent sends SIGKILL at six DDL/transaction boundaries, then resumes the
 import and verifies duplicate rows exactly once. Foreign table collisions, an active
@@ -302,7 +314,15 @@ warning or deprecation reaches neither a response nor a test, only these logs. T
   of the private directory are not served. The download of restored content needs the
   WordPress password in the JSON body and the reports do not; wrong passwords of one user
   are counted, slowed down, locked and reported to `wp_login_failed` while another user is
-  unaffected.
+  unaffected. The discard of a database binding is refused without the acknowledgement, the
+  exact site address, a review token and digest of its own review or the right password,
+  while another request holds the runner lock and after the binding changed; its review names
+  a binding of this database, a damaged record and a database failure with codes of their own,
+  and the failure's error in the log of the job that holds the binding. A discard that meets
+  the runner lock keeps the binding and its review; the confirmed one records its digest, and
+  its tables stay listed, read from answers that succeeded, until they are marked as taken care
+  of, which needs the runner lock as well. A stopped apply and its undo answer with their
+  state, their counts and their error.
 - **`WordPressSiteTest`**: the wizard through the REST API against a TLS rest-server with its
   CA certificate, then a backup driven only by requests to `wp-cron.php`, `restic check
   --read-data`, a restore of the fixture's uploads directory, a database import with
@@ -346,7 +366,13 @@ warning or deprecation reaches neither a response nor a test, only these logs. T
   control characters, which it quotes), `backup`, `forget`,
   `prune` and `check` with `--wait`, `tick --until-idle`, a second job that is refused,
   forget and prune that are refused in retention mode external, `settings` with the
-  refusals of the settings page, and `cancel` and `logs` on a backup that is at work.
+  refusals of the settings page, and `cancel` and `logs` on a backup that is at work;
+  `database-discard`, which prints its review and digest, refuses `--yes`, a missing or wrong
+  site address, a digest of another review, `--site-url` without `--digest`, a `--digest`
+  without a value or an empty one, and a prompt without a terminal, and discards once the
+  address is typed on a terminal (`TestSite::wp_terminal()`, through script(1)) or passed with
+  `--site-url` and the digest of an earlier run; `database-discarded`, which lists the tables
+  of a discarded binding and ends that listing with `--done`.
 - **`MultisiteTest`**: on a second WordPress that is a multisite network
   (`bin/test-site.sh install-multisite`, never served, reached through WP-CLI): activation
   is refused for the network and for one site, and a plugin that is active all the same
@@ -426,7 +452,13 @@ on one site, without retries:
   repository password, each with the refusal of a wrong value;
 - the Environment tab on a site that cannot request itself: the browser makes the probe
   of the working directory, and the check says "protected";
-- a backup of 1 GiB of new data that is cancelled from the dashboard while it runs.
+- a backup of 1 GiB of new data that is cancelled from the dashboard while it runs;
+- a database restore whose private tables are on another database server: the undo card and
+  the list on the Restores tab offer the review of its discard, which shows a database name
+  with a right-to-left override escaped and the table names; a wrong site address, a wrong
+  password and a lost answer discard nothing, and the confirmed discard says what it forgot,
+  also when an older answer to the lists arrives after it; a log that cannot be read is
+  announced, and a lost answer to marking the tables as taken care of reads the lists again.
 
 The restore tests download the selected file, ZIP and report, and a restore of a snapshot
 that another client forgot after the page listed it says so in the restore's own words. On a
@@ -467,7 +499,7 @@ counted as killed that way. The gate runs that test again.
 | Core (`mutation`, `infection.json5.dist`) | `Crypto`, `Format`, `Engine\Forget` and `Database\Restore` without the ten classes whose tests need the database server | `ci.yml` | 89 % | 92 % |
 | Planner (`mutation:planner`) | `Restore\ApplyPlan`, `Restore\SiteLayout` | `ci.yml` | 87 % | 88 % |
 | File restore (`mutation:restore`) | the rest of `src/Restore` | `ci.yml` | 77 % | 81 % |
-| File apply jobs (`mutation:apply`) | `src/Jobs/Apply` without its database half: the three `Database*` classes and `ExchangeSite` | `ci.yml` | 79 % | 83 % |
+| File apply jobs (`mutation:apply`) | `src/Jobs/Apply` without its database half: the three `Database*` classes and `ExchangeSite` | `ci.yml` | 94 % | 95 % |
 | ZIP downloads (`mutation:zip`) | `src/Storage/Zip` | `ci.yml` | 83 % | 84 % |
 | Database (`mutation:database`) | all of `Database\Restore` and the database half of `src/Jobs/Apply`, killed by `tests/Unit/Database`, the unit tests of `DatabaseChanges` and `DatabaseReview`, and `tests/Database` against MySQL | `database-mutation.yml` | 80 % | 84 % |
 
@@ -486,7 +518,10 @@ others until tests raise it. Each gate's suite in `tests/Mutation` holds the uni
 classes it mutates, and a new one belongs there too: on 2026-11-23 three that `main` had gained
 since the gates were set up were missing (`PlanBuildTest`, `DatabaseChangesTest`,
 `DatabaseReviewTest`). Tests that reach the code from further away, such as the engine's, stay
-with the main configuration.
+with the main configuration. The file restore and apply gates shared the suite `restore`; since
+2026-11-27 the apply gate runs the suite `apply`, which adds the tests of the apply jobs in
+`tests/Unit/Jobs/Apply`. They reach much of `src/Restore` too, and the file restore gate, whose
+CI job took 118 of its 150 minutes on `5308b0b`, runs without them.
 
 **What a mutant process measures.** Infection runs each mutant in a PHPUnit process of its
 own and serves the mutated class there through a user-space `file://` stream wrapper in place
@@ -591,9 +626,18 @@ four cores; its minutes are those of the Infection step.
 | Core | 2 | 4,748 | 118 | 360 | 65 | 89.93 % | 92.22 % | 15.4, 15.7 | 92.22 %, 62.9 |
 | Planner | 1 | 749 | 13 | 81 | 2 | 87.45 % | 88.99 % | 1.1 | 88.99 %, 2.4 |
 | File restore | 1 | 3,707 | 178 | 641 | 27 | 77.91 % | 81.84 % | 28.4 | 81.81 %, 71.7 |
-| File apply jobs | 2 | 1,745 | 88 | 272 | 2 | 79.37 % | 83.58 % | 7.1, 7.1 | 83.52 %, 15.7 |
+| File apply jobs | 1 | 1,798 | 9 | 85 | 3 | 94.77 % | 95.25 % | 14.0 | 95.25 %, 15.6 |
 | ZIP downloads | 1 | 794 | 15 | 117 | 14 | 83.38 % | 84.98 % | 0.5 | 84.98 %, 1.7 |
 | Database | 2 | 4,278 | 197 | 566, 567 | 9 | 82.16 %, 82.14 % | 86.13 %, 86.11 % | 52.5, 48.5 | 85.98 %, 107.3 |
+
+The file apply jobs were measured again on 2026-11-27, with `main` at `3651682` and the tests of
+`tests/Unit/Jobs/Apply`, on three threads instead of eight: their row gives that run, and its
+last column CI's run of the same tests (`799b180`), which left the same mutants escaped, not
+covered and timed out. The floors are those scores rounded down. Before those tests, the same
+code had 1,798 mutants, 75 of them not covered, 274 escaped and 3 timed out: 80.59 % and
+84.10 % covered in 27.8 minutes on three threads, and 80.65 % and 84.16 % in CI's run of
+`5308b0b` (27 minutes). The gate takes less time with the tests: a mutant that a test kills
+stops at that test, while an escaped one runs every test that covers it.
 
 The database gate's figures in this table come from one server that all its processes shared;
 with a server per process the same code scores 80.69 % and 84.59 % ("One server per process",
@@ -606,7 +650,10 @@ ones on three states of `main` and CI's two, mutant for mutant. The core and the
 the same figures in their two final runs, and CI's run on the final state gave the core's too,
 with five mutants of `Polynomial` timed out instead of killed. Two mutants of `PlanBuild` (the
 `0` of `$this->counts['rows'] ?? 0`, lowered) were killed in some runs and not in others, CI's
-included, and so were one mutant of `ApplyManifest` between two local runs of the file restore
+included (on `5308b0b` the one in `PlanBuild::apply()` escaped locally and was killed in CI's
+run; since the tests of `tests/Unit/Jobs/Apply` a report that names its first path again in a
+later tick kills it whatever the run: the lowered claim is read back from its bucket and refused),
+and so were one mutant of `ApplyManifest` between two local runs of the file restore
 gate and one of `DirectorySpellings` (line 304) in CI's. So CI scored 79.31 % and 83.52 % for
 the apply gate and 77.88 % and 81.81 % for file restore, which are also the scores over the
 mutants that every run on the same code killed. On `662c8b1` CI scored the same for the planner,
@@ -650,8 +697,10 @@ is on. It then clears the first server as a mutant process clears its own, becau
 test run has no such process: a gate that was stopped while a test had lowered
 `max_allowed_packet` would otherwise fail the next one's initial run. After the gate, a failed
 one too, it checks that every server ran through it without a restart (`Uptime`, held to the
-time of that server's own answer), which would have failed or skipped the tests on it and reset
-its counters,
+time at which that server's own question began, `DatabaseServers::asked()`: the uptime is read
+after that moment, and the time after the whole answer could be later than it by what the
+questions about the Performance Schema took), which would have failed or skipped the tests on
+it and reset its counters,
 and that its Performance Schema could instrument every thread: a server out of thread instances
 leaves connections out of `performance_schema.processlist` while `Threads_connected` counts
 them, and the exchange's session check (`SwapCatalog::complete()`) then fails whatever the
@@ -784,7 +833,10 @@ The escaped mutants by class with `main` at `e40ab18`, the work of a later packa
 - File restore: `FileChange` 146, `Staging` 97, `DiskFilePlan` 83, `DirectorySpellings` 53,
   `ApplyManifest` 52, `FileMaintenance` 51, `LiveSpellings` 44, `KeptList` 32, `ChunkDigest` 28,
   `SnapshotBrowser` 25, `FileVerification` 17, `FileSpace` 11, `StagedRestore` 2.
-- File apply jobs: `FileChanges` 128, `FilePlans` 76, `PlanBuild` 57, `ApplyJournal` 11.
+- File apply jobs, with `main` at `3651682` and the tests of `tests/Unit/Jobs/Apply`
+  (2026-11-27): `FileChanges` 40, `FilePlans` 22, `PlanBuild` 18, `ApplyJournal` 5. The pull
+  request that added those tests names each with the reason why no test can kill it, or with
+  what a test would need.
 - ZIP downloads: `ZipWriter` 87, `ZipRecords` 29, `Crc32` 1. The last is equivalent: a 33rd
   row of the matrix in `Crc32::power()`, which no 32-bit vector reads.
 - Database, with one server per process (2026-11-26, the same code): `Jobs\Apply\DatabaseChanges`
