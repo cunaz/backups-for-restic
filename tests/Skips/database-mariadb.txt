@@ -74,3 +74,6 @@ BackupsForRestic\Tests\Database\DatabaseExchangeTest::test_a_binding_whose_saved
 BackupsForRestic\Tests\Database\DatabaseExchangeTest::test_the_block_of_a_new_apply_the_list_and_the_review_follow_what_the_server_says_now
 BackupsForRestic\Tests\Database\DatabaseExchangeTest::test_an_interrupted_import_back_on_its_server_holds_a_new_apply_until_it_is_removed
 BackupsForRestic\Tests\Database\DatabaseExchangeTest::test_a_binding_whose_owner_names_another_place_than_its_saved_plan_is_never_foreign_on_its_own_server
+# The review of an undo under the site's policy and the requests that run the exchange: each
+# needs an exchange or its undo, so they call mysql_only() too.
+BackupsForRestic\Tests\Database\DatabaseExchangeTest::test_an_undo_review_that_the_sites_policy_blocks_answers_with_its_blockers

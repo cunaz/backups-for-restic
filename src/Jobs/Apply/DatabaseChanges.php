@@ -767,7 +767,11 @@ final readonly class DatabaseChanges implements StepProvider {
 		$required  = [];
 		if ( $this->prefix !== $plan->document['prefix'] ) {
 			$blockers[] = 'wordpress_environment';
-		} else {
+		}
+		// A review that the site's policy blocks cannot be confirmed: it answers with its
+		// blockers, as the apply review does, and does not ask the retained tables, whose
+		// refusal, such as another request working on them, would hide those blockers.
+		if ( [] === $blockers ) {
 			// As in the apply review: the comparison first, then the authority if nothing blocks,
 			// so that both reviews answer the same for the same account.
 			try {

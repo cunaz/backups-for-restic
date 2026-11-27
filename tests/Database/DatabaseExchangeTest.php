@@ -2439,4 +2439,53 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertSame( [], $services['changes']->foreign_bindings()['jobs'] );
 		self::not_discarded( 'database_binding_verified', fn () => $services['changes']->discard_review( $import->id, 1 ) );
 	}
+
+	/**
+	 * Holds the lock that every operation on an exchange's private tables takes, as a request
+	 * that works on them does, and gives it back after the work.
+	 *
+	 * @template T
+	 * @param \Closure():T $work What runs while another session holds the lock.
+	 * @return T What the work returns.
+	 */
+	private function while_another_session_works_on( Job $owner, \Closure $work ): mixed {
+		$owned = DatabaseGeneration::load( $this->direct, $owner )->exchange()->owned;
+		$other = MysqliConnection::connect( $this->database );
+		self::assertNotNull( $other );
+		$lock = self::text( substr( 'bfr-restore-' . hash( 'sha256', $owned->progress() ), 0, 64 ) );
+		self::assertSame( '1', $other->rows( 'SELECT GET_LOCK(' . $lock . ', 0) AS acquired' )[0]['acquired'] );
+		try {
+			return $work();
+		} finally {
+			$other->rows( 'SELECT RELEASE_LOCK(' . $lock . ') AS released' );
+			$other->mysqli->close();
+		}
+	}
+
+	public function test_an_undo_review_that_the_sites_policy_blocks_answers_with_its_blockers(): void {
+		$this->mysql_only();
+		$services = $this->services();
+		$applied  = self::applied( $services );
+		$this->while_another_session_works_on(
+			$applied,
+			static function () use ( $services, $applied ): void {
+				// User 2 lacks what a database restore needs: the review says so, as the review of
+				// the apply does. Before, it compared the generations first and ended in the
+				// conflict of the busy tables, which hid the blocker.
+				$blocked = $services['changes']->preview_undo( $applied->id, 2 );
+				self::assertFalse( $blocked['applicable'] );
+				self::assertSame( [ 'database_account' ], $blocked['blockers'] );
+				self::assertSame( DatabaseReview::blank( self::OWN ), array_intersect_key( $blocked, DatabaseReview::blank( self::OWN ) ) );
+				// Where nothing blocks, the comparison still comes first and meets the busy tables.
+				try {
+					$services['changes']->preview_undo( $applied->id, 1 );
+					self::fail( 'The review of an undo whose tables are busy did not say so.' );
+				} catch ( JobConflict $busy ) {
+					self::assertSame( 'database_restore_busy', $busy->context()['code'] ?? null );
+				}
+			}
+		);
+		self::assertTrue( $services['changes']->preview_undo( $applied->id, 1 )['applicable'] );
+		self::assertSame( [ 'database_account' ], $services['changes']->preview_undo( $applied->id, 2 )['blockers'] );
+	}
 }
