@@ -392,7 +392,14 @@ final class RestoreJobTest extends TestCase {
 		[ $reviewed, $review, $raw ] = TestSite::api( 'POST', '/restores/' . $restore . '/database/plan' );
 		self::assertSame( 409, $reviewed, $raw );
 		self::assertNotSame( 'backups_for_restic_database_exchange_changed', $review['code'] ?? null, $raw );
-		foreach ( [ [], [ 'digest' => str_repeat( 'a', 64 ) ], [ 'digest' => str_repeat( 'a', 64 ), 'review_token' => 'not-a-token' ] ] as $partial ) {
+		foreach ( [
+			[],
+			[ 'digest' => str_repeat( 'a', 64 ) ],
+			[
+				'digest'       => str_repeat( 'a', 64 ),
+				'review_token' => 'not-a-token',
+			],
+		] as $partial ) {
 			[ $status, $refused, $raw ] = TestSite::api(
 				'POST',
 				'/restores/' . $restore . '/database/apply',
