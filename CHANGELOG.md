@@ -206,6 +206,21 @@ All notable changes are documented here. The format follows
   removed it.
 
 ### Security
+- A live database exchange runs only in a request that WordPress started in its maintenance
+  and that the maintenance gate admitted, which loads only this plugin: the job's WP-Cron
+  tick, a tick of the admin page with the job's control token, which a database apply and undo
+  now get as a file change does, or the plugin's WP-CLI command. Before, the request that
+  entered maintenance ran the exchange and went on with the code of every plugin that was
+  active when it started: WP-Cron ran the other due events of its list against the restored
+  database and rescheduled them into its cron array, and every request ran its plugins'
+  shutdown hooks there. The tick that enters maintenance now ends there. A database marker
+  stops holding the site two minutes after its last renewal; the next tick then leaves
+  maintenance and stops the job with `database_exchange_unadmitted` before it changes a table.
+  A WP-CLI run that started before maintenance ends its loop and says so. A request whose
+  exchange may have committed and failed afterwards, as after a lost reply, drops what it
+  cached of the options, so that it writes no cron array of the earlier database back. A
+  capability that only a regular plugin or the theme grants the confirming administrator now
+  stops the job at the exchange, as for a file change.
 - The discard of a database restore binding whose private tables are on another database
   server or in another database is reviewed and confirmed as an undo is. Before, the REST
   route forgot the binding, and with it the undo of that restore, after the WordPress password
@@ -334,6 +349,31 @@ All notable changes are documented here. The format follows
   terminal through the host name of a snapshot.
 
 ### Fixed
+- A database restore and its undo never leave another copy of Backups for restic active. A
+  list of active plugins that named a copy in another folder started it next to the running
+  one, and the copy first in the list gave every class to both. Every such entry now stays
+  inactive: a file on the site whose plugin header has this plugin's text domain, also in a
+  renamed folder or under a renamed main file, or, without a file, a main file named as this
+  plugin's. The review lists these copies apart, with whether each file is on the site, before
+  the administrator confirms, and the exchange stops where the list names other copies than the
+  review found.
+- On a site whose database tables and connection use latin1, the review, the exchange and the
+  undo read the backup's and the earlier database's roles, active plugins and the
+  administrator's record as WordPress reads them. Before, they were read in utf8mb4, and a
+  role or capability whose name is not ASCII refused the restore as a role map that WordPress
+  does not write; where the connection converts into latin1 tables, the list of active plugins
+  that the exchange wrote held bytes that WordPress read as others.
+- The review of a database undo that the site's policy blocks answers with its blockers, as the
+  review of the restore does. Before, it compared the two generations first, and another request
+  working on the private tables ended it with an error that hid the blockers.
+- The confirmation of a live database restore without the digest and token of a review, for the
+  rehearsal of a snapshot that holds no database dump, is answered with what the review answers
+  for that restore. Before, it was answered as a review that changed
+  (`database_exchange_changed`).
+- The review's note on plugins that start says what the check of the confirming account reads:
+  the roles as stored, without the filters of any plugin, so that a capability that only a filter
+  grants counts as missing, while a filter of an active plugin that takes one away refuses the
+  account; and what to do where the account can no longer open the Plugins screen.
 - The review and the discard of a database binding answer what is the case: a binding that was
   discarded already, one whose job or undo has not ended, a server that reports no server UUID,
   a damaged record and an unreadable job document each have a code and text of their own, and a

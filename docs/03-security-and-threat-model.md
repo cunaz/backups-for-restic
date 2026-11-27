@@ -485,15 +485,22 @@ wrong passwords per user, slows them down and reports them to `wp_login_failed` 
 Multisite is refused. The download handler accepts a one-time bearer grant issued through
 the authenticated REST API; the grant of a restored file or ZIP also needs the WordPress
 password and is recorded (§5.5). It uses POST, streams the verified descriptor and disables
-caching. File-change maintenance admits the initiating control cookie or header to the
-ordinary WordPress authorization checks for that job; a `rest_route` in a form body, by
-which WordPress would route the request elsewhere, is refused. It also admits
-`wp-cron.php` and the plugin's own WP-CLI command. Any other WP-CLI command runs with the
-site's plugins, as during core's maintenance. An admitted request loads only this plugin,
-releases only its cron events and cannot store the plugin list it booted with. During
-maintenance the worker sees filters only from `wp-config.php` and must-use plugins, so a
-`file_mod_allowed` or capability filter in a regular plugin or the theme applies at
-confirmation and preflight only (ADR 0041). The plugin enqueues admin assets
+caching. The maintenance of a live file change or database exchange admits the initiating
+control cookie or header to the ordinary WordPress authorization checks for that job; a
+`rest_route` in a form body, by which WordPress would route the request elsewhere, is
+refused. It also admits `wp-cron.php` and the plugin's own WP-CLI command. Any other WP-CLI
+command runs with the site's plugins, as during core's maintenance. An admitted request loads
+only this plugin, releases only its cron events and cannot store the plugin list it booted
+with. During maintenance the worker sees filters only from `wp-config.php` and must-use
+plugins, so a `file_mod_allowed` or capability filter in a regular plugin or the theme applies
+at confirmation and preflight only (ADR 0041); for a database exchange, a capability that only
+such code grants stops the job at the exchange. A database exchange runs only in such an
+admitted request, so that no plugin of the generation that was live goes on after the RENAME
+against the one that is live then; the tick that enters maintenance ends there, and a database
+marker stops holding the site and admitting requests two minutes after its last renewal, after
+which the job stops before it changes a table (ADR 0043). The control token of a database apply
+and undo is issued and scoped as that of a file change: to the confirming client only, and
+the gate admits it only to that job's routes while its marker holds the site. The plugin enqueues admin assets
 only on its own screen and uses local WordPress scripts.
 
 The routes and the command that read snapshots (`GET /snapshots…`, `ls`) treat every name,
