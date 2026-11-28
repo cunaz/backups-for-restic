@@ -144,6 +144,25 @@ final class DatabaseChangesTest extends TestCase {
 		self::assertTrue( $changes->awaits_admission( $job( JobType::DatabaseUndo ) ), 'The maintenance of another job admitted this request.' );
 	}
 
+	public function test_only_a_database_job_at_its_exchange_says_whether_it_waits_or_holds_the_site(): void {
+		$job         = static function ( JobType $type, array $data, JobState $state = JobState::Running, string $step = 'swapping_database' ): Job {
+			$job        = new Job( '20260101T000000Z-' . substr( hash( 'sha256', $type->value . $state->value . $step . json_encode( $data ) ), 0, 6 ), $type, 'manual', 1 );
+			$job->state = $state;
+			$job->step  = $step;
+			$job->data  = $data;
+			return $job;
+		};
+		$waiting     = [ 'database_waiting_since' => 1767225600 ];
+		$maintenance = [ 'database_maintenance' => 1767225600.5 ];
+		self::assertSame( 'waiting', DatabaseChanges::exchange( $job( JobType::DatabaseApply, $waiting ) ) );
+		self::assertSame( 'maintenance', DatabaseChanges::exchange( $job( JobType::DatabaseUndo, $maintenance ) ) );
+		self::assertSame( 'maintenance', DatabaseChanges::exchange( $job( JobType::DatabaseApply, $waiting + $maintenance ) ), 'Maintenance comes first.' );
+		self::assertNull( DatabaseChanges::exchange( $job( JobType::DatabaseApply, [] ) ) );
+		self::assertNull( DatabaseChanges::exchange( $job( JobType::Apply, $maintenance ) ), 'A file apply has its own maintenance.' );
+		self::assertNull( DatabaseChanges::exchange( $job( JobType::DatabaseApply, $maintenance, JobState::Failed ) ) );
+		self::assertNull( DatabaseChanges::exchange( $job( JobType::DatabaseUndo, $waiting, JobState::Running, 'recording' ) ) );
+	}
+
 	public function test_a_stuck_generation_does_not_keep_older_ones_from_their_cleanup(): void {
 		$older = $this->owner(
 			'20260101T000001Z-aaaaaa',

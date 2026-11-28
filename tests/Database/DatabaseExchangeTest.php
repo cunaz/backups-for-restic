@@ -3035,7 +3035,9 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertSame( 'database_exchange_unadmitted', $stopped->error?->code );
 		self::assertFileDoesNotExist( $marker );
 		self::assertSame( 'live-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
-		self::assertNotContains( 'The database exchange ran in a request that WordPress started in maintenance.', array_column( $services['jobs']->log( $stopped )->read( 50 ), 'message' ) );
+		$log = array_column( $services['jobs']->log( $stopped )->read( 50 ), 'message' );
+		self::assertNotContains( 'The database exchange ran in a request that WordPress started in maintenance.', $log );
+		self::assertContains( 'The request that was to run the database exchange came when the maintenance for it had ended.', $log );
 	}
 
 	public function test_without_a_request_that_the_plugin_starts_the_exchange_waits_with_the_site_up_and_then_ends(): void {
@@ -3057,11 +3059,21 @@ final class DatabaseExchangeTest extends TestCase {
 			self::assertFileDoesNotExist( $marker );
 			$services['clock']->seconds += 60;
 		}
-		$log = array_column( $services['jobs']->log( $job )->read( 50 ), 'message' );
-		self::assertCount( 1, array_filter( $log, static fn ( string $message ): bool => str_starts_with( $message, 'The database exchange waits for the Restores tab' ) ), 'The job says once what it waits for.' );
+		$entries = $services['jobs']->log( $job )->read( 50 );
+		$log     = array_column( $entries, 'message' );
+		$waits   = array_values( array_filter( $entries, static fn ( array $entry ): bool => str_starts_with( $entry['message'], 'The database exchange waits for the Restores tab' ) ) );
+		self::assertCount( 1, $waits, 'The job says once what it waits for.' );
+		$since = $job->data['database_waiting_since'] ?? null;
+		self::assertIsInt( $since );
+		self::assertSame( [ 'until' => $since + DatabaseChanges::WAIT ], $waits[0]['context'] );
 		self::assertNotContains( 'The site is in maintenance; the database exchange waits for a request that WordPress starts in it, which loads only this plugin.', $log );
-		$services['clock']->seconds += DatabaseChanges::WAIT;
-		$stopped                     = self::advance( $services['runner'], $job );
+		// A second before the end of the wait it still waits; at its end the job ends.
+		$services['clock']->seconds = $since + DatabaseChanges::WAIT - 1;
+		$job                        = $services['runner']->tick( 0.08 )->job;
+		self::assertNotNull( $job );
+		self::assertSame( JobState::Running, $job->state );
+		$services['clock']->seconds = $since + DatabaseChanges::WAIT;
+		$stopped                    = self::advance( $services['runner'], $job );
 		self::assertSame( JobState::Failed, $stopped->state );
 		self::assertSame( 'database_exchange_unadmitted', $stopped->error?->code );
 		self::assertFalse( $stopped->error->retryable );
@@ -3286,5 +3298,51 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertSame( 1, $first['plugins']['copies']['more'] );
 		self::assertSame( $first['plugins'], $second['plugins'] );
 		self::assertNotSame( $first['digest'], $second['digest'] );
+	}
+
+	public function test_the_admitted_request_renews_the_maintenance_as_soon_as_it_begins(): void {
+		$this->mysql_only();
+		// The request comes in the last second of the window; the wait begins with its grace of two
+		// seconds, in which the drain neither looks nor renews.
+		$seen         = new \ArrayObject();
+		$site         = new \ArrayObject( [ 'root' => '' ] );
+		$drain        = new SessionDrain(
+			2.0,
+			10.0,
+			5.0,
+			0.05,
+			0.1,
+			sleep: static function ( float $seconds ) use ( $seen, $site ): void {
+				usleep( (int) ( $seconds * 1e6 ) );
+				if ( ! isset( $seen['held'] ) ) {
+					clearstatcache( true );
+					$seen['held'] = time() - (int) filemtime( $site['root'] . '/.maintenance' ) < DatabaseChanges::WINDOW;
+				}
+			}
+		);
+		$services     = $this->services( $drain );
+		$site['root'] = $services['site'];
+		$job          = self::in_maintenance( $services );
+		self::assertTrue( touch( $services['site'] . '/.maintenance', time() - DatabaseChanges::WINDOW + 1 ) );
+		$applied = self::advance( $services['runner'], $job );
+		self::assertSame( JobState::Succeeded, $applied->state, $applied->error?->message ?? '' );
+		self::assertTrue( $seen['held'] ?? false, 'The marker still held the site after the grace.' );
+	}
+
+	public function test_a_statement_that_warns_is_refused_with_the_number_of_its_first_warning(): void {
+		// The plugin's connection refuses every warning; a caller that answers one of them with a
+		// code reads its number (WordPressState::received()).
+		try {
+			$this->direct->rows( "SELECT CAST('x' AS SIGNED) AS n" );
+			self::fail( 'A statement that warns was not refused.' );
+		} catch ( DatabaseFailed $refused ) {
+			self::assertSame(
+				[
+					'warnings' => 1,
+					'warning'  => 1292,
+				],
+				$refused->context()
+			);
+		}
 	}
 }
