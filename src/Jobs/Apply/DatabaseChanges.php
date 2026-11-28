@@ -75,13 +75,17 @@ final readonly class DatabaseChanges implements StepProvider {
 	private const int DISCARD_VERSION = 1;
 
 	/**
-	 * Seconds that the site stays in maintenance for an exchange that no request booted in that
-	 * maintenance has begun: after them the marker no longer holds the site, nor admits a
-	 * request (FileMaintenanceGate::stamp()), and the next tick of the job ends the attempt. An
-	 * admitted request renews the marker before it waits for the requests from before
-	 * maintenance, at most SessionDrain's bound of 60 seconds, so that the wait stays inside it.
+	 * Seconds after its last renewal at which the marker of an exchange no longer holds the site
+	 * in maintenance, nor admits a request (FileMaintenanceGate::stamp()). The tick that enters
+	 * maintenance renews it, and the admitted request renews it when it begins and about once a
+	 * second while it waits for the requests from before maintenance (SessionDrain::wait()), so
+	 * that only the arrival of that request has to fit in it. The plugin brings that request at
+	 * once (DRIVERS); a minute leaves room for a host whose few PHP workers are still busy with
+	 * the requests before it. Where it never comes, as when the browser was closed in that
+	 * second, the site leaves maintenance a minute after the entry, and the next tick of the job
+	 * ends it with database_exchange_unadmitted.
 	 */
-	public const int WINDOW = 120;
+	public const int WINDOW = 60;
 
 	/**
 	 * The requests that the plugin starts at once in the maintenance of an exchange, which run
@@ -1143,7 +1147,15 @@ final readonly class DatabaseChanges implements StepProvider {
 				$this->jobs->save( $owner );
 			}
 			// Only a few statements separate the quiet interval from the table locks.
-			$this->drain->wait( $connection, $plan->document['database'], (float) $entered, $deadline );
+			$this->drain->wait(
+				$connection,
+				$plan->document['database'],
+				(float) $entered,
+				$deadline,
+				function () use ( $job, $directory ): void {
+					$this->maintenance->enter( $job->id, $directory, self::grant( $job ), self::WINDOW );
+				}
+			);
 			$attempted = true;
 			$exchange->run( $plan, $user, $undo, $this->continuity( $job ), self::field( $job, 'authority' ) );
 			DatabaseGeneration::record( $owner, $job, $state );

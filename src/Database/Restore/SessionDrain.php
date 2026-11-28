@@ -62,22 +62,26 @@ final readonly class SessionDrain {
 	 * maintenance. The wait itself begins then, or when this call comes later, as in a request
 	 * that WordPress started in maintenance some time after the entry: it ends at the tick's
 	 * deadline, but never later than the bound after its beginning and never sooner than the
-	 * minimum. A session list that cannot be shown complete never counts as quiet.
+	 * minimum. A session list that cannot be shown complete never counts as quiet. While it
+	 * waits, it calls the keeper about once a second, which renews the maintenance marker, so
+	 * that the marker's window needs to hold only until this wait begins.
 	 *
-	 * @param Connection $connection The session that will take the exchange locks.
-	 * @param string     $database Site database, as bound by the reviewed plan.
-	 * @param float      $entered Time maintenance was entered, on this drain's clock.
-	 * @param float      $deadline End of the tick, on the same clock.
+	 * @param Connection             $connection The session that will take the exchange locks.
+	 * @param string                 $database Site database, as bound by the reviewed plan.
+	 * @param float                  $entered Time maintenance was entered, on this drain's clock.
+	 * @param float                  $deadline End of the tick, on the same clock.
+	 * @param (\Closure():void)|null $keep Renews what holds the site in maintenance; none for a wait without a marker.
 	 * @throws DatabaseFailed With the code database_exchange_sessions if other sessions stay, or
 	 *                        performance_schema if the list stays incomplete until the end.
 	 */
-	public function wait( Connection $connection, string $database, float $entered, float $deadline ): void {
+	public function wait( Connection $connection, string $database, float $entered, float $deadline, ?\Closure $keep = null ): void {
 		$catalog = new SwapCatalog( $connection );
 		$listed  = $entered + $this->grace;
 		$this->pause( $listed - ( $this->clock )() );
 		$start = max( $listed, ( $this->clock )() );
 		$until = $start + min( $this->bound, max( $this->minimum, $deadline - $start ) );
 		$since = null;
+		$kept  = $start;
 		for ( ;; ) {
 			$others = $catalog->sessions( $database );
 			$now    = ( $this->clock )();
@@ -88,6 +92,10 @@ final readonly class SessionDrain {
 				}
 			} else {
 				$since = null;
+			}
+			if ( null !== $keep && $now - $kept >= 1.0 ) {
+				$keep();
+				$kept = $now;
 			}
 			if ( $now >= $until ) {
 				if ( null === $others ) {

@@ -182,6 +182,38 @@ final class SessionDrainTest extends TestCase {
 		self::assertEqualsWithDelta( 2060.0, $this->now, 0.001, 'A session that stays is waited for during the bound from the beginning of the wait.' );
 	}
 
+	public function test_the_keeper_of_the_maintenance_is_called_about_once_a_second_while_the_wait_lasts(): void {
+		$kept   = [];
+		$server = $this->server( [ ...array_fill( 0, 14, [ '10' ] ), [] ] );
+		self::assertNull(
+			$this->drain( 0.0, 60.0, 5.0, 0.25, 1.0 )->wait(
+				$server,
+				'site',
+				1000.0,
+				1100.0,
+				function () use ( &$kept ): void {
+					$kept[] = $this->now;
+				}
+			)
+		);
+		// The session ends at 1003.5, the quiet second ends the wait at 1004.5.
+		self::assertSame( [ 1001.0, 1002.0, 1003.0, 1004.0 ], $kept );
+		$this->now = 2000.0;
+		$kept      = [];
+		self::assertNull(
+			$this->drain( 0.0, 60.0, 5.0, 0.25, 0.5 )->wait(
+				$this->server( [ [] ] ),
+				'site',
+				2000.0,
+				2100.0,
+				function () use ( &$kept ): void {
+					$kept[] = $this->now;
+				}
+			)
+		);
+		self::assertSame( [], $kept, 'A wait shorter than a second renews nothing.' );
+	}
+
 	public function test_the_last_pause_ends_at_the_bound(): void {
 		$server = $this->server( [ [ '10' ] ] );
 		self::assertSame( 'database_exchange_sessions', $this->wait( $this->drain( 0.0, 0.75, 0.0, 0.5, 0.0 ), $server, 1000.0, 2000.0 ) );

@@ -3092,4 +3092,44 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertNull( DatabaseChanges::exchange( $applied ) );
 		self::assertSame( 'snapshot-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
 	}
+
+	public function test_the_admitted_request_keeps_the_site_in_maintenance_while_it_waits_for_earlier_requests(): void {
+		$this->mysql_only();
+		// A request from before maintenance keeps its session for three seconds of the wait. At
+		// the wait's first pause the marker's last renewal is made a second short of the window.
+		$earlier = MysqliConnection::connect( $this->database );
+		self::assertNotNull( $earlier );
+		$seen         = new \ArrayObject( [ 'slept' => 0.0 ] );
+		$site         = new \ArrayObject( [ 'root' => '' ] );
+		$drain        = new SessionDrain(
+			0.05,
+			10.0,
+			5.0,
+			0.05,
+			0.1,
+			sleep: static function ( float $seconds ) use ( $seen, $site, $earlier ): void {
+				$marker = $site['root'] . '/.maintenance';
+				if ( 0.0 === $seen['slept'] ) {
+					touch( $marker, time() - DatabaseChanges::WINDOW + 1 );
+				}
+				usleep( (int) ( $seconds * 1e6 ) );
+				$seen['slept'] += $seconds;
+				if ( $seen['slept'] >= 3.0 && ! isset( $seen['held'] ) ) {
+					clearstatcache( true );
+					// The gate's own test of the marker: it holds for a request that boots now.
+					$seen['held'] = time() - (int) filemtime( $marker ) < DatabaseChanges::WINDOW;
+					$earlier->mysqli->close();
+				}
+			}
+		);
+		$services     = $this->services( $drain );
+		$site['root'] = $services['site'];
+		$job          = self::in_maintenance( $services );
+		$applied      = self::advance( $services['runner'], $job );
+		self::assertSame( JobState::Succeeded, $applied->state, $applied->error?->message ?? '' );
+		// Before, only the admitted request's start renewed the marker, and two seconds into the
+		// wait it no longer held the site: ordinary requests booted with every plugin.
+		self::assertTrue( $seen['held'] ?? false, 'The wait renewed the marker.' );
+		self::assertSame( 'snapshot-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
+	}
 }
