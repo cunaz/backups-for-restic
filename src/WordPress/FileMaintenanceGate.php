@@ -47,7 +47,18 @@ final class FileMaintenanceGate {
 		// An expired marker must relinquish the cron queue and extension bootstrap
 		// as well as allowing normal public requests through core's grace period. A marker
 		// that expires sooner gives core a time that is ten minutes old.
-		if ( time() - $updated >= max( 1, min( self::CORE_EXPIRY, $expiry ) ) ) {
+		$expired = time() - $updated >= max( 1, min( self::CORE_EXPIRY, $expiry ) );
+		if ( function_exists( 'did_action' ) && did_action( 'muplugins_loaded' ) > 0 ) {
+			// WordPress evaluates the marker again after it booted, its fatal error handler at the
+			// end of every request, and so may any plugin: the gate decided before the must-use
+			// plugins loaded, and that answer stands. A request that booted with every plugin is
+			// not admitted, nor filtered, later.
+			if ( self::$admitted === $id ) {
+				return 0.0;
+			}
+			return $expired ? (float) min( $updated, time() - self::CORE_EXPIRY ) : (float) $updated;
+		}
+		if ( $expired ) {
 			return (float) min( $updated, time() - self::CORE_EXPIRY );
 		}
 		if ( defined( 'WP_CLI' ) && true === WP_CLI ) {
@@ -83,8 +94,9 @@ final class FileMaintenanceGate {
 	/**
 	 * The job whose maintenance admitted this request when WordPress booted it: the request
 	 * loads only this plugin, no theme, and releases only this plugin's events. Null for a
-	 * request that booted outside maintenance, or that the marker did not admit; a request
-	 * keeps the answer after the marker is gone.
+	 * request that booted outside maintenance, or that the marker did not admit then: a later
+	 * evaluation of the marker, as WordPress's fatal error handler makes at the end of every
+	 * request, admits nothing. A request keeps the answer after the marker is gone.
 	 *
 	 * @return string|null Job ID.
 	 */

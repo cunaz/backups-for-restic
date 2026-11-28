@@ -5,6 +5,9 @@
  * and no plugin autoloader. The marker is required the way wp_is_maintenance_mode()
  * requires it. Afterwards the hooks that it added are applied the way core applies them
  * later in the same request, against a fixed list of active plugins and a fixed cron array.
+ * A request may boot before the marker exists ("booted" false), and the marker may be required
+ * again after the must-use plugins loaded ("again"), as WordPress's fatal error handler
+ * requires it at the end of every request.
  *
  * Usage: php boot.php <request.json>. Prints the outcome as JSON.
  *
@@ -52,8 +55,26 @@ function wp_doing_cron(): bool {
 	return apply_filters( 'wp_doing_cron', defined( 'DOING_CRON' ) && DOING_CRON );
 }
 
+$actions = [];
+
+function did_action( string $hook_name ): int {
+	return $GLOBALS['actions'][ $hook_name ] ?? 0;
+}
+
 $upgrading = null;
-require ABSPATH . '.maintenance';
+if ( $request['booted'] ?? true ) {
+	require ABSPATH . '.maintenance';
+}
+$at_boot = $upgrading;
+// wp-settings.php loads the must-use plugins after wp_maintenance().
+$actions['muplugins_loaded'] = 1;
+$again                       = null;
+if ( $request['again'] ?? false ) {
+	$upgrading = null;
+	require ABSPATH . '.maintenance';
+	$again     = $upgrading;
+	$upgrading = $at_boot;
+}
 
 // cron.php loads after the maintenance check.
 if ( ! function_exists( '_get_cron_array' ) ) {
@@ -89,7 +110,9 @@ $deactivated = array_values( array_diff( active_plugins(), [ 'backups-for-restic
 echo json_encode(
 	[
 		'upgrading' => $upgrading,
+		'again'     => $again,
 		'hooks'     => array_keys( $hooks ),
+		'filters'   => array_map( static fn ( array $at ): int => array_sum( array_map( 'count', $at ) ), $hooks ),
 		'plugins'   => active_plugins(),
 		'stores'    => [
 			'activate_plugin'    => stores( $activated ),

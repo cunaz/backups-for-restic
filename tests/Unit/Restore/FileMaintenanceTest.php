@@ -308,6 +308,55 @@ final class FileMaintenanceTest extends TestCase {
 		}
 	}
 
+	public function test_the_gate_decides_once_when_wordpress_boots_the_request(): void {
+		$root = TempDir::create( 'maintenance' );
+		try {
+			$token = bin2hex( random_bytes( 32 ) );
+			$this->enter( $root, hash( 'sha256', $token ), 60 );
+			$page = [
+				'server'  => [
+					'REQUEST_URI'    => '/wp-json/backups-for-restic/v1/jobs/' . self::ID,
+					'REQUEST_METHOD' => 'GET',
+				],
+				'cookies' => [ 'bfr_file_control' => $token ],
+			];
+			// A request that booted before the marker existed, with every plugin, meets it when
+			// WordPress's fatal error handler requires it at the end. Before, the gate admitted
+			// it then and filtered the plugin list and the cron events of its shutdown hooks.
+			foreach ( [ [ 'doing_cron' => true ], $page ] as $request ) {
+				$late = self::boot(
+					$root,
+					$request + [
+						'booted' => false,
+						'again'  => true,
+					]
+				);
+				self::assertNull( $late['admitted'] );
+				self::assertSame( [], $late['hooks'] );
+				self::assertSame( self::ACTIVE, $late['plugins'] );
+				self::assertIsFloat( $late['again'] );
+				self::assertGreaterThan( 0.0, $late['again'], 'Core sees the marker that holds the site.' );
+			}
+			// A request that the gate admitted at its boot keeps that answer, and no filter is
+			// added twice.
+			$admitted = self::boot(
+				$root,
+				[
+					'doing_cron' => true,
+					'again'      => true,
+				]
+			);
+			self::assertSame( 0.0, $admitted['upgrading'] );
+			self::assertSame( 0.0, $admitted['again'] );
+			self::assertSame( self::ID, $admitted['admitted'] );
+			self::assertSame( [ self::PLUGIN ], $admitted['plugins'] );
+			self::assertSame( 1, $admitted['filters']['pre_option_active_plugins'] );
+			self::assertSame( 1, $admitted['filters']['pre_get_ready_cron_jobs'] );
+		} finally {
+			TempDir::remove( $root );
+		}
+	}
+
 	public function test_a_marker_holds_the_site_until_it_expires_and_another_in_its_place_is_refused(): void {
 		$root = TempDir::create( 'maintenance' );
 		try {
