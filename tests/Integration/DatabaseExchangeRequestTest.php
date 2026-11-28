@@ -724,4 +724,45 @@ final class DatabaseExchangeRequestTest extends TestCase {
 			self::marker_gone();
 		}
 	}
+
+	/**
+	 * Two runs of the command that WordPress started in the maintenance: the second finds the
+	 * attempt of the first, which waits for a request from before maintenance, and ends at once,
+	 * so that its connection does not keep that wait going. Before, it waited for the runner
+	 * until the job ended, and the first gave up its attempt when its wait ended.
+	 *
+	 * @param array{snapshot:string,restore:string} $setup Backup and rehearsal.
+	 */
+	#[Depends( 'test_a_backup_and_its_rehearsal_without_the_plugin_of_the_earlier_site' )]
+	#[Depends( 'test_a_request_that_the_maintenance_admitted_waits_for_a_tick_that_holds_the_runner' )]
+	public function test_a_second_run_that_the_maintenance_admitted_ends_at_once_while_the_first_runs_the_attempt( array $setup ): void {
+		try {
+			$apply   = self::entered_by_terminal( $setup['restore'] );
+			$session = self::site_session();
+			try {
+				[ $first, $first_output ] = self::background( [ 'tick', '--until-idle' ] );
+				$deadline                 = microtime( true ) + 60;
+				do {
+					usleep( 200000 );
+					$job = Job::from_array( TestSite::job_document( $apply ) );
+				} while ( 'exchanging' !== DatabaseChanges::exchange( $job ) && microtime( true ) < $deadline );
+				self::assertSame( 'exchanging', DatabaseChanges::exchange( $job ) );
+				[ $second, $output ]          = self::background( [ 'tick', '--until-idle' ] );
+				[ $exit, $printed, $seconds ] = self::finish( $second, $output );
+			} finally {
+				$session->close();
+			}
+			self::assertSame( 0, $exit, $printed );
+			self::assertStringContainsString( 'The database exchange runs in another request that WordPress started in maintenance.', $printed );
+			self::assertLessThan( 5.0, $seconds, $printed );
+			[ $exit, $printed ] = self::finish( $first, $first_output );
+			self::assertSame( 0, $exit, $printed );
+			$document = TestSite::job_document( $apply );
+			self::assertSame( 'succeeded', $document['state'], $printed );
+			self::assertSame( 0, $document['consecutive_failures'] ?? null, 'The attempt did not fail.' );
+		} finally {
+			self::settings( self::$chaining );
+			self::marker_gone();
+		}
+	}
 }

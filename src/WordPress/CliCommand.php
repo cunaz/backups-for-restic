@@ -1044,7 +1044,10 @@ final class CliCommand {
 	 * waits for a request that WordPress starts in maintenance, which this process is not, ends
 	 * the run with what to run instead (DatabaseChanges::awaits_admission(),
 	 * exchange_elsewhere()), and so does one that waits, with the site up, for the Restores tab
-	 * or the command at a terminal (DatabaseChanges::exchange()).
+	 * or the command at a terminal (DatabaseChanges::exchange()). Where WordPress started this
+	 * process in that maintenance, it runs the exchange; it ends when another such request has
+	 * begun it, since its open session would keep that attempt's wait for earlier requests
+	 * going.
 	 *
 	 * @param float $budget Seconds per tick.
 	 */
@@ -1052,7 +1055,7 @@ final class CliCommand {
 		do {
 			self::$ticking = true;
 			try {
-				$report = $this->container->runner()->tick( $budget );
+				$report = Cron::run( $this->container, $budget );
 			} finally {
 				self::$ticking = false;
 			}
@@ -1067,6 +1070,11 @@ final class CliCommand {
 					// Nothing that this run would do brings the request that can run the exchange.
 					return;
 				}
+			}
+			$active = 'busy' === $report->status ? $report->job ?? $this->container->jobs()->active() : null;
+			if ( null !== $active && 'exchanging' === DatabaseChanges::exchange( $active ) ) {
+				\WP_CLI::line( __( 'The database exchange runs in another request that WordPress started in maintenance. This process ends, so that its connection to the database does not hold the exchange up; "wp backups-for-restic status" shows how the job goes on.', 'backups-for-restic' ) );
+				return;
 			}
 			if ( 'waiting' === $report->status || 'busy' === $report->status ) {
 				sleep( 5 );
