@@ -161,10 +161,17 @@ All notable changes are documented here. The format follows
   the page has read the lists once, and where the lists answer more slowly than the page
   reads them: it reads them again only once its last reading has answered. Until it knows,
   that review offers nothing, and after four readings that answered without the outcome it says
-  so and how to find it out. After a lost answer to marking the tables it reads the lists
+  so and how to find it out. When a review or a confirmation is refused because another session
+  discarded the binding, or the binding changed, and when the preview of an undo says that the
+  exchange is no longer available, the tab reads its lists again, so that no card goes on
+  offering what is gone. After a lost answer to marking the tables it reads the lists
   again; an older answer to any list of the Restores tab that arrives after a newer one, or to
   a reading sent before the page read the lists again after a change, changes nothing, and
-  "Show the log of this job" reads the log once at a time.
+  "Show the log of this job" reads the log once at a time. So does a row of the Logs tab, where
+  a failed read showed nothing; it now says so in place of the log.
+- An end that does not fit into an integer, which only a change of a job document leaves, was
+  shown as "Invalid Date" on the Restores tab and as the year 292277026596 in WP-CLI; both say
+  now that there is no end.
   On a site under `DISALLOW_FILE_MODS`, where WordPress gives no
   account the capability `update_core` that a discard needs, the page says so and names the
   WP-CLI command that can, instead of only saying that the account cannot. A discard that meets
@@ -247,22 +254,40 @@ All notable changes are documented here. The format follows
   which only a change outside the plugin leaves, was counted as one of another server, so its
   discard was offered and would have forgotten private tables on this very server. Nothing
   can tell such a binding apart from this server's: its discard and its undo are refused
-  (`database_binding_unreadable`), it is not listed for a discard, a new database restore waits
-  with that blocker, and its expiry is deferred and reported on its job. The same holds for a
-  binding whose token or fingerprint cannot name its tables, which the list of bindings to
-  discard offered although its review refused it, and for one whose saved exchange plan names
-  another database, server, table prefix or number of tables than the binding itself: where the
-  plan's database was connected and the binding named another, the discard was offered and
-  would have forgotten both, and on another server the review of a binding whose plan named
-  another prefix listed private table names of another form than those of the plan's exchange
-  (`bfr_r_` in place of `_bfr_r_`). A saved database name counts as malformed unless it has the
+  (`database_binding_unreadable`), it is not listed for a discard, and a new database restore
+  waits with that blocker. The same holds for a binding of fields that the plugin does not save,
+  for one whose token or fingerprint cannot name its tables, which the list of bindings to
+  discard offered although its review refused it, and for one whose saved exchange plan is not
+  one that the plugin saves for it: of another database, server, table prefix or number of
+  tables, or whose tables are not those of its prefix. Where the plan's database was connected
+  and the binding named another, the discard was offered and would have forgotten both; on
+  another server the review of a binding whose plan named another prefix, or whose binding and
+  plan named one prefix while the plan's tables were those of another, listed private table
+  names of another form than those of the plan's exchange (`bfr_r_` in place of `_bfr_r_`), and
+  its discard forgot the binding of the tables that were there; on its own server such a record
+  ended every backup of all tables, and a new database restore did not wait for it. A saved database name counts as malformed unless it has the
   form that the exchange takes (letters, digits and underscores, at most 64), the only form that
   the review of a database restore lets the plugin save: a name such as `site/` beside the
   connected `site` made the binding of this database another database's, and its discard was
   offered for the private tables here. A saved cleanup cursor past the binding's last table,
   which the plugin never saves either, made the expiry forget the binding without dropping
-  anything, so that its tables stayed on the server named nowhere; it is refused, and the
-  cleanup is deferred and reported on its job.
+  anything, so that its tables stayed on the server named nowhere; it is refused with
+  `database_cleanup_unreadable`, as are the other records of a cleanup that the plugin does not
+  save.
+- An interrupted database restore whose record the plugin cannot read, the binding or how far
+  its cleanup got, held every new job for good, scheduled backups included: no heartbeat could
+  remove its tables, its discard was refused, the plugin could not be deleted, and every text
+  sent the administrator to the database connection. The heartbeat now records that once on the
+  job, with a warning that names the tables, or how to find them, and the way out: drop them by
+  hand, then move the job's folder out of `jobs/` and keep that copy. From then on backups and
+  other jobs go on; a new database restore waits, the review of the discard and uninstall say
+  what is the case, and uninstall refuses with a text that says what to do.
+- The expiry of a database restore forgot its binding when it could not prove the tables that
+  were still there to be the binding's, for example after its fingerprint or its token was
+  changed, or a cleanup cursor skipped tables, and the tables stayed on the server named
+  nowhere. Before it forgets a binding, it now looks for the tables whose names or ownership
+  comments carry the binding's token, and for those of its saved plan, and names what it finds on
+  the job; it drops none of them. Uninstall refuses while such tables are there.
 - A live database restore brings back the roles, the active plugins and the scheduled events
   of the backup. Before, it kept those of the running site, so a change made after the
   backup survived the restore: a capability given to a role reached every restored account,

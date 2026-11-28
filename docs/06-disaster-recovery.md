@@ -519,6 +519,34 @@ original generation was rebuilt, the undo review refuses with a note about a reb
 table, and expiry keeps that table and names it on the apply job. Check it and drop it by
 hand when you no longer need it.
 
+**When the record of a database restore cannot be read.** The job document of a database
+restore in the private working directory names its private tables. Where it was changed or
+damaged outside the plugin, so that the plugin can no longer read the binding of those tables
+or how far their cleanup got, the plugin can neither remove the tables nor discard the binding:
+its tables may be on this server. The heartbeat then adds a warning to that job, once. From then
+on backups and other jobs go on, but no other database restore can start (its review names the
+record), and deleting the plugin is refused. The warning names the tables where the binding can
+be read, and otherwise how to find them: their names begin with `_bfr_r_` or `bfr_r_` and the
+restore's token, and their comment begins with `backups-for-restic-restore/1:`, for example
+
+```sql
+SELECT TABLE_NAME, TABLE_COMMENT FROM information_schema.TABLES
+ WHERE TABLE_SCHEMA = DATABASE() AND TABLE_COMMENT LIKE 'backups-for-restic-restore/1:%';
+```
+
+A database administrator drops those of this restore by hand, on the server and in the database
+where they can be verified. Then move the job's folder, which has its ID as its name, out of
+`jobs/` in the private working directory and keep that copy: another database restore can
+start again, and the plugin can be deleted. If you have an unchanged copy of the job document,
+putting it back lets the heartbeat remove the tables itself.
+
+**Tables that the cleanup leaves.** The heartbeat drops only the private tables that it can
+prove to be a restore's. Where tables carry the restore's token in their names or their comment,
+or are tables of its saved exchange plan, but the record no longer gives that proof, for
+example after the job document or a table's comment was changed, the heartbeat keeps them and
+names them in a warning on the job. Check them and drop them by hand. Deleting the plugin is
+refused while they are there, since afterwards no record would name them.
+
 **After the database moved to another server.** A migration, a failover to a replica or a
 restore of the database server's data directory gives the server a new identity, and a site
 that was pointed at another database has moved as well. A database restore that still keeps
