@@ -186,21 +186,36 @@ final class FileChangesApplyTest extends TestCase {
 	}
 
 	public function test_the_document_of_an_apply_counts_each_entry_before_the_next_one_begins(): void {
-		$apply  = $this->preflighted();
-		$file   = $this->site->jobs->directory( $apply ) . '/job.json';
-		$counts = [];
-		// What a request that reads the job while its tick runs finds, and what is left on disk
-		// when the worker is killed: each completed entry is counted at once.
-		$this->site->job_writes = static function ( string $operation, string $path ) use ( $file, &$counts ): void {
+		$apply = $this->preflighted();
+		$file  = $this->site->jobs->directory( $apply ) . '/job.json';
+		$live  = $this->site->live;
+		// The entries that the live site shows changed: a-existing replaced, b-new created, and
+		// the file in it.
+		$changed = static fn (): string => ( 'replacement' === file_get_contents( $live . '/a-existing' ) ? 'a' : '-' ) . ( is_dir( $live . '/b-new' ) ? 'b' : '-' ) . ( is_file( $live . '/b-new/new.txt' ) ? 'n' : '-' );
+		// One sequence of what a request that reads the job while its tick runs finds, and what is
+		// left on disk when the worker is killed: each save of the document with the entries it
+		// counts, and each entry's request for its space, which comes before the entry's first
+		// change, each with the entries that the live site shows changed at that moment. Before,
+		// the test recorded only the counts, which a worker that saved each count after the next
+		// entry's change wrote as well.
+		$events                  = [];
+		$this->site->job_writes  = static function ( string $operation, string $path ) use ( $file, $changed, &$events ): void {
 			if ( 'rename' === $operation && $file === $path ) {
 				$document = json_decode( (string) file_get_contents( $file ), true );
-				$counts[] = $document['progress']['done'] ?? null;
+				$events[] = 'saved, ' . ( $document['progress']['done'] ?? 'none' ) . ' counted: ' . $changed();
 			}
 		};
+		$this->site->space_asked = static function () use ( $changed, &$events ): void {
+			$events[] = 'entry begins: ' . $changed();
+		};
 		$this->site->runner->tick( 2.0 );
-		$this->site->job_writes = null;
-		// The runner's own save at the start of the tick counts none yet.
-		self::assertSame( [ 1, 2, 3 ], array_slice( array_values( array_filter( $counts, static fn ( mixed $count ): bool => null !== $count ) ), 0, 3 ) );
+		$this->site->job_writes  = null;
+		$this->site->space_asked = null;
+		// The runner's own save at the start of the tick counts none yet; each later save counts
+		// the entries that have changed the live site, and comes before the next one begins.
+		self::assertSame( [ 'saved, none counted: ---', 'entry begins: ---', 'saved, 1 counted: a--', 'entry begins: a--', 'saved, 2 counted: ab-', 'entry begins: ab-', 'saved, 3 counted: abn' ], array_slice( $events, 0, 7 ) );
+		// The runner saves the next step after it, with all three counted.
+		self::assertSame( [ 'saved, 3 counted: abn' ], array_values( array_unique( array_slice( $events, 6 ) ) ) );
 	}
 
 	public function test_an_apply_stops_at_a_folder_above_a_destination_that_its_manifest_does_not_create(): void {
