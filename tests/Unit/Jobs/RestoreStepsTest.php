@@ -44,6 +44,7 @@ use BackupsForRestic\Tests\Support\InMemoryRestServer;
 use BackupsForRestic\Tests\Support\RoomOfARequest;
 use BackupsForRestic\Tests\Support\StagedDump;
 use BackupsForRestic\Tests\Support\TempDir;
+use BackupsForRestic\Tests\Support\UserSpaceFiles;
 
 /**
  * The restore job (ADR 0037): a snapshot that a backup job wrote comes back into the staging
@@ -447,6 +448,48 @@ final class RestoreStepsTest extends TestCase {
 		self::assertDirectoryDoesNotExist( $this->staging( $job ) );
 		self::assertDirectoryDoesNotExist( $this->directory . '/private/jobs/' . $job->id . '/restore' );
 		self::assertSame( [], ( new SiteState( $this->options ) )->get( 'last_restore' ), 'Only a finished restore is remembered.' );
+	}
+
+	/**
+	 * Any request may run PrivateDirectory::ensure() at any moment, and it gives every staging
+	 * directory the deny files that it lacks. While the cleanup removed a partial staging
+	 * directory under its own name, such a request put back a deny file that the cleanup had
+	 * just deleted: the last rmdir() failed with "Directory not empty", the cleanup step ended
+	 * with an error, and the directory stayed until the heartbeat found it. Here the other
+	 * request comes each time the cleanup lists a folder below restores/, so also between the
+	 * removal of the first deny file and the end of the removal.
+	 */
+	public function test_the_cleanup_removes_a_partial_staging_directory_while_another_request_protects_the_private_directory(): void {
+		$snapshot = $this->backup();
+		$job      = $this->drive( $this->restore_job( $snapshot ), static fn ( Job $now ): bool => 'restoring' === $now->step && ( $now->progress['files'] ?? 0 ) > 0 );
+		$staging  = $this->staging( $job );
+		self::assertFileExists( $staging . '/.htaccess' );
+		self::assertDirectoryExists( $staging . '/files' );
+		$services = $this->services();
+		$steps    = new RestoreSteps( $services, new BackupSteps( $services->common ) );
+		$private  = new PrivateDirectory( $this->directory . '/private' );
+		$requests = 0;
+		// A cancellation: the job has an outcome, so its staging directory is a partial one.
+		$job->outcome = JobState::Cancelled;
+		UserSpaceFiles::enable(
+			'',
+			'',
+			static function ( string $path ) use ( $private, &$requests ): void {
+				if ( str_contains( $path, '/private/restores/' ) ) {
+					$private->ensure();
+					++$requests;
+				}
+			}
+		);
+		try {
+			$steps->clean_up( $job, $this->jobs->log( $job ), INF );
+		} finally {
+			UserSpaceFiles::disable();
+		}
+
+		self::assertGreaterThan( 1, $requests, 'The other request came while the staging directory was removed.' );
+		self::assertDirectoryDoesNotExist( $staging );
+		self::assertSame( [ '.', '..', '.htaccess', 'index.php', 'web.config' ], scandir( dirname( $staging ) ), 'Nothing is left set aside either.' );
 	}
 
 	public function test_a_restore_job_whose_step_fails_ends_as_failed_with_the_lock_released(): void {

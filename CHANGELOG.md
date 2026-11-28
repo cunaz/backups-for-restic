@@ -866,6 +866,12 @@ All notable changes are documented here. The format follows
   safe-updates mode refused the exchange's copy of the protected options. The review and the
   wait for other connections read table and account names as bytes, so that a latin1
   connection no longer turns a name in another script into question marks.
+- A restore that fails or is cancelled removes its partial staging directory also while
+  another request runs. Any request gives a staging directory the deny files that it lacks, and
+  one that came during the removal put such a file back: PHP warned "Directory not empty", the
+  cleanup of the job ended with an error, and the directory stayed until the next heartbeat
+  removed it. The cleanup now sets the directory aside first, under the name that a removal
+  on request uses.
 - A database rehearsal opens the session of its import before it records anything, so that a
   setting of the server that refuses the import ends the rehearsal with nothing to clean up.
   Before, such a setting could also refuse the cleanup, and the finished rehearsal then held

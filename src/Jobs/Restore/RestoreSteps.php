@@ -29,6 +29,7 @@ use BackupsForRestic\Jobs\JobType;
 use BackupsForRestic\Jobs\Step;
 use BackupsForRestic\Jobs\StepProvider;
 use BackupsForRestic\Restore\SiteLayout;
+use BackupsForRestic\Restore\Staging;
 use BackupsForRestic\Storage\Files;
 use BackupsForRestic\Storage\Zip\ZipWriter;
 use BackupsForRestic\Support\Decoded;
@@ -457,6 +458,8 @@ final class RestoreSteps implements StepProvider {
 	 * staging directory (ADR 0037): the heartbeat would remove it as a leftover. What is left
 	 * lies in the directory of the job and goes when old jobs are pruned.
 	 *
+	 * A partial staging directory is set aside before it is removed (remove_partial()).
+	 *
 	 * @param Job      $job      Job.
 	 * @param EventLog $log      Log.
 	 * @param float    $deadline Unix time.
@@ -471,7 +474,7 @@ final class RestoreSteps implements StepProvider {
 				static fn () => Files::remove_tree( $services->work_dir( $job ) ),
 				static function () use ( $services, $job, $partial ): void {
 					if ( $partial ) {
-						Files::remove_tree( $services->staging_dir( $job ) );
+						self::remove_partial( $services->staging_dir( $job ) );
 					}
 				},
 				fn () => $this->common->clean_up( $job, $log, $deadline )
@@ -483,6 +486,36 @@ final class RestoreSteps implements StepProvider {
 			$log->write( 'warning', 'Working files of the finished restore could not be removed.', [ 'code' => JobError::from_throwable( $failure )->code ] );
 		}
 		return true;
+	}
+
+	/**
+	 * Removes the partial staging directory of a job that failed or was cancelled. It is set
+	 * aside first, under the name that a removal on request gives a staging directory
+	 * (Staging::REMOVING): no list shows that name, and PrivateDirectory::ensure() passes it
+	 * over. Any other request may run ensure() meanwhile, and it gives a staging directory the
+	 * deny files that it lacks. Removed under its own name, the directory got back a deny file
+	 * that this removal had just deleted, the last rmdir() failed with "Directory not empty",
+	 * and the cleanup ended with an error while the directory stayed. What a request that ends
+	 * between the two steps leaves set aside is deleted by the next expiry (Staging::expire()),
+	 * or here when the cleanup runs again.
+	 *
+	 * @param string $staging Staging directory of the job.
+	 * @throws StorageFailed If the directory cannot be set aside or removed.
+	 */
+	private static function remove_partial( string $staging ): void {
+		$aside = dirname( $staging ) . '/' . Staging::REMOVING . basename( $staging );
+		// What an earlier cleanup set aside and did not finish removing.
+		Files::remove_tree( $aside );
+		clearstatcache( true, $staging );
+		if ( is_link( $staging ) || ! is_dir( $staging ) ) {
+			// A link or a file in its place is removed as one, never followed; nothing there is fine.
+			Files::remove_tree( $staging );
+			return;
+		}
+		if ( ! rename( $staging, $aside ) ) {
+			StorageFailed::raise( 'A staging directory could not be set aside for its removal.', [ 'job' => basename( $staging ) ] );
+		}
+		Files::remove_tree( $aside );
 	}
 
 	/**
