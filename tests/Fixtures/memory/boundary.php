@@ -124,12 +124,14 @@ final class Taking implements Backend {
 }
 
 $result = [ 'outcome' => 'read' ];
-// A fatal error ends the process with the status 255 and this line.
+// A fatal error ends the process with the status 255 and this line, which names where it
+// happened: in the engine, or in this fixture's stand-in for other code.
 register_shutdown_function(
 	static function () use ( &$result ): void {
 		$error = error_get_last();
 		if ( null !== $error && E_ERROR === $error['type'] ) {
 			$result['outcome'] = 'fatal: ' . $error['message'];
+			$result['where']   = basename( $error['file'] ) . ':' . $error['line'];
 			echo json_encode( $result ), "\n";
 		}
 	}
