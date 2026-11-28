@@ -253,8 +253,15 @@ final class PlanBuildReviewTest extends TestCase {
 			$saved = $this->site->saved( $queued );
 		} while ( ! isset( $saved->data['plan_cursor']['pending']['signature'] ) && ! $saved->state->is_terminal() && microtime( true ) < $until );
 		self::assertArrayHasKey( 'signature', $saved->data['plan_cursor']['pending'] ?? [], 'The review did not yield within the digest of the large file.' );
-		// The live file of the row changes between two ticks of its digest.
-		chmod( $this->site->live . '/a-existing', 0640 );
+		// The live file of the row changes between two ticks of its digest: it gets a mode that it
+		// does not have, whatever the umask gave it. Before, the test set 0640, the mode that a
+		// umask of 027 gives the file, so that nothing changed and the review succeeded.
+		$file = $this->site->live . '/a-existing';
+		clearstatcache();
+		$mode = fileperms( $file ) & 0777;
+		chmod( $file, 0640 === $mode ? 0600 : 0640 );
+		clearstatcache();
+		self::assertNotSame( $mode, fileperms( $file ) & 0777 );
 		$failed = $this->ticked( $queued, 0.0 );
 		self::assertSame( [ JobState::Failed, 'A file changed while its background preview was being prepared.' ], [ $failed->state, $failed->error?->message ] );
 	}
