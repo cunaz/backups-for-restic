@@ -1796,3 +1796,51 @@ test( 'an end that does not fit into a time is shown as no end on the Restores t
 		removeJobs( [ job ] );
 	}
 } );
+
+test( 'the Logs tab reads one log at a time and says where a read failed', async ( { page } ) => {
+	const first = '20261128T160000Z-0d3050';
+	const second = '20261128T160000Z-0d3051';
+	const isJobs = ( requestURL ) => /\/jobs(?:[?&]|$)/.test( decodeURIComponent( requestURL.href ) );
+	try {
+		for ( const id of [ first, second ] ) {
+			foreignBinding( id, 'bfr_moved', 'e' );
+			fs.writeFileSync( path.join( jobsDirectory(), id, 'events.log' ), JSON.stringify( { time: Math.floor( Date.now() / 1000 ), level: 'info', message: 'Written for the test of the Logs tab: ' + id + '.', context: {} } ) + '\n' );
+		}
+		// Request interception stays on for the whole test (see the test of live apply and undo).
+		// The list holds the two jobs of the test, newest first.
+		await page.route( '**/*', ( route ) => route.fallback() );
+		await page.route( isJobs, async ( route ) => {
+			const response = await route.fetch();
+			const answer = await response.json();
+			await route.fulfill( { response, json: { ...answer, jobs: answer.jobs.filter( ( listed ) => [ first, second ].includes( listed.id ) ) } } );
+		} );
+		await openBackups( page, 'logs' );
+		const rows = page.locator( 'table.widefat tbody tr a' );
+		await expect( rows ).toHaveCount( 2 );
+		const reads = await countRequests( page, 'bfrLogTabReads', '/jobs/[^/?&]+/log(?:[?&]|$)' );
+		let fail;
+		const failing = new Promise( ( resolve ) => {
+			fail = resolve;
+		} );
+		await page.route( isLog, async ( route ) => {
+			await failing;
+			await route.fulfill( { status: 500, json: { code: 'backups_for_restic_environment', message: 'The log could not be read.', data: { status: 500, hint: '' } } } );
+		}, { times: 1 } );
+		// The read of the first row is held back and fails; a click on the other row meanwhile
+		// starts no read. Before, it started one, the answer that arrived last was shown whatever
+		// its row, and a failure showed nothing.
+		await rows.nth( 0 ).click();
+		await rows.nth( 1 ).click();
+		expect( await reads() ).toEqual( { open: 1, handled: 0 } );
+		fail();
+		await expect( page.getByRole( 'alert' ).filter( { hasText: 'The log could not be read.' } ) ).toBeVisible();
+		await expect.poll( reads, { timeout: 30 * 1000 } ).toEqual( { open: 0, handled: 1 } );
+		// Once that read has ended, a click reads the log of its row.
+		await rows.nth( 1 ).click();
+		await expect( page.locator( '.bfr-log' ) ).toContainText( 'Written for the test of the Logs tab: ' + first + '.' );
+		await expect( page.getByRole( 'alert' ).filter( { hasText: 'The log could not be read.' } ) ).toHaveCount( 0 );
+		await expect.poll( reads, { timeout: 30 * 1000 } ).toEqual( { open: 0, handled: 2 } );
+	} finally {
+		removeJobs( [ first, second ] );
+	}
+} );

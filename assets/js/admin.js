@@ -3711,16 +3711,29 @@
 
 	function logs( root ) {
 		const detail = el( 'div' );
+		// One read of a log at a time, as with the button of a card: a click on a row while one is
+		// on its way starts none, so that the answer of an earlier read cannot replace the log that
+		// a later one showed. A read that failed says so in place of the log. Until 2026-11-28 every
+		// click started a read, the last answer to arrive was shown, and a failure showed nothing.
+		let reading = false;
 		api( '/jobs' )
 			.then( function ( response ) {
 				replace( root, [
 					...unreadableJobs( response.unreadable_jobs, response.unreadable_total ),
 					jobTable( response.jobs, function ( job ) {
-						api( '/jobs/' + job.id + '/log' ).then( function ( log ) {
-							replace( detail, [
-								el( 'h2', {}, [ formatTime( job.created_at ) + ' – ' + job.state_label ] ),
-								...jobLogDetail( log ),
-							] );
+						if ( reading ) {
+							return;
+						}
+						reading = true;
+						detail.setAttribute( 'aria-busy', 'true' );
+						const heading = el( 'h2', {}, [ formatTime( job.created_at ) + ' – ' + job.state_label ] );
+						api( '/jobs/' + encodeURIComponent( job.id ) + '/log' ).then( function ( log ) {
+							replace( detail, [ heading, ...jobLogDetail( log ) ] );
+						} ).catch( function ( error ) {
+							replace( detail, [ heading, notice( 'error', errorText( error ) ) ] );
+						} ).finally( function () {
+							reading = false;
+							detail.removeAttribute( 'aria-busy' );
 						} );
 					} ),
 					detail,
