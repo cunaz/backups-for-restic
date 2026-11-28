@@ -107,10 +107,12 @@ final class CheckRun {
 	public const int READ_ATTEMPTS = 3;
 
 	/**
-	 * The smallest piece in which a pack is read when the memory left takes no larger one:
-	 * 256 requests for a pack of 16 MiB.
+	 * The smallest piece in which a pack is read when the memory left takes no larger one: at
+	 * most 32 requests for a pack of 16 MiB. PHP takes one block for the three copies of its
+	 * response, as for those of any smaller piece, so a smaller piece fits nowhere that this one
+	 * does not.
 	 */
-	public const int SMALLEST_PIECE = 65536;
+	public const int SMALLEST_PIECE = 524288;
 
 	/** What the finding pack_memory says, with the blobs not verified and those in the header. */
 	private const string PACK_MEMORY = '%1$d of the %2$d blobs of the pack could not be opened in the memory that PHP has left and were not verified; the pack matches its name and its header the index. Run restic check --read-data from another computer to verify them.';
@@ -947,8 +949,9 @@ final class CheckRun {
 	}
 
 	/**
-	 * The size of a piece that holds no blob to open: READ_PIECE bytes, halved while its response
-	 * does not fit into the room, down to SMALLEST_PIECE.
+	 * The size of a piece that holds no blob to open: the check's piece, READ_PIECE bytes unless
+	 * a test asks for another, halved while its response does not fit into the room, down to
+	 * SMALLEST_PIECE; a piece smaller than that is not halved further.
 	 *
 	 * @param int $limit Bytes to read at once.
 	 * @param int $room  What reading a piece may take.

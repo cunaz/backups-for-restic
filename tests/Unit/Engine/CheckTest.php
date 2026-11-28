@@ -1504,7 +1504,7 @@ final class CheckTest extends TestCase {
 		$this->backend->objects['data'][ $name ] = $damaged;
 		try {
 			// Without a header the pack is read whole in pieces without a blob to open: of 8 MiB
-			// with room enough, halved while three copies of a piece do not fit, down to 64 KiB.
+			// with room enough, halved while three copies of a piece do not fit, down to 512 KiB.
 			[ $findings, $ranges ] = $this->read_one_pack( $name );
 			self::assertSame( [ 'error:pack_hash' ], $findings );
 			self::assertSame( 2, $ranges, 'The length of the header, and the pack in one piece.' );
@@ -1519,6 +1519,26 @@ final class CheckTest extends TestCase {
 		} finally {
 			unset( $this->backend->objects['data'][ $name ] );
 		}
+	}
+
+	/**
+	 * Three copies of a piece of 512 KiB take one block, as those of any smaller piece do: where
+	 * the smallest piece does not fit, no smaller one would, and a piece is not halved below it
+	 * (at most 32 requests for a pack of 16 MiB). With a block left, a piece of 960 KiB, whose
+	 * three copies take two blocks unless PHP has free pages for them, was halved to 480 KiB.
+	 */
+	public function test_a_piece_without_a_blob_to_open_is_halved_down_to_the_smallest_piece_and_no_further(): void {
+		$piece = new \ReflectionMethod( CheckRun::class, 'hash_piece' );
+		self::assertSame( 524288, CheckRun::SMALLEST_PIECE );
+		self::assertSame( MemoryBudget::BLOCK, MemoryBudget::response( CheckRun::SMALLEST_PIECE ) );
+		self::assertSame( MemoryBudget::BLOCK, MemoryBudget::response( intdiv( CheckRun::SMALLEST_PIECE, 8 ) ), 'A smaller piece takes as much.' );
+		self::assertSame( 0, $piece->invoke( null, CheckRun::READ_PIECE, MemoryBudget::BLOCK - 1 ), 'With less than a block left, not even the smallest piece fits.' );
+		self::assertSame( 0, $piece->invoke( null, 300000, MemoryBudget::BLOCK - 1 ), 'Nor does a smaller one.' );
+		self::assertSame( 300000, $piece->invoke( null, 300000, MemoryBudget::BLOCK ) );
+		self::assertGreaterThanOrEqual( CheckRun::SMALLEST_PIECE, $piece->invoke( null, CheckRun::READ_PIECE, MemoryBudget::BLOCK ) );
+		self::assertSame( 2 * MemoryBudget::BLOCK, MemoryBudget::response( 983040 ) );
+		self::assertContains( $piece->invoke( null, 983040, MemoryBudget::BLOCK ), [ 983040, CheckRun::SMALLEST_PIECE ], 'Halved to the smallest piece, unless PHP had free pages for the copies.' );
+		self::assertSame( 4194304, $piece->invoke( null, CheckRun::READ_PIECE, MemoryBudget::response( 4194304 ) ) );
 	}
 
 	public function test_the_last_blob_of_a_piece_to_be_opened_is_opened_without_the_piece(): void {
