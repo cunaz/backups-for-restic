@@ -1032,6 +1032,88 @@ test( 'a restore of a snapshot that another client forgot says so', async ( { pa
 } );
 
 /**
+ * The job documents of the test site.
+ *
+ * @return {string} Directory.
+ */
+function jobsDirectory() {
+	return path.join( siteRoot(), 'wp-content/backups-for-restic/jobs' );
+}
+
+/**
+ * A stored job document of the test site.
+ *
+ * @param {string} id Job ID.
+ * @return {Object} Document.
+ */
+function storedJob( id ) {
+	return JSON.parse( fs.readFileSync( path.join( jobsDirectory(), id, 'job.json' ), 'utf8' ) );
+}
+
+/**
+ * Removes job documents that a test wrote, those that exist.
+ *
+ * @param {string[]} ids Job IDs.
+ */
+function removeJobs( ids ) {
+	for ( const id of ids ) {
+		fs.rmSync( path.join( jobsDirectory(), id ), { recursive: true, force: true } );
+	}
+}
+
+/**
+ * Writes a finished database restore whose binding keeps its private tables on a database
+ * server that the site no longer uses, as after a failover. With the token "c" it keeps the
+ * earlier tables for its undo; with any other it has no undo left.
+ *
+ * @param {string} id       Job ID.
+ * @param {string} database The database that the binding names.
+ * @param {string} token    The character that its token repeats, which names its private tables.
+ */
+function foreignBinding( id, database, token ) {
+	wordpress( siteRoot(), 'global $wpdb; $container = new BackupsForRestic\\WordPress\\Container( WP_PLUGIN_DIR . "/backups-for-restic/backups-for-restic.php" ); $apply = new BackupsForRestic\\Jobs\\Job( $argv[2], BackupsForRestic\\Jobs\\JobType::DatabaseApply, "manual", time() - 120 ); $apply->state = BackupsForRestic\\Jobs\\JobState::Succeeded; $apply->finished_at = time() - 60; $apply->data = [ "restore" => "20261126T130000Z-0d16ff", "user" => 1, "digest" => str_repeat( "d", 64 ), "database_owner" => [ "version" => 1, "prefix" => $wpdb->prefix, "fingerprint" => str_repeat( "f", 64 ), "count" => 2, "token" => str_repeat( $argv[4], 32 ), "database" => $argv[3], "uuid" => "7c4dd2a2-d1b4-11f1-9b6f-0242ac120002" ] ] + ( "c" === $argv[4] ? [ "database_generation" => "applied", "retained_until" => time() + 3600 ] : [] ); $container->jobs()->save( $apply );', [ id, database, token ] );
+}
+
+/**
+ * The card of a binding on the Restores tab that offers the review of its discard, and not the
+ * undo of its database restore.
+ *
+ * @param {import('@playwright/test').Page} page Page.
+ * @param {string}                          id   Job ID.
+ * @return {import('@playwright/test').Locator} Card.
+ */
+function bindingToDiscard( page, id ) {
+	return card( page, id ).filter( { has: page.getByRole( 'button', { name: 'Review the discard of this binding' } ) } ).filter( { hasNot: page.getByRole( 'button', { name: 'Preview database undo' } ) } );
+}
+
+/**
+ * A discarded binding, which the Restores tab lists with its tables until they are taken care of.
+ *
+ * @param {import('@playwright/test').Page} page Page.
+ * @param {string}                          id   Job ID.
+ * @return {import('@playwright/test').Locator} Entry.
+ */
+function discardedBinding( page, id ) {
+	return page.locator( '.bfr-discarded-binding' ).filter( { has: page.getByRole( 'heading', { name: id, exact: true } ) } );
+}
+
+/**
+ * Fills in the confirmation of a binding's discard and sends it.
+ *
+ * @param {import('@playwright/test').Page} page     Page.
+ * @param {string}                          id       Job ID.
+ * @param {string}                          address  The site address as typed.
+ * @param {string}                          password The WordPress password as typed.
+ */
+async function confirmDiscard( page, id, address, password ) {
+	const form = bindingToDiscard( page, id );
+	await form.getByLabel( 'I have reviewed what this discard forgets and noted the table names.' ).check();
+	await form.getByLabel( 'Type the site address to confirm' ).fill( address );
+	await form.getByLabel( 'Your WordPress password' ).fill( password );
+	await form.getByRole( 'button', { name: 'Discard binding', exact: true } ).click();
+}
+
+/**
  * Holds the runner lock of the test site in a process of its own, as another request does,
  * until release() is called. It returns once that process holds the lock, and fails at once
  * when the process ends or prints anything else before, or does not hold it within 30 seconds.
@@ -1075,35 +1157,30 @@ async function holdRunnerLock() {
 	};
 }
 
+const isDiscard = ( requestURL ) => /\/database-changes\/[^/?&]+\/discard(?:[?&]|$)/.test( decodeURIComponent( requestURL.href ) );
+const isReview = ( requestURL ) => /\/database-changes\/[^/?&]+\/discard-review(?:[?&]|$)/.test( decodeURIComponent( requestURL.href ) );
+const isList = ( requestURL ) => /\/database-changes\/foreign(?:[?&]|$)/.test( decodeURIComponent( requestURL.href ) );
+const isLog = ( requestURL ) => /\/jobs\/[^/?&]+\/log(?:[?&]|$)/.test( decodeURIComponent( requestURL.href ) );
+
+// What the answers say on a site that allows no changes to its files, as under DISALLOW_FILE_MODS.
+const FILE_MODS_REFUSED = { write_allowed: false, write_lacking: [ 'update_core' ], file_mods_disallowed: true };
+
 test( 'a binding to private tables on another database server is reviewed and discarded on the Restores tab', async ( { page } ) => {
 	// A database restore that keeps the earlier tables for its undo, on a database server that
 	// the site no longer uses, as after a failover. The name of its database holds a right-to-left
 	// override, which the page shows escaped. A second one has no undo left.
 	const job = '20261126T140000Z-0d1700';
 	const other = '20261126T140000Z-0d1701';
-	const jobs = path.join( siteRoot(), 'wp-content/backups-for-restic/jobs' );
-	const stored = ( id ) => JSON.parse( fs.readFileSync( path.join( jobs, id, 'job.json' ), 'utf8' ) );
-	const create = 'global $wpdb; $container = new BackupsForRestic\\WordPress\\Container( WP_PLUGIN_DIR . "/backups-for-restic/backups-for-restic.php" ); $apply = new BackupsForRestic\\Jobs\\Job( $argv[2], BackupsForRestic\\Jobs\\JobType::DatabaseApply, "manual", time() - 120 ); $apply->state = BackupsForRestic\\Jobs\\JobState::Succeeded; $apply->finished_at = time() - 60; $apply->data = [ "restore" => "20261126T130000Z-0d16ff", "user" => 1, "digest" => str_repeat( "d", 64 ), "database_owner" => [ "version" => 1, "prefix" => $wpdb->prefix, "fingerprint" => str_repeat( "f", 64 ), "count" => 2, "token" => str_repeat( $argv[4], 32 ), "database" => $argv[3], "uuid" => "7c4dd2a2-d1b4-11f1-9b6f-0242ac120002" ] ] + ( "c" === $argv[4] ? [ "database_generation" => "applied", "retained_until" => time() + 3600 ] : [] ); $container->jobs()->save( $apply );';
 	const url = new URL( page.url() ).origin;
 	const undo = card( page, job ).filter( { has: page.getByRole( 'button', { name: 'Preview database undo' } ) } );
-	const foreign = ( id ) => card( page, id ).filter( { has: page.getByRole( 'button', { name: 'Review the discard of this binding' } ) } ).filter( { hasNot: page.getByRole( 'button', { name: 'Preview database undo' } ) } );
-	const listed = ( id ) => page.locator( '.bfr-discarded-binding' ).filter( { has: page.getByRole( 'heading', { name: id, exact: true } ) } );
-	async function confirm( id, address, password ) {
-		await foreign( id ).getByLabel( 'I have reviewed what this discard forgets and noted the table names.' ).check();
-		await foreign( id ).getByLabel( 'Type the site address to confirm' ).fill( address );
-		await foreign( id ).getByLabel( 'Your WordPress password' ).fill( password );
-		await foreign( id ).getByRole( 'button', { name: 'Discard binding', exact: true } ).click();
-	}
-	const isDiscard = ( requestURL ) => /\/database-changes\/[^/?&]+\/discard(?:[?&]|$)/.test( decodeURIComponent( requestURL.href ) );
-	const isReview = ( requestURL ) => /\/database-changes\/[^/?&]+\/discard-review(?:[?&]|$)/.test( decodeURIComponent( requestURL.href ) );
-	const isList = ( requestURL ) => /\/database-changes\/foreign(?:[?&]|$)/.test( decodeURIComponent( requestURL.href ) );
-	// What the answers say on a site that allows no changes to its files, as under DISALLOW_FILE_MODS.
-	const refused = { write_allowed: false, write_lacking: [ 'update_core' ], file_mods_disallowed: true };
+	const foreign = ( id ) => bindingToDiscard( page, id );
+	const listed = ( id ) => discardedBinding( page, id );
+	const confirm = ( id, address, password ) => confirmDiscard( page, id, address, password );
 	try {
 		// The fixtures are written inside the try, so that the cleanup below also removes the first
 		// when the second cannot be written. Before, a failure between them left one on the site.
-		wordpress( siteRoot(), create, [ job, 'bfr_‮site', 'c' ] );
-		wordpress( siteRoot(), create, [ other, 'bfr_moved', 'e' ] );
+		foreignBinding( job, 'bfr_‮site', 'c' );
+		foreignBinding( other, 'bfr_moved', 'e' );
 		// Request interception stays on for the whole test (see the test of live apply and undo).
 		await page.route( '**/*', ( route ) => route.fallback() );
 		await openBackups( page, 'restores' );
@@ -1175,7 +1252,7 @@ test( 'a binding to private tables on another database server is reviewed and di
 		await confirm( job, url, ADMIN.password );
 		await expect( foreign( job ) ).toContainText( 'The answer to the confirmation did not arrive, so the binding may or may not have been discarded.' );
 		await expect( foreign( job ).locator( '.bfr-database-discard-tables code' ) ).toHaveCount( 7 );
-		expect( stored( job ).data ).toHaveProperty( 'database_owner' );
+		expect( storedJob( job ).data ).toHaveProperty( 'database_owner' );
 		// The request that is held back is the one that the lost answer sent, and the server listed
 		// the binding among those to discard when it answered it: its answer, which arrives late,
 		// is one from before the discard. Before, nothing showed that the request was sent before
@@ -1196,12 +1273,12 @@ test( 'a binding to private tables on another database server is reviewed and di
 		await expect( foreign( job ).getByLabel( 'I have reviewed what this discard forgets and noted the table names.' ) ).toBeChecked();
 		await expect( foreign( job ).getByLabel( 'Type the site address to confirm' ) ).toHaveValue( url );
 		await expect( foreign( job ).getByLabel( 'Your WordPress password' ) ).toBeFocused();
-		expect( stored( job ).data ).toHaveProperty( 'database_owner' );
+		expect( storedJob( job ).data ).toHaveProperty( 'database_owner' );
 
 		// The list that the page reads after the discard says that this account may not end it.
 		await page.route( isList, async ( route ) => {
 			const response = await route.fetch();
-			await route.fulfill( { response, json: { ...( await response.json() ), ...refused } } );
+			await route.fulfill( { response, json: { ...( await response.json() ), ...FILE_MODS_REFUSED } } );
 		}, { times: 1 } );
 		await confirm( job, url, ADMIN.password );
 		const result = page.locator( '.bfr-discarded' );
@@ -1230,30 +1307,11 @@ test( 'a binding to private tables on another database server is reviewed and di
 		// out: the newer list does not call this discard one whose answer was lost.
 		await expect( result ).toContainText( 'The binding was discarded. Nothing was dropped.' );
 		await expect( result ).toBeVisible();
-		const recorded = stored( job );
+		const recorded = storedJob( job );
 		expect( recorded.data ).not.toHaveProperty( 'database_owner' );
 		expect( recorded.data.database_discarded.via ).toBe( 'rest' );
 		expect( recorded.warnings.at( -1 ) ).toContain( '_bfr_r_' + 'c'.repeat( 32 ) + '_b1' );
-		// A log that cannot be read is announced: the focus stays on the button. Before, its
-		// notice had no role, and a screen reader said nothing.
-		const isLog = ( requestURL ) => /\/jobs\/[^/?&]+\/log(?:[?&]|$)/.test( decodeURIComponent( requestURL.href ) );
-		await page.route( isLog, ( route ) => route.fulfill( { status: 500, json: { code: 'backups_for_restic_environment', message: 'The log could not be read.', data: { status: 500, hint: '' } } } ), { times: 1 } );
-		await listed( job ).getByRole( 'button', { name: 'Show the log of this job' } ).click();
-		await expect( listed( job ).locator( '.bfr-job-log' ).getByRole( 'alert' ) ).toContainText( 'The log could not be read.' );
-		// The log of that job opens here, whether or not the Logs tab still lists the job.
-		await listed( job ).getByRole( 'button', { name: 'Show the log of this job' } ).click();
-		await expect( listed( job ).locator( '.bfr-log' ) ).toContainText( 'Database restore binding discarded.' );
 
-		// On a site that allows no changes to its files, the review says why this page cannot discard
-		// and names the command that can. Before, it said only that the account could not.
-		await page.route( isReview, async ( route ) => {
-			const response = await route.fetch();
-			await route.fulfill( { response, json: { ...( await response.json() ), ...refused, review_token: null } } );
-		}, { times: 1 } );
-		await foreign( other ).getByRole( 'button', { name: 'Review the discard of this binding' } ).click();
-		await expect( foreign( other ) ).toContainText( 'This site does not allow changes to its files (DISALLOW_FILE_MODS, or a filter of file_mod_allowed).' );
-		await expect( foreign( other ) ).toContainText( 'On the command line, "wp backups-for-restic database-discard ' + other + '" can, run without --user.' );
-		await expect( foreign( other ).getByRole( 'button', { name: 'Discard binding', exact: true } ) ).toHaveCount( 0 );
 		// The answer is lost after the server recorded the discard: the page asks again and shows the result.
 		await foreign( other ).getByRole( 'button', { name: 'Review the discard of this binding' } ).click();
 		await expect( foreign( other ).locator( '.bfr-database-discard-tables code' ) ).toHaveCount( 7 );
@@ -1267,13 +1325,13 @@ test( 'a binding to private tables on another database server is reviewed and di
 		await expect( result.locator( '.bfr-database-discarded-tables code' ).first() ).toHaveText( '_bfr_r_' + 'e'.repeat( 32 ) + '_p' );
 		await expect( foreign( other ) ).toHaveCount( 0 );
 		await expect( listed( other ).locator( '.bfr-discarded-binding-tables code' ) ).toHaveCount( 7 );
-		expect( stored( other ).data ).not.toHaveProperty( 'database_owner' );
+		expect( storedJob( other ).data ).not.toHaveProperty( 'database_owner' );
 
 		// Taken care of: the tables are no longer listed, and the job history prunes the job as any other.
 		await listed( job ).getByRole( 'button', { name: 'Mark these tables as taken care of' } ).click();
 		await expect( listed( job ) ).toHaveCount( 0 );
 		await expect( listed( other ) ).toHaveCount( 1 );
-		expect( stored( job ).data.database_discarded.done.via ).toBe( 'rest' );
+		expect( storedJob( job ).data.database_discarded.done.via ).toBe( 'rest' );
 		// The answer is lost after the server recorded the end of the listing: the page asks again.
 		// Before, it kept the card, and a second click was refused for a listing that had ended.
 		const isDone = ( requestURL ) => /\/database-changes\/[^/?&]+\/discarded-done(?:[?&]|$)/.test( decodeURIComponent( requestURL.href ) );
@@ -1283,10 +1341,58 @@ test( 'a binding to private tables on another database server is reviewed and di
 		}, { times: 1 } );
 		await listed( other ).getByRole( 'button', { name: 'Mark these tables as taken care of' } ).click();
 		await expect( listed( other ) ).toHaveCount( 0 );
-		expect( stored( other ).data.database_discarded.done.via ).toBe( 'rest' );
+		expect( storedJob( other ).data.database_discarded.done.via ).toBe( 'rest' );
 	} finally {
-		for ( const id of [ job, other ] ) {
-			fs.rmSync( path.join( jobs, id ), { recursive: true, force: true } );
-		}
+		removeJobs( [ job, other ] );
+	}
+} );
+
+test( 'the log of a discarded binding that cannot be read is announced, and it opens on the Restores tab', async ( { page } ) => {
+	// A binding that the Restores tab discards, whose job the Logs tab may no longer list.
+	const job = '20261126T140000Z-0d1702';
+	const url = new URL( page.url() ).origin;
+	const listed = discardedBinding( page, job );
+	try {
+		foreignBinding( job, 'bfr_logged', 'f' );
+		await page.route( '**/*', ( route ) => route.fallback() );
+		await openBackups( page, 'restores' );
+		await bindingToDiscard( page, job ).getByRole( 'button', { name: 'Review the discard of this binding' } ).click();
+		await expect( bindingToDiscard( page, job ).locator( '.bfr-database-discard-tables code' ) ).toHaveCount( 7 );
+		await confirmDiscard( page, job, url, ADMIN.password );
+		await expect( page.locator( '.bfr-discarded' ) ).toContainText( 'The binding was discarded. Nothing was dropped.' );
+		await expect( listed.locator( '.bfr-discarded-binding-tables code' ) ).toHaveCount( 7 );
+		// A log that cannot be read is announced: the focus stays on the button. Before, its
+		// notice had no role, and a screen reader said nothing.
+		await page.route( isLog, ( route ) => route.fulfill( { status: 500, json: { code: 'backups_for_restic_environment', message: 'The log could not be read.', data: { status: 500, hint: '' } } } ), { times: 1 } );
+		await listed.getByRole( 'button', { name: 'Show the log of this job' } ).click();
+		await expect( listed.locator( '.bfr-job-log' ).getByRole( 'alert' ) ).toContainText( 'The log could not be read.' );
+		// The log of that job opens here, whether or not the Logs tab still lists the job.
+		await listed.getByRole( 'button', { name: 'Show the log of this job' } ).click();
+		await expect( listed.locator( '.bfr-log' ) ).toContainText( 'Database restore binding discarded.' );
+	} finally {
+		removeJobs( [ job ] );
+	}
+} );
+
+test( 'the review of a discard on a site that allows no changes to its files says why and names the command that can', async ( { page } ) => {
+	const job = '20261126T140000Z-0d1703';
+	const review = bindingToDiscard( page, job );
+	try {
+		foreignBinding( job, 'bfr_refused', 'a' );
+		await page.route( '**/*', ( route ) => route.fallback() );
+		await openBackups( page, 'restores' );
+		// On a site that allows no changes to its files, the review says why this page cannot discard
+		// and names the command that can. Before, it said only that the account could not.
+		await page.route( isReview, async ( route ) => {
+			const response = await route.fetch();
+			await route.fulfill( { response, json: { ...( await response.json() ), ...FILE_MODS_REFUSED, review_token: null } } );
+		}, { times: 1 } );
+		await review.getByRole( 'button', { name: 'Review the discard of this binding' } ).click();
+		await expect( review ).toContainText( 'This site does not allow changes to its files (DISALLOW_FILE_MODS, or a filter of file_mod_allowed).' );
+		await expect( review ).toContainText( 'On the command line, "wp backups-for-restic database-discard ' + job + '" can, run without --user.' );
+		await expect( review.getByRole( 'button', { name: 'Discard binding', exact: true } ) ).toHaveCount( 0 );
+		expect( storedJob( job ).data ).toHaveProperty( 'database_owner' );
+	} finally {
+		removeJobs( [ job ] );
 	}
 } );
