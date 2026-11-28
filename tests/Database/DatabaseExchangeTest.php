@@ -2151,12 +2151,15 @@ final class DatabaseExchangeTest extends TestCase {
 		$services = $this->services( null, null, function () use ( &$refusing ): Connection {
 			return $refusing ? new RefusesTimestampSwitch( $this->direct ) : $this->direct;
 		} );
-		$without  = $services['changes']->preview( $services['source']->id, 1 );
-		self::assertFalse( $without['implicit_timestamp_defaults'] );
+		// A server that lets the account switch the variable answers false, with it on or off; one that
+		// does not (MariaDB 10.6.8, read only) answers true already, which the rehearsal's test covers.
 		$before = $this->db->rows( "SHOW SESSION VARIABLES LIKE 'explicit_defaults_for_timestamp'" )[0]['Value'] ?? null;
-		if ( true !== $this->db->mysqli->query( 'SET SESSION explicit_defaults_for_timestamp = 0' ) ) {
+		if ( true !== $this->db->mysqli->query( 'SET SESSION explicit_defaults_for_timestamp = ' . ( 'OFF' === $before ? '0' : '1' ) ) ) {
 			self::markTestSkipped( 'The server does not let this account switch explicit_defaults_for_timestamp for its session (' . $this->db->mysqli->errno . ').' );
 		}
+		$without = $services['changes']->preview( $services['source']->id, 1 );
+		self::assertFalse( $without['implicit_timestamp_defaults'] );
+		self::assertTrue( $this->db->mysqli->query( 'SET SESSION explicit_defaults_for_timestamp = 0' ) );
 		try {
 			$switched = $services['changes']->preview( $services['source']->id, 1 );
 			$after    = $this->db->rows( "SHOW SESSION VARIABLES LIKE 'explicit_defaults_for_timestamp'" )[0]['Value'] ?? null;
