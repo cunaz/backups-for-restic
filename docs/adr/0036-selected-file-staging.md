@@ -175,21 +175,21 @@ Final-head CI remains the merge gate.
 
   Every blob before the last counts beside the whole group, the first one among them
   (`RangePlan`, since 2026-11-28). Until then only the blob whose opening by itself takes the
-  most was counted beside the group, but a blob's cost beside a group is not ordered like
-  its cost alone: a group smaller than a block shares its block with the blob's copies, so
-  another blob can take a block more. Read at the budget's own plan, a check of a piece of
-  50, 500 and 50 KB, and a restore and a check of a compressed blob of 1.1 MB of content
-  beside raw ones of 1.1 MB and 270 KB, ran into PHP's limit in `Cipher::open()`, in a heap
-  without a free run of the larger blob's size and in an ordinary one, and a group of four
-  compressed blobs was refused after its download. `RangePlan` keeps the few blobs that decide
-  the most of those openings, so that a piece of thousands of small blobs costs no more to
-  plan: beside a group too large for a block, the blob whose opening takes the most by
-  itself; beside a smaller one, the longest blob for decrypting, since its copies never take
-  less for a longer blob, and for each number of pages of a frame the decoded blob with the
-  most content (`RangePlanTest` compares it with every blob counted). The blobs before the
-  last are counted at the most their opening can take, without asking PHP about its free
-  pages; that can end a group a blob earlier, never refuse one, since the first blob of a
-  group has none before it.
+  most was counted beside the group, but a blob's cost beside a group is not ordered like its
+  cost alone: a group smaller than a block shares its block with the blob's copies, so another
+  blob can take a block more. Read at the budget's own plan, a restore and a check of 50, 500
+  and 50 KB ran into PHP's limit in `Cipher::open()` in a heap without a free run of the
+  middle blob's size, the check also at 6 of 64 positions of an ordinary heap; a restore and a
+  check of a compressed blob of 1.1 MB of content beside raw ones of 1.1 MB and 270 KB did in
+  an ordinary heap as well; and a group of four compressed blobs was refused after its
+  download. `RangePlan` keeps the few blobs that decide the most of those openings, so that a
+  piece of thousands of small blobs costs no more to plan: beside a group too large for a
+  block, the blob whose opening takes the most by itself; beside a smaller one, the longest
+  blob for decrypting, since its copies never take less for a longer blob, and for each number
+  of pages of a frame the decoded blob with the most content (`RangePlanTest` compares it with
+  every blob counted). The blobs before the last are counted at the most their opening can
+  take, without asking PHP about its free pages; that can end a group a blob earlier, never
+  refuse one, since the first blob of a group has none before it.
 
   Each copy counts as what PHP reserves for it, and no more (`MemoryBudget::reserves()`,
   since 2026-11-27; the margins of the day before refused restores that fit, see below). A
@@ -281,10 +281,11 @@ Final-head CI remains the merge gate.
   takes a new block from that cache before its limit is checked. Under PHP-FPM a request also
   starts with the blocks that earlier requests left cached. The budget then sees up to those
   blocks less room than PHP has. That errs on the safe side: it costs refusals and unread
-  packs, and lets no read take more than PHP has: with 2.1 or 3 MiB left, a check of a sound
-  pack of 40 blobs of 400 KiB read five or six of them and ended the pack as `pack_unread`;
-  from 6 MiB left every blob was verified (the second review's damage matrix). The index
-  budget of ADR 0031 sees the same.
+  packs, and lets no read take more than PHP has: with 2.1 or 3 MiB left and nothing kept
+  beside the count, a check of a sound pack of 40 blobs of 400 KiB read five or six of them
+  and ended the pack as `pack_unread`, and from 6 MiB left every blob was verified (the second
+  review's damage matrix, on 6aba0fa); with the block that a read keeps, less than two blocks
+  left reads nothing beyond the header. The index budget of ADR 0031 sees the same.
 
   In the windows, measured again on 2026-11-28 with the block that a read keeps free, a
   restore that 198645a completed is refused only in that block: a file of full chunks in
