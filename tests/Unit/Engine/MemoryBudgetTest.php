@@ -34,6 +34,7 @@ use BackupsForRestic\Tests\Support\CountingBackend;
 use BackupsForRestic\Tests\Support\FileBackend;
 use BackupsForRestic\Tests\Support\ResticIndexFile;
 use BackupsForRestic\Tests\Support\TempDir;
+use BackupsForRestic\Tests\Support\GiveBacks;
 
 /**
  * PHP's memory limit decides how large an index may be and how large packs are (ADR 0031).
@@ -742,11 +743,20 @@ final class MemoryBudgetTest extends TestCase {
 		}
 	}
 
+	public function test_php_is_asked_to_give_back_what_it_keeps_only_when_a_reader_asks_for_it(): void {
+		$gives  = new GiveBacks();
+		$budget = $gives->budget( PHP_INT_MAX );
+		$budget->measure();
+		self::assertSame( 0, $gives->asked, 'Measuring alone asks nothing.' );
+		$budget->measure( true );
+		self::assertSame( 1, $gives->asked );
+	}
+
 	/**
 	 * In a process of its own: the let-go strings must take blocks of their own.
 	 */
 	#[RunInSeparateProcess]
-	public function test_php_gives_back_what_it_keeps_only_when_asked_to(): void {
+	public function test_a_budget_asks_php_itself_to_give_back_what_it_keeps(): void {
 		$budget = new MemoryBudget( PHP_INT_MAX );
 		gc_mem_caches();
 		$small = [];
@@ -755,8 +765,6 @@ final class MemoryBudgetTest extends TestCase {
 		}
 		unset( $small );
 		$kept = memory_get_usage( true );
-		$budget->measure();
-		self::assertSame( $kept, memory_get_usage( true ), 'Measuring alone gives nothing back.' );
 		$budget->measure( true );
 		self::assertLessThan( $kept, memory_get_usage( true ), 'Asked to, PHP gives back the blocks that the let-go strings left.' );
 	}

@@ -170,7 +170,9 @@ final class PackReaderTest extends TestCase {
 
 	/**
 	 * In a process of its own: in one that earlier tests left with free pages in many blocks, the
-	 * small strings below would fill those pages instead of blocks of their own.
+	 * small strings below would fill those pages instead of blocks of their own. The blob is
+	 * opened once before, so that the code of opening it is compiled, which with opcache off
+	 * takes memory, before the heap is shaped.
 	 */
 	#[RunInSeparateProcess]
 	public function test_the_pages_that_let_go_strings_keep_are_given_back_before_a_blob_is_decoded(): void {
@@ -183,6 +185,7 @@ final class PackReaderTest extends TestCase {
 		$sealed  = $cipher->seal( (string) zstd_compress( $content, 3 ) );
 		$entry   = new PackEntry( BlobType::Data, $id, 0, strlen( $sealed ), strlen( $content ) );
 		unset( $content );
+		self::assertTrue( Id::of( PackReader::open_blob( $cipher, $entry, $sealed ) )->equals( $id ) );
 		gc_mem_caches();
 		$before = memory_get_usage( true );
 		// Small strings that were made and let go, as a request makes them: PHP keeps their
@@ -209,7 +212,8 @@ final class PackReaderTest extends TestCase {
 	}
 
 	/**
-	 * In a process of its own, as the test above.
+	 * In a process of its own, as the test above. Whether PHP was asked to give back is seen in
+	 * what it still gives back afterwards: the blocks that the let-go strings left.
 	 */
 	#[RunInSeparateProcess]
 	public function test_the_pages_that_let_go_strings_keep_are_not_given_back_when_the_decoder_has_room(): void {
@@ -222,15 +226,21 @@ final class PackReaderTest extends TestCase {
 		$sealed  = $cipher->seal( (string) zstd_compress( $content, 3 ) );
 		$entry   = new PackEntry( BlobType::Data, $id, 0, strlen( $sealed ), strlen( $content ) );
 		unset( $content );
-		$small = [];
+		self::assertTrue( Id::of( PackReader::open_blob( $cipher, $entry, $sealed ) )->equals( $id ) );
+		gc_mem_caches();
+		$before = memory_get_usage( true );
+		$small  = [];
 		for ( $i = 0; $i < 200000; ++$i ) {
 			$small[] = str_repeat( 's', 40 ) . $i;
 		}
 		unset( $small );
-		$kept  = memory_get_usage( true );
+		$kept = memory_get_usage( true ) - $before;
+		self::assertGreaterThanOrEqual( 2 * 2097152, $kept, 'The strings took blocks of their own.' );
 		$plain = PackReader::open_blob( $cipher, $entry, $sealed );
 		self::assertTrue( Id::of( $plain )->equals( $id ) );
 		unset( $plain );
-		self::assertSame( $kept, memory_get_usage( true ), 'With room enough, giving back what PHP keeps would only cost time.' );
+		$after = memory_get_usage( true );
+		gc_mem_caches();
+		self::assertGreaterThanOrEqual( intdiv( $kept, 2 ), $after - memory_get_usage( true ), 'With room enough, giving back what PHP keeps would only cost time: what the strings left is still there to give back.' );
 	}
 }

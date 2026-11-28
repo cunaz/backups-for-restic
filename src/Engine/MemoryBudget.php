@@ -121,12 +121,21 @@ final class MemoryBudget {
 	private static int $page = 0;
 
 	/**
+	 * What asks PHP to give back the memory it keeps for reuse (measure()).
+	 *
+	 * @var \Closure(): mixed
+	 */
+	private readonly \Closure $give_back;
+
+	/**
 	 * Creates the budget, early in a request: if the page must be measured (page()), it is
 	 * measured now, while memory is not short.
 	 *
-	 * @param int $limit PHP's memory limit in bytes.
+	 * @param int                      $limit     PHP's memory limit in bytes.
+	 * @param (\Closure(): mixed)|null $give_back What asks PHP to give back the memory it keeps for reuse: gc_mem_caches(), unless a test watches when it is asked.
 	 */
-	public function __construct( public readonly int $limit ) {
+	public function __construct( public readonly int $limit, ?\Closure $give_back = null ) {
+		$this->give_back = $give_back ?? gc_mem_caches( ... );
 		self::page();
 	}
 
@@ -432,7 +441,7 @@ final class MemoryBudget {
 	 */
 	public function measure( bool $give_back = false ): int {
 		if ( $give_back ) {
-			gc_mem_caches();
+			( $this->give_back )();
 		}
 		return max( 0, $this->limit - memory_get_usage( true ) - self::MARGIN );
 	}

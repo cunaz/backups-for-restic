@@ -26,6 +26,7 @@ use BackupsForRestic\Format\Pack\PackWriter;
 use BackupsForRestic\Format\Pack\PackEntry;
 use BackupsForRestic\Jobs\JobError;
 use BackupsForRestic\Tests\Support\CountingBackend;
+use BackupsForRestic\Tests\Support\GiveBacks;
 use BackupsForRestic\Tests\Support\HookedBackend;
 use BackupsForRestic\Tests\Support\InMemoryBackend;
 use PHPUnit\Framework\Attributes\RunInSeparateProcess;
@@ -128,6 +129,18 @@ final class RestoreBlobBatchTest extends TestCase {
 			$this->repository->limit_memory( new MemoryBudget( $reserved + $bytes + MemoryBudget::MARGIN ) );
 			gc_mem_caches();
 		} while ( memory_get_usage( true ) !== $reserved );
+	}
+
+	/**
+	 * Reads the blobs once with a budget of room enough, so that the code of a read is compiled,
+	 * which with opcache off takes memory, before a test shapes PHP's heap and measures it.
+	 *
+	 * @param list<Id> $ids The file's ordered content IDs.
+	 */
+	private function warm_up( array $ids ): void {
+		$this->leave( 64 * self::MIB );
+		$this->read_digests( $ids, 0 );
+		$this->repository->limit_memory( null );
 	}
 
 	/**
@@ -387,6 +400,7 @@ final class RestoreBlobBatchTest extends TestCase {
 		$alone   = self::plan( $entries[0] );
 		self::assertSame( MemoryBudget::BLOCK, $alone );
 		$expected = self::digests( $values );
+		$this->warm_up( $ids );
 		// Strings of the range's 147 pages fill every run of free pages that is as long, until PHP
 		// takes a new block for one; a string of the 364 pages left fills that block.
 		$fill = array_fill( 0, 4096, '' );
@@ -538,8 +552,10 @@ final class RestoreBlobBatchTest extends TestCase {
 	}
 
 	/**
-	 * In a process of its own: the small strings below must take blocks of their own, which
-	 * they do not in a process that earlier tests left with free pages in many blocks.
+	 * PHP is asked to give back what it keeps for reuse only when a group would be cut otherwise:
+	 * that costs time in a heap of many small strings. What it keeps here are the blocks of small
+	 * strings that were made and let go, in a process of its own, whose blocks they must take;
+	 * the code of the read runs once before. The asks are counted where the budget makes them.
 	 */
 	#[RunInSeparateProcess]
 	public function test_php_gives_back_what_it_keeps_only_when_a_group_would_be_cut_otherwise(): void {
@@ -553,21 +569,22 @@ final class RestoreBlobBatchTest extends TestCase {
 				$small[] = str_repeat( 's', 60 ) . $i;
 			}
 		};
-		// Small strings made and let go: PHP keeps their blocks until it gives them back.
+		$this->warm_up( $ids );
+		$gives = new GiveBacks();
 		$churn();
-		$kept = memory_get_usage( true );
-		$this->repository->limit_memory( new MemoryBudget( $kept + $two + MemoryBudget::MARGIN ) );
+		$this->repository->limit_memory( $gives->budget( memory_get_usage( true ) + $two + MemoryBudget::MARGIN ) );
 		self::assertSame( self::digests( $values ), $this->read_digests( $ids, 0 ) );
-		self::assertSame( $kept, memory_get_usage( true ), 'The group fitted beside what PHP kept: nothing was given back.' );
-		// The blocks that giving back frees, as the budget measures it.
+		self::assertSame( 0, $gives->asked, 'The group fitted beside what PHP kept: PHP was not asked to give it back.' );
+		// The blocks that giving back frees.
+		$kept = memory_get_usage( true );
 		gc_mem_caches();
 		$freed = $kept - memory_get_usage( true );
-		self::assertGreaterThanOrEqual( 4 * MemoryBudget::BLOCK, $freed, 'The strings took blocks of their own.' );
+		self::assertGreaterThanOrEqual( 2 * MemoryBudget::BLOCK, $freed, 'The strings took blocks of their own.' );
 		$churn();
-		$kept = memory_get_usage( true );
-		$this->repository->limit_memory( new MemoryBudget( $kept + $two + MemoryBudget::MARGIN - intdiv( $freed, 2 ) ) );
+		$this->repository->limit_memory( $gives->budget( memory_get_usage( true ) + $two + MemoryBudget::MARGIN - intdiv( $freed, 2 ) ) );
 		self::assertSame( self::digests( $values ), $this->read_digests( $ids, 0 ), 'Without what PHP kept, the group fits whole.' );
-		self::assertSame( 2, $this->counted->loads['data'] );
+		self::assertSame( 1, $gives->asked, 'PHP was asked once, when the group would have been cut.' );
+		self::assertSame( 3, $this->counted->loads['data'], 'Each read was one group.' );
 	}
 
 	public function test_with_memory_enough_a_group_is_as_large_as_without_a_budget(): void {

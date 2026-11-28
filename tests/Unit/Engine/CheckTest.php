@@ -45,6 +45,7 @@ use BackupsForRestic\Format\Tree\TreeCodec;
 use BackupsForRestic\Jobs\JobError;
 use BackupsForRestic\Support\SystemClock;
 use BackupsForRestic\Tests\Support\FrozenClock;
+use BackupsForRestic\Tests\Support\GiveBacks;
 use BackupsForRestic\Tests\Support\HookedBackend;
 use BackupsForRestic\Tests\Support\InMemoryBackend;
 use BackupsForRestic\Tests\Support\TempDir;
@@ -1221,6 +1222,15 @@ final class CheckTest extends TestCase {
 		return new MemoryBudget( memory_get_usage( true ) + $bytes + MemoryBudget::MARGIN );
 	}
 
+	/**
+	 * Checks the repository once with a budget of room enough, so that the code of the check and
+	 * of its reads is compiled, which with opcache off takes memory, before a test shapes PHP's
+	 * heap and measures it.
+	 */
+	private function warm_up(): void {
+		$this->check_with_budget( static fn (): MemoryBudget => new MemoryBudget( 1073741824 ) );
+	}
+
 	public function test_with_memory_enough_the_packs_are_read_in_the_pieces_they_were_read_in_before(): void {
 		[ $unlimited, $before ] = $this->check_with_budget( static fn (): ?MemoryBudget => null );
 		[ $result, $ranges ]    = $this->check_with_budget( static fn (): MemoryBudget => new MemoryBudget( 1073741824 ) );
@@ -1229,9 +1239,16 @@ final class CheckTest extends TestCase {
 		self::assertSame( [], $result['findings'] );
 	}
 
+	/**
+	 * With a block more left than the largest blob takes by itself, every pack is read, in more
+	 * pieces than with memory enough. Not with exactly what the largest takes: PHP can keep a
+	 * block that it emptied in its cache, which counts as reserved and which it does not give
+	 * back when asked, and then the room for a piece of a sound pack is short by that block
+	 * (pack_unread; ADR 0036).
+	 */
 	public function test_packs_are_read_in_pieces_that_the_memory_left_can_take_with_the_same_result(): void {
 		// A pack of five blobs of 600 KiB: four of them take more than the largest blob of the
-		// fixture, of at most 1 MiB, by itself.
+		// fixture, of at most 1 MiB, by itself and a block.
 		$packs = array_keys( $this->backend->list( ObjectType::Data ) );
 		$store = new BlobStore( $this->repository, new IndexSet(), 8388608 );
 		for ( $blob = 0; $blob < 5; ++$blob ) {
@@ -1242,7 +1259,7 @@ final class CheckTest extends TestCase {
 		try {
 			[ $unlimited, $before ] = $this->check_with_budget( static fn (): ?MemoryBudget => null );
 			$largest                = $this->largest_blob();
-			[ $result, $ranges ]    = $this->check_with_budget( static fn (): MemoryBudget => self::leaving( $largest ) );
+			[ $result, $ranges ]    = $this->check_with_budget( static fn (): MemoryBudget => self::leaving( $largest + MemoryBudget::BLOCK ) );
 			self::assertGreaterThan( $before, $ranges, 'A piece holds no more than the largest blob takes by itself.' );
 			self::assertSame( $unlimited['counts'], $result['counts'] );
 			self::assertSame( $unlimited['stats'], $result['stats'] );
@@ -1367,7 +1384,7 @@ final class CheckTest extends TestCase {
 	 * Runs a whole check and looks at one pack: what was found about it, how many ranges were
 	 * read from it, and the most memory in use while it was read, above the memory in use when
 	 * its size was asked for. The budget, if any, is given right then, as check_with_budget()
-	 * gives it.
+	 * gives it, and only for that pack.
 	 *
 	 * @param (\Closure(): MemoryBudget)|null $budget Budget for the pack.
 	 * @return array{list<string>, int, int, list<string>} Severity:code of its findings, ranges read, peak, and the findings' messages.
@@ -1393,8 +1410,9 @@ final class CheckTest extends TestCase {
 					$peak   = memory_get_peak_usage() - (int) $before;
 					$within = false;
 				}
+				// The other packs are read without a budget, so that what is counted is this pack's.
+				$repository?->limit_memory( $name === $requested && null !== $budget ? $budget() : null );
 				if ( $name === $requested ) {
-					$repository?->limit_memory( null === $budget ? null : $budget() );
 					memory_reset_peak_usage();
 					$before = memory_get_usage();
 					$within = true;
@@ -1876,35 +1894,48 @@ final class CheckTest extends TestCase {
 		return [ $churn, $freed ];
 	}
 
+	/**
+	 * In a process of its own, whose blocks the small strings of churn() must take; the code of
+	 * the check runs once before. The asks to PHP are counted where the budget makes them.
+	 */
 	#[RunInSeparateProcess]
 	public function test_php_gives_back_what_it_keeps_when_a_blob_would_not_fit_otherwise(): void {
-		$name              = $this->add_pack( [ 3 * 1048576 ] );
-		$need              = ( new RangePlan() )->with( new PackEntry( BlobType::Data, Id::of( 'blob' ), 0, 3 * 1048576 + 32 ) );
+		$name = $this->add_pack( [ 3 * 1048576 ] );
+		$need = ( new RangePlan() )->with( new PackEntry( BlobType::Data, Id::of( 'blob' ), 0, 3 * 1048576 + 32 ) );
+		$this->warm_up();
 		[ $churn, $freed ] = self::churn();
+		$gives             = new GiveBacks();
 		[ $findings ]      = $this->read_one_pack(
 			$name,
-			static function () use ( $churn, $need, $freed ): MemoryBudget {
+			static function () use ( $churn, $need, $freed, $gives ): MemoryBudget {
 				// Small strings made and let go: PHP keeps their blocks until it gives them back.
 				$churn();
-				return new MemoryBudget( memory_get_usage( true ) + $need + MemoryBudget::MARGIN - intdiv( $freed, 2 ) );
+				return $gives->budget( memory_get_usage( true ) + $need + MemoryBudget::MARGIN - intdiv( $freed, 2 ) );
 			}
 		);
 		self::assertSame( [], $findings, 'Once PHP gave back what it kept, the blob fitted and was verified.' );
+		self::assertSame( 1, $gives->asked, 'PHP was asked once, for the blob that did not fit otherwise.' );
 	}
 
+	/**
+	 * In a process of its own, as the test above.
+	 */
 	#[RunInSeparateProcess]
 	public function test_php_gives_back_what_it_keeps_when_not_even_a_piece_would_fit_otherwise(): void {
 		$name                                    = $this->add_pack( [ 65536 ] );
 		$this->backend->objects['data'][ $name ] = substr( $this->backend->objects['data'][ $name ], 0, -4 ) . "\xff\xff\xff\xff";
-		[ $churn ]                               = self::churn();
-		[ $findings ]                            = $this->read_one_pack(
+		$this->warm_up();
+		[ $churn ]    = self::churn();
+		$gives        = new GiveBacks();
+		[ $findings ] = $this->read_one_pack(
 			$name,
-			static function () use ( $churn ): MemoryBudget {
+			static function () use ( $churn, $gives ): MemoryBudget {
 				$churn();
-				return new MemoryBudget( memory_get_usage( true ) + MemoryBudget::BLOCK - 1 + MemoryBudget::MARGIN );
+				return $gives->budget( memory_get_usage( true ) + MemoryBudget::BLOCK - 1 + MemoryBudget::MARGIN );
 			}
 		);
 		self::assertSame( [ 'error:pack_hash' ], $findings, 'Once PHP gave back what it kept, the pack was read whole.' );
+		self::assertSame( 1, $gives->asked, 'PHP was asked once, for the first piece.' );
 	}
 
 	/**
@@ -1918,6 +1949,7 @@ final class CheckTest extends TestCase {
 		$name = $this->add_pack( [ 600000 ] );
 		$need = ( new RangePlan() )->with( new PackEntry( BlobType::Data, Id::of( 'blob' ), 0, 600032 ) );
 		self::assertSame( MemoryBudget::BLOCK, $need );
+		$this->warm_up();
 		$fill = array_fill( 0, 4096, '' );
 		$made = 0;
 		try {
