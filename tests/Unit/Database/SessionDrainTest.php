@@ -167,6 +167,21 @@ final class SessionDrainTest extends TestCase {
 		self::assertSame( 1001.0, $this->now );
 	}
 
+	public function test_a_wait_that_begins_long_after_the_grace_has_its_whole_bound_from_then(): void {
+		// A request that WordPress started in maintenance 70 seconds after the entry, with the
+		// production bounds; the session from before maintenance ends after 30 seconds. Before,
+		// the bound ran from the end of the grace, and the wait was over at its first look.
+		$server = $this->server( [ ...array_fill( 0, 150, [ '10' ] ), [] ] );
+		self::assertNull( $this->wait( $this->drain( 2.0, 60.0, 5.0, 0.2, 1.0 ), $server, 930.0, 1100.0 ) );
+		self::assertSame( 1000.0, $server->listed[0], 'The grace from the entry is over; the first look comes at once.' );
+		self::assertEqualsWithDelta( 1031.0, $this->now, 0.001 );
+		$this->now   = 2000.0;
+		$this->slept = [];
+		$stays       = $this->server( [ [ '10' ] ] );
+		self::assertSame( 'database_exchange_sessions', $this->wait( $this->drain( 2.0, 60.0, 5.0, 0.2, 1.0 ), $stays, 1930.0, 2100.0 ) );
+		self::assertEqualsWithDelta( 2060.0, $this->now, 0.001, 'A session that stays is waited for during the bound from the beginning of the wait.' );
+	}
+
 	public function test_the_last_pause_ends_at_the_bound(): void {
 		$server = $this->server( [ [ '10' ] ] );
 		self::assertSame( 'database_exchange_sessions', $this->wait( $this->drain( 0.0, 0.75, 0.0, 0.5, 0.0 ), $server, 1000.0, 2000.0 ) );

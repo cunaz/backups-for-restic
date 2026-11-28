@@ -2949,4 +2949,38 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertFileDoesNotExist( $services['site'] . '/.maintenance' );
 		self::assertSame( 'live-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
 	}
+
+	public function test_an_admitted_request_late_in_the_window_has_the_whole_wait_for_a_request_from_before_maintenance(): void {
+		$this->mysql_only();
+		// A request from before maintenance keeps its session for another eight seconds of the
+		// drain's sleeps; the production drain waits for it after the grace that the entry began.
+		$earlier = MysqliConnection::connect( $this->database );
+		self::assertNotNull( $earlier );
+		$slept    = new \ArrayObject( [ 'seconds' => 0.0 ] );
+		$drain    = new SessionDrain(
+			sleep: static function ( float $seconds ) use ( $slept, $earlier ): void {
+				usleep( (int) ( $seconds * 1e6 ) );
+				$slept['seconds'] += $seconds;
+				if ( $slept['seconds'] >= 8.0 && null === ( $slept['closed'] ?? null ) ) {
+					$slept['closed'] = $earlier->mysqli->close();
+				}
+			}
+		);
+		$services = $this->services( $drain );
+		$job      = self::in_maintenance( $services );
+		// The admitted request comes 55 seconds after the entry, inside the window. Before, the
+		// wait took its bound from the end of the grace and gave up at once.
+		$job->data['database_maintenance'] = (float) $job->data['database_maintenance'] - 55.0;
+		$services['jobs']->save( $job );
+		self::assertTrue( touch( $services['site'] . '/.maintenance', time() - 55 ) );
+		$started = microtime( true );
+		$after   = $services['runner']->tick( 30.0 )->job;
+		self::assertNotNull( $after );
+		self::assertTrue( $slept['closed'] ?? false, 'The request from before maintenance ended during the wait.' );
+		self::assertGreaterThanOrEqual( 8.0, microtime( true ) - $started );
+		self::assertSame( 0, $after->consecutive_failures, (string) json_encode( array_slice( $services['jobs']->log( $after )->read( 20 ), -3 ) ) );
+		$applied = $after->state->is_terminal() ? $after : self::advance( $services['runner'], $after );
+		self::assertSame( JobState::Succeeded, $applied->state, $applied->error?->message ?? '' );
+		self::assertSame( 'snapshot-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
+	}
 }

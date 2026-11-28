@@ -58,9 +58,11 @@ final readonly class SessionDrain {
 
 	/**
 	 * Waits until the account has had no other session in the site's database for the quiet
-	 * interval, looking first after the grace period. The wait ends at the tick's deadline,
-	 * but never later than the bound and never sooner than the minimum. A session list that
-	 * cannot be shown complete never counts as quiet.
+	 * interval, looking first after the grace period, which runs from the entry into
+	 * maintenance. The wait itself begins then, or when this call comes later, as in a request
+	 * that WordPress started in maintenance some time after the entry: it ends at the tick's
+	 * deadline, but never later than the bound after its beginning and never sooner than the
+	 * minimum. A session list that cannot be shown complete never counts as quiet.
 	 *
 	 * @param Connection $connection The session that will take the exchange locks.
 	 * @param string     $database Site database, as bound by the reviewed plan.
@@ -73,7 +75,8 @@ final readonly class SessionDrain {
 		$catalog = new SwapCatalog( $connection );
 		$listed  = $entered + $this->grace;
 		$this->pause( $listed - ( $this->clock )() );
-		$until = $listed + min( $this->bound, max( $this->minimum, $deadline - $listed ) );
+		$start = max( $listed, ( $this->clock )() );
+		$until = $start + min( $this->bound, max( $this->minimum, $deadline - $start ) );
 		$since = null;
 		for ( ;; ) {
 			$others = $catalog->sessions( $database );
