@@ -355,6 +355,12 @@ All notable changes are documented here. The format follows
   said that the repository contained data that the plugin could not read.
 
 ### Fixed
+- The check that an apply reviewed in the background makes before maintenance counts the space
+  of each entry once when its job document no longer says how far the check went, or says that
+  it is at the first entry. It begins again with the first entry, and before, it added the
+  space of the entries again to what the document had counted so far, so that it refused the
+  apply for lack of space on a volume with the room that its review found needed. Only a
+  damaged document has that shape.
 - The review and the discard of a database binding answer what is the case: a binding that was
   discarded already, one whose job or undo has not ended, a server that reports no server UUID,
   a damaged record and an unreadable job document each have a code and text of their own, and a
