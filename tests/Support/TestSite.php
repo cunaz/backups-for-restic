@@ -876,8 +876,16 @@ final class TestSite {
 	 * site's own, as the review found it: a connection in latin1 to it reports the name as bytes
 	 * that are not UTF-8. Its WordPress tables are views of the site's own, so that WordPress
 	 * keeps working there, and the site's account may read and write them. The work gets the
-	 * name in UTF-8; the database is dropped afterwards. Needs BFR_TEST_MYSQL_* for an account
-	 * that may create databases and grant.
+	 * name in UTF-8. Needs BFR_TEST_MYSQL_* for an account that may create databases and grant.
+	 *
+	 * The database has a name of its own and is created without IF NOT EXISTS, so that a schema
+	 * that was there before is never used, and afterwards exactly what was created goes: the
+	 * grants, then the database with its views. The account gets its privileges on each view, not
+	 * on the database: in a grant on name.* each _ of the name is a wildcard, on MariaDB and on
+	 * MySQL, so that such a grant reaches other schemas as well, while a grant on a table names
+	 * that table and nothing else. Before, the fixture used a schema of its name that was there
+	 * before and dropped it, and its grant on name.* let the account read a schema whose name has
+	 * another character in place of an _.
 	 *
 	 * @template T
 	 * @param \Closure(string): T $work Work.
@@ -888,21 +896,25 @@ final class TestSite {
 		Assert::assertNotNull( $admin, 'This test needs BFR_TEST_MYSQL_* for an account that may create databases.' );
 		$account = MysqliConnection::environment( 'BFR_DB_USER', 'bfr_site' );
 		$site    = MysqliConnection::environment( 'BFR_DB_NAME', 'bfr_site' );
-		$name    = $site . '_möbel';
-		$admin->execute( 'CREATE DATABASE IF NOT EXISTS `' . $name . '`' );
+		$name    = $site . '_möbel_' . bin2hex( random_bytes( 4 ) );
+		$admin->execute( 'CREATE DATABASE `' . $name . '`' );
+		$granted = [];
 		try {
 			foreach ( $admin->rows( "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = '" . $admin->mysqli->real_escape_string( $site ) . "' AND TABLE_TYPE = 'BASE TABLE' AND TABLE_NAME LIKE 'wp\\_%'" ) as $row ) {
-				$admin->execute( 'CREATE VIEW `' . $name . '`.`' . $row['TABLE_NAME'] . '` AS SELECT * FROM `' . $site . '`.`' . $row['TABLE_NAME'] . '`' );
-			}
-			foreach ( [ 'localhost', '%' ] as $host ) {
-				$admin->execute( 'GRANT SELECT, INSERT, UPDATE, DELETE ON `' . $name . "`.* TO '" . $account . "'@'" . $host . "'" );
+				$view = '`' . $name . '`.`' . $row['TABLE_NAME'] . '`';
+				$admin->execute( 'CREATE VIEW ' . $view . ' AS SELECT * FROM `' . $site . '`.`' . $row['TABLE_NAME'] . '`' );
+				foreach ( [ 'localhost', '%' ] as $host ) {
+					$grantee = "'" . $account . "'@'" . $host . "'";
+					$admin->execute( 'GRANT SELECT, INSERT, UPDATE, DELETE ON ' . $view . ' TO ' . $grantee );
+					$granted[] = $view . ' FROM ' . $grantee;
+				}
 			}
 			return $work( $name );
 		} finally {
-			foreach ( [ 'localhost', '%' ] as $host ) {
-				$admin->mysqli->query( 'REVOKE ALL PRIVILEGES ON `' . $name . "`.* FROM '" . $account . "'@'" . $host . "'" );
+			foreach ( $granted as $grant ) {
+				$admin->execute( 'REVOKE SELECT, INSERT, UPDATE, DELETE ON ' . $grant );
 			}
-			$admin->execute( 'DROP DATABASE IF EXISTS `' . $name . '`' );
+			$admin->execute( 'DROP DATABASE `' . $name . '`' );
 		}
 	}
 }
