@@ -341,20 +341,22 @@ final readonly class WordPressState {
 	 * and commits. The caller holds a write lock on that one private table and has verified its
 	 * identity; the live tables stay unlocked. A list that the entry would take beyond what
 	 * PluginList reads is left as it is, so that nothing is written that the exchange could not
-	 * read back. So is a list that names other copies than the review found: a copy whose file
-	 * appeared or went since, or whose header changed, was not reviewed.
+	 * read back. So is a list that names a copy that the review did not find: one whose file
+	 * appeared since, or whose header changed, was not reviewed. A reviewed copy that the list
+	 * no longer names, as after an earlier activation of the same job, is no change.
 	 *
 	 * @param string                              $table Verified private options table.
 	 * @param Continuity                          $continuity This plugin's path, null where WordPress loads it otherwise, and the reviewed copies.
 	 * @param \Closure(list<string>):list<string> $copies The entries of a list that name another copy of this plugin now.
 	 * @return bool Whether the list was written.
-	 * @throws DatabaseFailed With the code database_plugins_invalid if the list is not one that WordPress writes, database_plugins_too_large if it is or would become longer than PluginList reads, database_exchange_changed if it names other copies than the review found; without one if the write fails.
+	 * @throws DatabaseFailed With the code database_plugins_invalid if the list is not one that WordPress writes, database_plugins_too_large if it is or would become longer than PluginList reads, database_exchange_changed if it names a copy that the review did not find; without one if the write fails.
 	 */
 	public function activate( string $table, Continuity $continuity, \Closure $copies ): bool {
 		$list = PluginList::parse( $this->option( $table, 'active_plugins', PluginList::MAX_BYTES ) );
-		// Both in the order of the list, which names each entry once.
-		if ( $copies( $list->entries ) !== $continuity->copies ) {
-			DatabaseFailed::raise( 'The list of active plugins of the generation that the exchange brings live names other copies of this plugin than the review found.', [ 'code' => 'database_exchange_changed' ] );
+		// Each reviewed copy may be listed or not: an earlier activation of the same job left them
+		// out already, and a retry of the exchange activates again.
+		if ( [] !== array_diff( $copies( $list->entries ), $continuity->copies ) ) {
+			DatabaseFailed::raise( 'The list of active plugins of the generation that the exchange brings live names a copy of this plugin that the review did not find.', [ 'code' => 'database_exchange_changed' ] );
 		}
 		$target = $list->except( $continuity->copies );
 		$target = null === $continuity->plugin ? $target : $target->with( $continuity->plugin );

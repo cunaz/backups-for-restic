@@ -3181,4 +3181,47 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertFalse( $review['applicable'] );
 		self::assertContains( 'database_roles_invalid', $review['blockers'] );
 	}
+
+	public function test_a_retry_activates_again_and_keeps_the_reviewed_copy_of_this_plugin_out(): void {
+		$this->mysql_only();
+		$this->build( 'utf8mb4', [ 'active_plugins' => serialize( [ self::COPY, self::SNAPSHOT_PLUGIN ] ) ] );
+		$services = $this->services( new SessionDrain( 0.05, 0.3, 0.3, 0.02, 0.1 ), copy: static fn ( string $path ): bool => self::COPY === $path );
+		$job      = self::in_maintenance( $services );
+		self::assertSame( [ self::COPY ], $job->data['plugin_copies'] );
+		// The first attempt waits in vain for a request from before maintenance and is tried again;
+		// the first activation already left the reviewed copy out of the list.
+		$earlier = MysqliConnection::connect( $this->database );
+		self::assertNotNull( $earlier );
+		$job = $services['runner']->tick( 5.0 )->job;
+		self::assertNotNull( $job );
+		self::assertSame( 1, $job->consecutive_failures );
+		$earlier->mysqli->close();
+		$services['clock']->seconds = $job->not_before + 1;
+		// Before, the retry's activation found no copy in the list and stopped the job as changed.
+		$applied = self::advance( $services['runner'], $job );
+		self::assertSame( JobState::Succeeded, $applied->state, $applied->error?->message ?? '' );
+		self::assertSame( serialize( [ self::SNAPSHOT_PLUGIN, self::OWN ] ), $this->options()['active_plugins'] );
+	}
+
+	public function test_a_second_activation_accepts_the_reviewed_copies_that_it_left_out_and_refuses_a_new_one(): void {
+		$this->mysql_only();
+		$this->build( 'utf8mb4', [ 'active_plugins' => serialize( [ self::COPY, self::SNAPSHOT_PLUGIN ] ) ] );
+		$plan       = $this->prepared();
+		$shadow     = self::private_options( $plan );
+		$exchange   = new TableExchange( $this->direct );
+		$continuity = Continuity::of( [ 'manage_options', ...WordPressRoles::DATABASE ], self::OWN, [ self::COPY ] );
+		$reviewed   = static fn ( array $entries ): array => array_values( array_intersect( $entries, [ self::COPY ] ) );
+		$exchange->activate( $plan, false, $continuity, $reviewed );
+		self::assertSame( serialize( [ self::SNAPSHOT_PLUGIN, self::OWN ] ), $this->options( $shadow )['active_plugins'] );
+		$exchange->activate( $plan, false, $continuity, $reviewed );
+		self::assertSame( serialize( [ self::SNAPSHOT_PLUGIN, self::OWN ] ), $this->options( $shadow )['active_plugins'], 'The second activation changes nothing.' );
+		try {
+			// The snapshot plugin's folder now holds a copy of this plugin, which no review found.
+			$exchange->activate( $plan, false, $continuity, static fn ( array $entries ): array => array_values( array_intersect( $entries, [ self::COPY, self::SNAPSHOT_PLUGIN ] ) ) );
+			self::fail( 'A copy that the review did not find was accepted.' );
+		} catch ( DatabaseFailed $refused ) {
+			self::assertSame( 'database_exchange_changed', $refused->context()['code'] ?? null );
+		}
+		self::assertSame( serialize( [ self::SNAPSHOT_PLUGIN, self::OWN ] ), $this->options( $shadow )['active_plugins'] );
+	}
 }
