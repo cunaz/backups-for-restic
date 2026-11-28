@@ -89,3 +89,4 @@ BackupsForRestic\Tests\Unit\Engine\CheckTest::test_a_content_length_that_differs
 BackupsForRestic\Tests\Unit\Engine\CheckTest::test_a_content_length_that_differs_in_header_and_index_is_a_header_error_whatever_memory_is_left with data set "the index wrong, memory short"
 BackupsForRestic\Tests\Unit\Engine\CheckTest::test_a_content_length_that_differs_in_header_and_index_is_a_header_error_whatever_memory_is_left with data set "the header wrong, memory enough"
 BackupsForRestic\Tests\Unit\Engine\CheckTest::test_a_content_length_that_differs_in_header_and_index_is_a_header_error_whatever_memory_is_left with data set "the header wrong, memory short"
+BackupsForRestic\Tests\Unit\Engine\CheckTest::test_a_pack_whose_header_does_not_match_the_index_is_no_pack_memory_beside_it

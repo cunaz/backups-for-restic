@@ -1833,6 +1833,75 @@ final class CheckTest extends TestCase {
 		}
 	}
 
+	/**
+	 * A blob that does not fit until PHP has given back what it keeps, and then fits exactly:
+	 * here what PHP gives back is a string of 4 MiB, let go when the budget asks.
+	 */
+	public function test_a_blob_that_fits_the_memory_left_exactly_once_php_has_given_back_is_opened(): void {
+		$name = $this->add_pack( [ 2621440 ] );
+		$need = ( new RangePlan() )->with( new PackEntry( BlobType::Data, Id::of( 'blob' ), 0, 2621472 ) );
+		$held = [];
+		try {
+			$outcomes = [
+				0  => [],
+				-1 => [ 'warning:pack_memory' ],
+			];
+			foreach ( $outcomes as $less => $expected ) {
+				[ $findings ] = $this->read_one_pack(
+					$name,
+					static function () use ( $need, $less, &$held ): MemoryBudget {
+						gc_mem_caches();
+						$reserved = memory_get_usage( true );
+						$held[]   = str_repeat( 'h', 4 * 1048576 );
+						return new MemoryBudget(
+							$reserved + $need + $less + MemoryBudget::MARGIN,
+							static function () use ( &$held ): void {
+								$held = [];
+							}
+						);
+					}
+				);
+				self::assertSame( $expected, $findings, 0 === $less ? 'With exactly its need left once PHP gave back, the blob is verified.' : 'One byte less, and it is not.' );
+				self::assertSame( [], $held, 'PHP was asked to give back.' );
+			}
+		} finally {
+			unset( $this->backend->objects['data'][ $name ] );
+		}
+	}
+
+	/**
+	 * A pack whose header lists a blob as the index does not, beside a blob that does not fit
+	 * the memory left: the header is the error, and no warning says that the header matches the
+	 * index, which pack_memory would.
+	 */
+	public function test_a_pack_whose_header_does_not_match_the_index_is_no_pack_memory_beside_it(): void {
+		if ( ! Compression::available() ) {
+			self::markTestSkipped( 'Needs the zstd extension.' );
+		}
+		$cipher  = $this->repository->cipher();
+		$large   = random_bytes( 3 * 1048576 );
+		$text    = str_repeat( 'a text that compresses ', 4000 );
+		$sealed  = [ $cipher->seal( $large ), $cipher->seal( (string) zstd_compress( $text, 3 ) ) ];
+		$header  = $cipher->seal( chr( 0 ) . pack( 'V', strlen( $sealed[0] ) ) . Id::of( $large )->bytes() . chr( 2 ) . pack( 'VV', strlen( $sealed[1] ), strlen( $text ) ) . Id::of( $text )->bytes() );
+		$body    = $sealed[0] . $sealed[1] . $header . pack( 'V', strlen( $header ) );
+		$name    = hash( 'sha256', $body );
+		$entries = [
+			new PackEntry( BlobType::Data, Id::of( $large ), 0, strlen( $sealed[0] ) ),
+			// The index gives the compressed blob one byte more of content than the header.
+			new PackEntry( BlobType::Data, Id::of( $text ), strlen( $sealed[0] ), strlen( $sealed[1] ), strlen( $text ) + 1 ),
+		];
+
+		$this->backend->objects['data'][ $name ] = $body;
+		$this->repository->save_unpacked( ObjectType::Index, IndexFile::encode( [ $name => $entries ] ) );
+		try {
+			// Room for pieces of 1 MiB, also beside a block that PHP keeps cached, not for the blob of 3 MiB.
+			[ $findings ] = $this->read_one_pack( $name, static fn (): MemoryBudget => self::leaving( 3 * MemoryBudget::BLOCK ) );
+			self::assertSame( [ 'error:pack_header' ], $findings, 'The blob of 3 MiB was not opened, and the header is not right.' );
+		} finally {
+			unset( $this->backend->objects['data'][ $name ] );
+		}
+	}
+
 	public function test_a_pack_of_which_nothing_beyond_its_header_fits_says_so(): void {
 		$name = $this->add_pack( [ 65536 ] );
 		try {
