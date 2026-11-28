@@ -78,9 +78,30 @@ final class DatabaseExchangeRequestTest extends TestCase {
 		foreach ( (array) glob( TestSite::private_dir() . '/restores/*', GLOB_ONLYDIR ) as $staging ) {
 			TempDir::remove( (string) $staging );
 		}
+		self::remove_generations();
 		if ( self::$granted ) {
 			self::root()?->execute( 'REVOKE PROCESS ON *.* FROM ' . implode( ', ', self::ACCOUNT ) );
 		}
+	}
+
+	/**
+	 * Removes the private tables that the exchanges of this class keep for their windows, as
+	 * uninstall removes them, while the site's account can still read the dictionary that each
+	 * DROP checks: without PROCESS, which the class takes back, uninstall could not, and the
+	 * classes after this one would find a site with private generations that none of them made.
+	 */
+	private static function remove_generations(): void {
+		TestSite::idle( 600 );
+		for ( $attempt = 0; $attempt < 20; ++$attempt ) {
+			$printed = TestSite::php( '$container = new BackupsForRestic\WordPress\Container( WP_PLUGIN_DIR . "/" . $arguments[0] ); echo "\n", $container->clean_database_previews( true, microtime( true ) + 20 ) ? "removed" : "more";', [ TestSite::PLUGIN ] );
+			if ( 'removed' === TestSite::last_line( $printed ) ) {
+				break;
+			}
+			sleep( 1 );
+		}
+		$root = self::root();
+		self::assertNotNull( $root );
+		self::assertSame( [], $root->rows( "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME LIKE '\\_bfr\\_r\\_%'" ), 'No private table of an exchange is left.' );
 	}
 
 	/** Removes what the plugins of this test left in the live options: none of it may be in a backup. */

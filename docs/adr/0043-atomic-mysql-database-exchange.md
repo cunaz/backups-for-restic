@@ -219,8 +219,8 @@ releases only this plugin's cron events. The gate records the job whose marker a
 request (`FileMaintenanceGate::admitted_for()`); a request keeps that answer after the marker
 is gone. A database apply and its undo get the control token that a file change gets: the
 confirming response sets the cookie and returns `control_token`. A tick of any other request
-that finds the site in this job's maintenance changes nothing, and so does a request that the
-marker no longer admits.
+that finds the site in this job's maintenance changes nothing while the window below lasts,
+and a request that the marker no longer admits runs no exchange either.
 
 What brings the admitted request: the tick that entered maintenance chains the next one
 where loopback requests are on, as every tick does; a cron service that requests
