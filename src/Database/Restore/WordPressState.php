@@ -79,17 +79,14 @@ final readonly class WordPressState {
 	}
 
 	/**
-	 * A column's value in the bytes that WordPress receives on this site.
+	 * A column's value in the bytes that WordPress receives on this site; binary converts
+	 * nothing.
 	 *
 	 * @param string $column Quoted or plain column name.
 	 * @return string SQL expression.
 	 */
 	private function read( string $column ): string {
-		return match ( $this->charset ) {
-			null     => $column,
-			'binary' => 'CAST(' . $column . ' AS BINARY)',
-			default  => 'CAST(CONVERT(' . $column . ' USING ' . $this->charset . ') AS BINARY)',
-		};
+		return null === $this->charset ? $column : 'CAST(CONVERT(' . $column . ' USING ' . $this->charset . ') AS BINARY)';
 	}
 
 	/**
@@ -100,7 +97,7 @@ final readonly class WordPressState {
 	 * @return string SQL expression.
 	 */
 	private function written( string $value ): string {
-		return null === $this->charset || 'binary' === $this->charset ? Session::literal( $value ) : 'CONVERT(' . Session::literal( $value ) . ' USING ' . $this->charset . ')';
+		return null === $this->charset ? Session::literal( $value ) : 'CONVERT(' . Session::literal( $value ) . ' USING ' . $this->charset . ')';
 	}
 
 	/**
@@ -306,12 +303,9 @@ final readonly class WordPressState {
 	 * @throws DatabaseFailed With the code database_plugins_invalid if the list is not one that WordPress writes, database_plugins_too_large if it is or would become longer than PluginList reads, database_exchange_changed if it names other copies than the review found; without one if the write fails.
 	 */
 	public function activate( string $table, Continuity $continuity, \Closure $copies ): bool {
-		$list     = PluginList::parse( $this->option( $table, 'active_plugins', PluginList::MAX_BYTES ) );
-		$found    = $copies( $list->entries );
-		$reviewed = $continuity->copies;
-		sort( $found, SORT_STRING );
-		sort( $reviewed, SORT_STRING );
-		if ( $found !== $reviewed ) {
+		$list = PluginList::parse( $this->option( $table, 'active_plugins', PluginList::MAX_BYTES ) );
+		// Both in the order of the list, which names each entry once.
+		if ( $copies( $list->entries ) !== $continuity->copies ) {
 			DatabaseFailed::raise( 'The list of active plugins of the generation that the exchange brings live names other copies of this plugin than the review found.', [ 'code' => 'database_exchange_changed' ] );
 		}
 		$target = $list->except( $continuity->copies );
