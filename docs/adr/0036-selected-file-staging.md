@@ -217,25 +217,27 @@ Final-head CI remains the merge gate.
   that `Poly1305` takes, the headers and objects of the HTTP layer, other code. Without the
   block, anything that needs one block more at the boundary ends the request with PHP's fatal
   error and no message; the job is retried, and a check reports the pack as unverified with no
-  cause. The price is the last block below the limit: every threshold of the windows below is
-  2 MiB lower than with nothing kept, and a read that 198645a completed in that block is
-  refused, with a text that says what to do. Nothing else is counted: no block per step, and
-  no pages for the small allocations of a step, such as the headers of a response or the nonce
-  and tag of a blob. Each counted term has a memory test that fails without it, at the
-  boundary of the budget, where PHP's own limit leaves exactly what the budget counts and not
-  the block it keeps (`ReadMemoryTest`, `tests/Fixtures/memory/boundary.php`): with two copies
-  of a response instead of three, a group of exactly 16 MiB read through WordPress' copies,
-  from a pack with bytes after it, runs into PHP's limit, and so does, without the page for
-  the head, a group whose raw copy takes a page more than its body; with the smaller strings
-  counted by their length, a blob of 1.1 MiB in blocks cut up by strings of 1 MiB is refused
-  once it has arrived; without the decoder's 2 MiB, the decoder refuses what the budget let
-  through. No memory test needs pages for the small allocations of a step: with none kept
-  free, every boundary case that reads with 16 pages kept free in each new block reads as
-  well, in every state of the allocator that the tests produced on 2026-11-27 (quiet, small
-  strings made and let go while the response arrives, blocks cut up), so none are counted. So counted, a full
-  chunk stored uncompressed takes 24.0 MiB, two copies of 2,049 pages and the raw copy of
-  2,050, and a full chunk that restic stored compressed in 2.5 MiB takes 20.5 MiB, most of it
-  for twice its content (`MemoryBudgetTest`).
+  cause. The price is the last block below the limit: in the windows below, seven of the eight
+  thresholds of a restore are 2 MiB lower than with nothing kept (the small blobs of format 2
+  did not move at the windows' step of 2 MiB, and the index budget sets the check's), and a
+  read that 198645a completed in that block is refused, with a text that says what to do.
+  Nothing else is counted: no block per step, and no pages for the small allocations of a
+  step, such as the headers of a response or the nonce and tag of a blob. Each counted term
+  has a memory test that fails without it, at the boundary of the budget, where PHP's own
+  limit leaves exactly what the budget counts and not the block it keeps (`ReadMemoryTest`,
+  `tests/Fixtures/memory/boundary.php`): with two copies of a response instead of three, a
+  group of exactly 16 MiB read through WordPress' copies, from a pack with bytes after it,
+  runs into PHP's limit, and so does, without the page for the head, a group whose raw copy
+  takes a page more than its body; with the smaller strings counted by their length, a blob of
+  1.1 MiB in blocks cut up by strings of 1 MiB is refused once it has arrived; without the
+  decoder's 2 MiB, the decoder refuses what the budget let through. No memory test needs pages
+  for the small allocations of a step: with none kept free, every boundary case that reads
+  with 16 pages kept free in each new block reads as well, in every state of the allocator
+  that the tests produced on 2026-11-27 (quiet, small strings made and let go while the
+  response arrives, blocks cut up), so none are counted. So counted, a full chunk stored
+  uncompressed takes 24.0 MiB, two copies of 2,049 pages and the raw copy of 2,050, and a full
+  chunk that restic stored compressed in 2.5 MiB takes 20.5 MiB, most of it for twice its
+  content (`MemoryBudgetTest`).
 
   The plaintext of a blob is handed to the writer, which keeps no reference to it, and is let
   go before the next blob is opened. Until 2026-11 a generator yielded it, and its value and
