@@ -273,10 +273,13 @@ final readonly class DatabaseGeneration {
 		if ( 'undone' === $state ) {
 			unset( $owner->data['database_undo_attempt'] );
 		}
+		// No end where the window does not fit into an integer after a time that only a change of
+		// the job document leaves: until 2026-11-28 it was a float that no later reading took.
+		$until                                 = JobStore::later( $at, self::WINDOW );
 		$owner->data['database_generation']    = $state;
-		$owner->data['retained_until']         = $at + self::WINDOW;
+		$owner->data['retained_until']         = $until;
 		$worker->result['database_generation'] = $state;
-		$worker->result['retained_until']      = $at + self::WINDOW;
+		$worker->result['retained_until']      = $until;
 		$worker->result['database_tables']     = is_array( $owner->data['database_owner'] ?? null ) && is_int( $owner->data['database_owner']['count'] ?? null ) ? $owner->data['database_owner']['count'] : 0;
 		$worker->result['restore']             = is_string( $owner->data['restore'] ?? null ) ? $owner->data['restore'] : '';
 	}
@@ -319,7 +322,7 @@ final readonly class DatabaseGeneration {
 		if ( ! is_int( $at ) || $at < 1 ) {
 			return;
 		}
-		$until  = $at + self::WINDOW;
+		$until  = JobStore::later( $at, self::WINDOW );
 		$worker = is_string( $attempt['job'] ?? null ) ? $jobs->get( $attempt['job'] ) : null;
 		if ( null !== $worker && JobType::DatabaseUndo === $worker->type && $worker->state->is_terminal() && ( 'undone' !== ( $worker->result['database_generation'] ?? null ) || $until !== ( $worker->result['retained_until'] ?? null ) ) ) {
 			$worker->result['database_generation'] = 'undone';

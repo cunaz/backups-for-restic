@@ -347,7 +347,10 @@ database could not get rid of the binding. Since then:
   binding in one of them, never in neither. A time of the discard that only a change outside
   the plugin leaves, so late that the 90 days no longer fit into an integer after it, lists
   the tables with no end (`PHP_INT_MAX`) until they are marked as taken care of: the job
-  stays, and neither list nor the pruning stops at it. The job is kept rather than the names copied into a record of their own,
+  stays, and neither list nor the pruning stops at it. The end of a database restore's window
+  after such a time of its exchange or of its undo is recorded as no end in the same way
+  (`JobStore::later()`); until 2026-11-28 it was a float, which no later reading took as a
+  time, so that the window could neither be offered nor expire. The job is kept rather than the names copied into a record of their own,
   because the discard then stays one atomic write of one document: a second record could be
   lost after the binding was forgotten, or written for a discard that did not happen, and it
   would need a cleanup of its own. The texts that send the administrator to that job's log

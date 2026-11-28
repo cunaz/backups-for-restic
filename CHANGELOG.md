@@ -383,6 +383,14 @@ All notable changes are documented here. The format follows
   connection with that of a job that tried again, and a staged database manifest that could not
   be read with the advice to check the repository. A failure with a code and text of its own,
   such as `database_binding_unasked`, keeps them.
+- A time in a job document so late that a span no longer fits into an integer after it, which
+  only a change outside the plugin leaves, gives no end wherever the plugin adds a span to it:
+  the end of a staging, of an apply's undo window in what keeps its staging and in the list of
+  applies to undo, and of a database restore's window in its record. Before, PHP's sum was a
+  float: the list of stagings and the heartbeat's expiry ended at such a restore with a
+  `TypeError`, the refusal to delete a staging that an undo still needs was answered as a
+  restore that is still running, the list of applies to undo gave no date, and a database
+  window could neither be offered nor expire.
 - The review and the discard of a database binding ask the server who it is once. Before, they
   asked once for the answer and the check of the binding asked again, so a connection that
   answered the first time and failed the second ended the review with `database_discard_failed`,

@@ -250,6 +250,17 @@ final class JobDocumentTest extends TestCase {
 		self::assertSame( [ $active->id, $ended->id ], $ids( $store->overview( 30 )['latest'] ) );
 	}
 
+	public function test_a_span_after_a_stored_time_has_no_end_where_it_does_not_fit_into_an_integer(): void {
+		self::assertSame( 86405, JobStore::later( 5, 86400 ) );
+		self::assertSame( 0, JobStore::later( -86400, 86400 ) );
+		// The last time after which the span still fits, and the first after which it does not.
+		self::assertSame( PHP_INT_MAX, JobStore::later( PHP_INT_MAX - 86400, 86400 ) );
+		self::assertSame( PHP_INT_MAX - 1, JobStore::later( PHP_INT_MAX - 86401, 86400 ) );
+		self::assertSame( PHP_INT_MAX, JobStore::later( PHP_INT_MAX - 86399, 86400 ) );
+		self::assertSame( PHP_INT_MAX, JobStore::later( PHP_INT_MAX, 86400 ) );
+		self::assertSame( PHP_INT_MAX, JobStore::later( PHP_INT_MAX, 0 ) );
+	}
+
 	public function test_no_job_is_pruned_while_a_stored_job_cannot_be_read(): void {
 		$store = $this->store();
 		// A restore that newer jobs push out of the history.

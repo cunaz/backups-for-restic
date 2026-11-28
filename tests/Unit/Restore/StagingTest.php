@@ -1240,6 +1240,44 @@ final class StagingTest extends TestCase {
 		self::assertArrayNotHasKey( 'plan_retained', $this->jobs->get( $plan->id )?->data ?? [ 'plan_retained' => true ] );
 	}
 
+	public function test_a_restore_that_ended_too_late_for_its_hours_to_fit_after_it_is_listed_with_no_end(): void {
+		// A time that only a change outside the plugin leaves, so late that 24 hours no longer fit
+		// into an integer after it. Before, the sum was a float, which a staging's end may not be,
+		// and the TypeError ended the list of stagings and the heartbeat's expiry at that restore.
+		$late    = $this->restored( PHP_INT_MAX - 60 );
+		$expired = $this->restored( $this->clock->seconds - 25 * 3600 );
+		$listed  = $this->staging->listing( 24 );
+		self::assertSame( [ [ $late->id, PHP_INT_MAX ] ], array_map( static fn ( StagedRestore $restore ): array => [ $restore->job, $restore->expires ], $listed ) );
+		self::assertSame( 1, $this->staging->remove_due( 24, self::NO_DEADLINE )['removed'], 'The expiry goes on past it.' );
+		self::assertDirectoryDoesNotExist( $this->restores . '/' . $expired->id );
+		self::assertDirectoryExists( $this->restores . '/' . $late->id );
+	}
+
+	public function test_an_apply_that_ended_too_late_for_its_window_to_fit_after_it_keeps_its_staging_with_no_end(): void {
+		$restore = $this->restored( $this->clock->seconds - 7200 );
+		$apply   = $this->pinning_apply( $restore );
+		// Its time of end only a change outside the plugin leaves. Before, the end of its window
+		// was a float, which the pins may not hold: the refusal named no time, and the REST route
+		// answered it as a restore that is still running.
+		$apply->finished_at = PHP_INT_MAX - 60;
+		$this->jobs->save( $apply );
+		self::assertSame( [ $restore->id => PHP_INT_MAX ], $this->jobs->restore_pins( $this->clock->seconds ) );
+		try {
+			$this->staging->remove( $restore->id, self::NO_DEADLINE );
+			self::fail( 'Staged files that an undo needs must not be removed.' );
+		} catch ( JobConflict $conflict ) {
+			self::assertSame(
+				[
+					'code'  => 'restore_kept_for_undo',
+					'until' => PHP_INT_MAX,
+				],
+				$conflict->context()
+			);
+		}
+		self::assertSame( 0, $this->staging->remove_due( 24, self::NO_DEADLINE )['removed'] );
+		self::assertFileExists( $this->jobs->directory( $apply ) . '/undo/attempted', 'Its journal stays with its window.' );
+	}
+
 	public function test_nothing_is_listed_before_the_private_directory_has_its_folder(): void {
 		$staging = new Staging( $this->directory . '/absent/restores', $this->jobs, $this->clock );
 

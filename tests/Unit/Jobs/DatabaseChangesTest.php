@@ -1565,6 +1565,32 @@ final class DatabaseChangesTest extends TestCase {
 		}
 	}
 
+	public function test_a_window_whose_start_is_too_late_for_its_hours_to_fit_after_it_is_recorded_with_no_end(): void {
+		// Times that only a change outside the plugin leaves, so late that the 24 hours of a
+		// window no longer fit into an integer after them. Before, the end was a float in the
+		// job document, which every later reading refused to take as a time: the window could
+		// neither be offered nor expire.
+		$late  = PHP_INT_MAX - 60;
+		$owner = $this->owner( '20260101T000001Z-aaaaaa', [ 'database_owner' => self::binding( str_repeat( 'c', 32 ) ) ], JobState::Succeeded );
+		// The exchange's own record of its outcome, from the time that it saved before its RENAME.
+		$owner->data['database_swapping_at'] = $late;
+		DatabaseGeneration::record( $owner, $owner, 'applied' );
+		self::assertSame( [ PHP_INT_MAX, PHP_INT_MAX ], [ $owner->data['retained_until'], $owner->result['retained_until'] ] );
+		// The heartbeat's record of an undo that committed although its request lost the reply.
+		$undo        = new Job( '20260101T000002Z-bbbbbb', JobType::DatabaseUndo, 'manual', $this->clock->seconds );
+		$undo->state = JobState::Failed;
+		$this->jobs->save( $undo );
+		$owner->data['database_undo_attempt'] = [
+			'job' => $undo->id,
+			'at'  => $late,
+		];
+		$this->jobs->save( $owner );
+		$undone = new \ReflectionMethod( DatabaseGeneration::class, 'undone' );
+		$undone->invoke( null, $this->jobs, $owner );
+		self::assertSame( [ 'undone', PHP_INT_MAX ], [ $this->jobs->get( $owner->id )?->data['database_generation'] ?? null, $this->jobs->get( $owner->id )?->data['retained_until'] ?? null ] );
+		self::assertSame( [ 'undone', PHP_INT_MAX ], [ $this->jobs->get( $undo->id )?->result['database_generation'] ?? null, $this->jobs->get( $undo->id )?->result['retained_until'] ?? null ] );
+	}
+
 	public function test_the_review_and_the_discard_ask_the_server_who_it_is_once(): void {
 		$job      = $this->stranded();
 		$expected = $this->changes( $this->server() )->discard_review( $job->id, 7 );

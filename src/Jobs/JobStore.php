@@ -546,9 +546,9 @@ final class JobStore {
 	/**
 	 * The restores of pinned_restores() with the reason each one is kept: null while a job
 	 * that uses its staging has not ended, otherwise the time at which the undo window of the
-	 * latest apply of it ends, 24 hours after that apply ended. An apply whose undo records
-	 * cannot be established keeps its staging as an open window does (undo_open()); see
-	 * census().
+	 * latest apply of it ends, 24 hours after that apply ended, or PHP_INT_MAX where that does
+	 * not fit into an integer (later()). An apply whose undo records cannot be established keeps
+	 * its staging as an open window does (undo_open()); see census().
 	 *
 	 * @param int $now Current timestamp.
 	 * @return array<string, int|null> End of the undo window by restore ID, null for a staging in use.
@@ -649,13 +649,15 @@ final class JobStore {
 					$undoing[ $subject ] = true;
 				}
 			}
-			$open    = $ended && JobType::Apply === $job->type && $job->finished_at + 86400 > $now && false !== $this->undo_open( $job );
+			// The end of the apply's undo window, no end where it does not fit into an integer.
+			$until   = self::later( $job->finished_at, 86400 );
+			$open    = $ended && JobType::Apply === $job->type && $until > $now && false !== $this->undo_open( $job );
 			$restore = $job->data['restore'] ?? null;
 			if ( is_string( $restore ) ) {
 				if ( ! $ended ) {
 					$restores[ $restore ] = null;
-				} elseif ( $open && ( ! array_key_exists( $restore, $restores ) || ( null !== $restores[ $restore ] && $restores[ $restore ] < $job->finished_at + 86400 ) ) ) {
-					$restores[ $restore ] = $job->finished_at + 86400;
+				} elseif ( $open && ( ! array_key_exists( $restore, $restores ) || ( null !== $restores[ $restore ] && $restores[ $restore ] < $until ) ) ) {
+					$restores[ $restore ] = $until;
 				}
 			}
 			$plan = $job->data['plan_job'] ?? null;
@@ -699,8 +701,22 @@ final class JobStore {
 		if ( JobType::DatabaseApply !== $job->type || ! is_array( $discarded ) || isset( $discarded['done'] ) || ! is_int( $discarded['at'] ?? null ) ) {
 			return null;
 		}
-		$listed = self::DISCARD_LISTED_DAYS * 86400;
-		return $discarded['at'] > PHP_INT_MAX - $listed ? PHP_INT_MAX : $discarded['at'] + $listed;
+		return self::later( $discarded['at'], self::DISCARD_LISTED_DAYS * 86400 );
+	}
+
+	/**
+	 * The time a span after a time that a job document states, or PHP_INT_MAX, no end, where the
+	 * sum no longer fits into an integer. Only a change outside the plugin leaves a time that
+	 * late, but PHP's sum would then be a float, which no typed place takes: a staging's end, the
+	 * end of an undo window in the pins, in the list of undoable applies or in a job document,
+	 * which later readings refuse as a time. No end keeps what such a time would keep.
+	 *
+	 * @param int $time    Unix time from a job document.
+	 * @param int $seconds Span, not negative.
+	 * @return int The later time, or PHP_INT_MAX.
+	 */
+	public static function later( int $time, int $seconds ): int {
+		return $time > PHP_INT_MAX - $seconds ? PHP_INT_MAX : $time + $seconds;
 	}
 
 	/**
