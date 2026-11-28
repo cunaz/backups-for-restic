@@ -523,7 +523,9 @@
 
 	/**
 	 * Follows a job until it ends. Each request also advances the job a little, so an open tab
-	 * speeds up slow hosts.
+	 * speeds up slow hosts. Where the tick of this tab put the site into maintenance for a
+	 * database exchange, the next one, which runs it, follows at once: not through a timer, which
+	 * a browser may stretch for a tab in the background.
 	 *
 	 * @param {string}                  id            Job ID.
 	 * @param {Element}                 target        Where to show progress.
@@ -546,8 +548,10 @@
 				replace( feedback, [ notice( 'error', errorText( error ) ) ] );
 			} );
 		} );
+		const advice = el( 'p', { className: 'description' }, [ __( 'Keep this tab open to speed up the job on slow hosts.', 'backups-for-restic' ) ] );
+		let maintenance = false;
 		pending.hidden = true;
-		pending.append( el( 'p', { className: 'description' }, [ __( 'Keep this tab open to speed up the job on slow hosts.', 'backups-for-restic' ) ] ), cancel );
+		pending.append( advice, cancel );
 		replace( target, [ activity, pending, feedback ] );
 		function poll() {
 			api( '/jobs/' + id )
@@ -559,7 +563,17 @@
 						if ( job.cancel_requested ) {
 							cancel.setAttribute( 'aria-disabled', 'true' );
 						}
-						window.setTimeout( poll, POLL_MS );
+						if ( false === job.requests_itself ) {
+							advice.textContent = __( 'Keep this tab open until the database exchange has run: this site does not request itself, so the exchange runs in a tick of this tab, or of "wp backups-for-restic tick" at a terminal.', 'backups-for-restic' );
+						}
+						const entered = 'maintenance' === job.exchange;
+						if ( entered && ! maintenance ) {
+							maintenance = true;
+							poll();
+							return;
+						}
+						maintenance = entered;
+						window.setTimeout( poll, entered ? POLL_MS / 6 : POLL_MS );
 					} else {
 						const hadFocus = cancel.ownerDocument.activeElement === cancel;
 						replace( target, [ jobOutcome( job ) ] );
@@ -2279,6 +2293,7 @@
 					plan.missing_privileges.length ? detailTable( 'bfr-database-privileges', [ [ __( 'Missing database privileges', 'backups-for-restic' ), plan.missing_privileges.join( ', ' ) ] ] ) : null,
 					! plan.write_allowed ? notice( 'info', __( 'This account cannot apply or undo live database changes.', 'backups-for-restic' ) ) : null,
 					! canApply && plan.write_allowed && ! plan.blockers.length ? notice( 'info', __( 'No database changes can be applied from this review.', 'backups-for-restic' ) ) : null,
+					canApply && false === plan.requests_itself ? notice( 'warning', __( 'This site does not request itself, so nothing in the background starts the request that runs the exchange. Keep this tab open until the exchange has run: its ticks put the site into maintenance only then and run the exchange at once. Or run "wp backups-for-restic tick" twice at a terminal: the first puts the site into maintenance, the second, which WordPress starts in it, runs the exchange. Without either the job waits with the site up and ends after 15 minutes.', 'backups-for-restic' ) ) : null,
 					confirmation,
 				] );
 				status.textContent = __( 'Database preview ready.', 'backups-for-restic' );

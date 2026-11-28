@@ -443,10 +443,14 @@ final class RestRoutes {
 		if ( null === $job ) {
 			return $this->missing_job( $id );
 		}
-		if ( ! $job->state->is_terminal() && false === get_transient( 'backups_for_restic_poll' ) ) {
+		// A request that this job's maintenance admitted runs its database exchange: it ticks at
+		// once, with a whole tick for the wait for earlier requests, which the page sends as soon
+		// as its tick put the site into maintenance.
+		$admitted = FileMaintenanceGate::admitted_for() === $id;
+		if ( ! $job->state->is_terminal() && ( $admitted || false === get_transient( 'backups_for_restic_poll' ) ) ) {
 			set_transient( 'backups_for_restic_poll', 1, 5 );
 			// The cron chain and the heartbeat keep the job going; polling only adds speed.
-			Cron::tick( $this->container, 5.0, false );
+			Cron::tick( $this->container, $admitted ? null : 5.0, false );
 			$job = $this->container->jobs()->get( $id ) ?? $job;
 		}
 		return $this->respond( [ 'job' => $this->job_summary( $job ) ] );
@@ -865,6 +869,9 @@ final class RestRoutes {
 		} catch ( InvalidArgument | JobConflict $refused ) {
 			return $this->plan_error( $refused );
 		}
+		// Where the site does not request itself, only the page that confirms it, kept open, or the
+		// command at a terminal brings the request that runs the exchange: the review says so.
+		$plan['requests_itself'] = Cron::requests_itself( $this->container );
 		return $this->reviewed_response( $plan, $id, $undo ? 'undo' : 'apply', false, true );
 	}
 
@@ -1947,7 +1954,13 @@ final class RestRoutes {
 			'state'            => $job->state->value,
 			'state_label'      => Messages::state( $job->state->value ),
 			'step'             => $job->step,
-			'step_label'       => Messages::step( $job->step, $job->type->value ),
+			'step_label'       => Messages::job_step( $job ),
+			// For the page: waiting, with the site up, for a request that can run the exchange, or
+			// in maintenance while it is on its way, which the page's next tick is where it holds
+			// the job's control token.
+			'exchange'         => DatabaseChanges::exchange( $job ),
+			// For the page's advice on a database change, from what is known without asking again.
+			'requests_itself'  => in_array( $job->type, [ JobType::DatabaseApply, JobType::DatabaseUndo ], true ) ? Cron::requests_itself( $this->container, false ) : null,
 			'created_at'       => $job->created_at,
 			'started_at'       => $job->started_at,
 			'finished_at'      => $job->finished_at,

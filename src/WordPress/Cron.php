@@ -387,13 +387,15 @@ final class Cron {
 	 * site sends to itself (chain()): chaining is not switched off, and either this request is
 	 * one that the site sent to itself, a request to wp-cron.php with the key that WordPress's own
 	 * spawn or chain() gave it, or the site's own wp-cron.php answered (loopback_works(), asked
-	 * now where nothing is known). A cron service's request to wp-cron.php has no such key: one
-	 * that names doing_wp_cron leaves it empty, and WordPress runs no event for another.
+	 * now where nothing is known and the caller asks). A cron service's request to wp-cron.php
+	 * has no such key: one that names doing_wp_cron leaves it empty, and WordPress runs no event
+	 * for another.
 	 *
 	 * @param Container $container Services.
+	 * @param bool      $ask Whether to ask the site's wp-cron.php where nothing is known; otherwise that answers no.
 	 * @return bool Whether loopback requests carry the next tick.
 	 */
-	public static function requests_itself( Container $container ): bool {
+	public static function requests_itself( Container $container, bool $ask = true ): bool {
 		if ( 'off' === $container->settings()->string( 'advanced.loopback_chaining' ) ) {
 			return false;
 		}
@@ -403,7 +405,7 @@ final class Cron {
 			return true;
 		}
 		$known = self::loopback_works();
-		return true === ( null === $known ? self::loopback_works( true ) : $known );
+		return true === ( null === $known && $ask ? self::loopback_works( true ) : $known );
 	}
 
 	/**
