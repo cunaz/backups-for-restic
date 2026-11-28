@@ -493,7 +493,7 @@ final class DatabaseExchangeTest extends TestCase {
 	 *
 	 * @return array{changes:DatabaseChanges,runner:Runner,jobs:JobStore,staging:Staging,clock:FrozenClock,source:Job,files:string,site:string}
 	 */
-	private function services( ?SessionDrain $drain = null, ?\Closure $refresh = null, ?\Closure $connection = null, ?\Closure $capabilities = null, ?\Closure $admitted = null, ?\Closure $copy = null, ?\Closure $installed = null, ?\Closure $policy = null ): array {
+	private function services( ?SessionDrain $drain = null, ?\Closure $refresh = null, ?\Closure $connection = null, ?\Closure $capabilities = null, ?\Closure $admitted = null, ?\Closure $copy = null, ?\Closure $installed = null, ?\Closure $policy = null, ?\Closure $driver = null ): array {
 		$clock   = new FrozenClock();
 		$random  = new SystemRandom();
 		$jobs    = new JobStore( $this->directory . '/jobs', new Redactor(), $random );
@@ -535,8 +535,9 @@ final class DatabaseExchangeTest extends TestCase {
 			new FileMaintenance( $site ),
 			$refresh ?? static function (): void {},
 			// Every tick after the one that entered maintenance stands for a request that
-			// WordPress booted in it and that the maintenance gate admitted, unless a test says.
-			new ExchangeSite( self::OWN, $capabilities ?? static fn (): array => [ 'manage_options', ...WordPressRoles::DATABASE ], $installed ?? static fn ( string $plugin ): bool => self::LATER_PLUGIN === $plugin, $copy ?? static fn ( string $path ): bool => false, $admitted ?? static fn ( string $job ): bool => true ),
+			// WordPress booted in it and that the maintenance gate admitted, and every tick that
+			// may enter it for one whose driver the plugin starts at once, unless a test says.
+			new ExchangeSite( self::OWN, $capabilities ?? static fn (): array => [ 'manage_options', ...WordPressRoles::DATABASE ], $installed ?? static fn ( string $plugin ): bool => self::LATER_PLUGIN === $plugin, $copy ?? static fn ( string $path ): bool => false, $admitted ?? static fn ( string $job ): bool => true, $driver ?? static fn ( Job $job ): ?string => 'loopback' ),
 			$drain ?? new SessionDrain( 0.05, 10.0, 5.0, 0.02, 0.1 )
 		);
 		return [
@@ -3035,5 +3036,60 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertFileDoesNotExist( $marker );
 		self::assertSame( 'live-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
 		self::assertNotContains( 'The database exchange ran in a request that WordPress started in maintenance.', array_column( $services['jobs']->log( $stopped )->read( 50 ), 'message' ) );
+	}
+
+	public function test_without_a_request_that_the_plugin_starts_the_exchange_waits_with_the_site_up_and_then_ends(): void {
+		$this->mysql_only();
+		// A cron service's requests to a site that does not request itself, with the page closed:
+		// no tick has a request on its way that WordPress would start in maintenance. Before, the
+		// first such tick put the site into maintenance for two minutes and the job failed.
+		$services = $this->services( driver: static fn ( Job $job ): ?string => null );
+		$private  = $this->private_tables();
+		$job      = self::before_swap( $services );
+		$marker   = $services['site'] . '/.maintenance';
+		for ( $tick = 0; $tick < 3; ++$tick ) {
+			$job = $services['runner']->tick( 0.08 )->job;
+			self::assertNotNull( $job );
+			self::assertSame( JobState::Running, $job->state );
+			self::assertSame( 'swapping_database', $job->step );
+			self::assertSame( 'waiting', DatabaseChanges::exchange( $job ) );
+			self::assertFalse( $services['changes']->awaits_admission( $job ) );
+			self::assertFileDoesNotExist( $marker );
+			$services['clock']->seconds += 60;
+		}
+		$log = array_column( $services['jobs']->log( $job )->read( 50 ), 'message' );
+		self::assertCount( 1, array_filter( $log, static fn ( string $message ): bool => str_starts_with( $message, 'The database exchange waits for the Restores tab' ) ), 'The job says once what it waits for.' );
+		self::assertNotContains( 'The site is in maintenance; the database exchange waits for a request that WordPress starts in it, which loads only this plugin.', $log );
+		$services['clock']->seconds += DatabaseChanges::WAIT;
+		$stopped                     = self::advance( $services['runner'], $job );
+		self::assertSame( JobState::Failed, $stopped->state );
+		self::assertSame( 'database_exchange_unadmitted', $stopped->error?->code );
+		self::assertFalse( $stopped->error->retryable );
+		self::assertFileDoesNotExist( $marker );
+		self::assertSame( 'live-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
+		self::assertSame( $private, $this->private_tables(), 'The cleanup removed the import.' );
+	}
+
+	public function test_a_request_that_the_plugin_starts_ends_the_wait_and_takes_the_site_into_maintenance(): void {
+		$this->mysql_only();
+		$driver   = new \ArrayObject( [ 'now' => null ] );
+		$services = $this->services( driver: static fn ( Job $job ): ?string => $driver['now'] );
+		$job      = self::before_swap( $services );
+		$job      = $services['runner']->tick( 0.08 )->job;
+		self::assertNotNull( $job );
+		self::assertSame( 'waiting', DatabaseChanges::exchange( $job ) );
+		// The Restores tab, open in the browser that confirmed the restore, sends its tick.
+		$driver['now'] = 'page';
+		$job           = $services['runner']->tick( 0.08 )->job;
+		self::assertNotNull( $job );
+		self::assertSame( 'maintenance', DatabaseChanges::exchange( $job ) );
+		self::assertFileExists( $services['site'] . '/.maintenance' );
+		self::assertArrayNotHasKey( 'database_waiting_since', $job->data );
+		$entered = array_values( array_filter( $services['jobs']->log( $job )->read( 50 ), static fn ( array $entry ): bool => str_starts_with( $entry['message'], 'The site is in maintenance' ) ) );
+		self::assertSame( [ 'driver' => 'page' ], $entered[0]['context'] ?? null );
+		$applied = self::advance( $services['runner'], $job );
+		self::assertSame( JobState::Succeeded, $applied->state, $applied->error?->message ?? '' );
+		self::assertNull( DatabaseChanges::exchange( $applied ) );
+		self::assertSame( 'snapshot-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
 	}
 }

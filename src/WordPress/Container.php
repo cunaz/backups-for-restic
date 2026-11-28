@@ -455,9 +455,34 @@ final class Container {
 				// The test that wp_get_active_and_valid_plugins() applies to each entry.
 				static fn ( string $plugin ): bool => 0 === validate_file( $plugin ) && str_ends_with( $plugin, '.php' ) && file_exists( WP_PLUGIN_DIR . '/' . $plugin ),
 				$this->copy_of_this_plugin( ... ),
-				static fn ( string $job ): bool => FileMaintenanceGate::admitted_for() === $job
+				static fn ( string $job ): bool => FileMaintenanceGate::admitted_for() === $job,
+				$this->exchange_driver( ... )
 			)
 		);
+	}
+
+	/**
+	 * Which request the plugin starts at once in the maintenance that this request would enter
+	 * for a job's database exchange, to run it there (ExchangeSite::$driver). This request is
+	 * the job's tick from the admin page, with the control token that the confirming browser
+	 * holds, whose next tick the page sends at once (page); or this plugin's WP-CLI command at a
+	 * terminal, whose operator it tells to run it again (command); or the site requests itself,
+	 * and the tick chains the next one (loopback). Otherwise none: a cron service's request to a site that does
+	 * not request itself does not take the site into maintenance.
+	 *
+	 * @param Job $job Database apply or undo.
+	 * @return string|null Driver, or null.
+	 */
+	private function exchange_driver( Job $job ): ?string {
+		$grant = $job->data['maintenance_grant'] ?? null;
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended, WordPress.Security.NonceVerification.Missing -- The gate's own check of the token and the exact route; WordPress verifies the REST nonce at the route.
+		if ( is_string( $grant ) && '' !== $grant && FileMaintenanceGate::admitted( $job->id, $grant, rest_url( RestRoutes::REST_NAMESPACE ), admin_url( 'admin.php' ), $_SERVER, $_GET, $_POST, $_COOKIE ) ) {
+			return 'page';
+		}
+		if ( CliCommand::drives_exchange() ) {
+			return 'command';
+		}
+		return Cron::requests_itself( $this ) ? 'loopback' : null;
 	}
 
 	/**

@@ -383,6 +383,30 @@ final class Cron {
 	}
 
 	/**
+	 * Whether the tick that this request runs can count on the next one in a request that the
+	 * site sends to itself (chain()): chaining is not switched off, and either this request is
+	 * one that the site sent to itself, a request to wp-cron.php with the key that WordPress's own
+	 * spawn or chain() gave it, or the site's own wp-cron.php answered (loopback_works(), asked
+	 * now where nothing is known). A cron service's request to wp-cron.php has no such key: one
+	 * that names doing_wp_cron leaves it empty, and WordPress runs no event for another.
+	 *
+	 * @param Container $container Services.
+	 * @return bool Whether loopback requests carry the next tick.
+	 */
+	public static function requests_itself( Container $container ): bool {
+		if ( 'off' === $container->settings()->string( 'advanced.loopback_chaining' ) ) {
+			return false;
+		}
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Only compared with the lock that WordPress keeps for this request.
+		$key = isset( $_GET['doing_wp_cron'] ) && is_string( $_GET['doing_wp_cron'] ) ? sanitize_text_field( wp_unslash( $_GET['doing_wp_cron'] ) ) : '';
+		if ( wp_doing_cron() && '' !== $key && get_transient( 'doing_cron' ) === $key ) {
+			return true;
+		}
+		$known = self::loopback_works();
+		return true === ( null === $known ? self::loopback_works( true ) : $known );
+	}
+
+	/**
 	 * Whether the site can request its own wp-cron.php, cached for a day.
 	 *
 	 * @param bool $fresh Ignore the cache.

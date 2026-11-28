@@ -84,6 +84,22 @@ final readonly class DatabaseChanges implements StepProvider {
 	public const int WINDOW = 120;
 
 	/**
+	 * The requests that the plugin starts at once in the maintenance of an exchange, which run
+	 * it there (ExchangeSite::$driver): the next tick of the admin page with the job's control
+	 * token, the plugin's WP-CLI command run again at a terminal, and the WP-Cron request that the
+	 * tick chains where the site requests itself.
+	 */
+	public const array DRIVERS = [ 'page', 'command', 'loopback' ];
+
+	/**
+	 * Seconds that a database apply or undo waits before its exchange, with the site up, for a
+	 * request that can start the one that runs it: the Restores tab in the browser that confirmed
+	 * it, or the plugin's WP-CLI command at a terminal, where the site does not request itself. After them the
+	 * job ends with database_exchange_unadmitted, and the site was never in maintenance for it.
+	 */
+	public const int WAIT = 900;
+
+	/**
 	 * Errors after which a session is gone and its last statement's outcome unknown: the
 	 * client's lost connection, and the server closing it for a packet that is too large.
 	 */
@@ -1036,16 +1052,19 @@ final readonly class DatabaseChanges implements StepProvider {
 
 	/**
 	 * Adds this plugin to the generation that the exchange brings live, then puts the site into
-	 * maintenance and ends the tick: the exchange runs only in a request that WordPress booted
-	 * in that maintenance and that the maintenance gate admitted, the job's WP-Cron tick, a
-	 * tick of the admin page with the job's control cookie or header, or the plugin's WP-CLI
-	 * command. Such a request loads only this plugin and releases only its events, so nothing of
-	 * the other generation's plugins runs after the exchange in it. It waits for the requests
-	 * from before maintenance, the one that entered maintenance among them, checks the
-	 * administrator again and performs the one live RENAME. Where no such request begins the
-	 * exchange within WINDOW seconds, the marker no longer holds the site, and the next tick
-	 * leaves maintenance and ends the job. Retry a committed operation by refreshing caches and
-	 * recording its witness. A lost SQL reply triggers the same reconciliation in cleanup.
+	 * maintenance and ends the tick, but only where the plugin starts at once a request that
+	 * runs the exchange there (ExchangeSite::$driver): the next tick of the admin page that
+	 * carries the job's control token, the plugin's WP-CLI command run again at a terminal, or
+	 * the WP-Cron request that the tick chains where the site requests itself. Without one the job
+	 * waits with the site up (wait_for_driver()). The exchange runs only in a request that
+	 * WordPress booted in that maintenance and that the maintenance gate admitted: it loads only
+	 * this plugin and releases only its events, so nothing of the other generation's plugins runs
+	 * after the exchange in it. It waits for the requests from before maintenance, the one that
+	 * entered maintenance among them, checks the administrator again and performs the one live
+	 * RENAME. Where no such request begins the exchange while the marker holds the site, WINDOW
+	 * seconds after its last renewal, the next tick leaves maintenance and ends the job. Retry a
+	 * committed operation by refreshing caches and recording its witness. A lost SQL reply
+	 * triggers the same reconciliation in cleanup.
 	 *
 	 * @param Job   $job Active apply or undo.
 	 * @param float $deadline End of this tick.
@@ -1079,12 +1098,18 @@ final readonly class DatabaseChanges implements StepProvider {
 		}
 		$entered = $job->data['database_maintenance'] ?? null;
 		if ( ! is_float( $entered ) && ! is_int( $entered ) ) {
+			$driver = ( $this->site->driver )( $job );
+			if ( ! in_array( $driver, self::DRIVERS, true ) ) {
+				// Nothing that the plugin starts would come to run the exchange: the site stays up.
+				return $this->wait_for_driver( $job );
+			}
 			// On the private target only; the live tables are neither locked nor written.
 			$exchange->activate( $plan, $undo, $this->continuity( $job ), $this->site->copies( ... ) );
 			$this->permitted( $plan, $user );
 			$this->maintenance->enter( $job->id, $directory, self::grant( $job ), self::WINDOW );
+			unset( $job->data['database_waiting_since'] );
 			$job->data['database_maintenance'] = microtime( true );
-			$this->jobs->log( $job )->write( 'info', 'The site is in maintenance; the database exchange waits for a request that WordPress starts in it, which loads only this plugin.' );
+			$this->jobs->log( $job )->write( 'info', 'The site is in maintenance; the database exchange waits for a request that WordPress starts in it, which loads only this plugin.', [ 'driver' => $driver ] );
 			return false;
 		}
 		$admitted = ( $this->site->admitted )( $job->id );
@@ -1145,6 +1170,49 @@ final readonly class DatabaseChanges implements StepProvider {
 			$this->maintenance->release( $job->id, $directory );
 		}
 		return true;
+	}
+
+	/**
+	 * Waits before the exchange for a request that starts the one that runs it, where this
+	 * request starts none: a cron service's request to a site that does not request itself, for
+	 * example. The site does not go into maintenance for it. The job says so once, and ends after
+	 * WAIT seconds without one.
+	 *
+	 * @param Job $job Active apply or undo, in the step of its exchange.
+	 * @return bool Always false: the swap has not finished.
+	 * @throws JobConflict With the code database_exchange_unadmitted once the wait is over.
+	 */
+	private function wait_for_driver( Job $job ): bool {
+		$now   = $this->clock->now()[0];
+		$since = $job->data['database_waiting_since'] ?? null;
+		if ( ! is_int( $since ) || $since > $now ) {
+			$job->data['database_waiting_since'] = $now;
+			$this->jobs->log( $job )->write( 'info', 'The database exchange waits for the Restores tab, open in the browser that confirmed it, or for "wp backups-for-restic tick" at a terminal: the site does not request itself, and no other request starts the one that runs the exchange. The site stays up meanwhile.', [ 'until' => $now + self::WAIT ] );
+			return false;
+		}
+		if ( $now - $since >= self::WAIT ) {
+			unset( $job->data['database_waiting_since'] );
+			JobConflict::raise( 'No request that could run the database exchange came in time; the site was not in maintenance for it.', [ 'code' => 'database_exchange_unadmitted' ] );
+		}
+		return false;
+	}
+
+	/**
+	 * Where a database apply or undo stands with its exchange, for the page and the command:
+	 * waiting, with the site up, for a request that can start the one that runs it, or in
+	 * maintenance while the request that runs it is on its way.
+	 *
+	 * @param Job $job Any job.
+	 * @return 'waiting'|'maintenance'|null The state, or null for every other job and step.
+	 */
+	public static function exchange( Job $job ): ?string {
+		if ( ! in_array( $job->type, [ JobType::DatabaseApply, JobType::DatabaseUndo ], true ) || $job->state->is_terminal() || 'swapping_database' !== $job->step ) {
+			return null;
+		}
+		if ( isset( $job->data['database_maintenance'] ) ) {
+			return 'maintenance';
+		}
+		return isset( $job->data['database_waiting_since'] ) ? 'waiting' : null;
 	}
 
 	/**

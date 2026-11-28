@@ -10,6 +10,7 @@ declare( strict_types=1 );
 namespace BackupsForRestic\WordPress;
 
 use BackupsForRestic\Doctor\Check;
+use BackupsForRestic\Jobs\Apply\DatabaseChanges;
 use BackupsForRestic\Jobs\Job;
 use BackupsForRestic\Jobs\JobStore;
 use BackupsForRestic\Jobs\JobType;
@@ -375,8 +376,8 @@ final class Messages {
 				'hint'    => __( 'Persistent database connections, long-running WP-CLI processes or another application using the same database account keep connections open. Stop them, then review and confirm the database change again.', 'backups-for-restic' ),
 			],
 			'database_exchange_unadmitted' => [
-				'message' => __( 'The site was in maintenance for the table exchange, but no request that WordPress started in maintenance came within two minutes to run it, so the job left maintenance and stopped before it changed the live tables.', 'backups-for-restic' ),
-				'hint'    => __( 'The exchange runs only in a request that loads Backups for restic alone: the next WP-Cron run, which the plugin starts itself where the site can request its own address, the Restores tab kept open in the browser that confirmed the restore, or "wp backups-for-restic tick" run while the site is in maintenance. Allow the site to request itself, keep the tab open or run the command, then review and confirm the database change again.', 'backups-for-restic' ),
+				'message' => __( 'No request that could run the table exchange came in time, so the job stopped before it changed the live tables: none was started, and the site stayed up, or the one that was started did not come, and the site left maintenance without the exchange.', 'backups-for-restic' ),
+				'hint'    => __( 'The exchange runs only in a request that loads Backups for restic alone: the WP-Cron request that the plugin starts itself where the site can request its own address, the next tick of the Restores tab kept open in the browser that confirmed the restore, or "wp backups-for-restic tick" run again at a terminal while the site is in maintenance. Allow the site to request itself, or keep the tab open until the exchange has run, then review and confirm the database change again.', 'backups-for-restic' ),
 			],
 			'performance_schema' => [
 				'message' => __( 'The database server does not list every connection, so the table exchange cannot tell whether earlier requests have ended.', 'backups-for-restic' ),
@@ -827,6 +828,20 @@ final class Messages {
 			'retention_floor'      => __( 'Keep every snapshot of at least one day (1d or more), or always keep at least one newest snapshot.', 'backups-for-restic' ),
 			'invalid_email'        => __( 'Enter one valid e-mail address per line.', 'backups-for-restic' ),
 			default                => __( 'This value is not valid.', 'backups-for-restic' ),
+		};
+	}
+
+	/**
+	 * Name of the step that a job is at, which for a database exchange says what it waits for.
+	 *
+	 * @param Job $job Job.
+	 * @return string Name.
+	 */
+	public static function job_step( Job $job ): string {
+		return match ( DatabaseChanges::exchange( $job ) ) {
+			'waiting'     => __( 'Waiting for the Restores tab, open in the browser that confirmed the database change, or for "wp backups-for-restic tick" at a terminal to run the database exchange; the site stays up meanwhile', 'backups-for-restic' ),
+			'maintenance' => __( 'Switching the live database tables in a request that WordPress starts in maintenance', 'backups-for-restic' ),
+			default       => self::step( $job->step, $job->type->value ),
 		};
 	}
 

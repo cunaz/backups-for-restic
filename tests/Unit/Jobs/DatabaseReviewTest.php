@@ -8,6 +8,7 @@ use BackupsForRestic\Database\Restore\PluginList;
 use BackupsForRestic\Database\Restore\RoleMap;
 use BackupsForRestic\Jobs\Apply\DatabaseReview;
 use BackupsForRestic\Jobs\Apply\ExchangeSite;
+use BackupsForRestic\Jobs\Job;
 use BackupsForRestic\Jobs\JobStore;
 use BackupsForRestic\Restore\Staging;
 use BackupsForRestic\Support\Redactor;
@@ -67,7 +68,8 @@ final class DatabaseReviewTest extends TestCase {
 					return in_array( $path, $files, true );
 				},
 				$copy ?? static fn ( string $path ): bool => false,
-				static fn ( string $job ): bool => false
+				static fn ( string $job ): bool => false,
+				static fn ( Job $job ): ?string => null
 			)
 		);
 	}
