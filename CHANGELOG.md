@@ -159,7 +159,8 @@ All notable changes are documented here. The format follows
   nothing and says so. After a lost answer to the confirmation, the page shows the result of a
   discard that the server recorded, also of several and also where the server records it after
   the page has read the lists once, and where the lists answer more slowly than the page
-  reads them: it reads them again only once its last reading has answered. Until it knows,
+  reads them: it reads them again only once its last reading has answered, or thirty seconds
+  after it began where it has not. Until it knows,
   that review offers nothing, and after four readings that answered without the outcome it says
   so and how to find it out. When a review or a confirmation is refused because another session
   discarded the binding, or the binding changed, and when the preview of an undo says that the

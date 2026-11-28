@@ -379,7 +379,9 @@ database could not get rid of the binding. Since then:
   last reading has answered (nine after a failed list of bindings, and not at all where that
   failure says that the account may no longer read them), never beside a reading that has not
   answered: where the lists answer slowly, each answer can still show the outcome, and a host
-  that answers slowly gets no more requests than it answers. Once four readings that answered
+  that answers slowly gets no more requests than it answers. A reading that has not answered
+  thirty seconds after it began holds the next one no longer, so that a request that never
+  answers does not keep the page from asking; its answer is still taken should it come. Once four readings that answered
   have not shown the binding discarded, which a request that did not reach the server or has
   not ended leaves, it says that it cannot tell and to open the review again, which says
   whether the binding was discarded; a reading that failed counts for nothing. An answer to a
