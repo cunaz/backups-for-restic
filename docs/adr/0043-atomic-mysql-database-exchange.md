@@ -377,6 +377,9 @@ database could not get rid of the binding. Since then:
   appended to the text.
 - WP-CLI prints the same review with its digest and asks for the site address on a terminal; it
   refuses where there is no terminal to ask, after the review, which gives a script its digest.
+  Its input and its output both have to be a terminal: with the output redirected into a file,
+  the review and the prompt went there unseen, and until 2026-11-28 the address typed on the
+  terminal still discarded the binding.
   A script confirms with both `--site-url` and `--digest`, the digest of a review that an
   earlier run printed: `--site-url` without `--digest`, and a `--digest` without a value, empty
   or not 64 lower-case hexadecimal characters, are refused before the review, so a script whose

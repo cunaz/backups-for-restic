@@ -771,6 +771,43 @@ final class TestSite {
 	}
 
 	/**
+	 * Runs a WP-CLI command with its standard input on a terminal of its own, as wp_terminal()
+	 * does, and its standard output redirected into a file, as `wp … > file` typed on a terminal
+	 * does: what the command prints goes into the file, what it writes to standard error, such as
+	 * its errors, to the terminal, and what is typed reaches it.
+	 *
+	 * @param list<string> $arguments Command and arguments.
+	 * @param string       $input     What is typed.
+	 * @return array{int, string, string} Exit status, what the terminal showed with "\n" line ends, and what the file holds.
+	 */
+	public static function wp_redirected_on_terminal( array $arguments, string $input ): array {
+		$file = tempnam( sys_get_temp_dir(), 'bfr-cli-output-' );
+		Assert::assertIsString( $file );
+		$command = 'php -d opcache.jit=disable -d memory_limit=512M ' . escapeshellarg( self::wp_cli() ) . ' --no-color --path=' . escapeshellarg( self::root() );
+		foreach ( $arguments as $argument ) {
+			$command .= ' ' . escapeshellarg( $argument );
+		}
+		$process = proc_open(
+			[ 'script', '--quiet', '--return', '--command', $command . ' > ' . escapeshellarg( $file ), '/dev/null' ],
+			[
+				0 => [ 'pipe', 'r' ],
+				1 => [ 'pipe', 'w' ],
+				2 => [ 'redirect', 1 ],
+			],
+			$pipes
+		);
+		Assert::assertIsResource( $process );
+		fwrite( $pipes[0], $input );
+		fclose( $pipes[0] );
+		$shown = (string) stream_get_contents( $pipes[1] );
+		fclose( $pipes[1] );
+		$status  = proc_close( $process );
+		$written = (string) file_get_contents( $file );
+		unlink( $file );
+		return [ $status, rtrim( str_replace( "\r\n", "\n", $shown ), "\n" ), $written ];
+	}
+
+	/**
 	 * Runs a WP-CLI command as wp() does, with what an administrator types as its standard input;
 	 * the input ends after it, as a closed terminal does.
 	 *

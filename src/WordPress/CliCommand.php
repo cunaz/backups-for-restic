@@ -429,9 +429,10 @@ final class CliCommand {
 	 * Reviews and reverses the file changes of an apply job. Each entry is reverted only if it
 	 * still is as the apply left it; an entry that changed since is kept and listed with its
 	 * reason, and stays undoable until the apply's recovery window ends. The command prints the
-	 * review with its totals and its digest. On a terminal it asks before it undoes anything;
-	 * any answer but y ends the command without an error, and nothing is undone. A script
-	 * confirms a review that an earlier run printed, with that review's digest.
+	 * review with its totals and its digest. On a terminal, with its output not redirected, it
+	 * asks before it undoes anything; any answer but y ends the command without an error, and
+	 * nothing is undone. A script confirms a review that an earlier run printed, with that
+	 * review's digest.
 	 *
 	 * ## OPTIONS
 	 *
@@ -442,7 +443,8 @@ final class CliCommand {
 	 * : The digest that an earlier run printed for the review that you confirm. The undo then
 	 * starts without a prompt, and only while the review made again has that digest: while
 	 * every entry is decided as before.
-	 * Without it, the command asks on a terminal, and refuses where there is none.
+	 * Without it, the command asks where its input and its output are both a terminal, and
+	 * refuses elsewhere.
 	 *
 	 * [--yes]
 	 * : Not accepted: a review is confirmed on a terminal or with its digest. A script that
@@ -522,9 +524,10 @@ final class CliCommand {
 				if ( ! hash_equals( $preview['digest'], $given ) ) {
 					\WP_CLI::error( __( 'The live files are not as the review with this digest found them, so nothing was undone. The review above is the current one: confirm it on a terminal, or pass its digest.', 'backups-for-restic' ) );
 				}
-			} elseif ( ! stream_isatty( STDIN ) ) {
-				// Piped input is bound to no review that it was shown.
-				\WP_CLI::error( __( 'There is no terminal to confirm the undo, so nothing was undone. Run the command on a terminal, or run it again with --digest and the digest that this review printed.', 'backups-for-restic' ) );
+			} elseif ( ! self::terminal() ) {
+				// Piped input is bound to no review that it was shown, and an answer typed while the
+				// output goes into a file is given to a review and a prompt that nobody saw.
+				\WP_CLI::error( __( 'There is no terminal to confirm the undo, so nothing was undone: the command asks only where its input and its output are both a terminal, so that you see the review that you confirm. Run the command on a terminal without redirecting its output, or run it again with --digest and the digest that this review printed.', 'backups-for-restic' ) );
 			} else {
 				\WP_CLI::confirm( __( 'Undo these changes on this WordPress installation?', 'backups-for-restic' ) );
 			}
@@ -550,9 +553,10 @@ final class CliCommand {
 	 * Reviews and forgets a database restore binding whose private tables are on another
 	 * database server or in another database, as the Restores tab does: the command prints what
 	 * the discard forgets, what stays and the digest of that review, and the site address has to
-	 * be typed on a terminal to confirm it. A script confirms a review that an earlier run printed,
-	 * with the site address and that review's digest. Nothing is dropped: the command lists the
-	 * tables that a database administrator removes by hand where they are.
+	 * be typed on a terminal, with the output not redirected, to confirm it. A script confirms a
+	 * review that an earlier run printed, with the site address and that review's digest.
+	 * Nothing is dropped: the command lists the tables that a database administrator removes by
+	 * hand where they are.
 	 *
 	 * ## OPTIONS
 	 *
@@ -561,7 +565,8 @@ final class CliCommand {
 	 *
 	 * [--site-url[=<url>]]
 	 * : The site address, which confirms the discard without a prompt, together with --digest.
-	 * Without it, the command asks for the address on a terminal, and refuses where there is none.
+	 * Without it, the command asks for the address where its input and its output are both a
+	 * terminal, and refuses elsewhere.
 	 *
 	 * [--digest[=<digest>]]
 	 * : The digest that an earlier run printed for the review that you confirm; required with
@@ -610,8 +615,8 @@ final class CliCommand {
 			$texts = Messages::job_error( 'database_discard_changed' );
 			\WP_CLI::error( $texts['message'] . ' ' . $texts['hint'] );
 		}
-		if ( ! $scripted && ! stream_isatty( STDIN ) ) {
-			\WP_CLI::error( __( 'There is no terminal to ask for the site address, so nothing was discarded. Run the command on a terminal, or pass --site-url with the site address and --digest with the digest that this review printed.', 'backups-for-restic' ) );
+		if ( ! $scripted && ! self::terminal() ) {
+			\WP_CLI::error( __( 'There is no terminal to ask for the site address, so nothing was discarded: the command asks only where its input and its output are both a terminal, so that you see the review that you confirm. Run the command on a terminal without redirecting its output, or pass --site-url with the site address and --digest with the digest that this review printed.', 'backups-for-restic' ) );
 		}
 		/* translators: %s: the site address. */
 		$typed = $scripted ? $assoc_args['site-url'] : self::typed( sprintf( __( 'Type the site address, %s, to discard this binding, or press Enter to keep it:', 'backups-for-restic' ), home_url() ) );
@@ -780,6 +785,20 @@ final class CliCommand {
 			$extra = ' ' . sprintf( __( 'Details: %1$s (code %2$s)', 'backups-for-restic' ), $cause->getMessage(), (string) $error );
 		}
 		\WP_CLI::error( $texts['message'] . ' ' . $texts['hint'] . $extra );
+	}
+
+	/**
+	 * Whether a typed answer can confirm a review: only where the command's standard input and
+	 * its standard output are both a terminal. The review and the question are printed to the
+	 * output, so with the output redirected into a file or a pipe they reach nobody, while what is
+	 * typed on the terminal still reaches the command. Until 2026-11-28 only the input had to be a
+	 * terminal, and `wp backups-for-restic undo <id> > file` undid the apply on a typed y after a
+	 * review that went into the file. A script confirms with the digest of a review instead.
+	 *
+	 * @return bool True if both are a terminal.
+	 */
+	private static function terminal(): bool {
+		return stream_isatty( STDIN ) && stream_isatty( STDOUT );
 	}
 
 	/**

@@ -728,7 +728,7 @@ final class CliTest extends TestCase {
 				self::assertStringContainsString( $part, $output );
 			}
 			self::assertSame( 1, preg_match( '/^Digest of this review: ([0-9a-f]{64})$/m', $output, $printed ), $output );
-			self::assertStringContainsString( 'Error: There is no terminal to ask for the site address, so nothing was discarded.', $output );
+			self::assertStringContainsString( 'Error: There is no terminal to ask for the site address, so nothing was discarded: the command asks only where its input and its output are both a terminal', $output );
 			self::assertStringNotContainsString( 'Type the site address', $output );
 			$kept( $jobs[0] );
 			// On a terminal, an empty answer and the answer to the prompt of the earlier form are no site address.
@@ -860,10 +860,58 @@ final class CliTest extends TestCase {
 			// Before, the review ended in a JsonException. The name is printed with Go's escapes, as names in snapshots are.
 			self::assertStringContainsString( 'This site uses the database "' . str_replace( 'ö', '\xf6', $name ) . '" on the server ', $output );
 			self::assertSame( 1, preg_match( '/^Digest of this review: [0-9a-f]{64}$/m', $output ), $output );
-			self::assertStringContainsString( 'Error: There is no terminal to ask for the site address, so nothing was discarded.', $output );
+			self::assertStringContainsString( 'Error: There is no terminal to ask for the site address, so nothing was discarded: the command asks only where its input and its output are both a terminal', $output );
 			self::assertArrayHasKey( 'database_owner', TestSite::job_document( $job )['data'] ?? [] );
 		} finally {
 			TempDir::remove( TestSite::private_dir() . '/jobs/' . $job );
+		}
+	}
+
+	/**
+	 * A confirmation that is typed needs a terminal for the command's input and for its output:
+	 * with the output redirected, the review and the prompt go into the file, where nobody reads
+	 * them before typing. Needs a site whose plugin is a copy of the package (TestSite::applied_file()).
+	 */
+	public function test_a_typed_confirmation_needs_a_terminal_for_both_the_input_and_the_output(): void {
+		$binding = '20261128T130000Z-0d2810';
+		$restore = '20261128T130000Z-0d2811';
+		$file    = TestSite::root() . '/bfr-undo-redirected.txt';
+		$apply   = '';
+		try {
+			$apply = TestSite::applied_file( $restore, $file, 'installed by the apply' );
+			// An import of another server that the heartbeat recorded as such, which holds no other job.
+			TestSite::database_binding( $binding, true, [ 'database_foreign' => time() ] );
+			// Before, what was typed still reached the command: the site address discarded the
+			// binding, and y undid the apply, after reviews that went into the file unseen.
+			[ $status, $shown, $written ] = TestSite::wp_redirected_on_terminal( [ 'backups-for-restic', 'database-discard', $binding ], TestSite::url() . "\n" );
+			self::assertSame( 1, $status, $shown . "\n" . $written );
+			self::assertStringContainsString( 'Error: There is no terminal to ask for the site address, so nothing was discarded: the command asks only where its input and its output are both a terminal', $shown );
+			self::assertSame( 1, preg_match( '/^Digest of this review: [0-9a-f]{64}$/m', $written ), $written );
+			self::assertStringNotContainsString( 'Type the site address', $shown . $written );
+			self::assertArrayHasKey( 'database_owner', TestSite::job_document( $binding )['data'] ?? [], 'Nothing was discarded.' );
+			[ $status, $shown, $written ] = TestSite::wp_redirected_on_terminal( [ 'backups-for-restic', 'undo', $apply ], "y\n" );
+			self::assertSame( 1, $status, $shown . "\n" . $written );
+			self::assertStringContainsString( 'Error: There is no terminal to confirm the undo, so nothing was undone: the command asks only where its input and its output are both a terminal', $shown );
+			self::assertSame( 1, preg_match( '/^Digest of this review: [0-9a-f]{64}$/m', $written ), $written );
+			self::assertStringNotContainsString( 'Undo these changes', $shown . $written );
+			self::assertFileExists( $file, 'Nothing was undone.' );
+			// On a terminal for both, the answer confirms the review that the terminal showed.
+			[ $status, $output ] = TestSite::wp_terminal( [ 'backups-for-restic', 'undo', $apply ], "y\n" );
+			self::assertSame( 0, $status, $output );
+			self::assertStringContainsString( 'Undo these changes on this WordPress installation? [y/n]', $output );
+			self::assertFileDoesNotExist( $file );
+		} finally {
+			if ( is_file( $file ) ) {
+				unlink( $file );
+			}
+			$folders = glob( TestSite::private_dir() . '/jobs/*', GLOB_ONLYDIR );
+			foreach ( false === $folders ? [] : $folders as $folder ) {
+				$document = TestSite::job_document( basename( $folder ) );
+				if ( in_array( basename( $folder ), [ $apply, $restore, $binding ], true ) || ( '' !== $apply && in_array( $apply, [ $document['data']['apply'] ?? null, $document['data']['subject'] ?? null ], true ) ) ) {
+					TempDir::remove( $folder );
+				}
+			}
+			TempDir::remove( TestSite::private_dir() . '/restores/' . $restore );
 		}
 	}
 }

@@ -214,7 +214,10 @@ All notable changes are documented here. The format follows
   no review: a script undid whatever the review said. For a script: `--yes` is
   refused and the command undoes nothing; run it once, take the digest that the review prints
   (`Digest of this review: …`), and run it again with `--digest=<digest>`. A bare or empty
-  `--digest` is refused too.
+  `--digest` is refused too. It asks only where its input and its output are both a terminal,
+  and so does `wp backups-for-restic database-discard` for the typed site address: with the
+  output redirected into a file, the review and the prompt went into the file unseen, and a `y`
+  or the site address typed on the terminal still undid the apply or discarded the binding.
 - The discard of a database restore binding whose private tables are on another database
   server or in another database is reviewed and confirmed as an undo is. Before, the REST
   route forgot the binding, and with it the undo of that restore, after the WordPress password

@@ -1031,7 +1031,7 @@ final class AccessTest extends TestCase {
 			// A piped answer is no one who read the review: it is printed, with its digest, and nothing is undone.
 			[ $status, $output ] = $undo( [], "y\n" );
 			self::assertSame( 1, $status, $output );
-			self::assertStringContainsString( 'There is no terminal to confirm the undo, so nothing was undone.', $output );
+			self::assertStringContainsString( 'There is no terminal to confirm the undo, so nothing was undone: the command asks only where its input and its output are both a terminal', $output );
 			self::assertSame( 1, preg_match( '/^Digest of this review: ([0-9a-f]{64})$/m', $output, $printed ), $output );
 			self::assertFileExists( $file );
 			// The digest of another review.
