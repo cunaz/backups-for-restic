@@ -174,15 +174,25 @@ is unique among the set of currently connected clients"
 ([CONNECTION_ID()](https://dev.mysql.com/doc/refman/8.4/en/information-functions.html)).
 The wait compares no other IDs; it only asks whether any other session is listed.
 
-The bound: the wait ends with the tick, after at most 60 seconds and at least 5 seconds even
-late in a tick. If the account has not been quiet for the interval by then, the job leaves
-maintenance and fails the step with the retryable code `database_exchange_sessions`; the
-import is kept, and the runner tries again after 30 seconds, doubling, at most five times.
-Until 2026-11-27 a tick with less than seven seconds left deferred the swap once to a fresh
-tick before it entered maintenance; the tick that enters maintenance no longer waits in it.
-One maintenance window lasts until a request that WordPress started in it begins the
-exchange, at most two minutes, then at most the 60 seconds of the wait plus the exchange,
-whose statements each wait at most three seconds for a lock.
+The bound: the wait begins when the admitted request comes to it, or two seconds after the
+entry where it comes sooner, and ends with the tick, after at most 60 seconds from its
+beginning and at least 5 seconds even late in a tick. Until 2026-11-28 the 60 seconds ran
+from the end of the grace, so that a request that came more than about a minute after the
+entry gave up at its first look, also with no other session at all. If the account has not
+been quiet for the interval by then, the job leaves maintenance and fails the step with the
+retryable code `database_exchange_sessions`; the import is kept, and the runner tries again
+after 30 seconds, doubling, at most five times. The tick that enters maintenance for the
+next attempt returns without an error, which the runner counts as a step that went well: the
+job carries the count of its failed attempts over it (`database_exchange_failures`), for
+every failure of the admitted tick, `database_restore_busy` among them, so that the sixth
+failure ends the job. Until 2026-11-28 the count never passed one, and a session that stayed
+kept the job going round through maintenance every 30 seconds without end. Until 2026-11-27
+a tick with less than seven seconds left deferred the swap once to a fresh tick before it
+entered maintenance; the tick that enters maintenance no longer waits in it. One maintenance
+window lasts until the request that runs the exchange begins it, which the plugin brings at
+once and at most a minute after the entry, then at most the 60 seconds of the wait, during
+which the marker is renewed, plus the exchange, whose statements each wait at most three
+seconds for a lock.
 
 What remains: a request that needs more than two seconds from WordPress's maintenance check
 to its first query is not waited for, nor one that stays without a session for longer than
@@ -216,39 +226,89 @@ the site was already in this job's maintenance and that the maintenance gate adm
 (ADR 0041): WP-Cron, a tick of the admin page that sends the job's control cookie or header,
 or the plugin's WP-CLI command. Such a request loads no regular plugin and no theme, and
 releases only this plugin's cron events. The gate records the job whose marker admitted the
-request (`FileMaintenanceGate::admitted_for()`); a request keeps that answer after the marker
-is gone. A database apply and its undo get the control token that a file change gets: the
-confirming response sets the cookie and returns `control_token`. A tick of any other request
-that finds the site in this job's maintenance changes nothing while the window below lasts,
-and a request that the marker no longer admits runs no exchange either.
+request (`FileMaintenanceGate::admitted_for()`) when WordPress boots it, from the marker that
+WordPress requires before it loads any extension, and that answer stands: WordPress requires
+the marker again later, its fatal error handler at the end of every request, and so may any
+plugin, and after the must-use plugins loaded the gate gives the answer of the boot and neither
+records nor filters anything. The guarantee that the exchange runs only in a request that
+loaded this plugin alone rests on that decision at boot. Until 2026-11-28 a WP-Cron request, or
+one with the control token, that booted before the marker existed was recorded as admitted at
+its end, and its shutdown hooks saw the gate's filters; no tick followed. A request keeps the
+answer after the marker is gone. A database apply and its undo get the control token that a
+file change gets: the confirming response sets the cookie and returns `control_token`. A tick
+of any other request that finds the site in this job's maintenance changes nothing while the
+marker holds the site, and a request that the marker no longer admits runs no exchange either.
 
-What brings the admitted request: the tick that entered maintenance chains the next one
-where loopback requests are on, as every tick does; a cron service that requests
-`wp-cron.php`; the open Restores tab, whose polls carry the cookie and tick every five
-seconds; or `wp backups-for-restic tick`. A WP-CLI run with `--until-idle` that started
-before maintenance would hold a session of the account and never be admitted: it ends its
-loop when the job waits for an admitted request, says so, and chains the next tick
-(`DatabaseChanges::awaits_admission()`); a single `tick` says so as well.
+A tick enters maintenance only where the plugin brings the request that runs the exchange at
+once (`ExchangeSite::$driver`, since 2026-11-28), not where it hopes for one:
 
-Where no admitted request comes, the site does not stay in maintenance. The marker of a
-database exchange stops holding the site two minutes after its last renewal
-(`DatabaseChanges::WINDOW`): `FileMaintenanceGate::stamp()` then hands core a time ten minutes
-old, so that every request boots normally, and admits none. The tick of the entering request
-renews the marker, and so does the admitted request before its wait, which is shorter than the
-window. The next tick of the job, in any request, finds the window over, leaves maintenance
-and ends the job with `database_exchange_unadmitted` before it changes a live table; the
-cleanup removes the import. It is not retried: a site that no admitted request reached within
-two minutes, for example one whose only driver is a cron service every five minutes while
-loopback requests are blocked, would reach the window again in every attempt. A file change
-keeps core's ten minutes.
+- **The site requests itself** and chaining is not switched off (`Cron::requests_itself()`):
+  the tick runs in a request that the site sent to itself, a request to `wp-cron.php` with the
+  key that WordPress's spawn or the chain gave it, or the site's own `wp-cron.php` answered
+  (`Cron::loopback_works()`, asked where nothing is known). The tick chains the next one, as
+  every tick does. A cron service's request has no such key: one that names `doing_wp_cron`, as
+  the cron guide shows, leaves it empty.
+- **The tick is the job's tick from the admin page**, with the control token that the
+  confirming browser holds. The page sends its next tick at once, from the answer and not
+  through a timer, which a browser may stretch for a tab in the background, and follows every
+  half second while another request holds the job; a request that the job's maintenance
+  admitted ticks at once, past the five seconds between polls, with a whole tick for the wait.
+- **The plugin's WP-CLI command at a terminal** (its input and output are terminals): it puts
+  the site into maintenance and tells the operator to run `wp backups-for-restic tick` again;
+  the run that WordPress starts in maintenance is admitted and runs the exchange. The plugin
+  starts no process itself (docs/03, principle 3; `proc_open()` is banned). A command that
+  started one and waited for it, as `WP_CLI::runcommand()` with `launch` does, would hold up the
+  new process's wait with its own open session, and its plugins' shutdown hooks would run after
+  the exchange.
 
-What it costs: on the local test site, PHP's built-in server, WordPress 7.1.5 and MySQL
-8.4.11, the site was in maintenance for 3.14 seconds for an apply driven by WP-Cron, for 3.15
-for one driven by WP-CLI and for 7.55 for an undo driven only by the page's polls, from the
-publication of the marker to the end of the exchange (the job's log says how long, in
-`seconds`). The exchange of the earlier version kept it there for 3.13 to 3.14 seconds, the
-two seconds of grace and the quiet second. The grace covers the loopback request, so WP-Cron
-costs nothing measurable; the page's polls wait for the five seconds between their ticks.
+Any other tick, a cron service's request to a site that does not request itself while the page
+is closed, or a command that a cron job runs without a terminal, leaves the site up: the job
+waits before the exchange, says once in its log what it waits for, and its step says so on the
+page and in the command (`DatabaseChanges::exchange()`); after 15 minutes without a request that
+can run the exchange (`DatabaseChanges::WAIT`) it ends with `database_exchange_unadmitted`, and
+the site was never in maintenance for it. A run of `tick --until-idle` ends while the job waits.
+Where the site does not request itself, the review of a database apply and of an undo says
+before the confirmation that the tab has to stay open until the exchange has run, or the
+command be run twice at a terminal (`requests_itself`), and the page no longer says that the
+tab only speeds the job up. Until 2026-11-28 any tick entered maintenance: a site whose only
+driver was a cron service every five minutes while loopback requests were blocked, a setup that
+the readme recommends, was in maintenance for two minutes, and the job failed, every time.
+
+Where the request that the plugin brings never comes, as when the browser is closed in that
+second, the site does not stay in maintenance. The marker of a database exchange stops holding
+the site a minute after its last renewal (`DatabaseChanges::WINDOW`): `FileMaintenanceGate::stamp()`
+then hands core a time ten minutes old, so that every request boots normally, and admits none.
+The tick that enters maintenance renews the marker, and the admitted request renews it when it
+begins and about once a second while it waits for earlier requests (`SessionDrain::wait()`), so
+that only that request's arrival has to fit in the minute; the minute leaves room for a host
+whose few PHP workers are still busy with the requests before it. Before the admitted request
+renews the marker it checks, as the gate checks for a request that boots now, that the marker is
+the job's own and still holds the site (`FileMaintenance::holds()`): a renewal only moves the
+marker's time on, so a marker that holds now has held since the request booted, and no ordinary
+request booted in between. Where it no longer holds, the request leaves maintenance and ends the
+job with `database_exchange_unadmitted` before it changes a table; another marker in the job's
+place stays `maintenance_failed`. The next tick of the job, in any request, finds a marker that
+no longer holds, leaves maintenance and ends the job the same way, and the cleanup removes the
+import. It is not retried. Until 2026-11-28 the window was two minutes and the admitted request
+renewed the marker only when it began; one that booted in the window's last moment renewed it
+over ordinary requests that had booted since. A file change keeps core's ten minutes.
+
+What it costs, on the local test site, PHP's built-in server, WordPress 7.1.5 and MySQL 8.4.11,
+from the publication of the marker to the end of the exchange (the job's log says how long, in
+`seconds`): 3.13 seconds for an apply on a site that requests itself, where the chain brought
+the request that ran the exchange; 3.14 for one with loopback chaining off that only the page's
+ticks drove, whose next tick followed 0.14 seconds after the one that entered maintenance
+(before 2026-11-28 the page's polls waited for the five seconds between their ticks, 7.55
+seconds for an undo); and 3.14 for one that the command drove at a terminal and the run after
+it. With a cron service alone, chaining off and the page closed, none of 242 looks at the marker
+while the job ran and waited found it, and the job ended with `database_exchange_unadmitted`.
+The exchange of the earlier version kept the site in maintenance for 3.13 to 3.14 seconds, the
+two seconds of grace and the quiet second. During an import every tick chains the next one
+while the request before it is still finishing, so several requests to `wp-cron.php` run at
+once, each a session that the wait sees: on the local site five of them began within a second
+around the entry, and all but the one that ran the exchange ended within the grace. Where one
+of them runs another plugin's long event, the wait holds the site in maintenance for up to its
+bound, and the attempt may fail with `database_exchange_sessions`, as before.
 
 What an admitted request still writes after the exchange: the documents of the job and of
 the apply that owns the generation, the job's log and the runner lock, all files in the
@@ -274,6 +334,14 @@ filter of `backups_for_restic_capability` in one, now stops the job at the excha
 `database_exchange_changed`, before it changes a table. Between the last check of the private
 target's list and the exchange, a request of the earlier site cannot start, but a process
 that maintenance does not stop, such as an SFTP client, can still change files of the site.
+The command at a terminal relies on its operator to run it again within the minute; where
+nobody does, the site leaves maintenance and the job ends. The control token is in the
+browser that confirmed the change, as a cookie for a day: the Restores tab in another browser
+drives nothing, and the job waits with the site up. A host that answers the site's request to
+its own `wp-cron.php` but drops one that does not wait for its answer, as the chain sends it,
+keeps the site in maintenance for the minute, after which the job ends; the tab, kept open,
+then runs the exchange. Anyone can request `wp-cron.php` during the exchange's maintenance,
+and each such request is admitted and is a session that the wait sees, as before.
 
 ### A binding of another server or database
 
@@ -584,11 +652,17 @@ becomes live. The three reasons why they were copied are kept as follows.
   later, as a restore of the backup's files would. A path that WordPress would never load is
   none. Where this plugin is loaded otherwise, every copy in the list is another one. The
   review lists the copies apart (`plugins.copies`), each with whether its file is on the site,
-  and not among the plugins that start; its digest covers them, and the job keeps them. The
+  and not among the plugins that start; its digest covers them, every one in its private
+  inputs also beyond the fifty that it shows, since which entries are copies follows from the
+  files on the site (version 3 of the digest since 2026-11-28), and the job keeps them. The
   exchange leaves them out of the private target's list before maintenance, where it adds this
-  plugin's path, and stops with `database_exchange_changed` where the list names other copies
-  than the review found, for example after a copy's folder appeared; under its write barrier
-  it refuses a list that still names one (`database_plugins_invalid`). An undo does the same
+  plugin's path, and stops with `database_exchange_changed` where the list names a copy that
+  the review did not find, for example after a copy's folder appeared; a reviewed copy that
+  the list no longer names, as at the activation of a retry, is no change (until 2026-11-28 a
+  retry ended the job there). Under its write barrier it finds the copies that the list names
+  again and refuses a list that names any (`database_plugins_invalid`): a reviewed one still
+  listed, or one whose folder received this plugin's header while the site waited in
+  maintenance, which until 2026-11-28 it did not look for. An undo does the same
   with the earlier generation's list, for example after this plugin moved to another folder
   whose earlier one was kept. A job confirmed before this change has no copies stored and stops
   at the exchange if the list names one.
@@ -638,9 +712,17 @@ lengths that `serialize()` wrote no longer matched, and a role or a capability w
 not ASCII refused the restore as `database_roles_invalid`. On a site whose utf8mb4 connection
 converts into latin1 tables, the list that the exchange wrote held the bytes that PHP holds,
 which WordPress then read as other ones. The character set is read before a Session sets its
-own; utf8mb3 is read as utf8mb4, whose name raises no deprecation warning and which encodes
-every character of utf8mb3 alike, and results that the server does not convert as the stored
-bytes.
+own, with a limit of its own, since a row limit left on the session would cut the query to no
+row, which is refused; results that the server does not convert are read as the stored bytes.
+utf8 and utf8mb3 are read through utf8mb4, whose name raises no deprecation warning and which
+encodes every character of utf8mb3 alike. The server sends such a connection a character of
+four bytes as a question mark, though, so a value with one is one that WordPress cannot read
+as stored, and so is a value with a character that the site's character set lacks, which
+MariaDB refuses to convert with warning 1977 where MySQL gives the question mark without one.
+Both reach the readers as empty values, which they refuse with the code of the value
+(`database_roles_invalid`, `database_plugins_invalid`, `database_admin_capabilities_unreadable`),
+as WordPress could not read them either. Until 2026-11-28 the first was accepted and the
+second ended MariaDB's rehearsal without a code.
 
 The reads are bounded: a role map at 1 MiB, a list of active plugins at 256 KiB, an account's
 capabilities at 64 KiB. A longer value is not transferred from the database; its length is,
@@ -744,8 +826,10 @@ other generation goes on after it; what must-use plugins, drop-ins and `wp-confi
 that request is not bounded (see "The request that runs the exchange"). A copy of this plugin
 that a list names stays inactive; one whose main file is renamed and whose folder is not on the
 site at the review is not recognised, and starts if its folder is put there with that header
-later. A plugin that the backup starts and that takes a capability away from the
-administrator afterwards is not seen by the review.
+after the exchange. Another plugin whose header declares this plugin's text domain, an add-on
+for example, is listed as a copy and stays out of the live list as well. A plugin that the
+backup starts and that takes a capability away from the administrator afterwards is not seen
+by the review.
 
 ## Evidence
 
@@ -812,8 +896,9 @@ no table; another updater's marker in place of the job's, which stops the exchan
 admitted request and stays; an exchange that committed in a request that ended before recording
 it, which the next tick records and ends maintenance for, also where its refresh fails; and a
 copy of this plugin written back into the private list, which the write barrier refuses. Unit
-tests cover the gate's record of the job that admitted a request, the marker that expires after
-two minutes, which jobs wait for an admitted request, and the name of the site's character set.
+tests cover the gate's record of the job that admitted a request, a marker that expires sooner
+than core's ten minutes, which jobs wait for an admitted request, and the name of the site's
+character set.
 On a real WordPress the integration suite shows an apply driven by WP-Cron, an undo
 driven by the page's ticks with the control token, during which a request without it and a
 WP-CLI command that loads the site's plugins do not run the exchange, an apply driven by two
@@ -821,5 +906,25 @@ WP-CLI runs, and an undo whose earlier list names three copies of this plugin; b
 change the first left a plugin's options and event in the restored generation, and the last
 listed the copies as plugins that start. The browser test of an apply and an undo on the admin
 page passes with the exchange in admitted requests.
+
+After the reviews of pull request 74 the MySQL tests also cover: an admitted request 55 seconds
+after the entry, with the production wait and a request from before maintenance that keeps its
+session for eight more seconds, and one that comes when the marker no longer holds; a session
+that stays through six attempts, after which the job ends with `database_exchange_sessions`, the
+back-off doubling from 30 to 480 seconds; the wait that keeps the marker renewed; a job that no
+request that can run the exchange reaches, which waits with the site up and ends after its
+bound, and one whose request comes while it waits; a retry that activates again where the review
+found a copy, and a second activation that refuses a new copy; a copy that appears while the
+site waits in maintenance, refused under the write barrier; and digests of an apply and an undo
+that bind every copy beyond the fifty shown. On MySQL and on MariaDB they cover the rehearsal and
+review of a site in latin1, and a role that a latin1 connection cannot receive. Unit tests cover
+the wait's bound from its beginning and its renewals, the marker that holds until it expires and
+refuses another in its place, the gate's decision at boot against a marker required again after
+the must-use plugins loaded, and the character set's names, its row limit, a value with a
+character of four bytes for utf8mb3 and MariaDB's warning 1977. On a real WordPress the
+integration suite shows each request that the plugin brings: the chain of a site that requests
+itself, the page's next tick with chaining off, and the command run again after one at a
+terminal, while a run without a terminal leaves the site up; and a cron service alone with
+chaining off, which never takes the site into maintenance and ends the job after its wait.
 
 The server behavior is described in the MySQL manual. [RENAME TABLE](https://dev.mysql.com/doc/refman/8.4/en/rename-table.html), [LOCK TABLES](https://dev.mysql.com/doc/refman/8.4/en/lock-tables.html), [atomic DDL](https://dev.mysql.com/doc/refman/8.4/en/atomic-ddl.html).

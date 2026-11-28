@@ -493,14 +493,21 @@ control cookie or header to the ordinary WordPress authorization checks for that
 refused. It also admits `wp-cron.php` and the plugin's own WP-CLI command. Any other WP-CLI
 command runs with the site's plugins, as during core's maintenance. An admitted request loads
 only this plugin, releases only its cron events and cannot store the plugin list it booted
-with. During maintenance the worker sees filters only from `wp-config.php` and must-use
+with. The gate decides when WordPress boots the request, before the must-use plugins load; an
+evaluation of the marker after that, as WordPress's fatal error handler makes at the end of
+every request, admits nothing and adds no filter. During maintenance the worker sees filters only from `wp-config.php` and must-use
 plugins, so a `file_mod_allowed` or capability filter in a regular plugin or the theme applies
 at confirmation and preflight only (ADR 0041); for a database exchange, a capability that only
 such code grants stops the job at the exchange. A database exchange runs only in such an
 admitted request, so that no plugin of the generation that was live goes on after the RENAME
-against the one that is live then; the tick that enters maintenance ends there, and a database
-marker stops holding the site and admitting requests two minutes after its last renewal, after
-which the job stops before it changes a table (ADR 0043). The control token of a database apply
+against the one that is live then; the tick that enters maintenance ends there, and enters it
+only where the plugin brings that request at once: the site requests itself, the tick is the
+job's tick from the admin page with its control token, or the plugin's command runs at a
+terminal. The plugin starts no process for it (principle 3). A database marker stops holding
+the site and admitting requests a minute after its last renewal; the admitted request renews it
+only while it still holds the site, and then every second while it waits, so no ordinary
+request boots in between. Where no such request comes, the job stops before it changes a table
+(ADR 0043). The control token of a database apply
 and undo is issued and scoped as that of a file change: to the confirming client only, and
 the gate admits it only to that job's routes while its marker holds the site. The plugin enqueues admin assets
 only on its own screen and uses local WordPress scripts.

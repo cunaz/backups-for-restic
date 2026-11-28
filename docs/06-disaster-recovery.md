@@ -436,20 +436,25 @@ destination. On a compatible host the initiating WordPress administrator confirm
 current site address and password. The job imports verified data into private tables
 first. WordPress enters maintenance during the final write-locked exchange, and the
 exchange itself runs only in a request that WordPress starts in that maintenance, which
-loads Backups for restic alone: the next WP-Cron run, which the plugin requests itself where
-the site can request its own address, the Restores tab kept open in the browser that
-confirmed the restore, or `wp backups-for-restic tick` run while the site is in
-maintenance. No other plugin of either database runs after the exchange in that request. A
-`wp backups-for-restic tick --until-idle` that started before maintenance stops at that point
-and says so; run it again. If no such request comes within two minutes, the site leaves
-maintenance and the restore stops before it changes the live tables, with a message that
-says what to do. Before it takes the locks, the job waits for up to a minute until requests
-that started before maintenance have ended: the site's database account must have had no
-other connection to the site database for a second, so a request that reconnected in between
-is waited for as well. Persistent database connections, long-running WP-CLI processes or
-another application using the same database account keep it waiting; it then leaves
-maintenance and tries again later, at most five times. With the site able to request itself,
-maintenance lasts about three seconds; driven by the open tab alone, about eight. The current home and site URLs, the
+loads Backups for restic alone. The site goes into maintenance only when the plugin brings
+that request at once: where the site can request its own address, the next WP-Cron run, which
+the plugin requests itself; the Restores tab kept open in the browser that confirmed the
+restore, whose next tick follows at once; or `wp backups-for-restic tick` at a terminal, which
+then says to run it again: the run that WordPress starts in maintenance runs the exchange. No
+other plugin of either database runs after the exchange in that request. Where the site cannot
+request itself, keep the tab open until the exchange has run, or run the command; the review
+says so before you confirm. A cron service alone, as on such a site with the tab closed, does
+not take the site into maintenance: the restore waits with the site up and stops after 15
+minutes, before it changes the live tables. If the request that the plugin brings does not
+come, as when the browser is closed in that moment, the site leaves maintenance after a minute
+and the restore stops before it changes the live tables, with a message that says what to do.
+Before it takes the locks, the job waits for up to a minute until requests that started before
+maintenance have ended: the site's database account must have had no other connection to the
+site database for a second, so a request that reconnected in between is waited for as well.
+Persistent database connections, long-running WP-CLI processes or another application using
+the same database account keep it waiting; it then leaves maintenance and tries again later,
+at most five times, before the restore stops. Each driver keeps the site in maintenance for
+about three seconds. The current home and site URLs, the
 WordPress database version, WP-Cron's lock, the backup configuration and state of Backups
 for restic and the confirming administrator with all of their user metadata and sessions
 carry across. The roles, the active plugins and the scheduled events are those of the
