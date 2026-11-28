@@ -119,26 +119,33 @@ final class DatabaseChangesTest extends TestCase {
 		return $job;
 	}
 
+	/** A MySQL server that answers who it is and refuses every other statement, as one without the DROP privilege. */
+	private function refusing(): Connection {
+		$identity = $this->server();
+		return new class( $identity ) implements Connection {
+			public function __construct( private Connection $identity ) {}
+
+			public function rows( string $sql ): array {
+				if ( str_starts_with( $sql, 'SELECT DATABASE() AS db' ) || "SHOW VARIABLES LIKE 'server_uuid'" === $sql ) {
+					return $this->identity->rows( $sql );
+				}
+				throw new DatabaseFailed( 'Access denied.', [ 'code' => 1142 ] );
+			}
+
+			public function execute( string $sql ): int {
+				throw new DatabaseFailed( 'Access denied.', [ 'code' => 1142 ] );
+			}
+		};
+	}
+
 	public function test_a_stuck_generation_does_not_keep_older_ones_from_their_cleanup(): void {
-		$older = $this->owner(
-			'20260101T000001Z-aaaaaa',
-			[
-				'database_owner'   => self::binding( str_repeat( '1', 32 ) ),
-				'database_cleanup' => 'unreadable',
-			]
-		);
-		$newer = $this->owner(
-			'20260101T000002Z-bbbbbb',
-			[
-				'database_owner'   => self::binding( str_repeat( '2', 32 ) ),
-				'database_cleanup' => 'unreadable',
-			]
-		);
+		$older = $this->owner( '20260101T000001Z-aaaaaa', [ 'database_owner' => self::binding( str_repeat( '1', 32 ) ) ] );
+		$newer = $this->owner( '20260101T000002Z-bbbbbb', [ 'database_owner' => self::binding( str_repeat( '2', 32 ) ) ] );
 		try {
-			$this->changes( $this->server() )->expire( false, microtime( true ) + 5 );
+			$this->changes( $this->refusing() )->expire( false, microtime( true ) + 5 );
 			self::fail( 'A stuck cleanup was not reported.' );
-		} catch ( FormatException $stuck ) {
-			self::assertSame( 'The database cleanup cursor is unreadable.', $stuck->getMessage() );
+		} catch ( DatabaseFailed $stuck ) {
+			self::assertSame( 1142, $stuck->context()['code'] ?? null );
 		}
 		foreach ( [ $newer, $older ] as $job ) {
 			$saved = $this->jobs->get( $job->id );
@@ -149,24 +156,12 @@ final class DatabaseChangesTest extends TestCase {
 	}
 
 	public function test_a_spent_request_reports_the_failure_it_met_and_leaves_the_rest_for_later(): void {
-		$older = $this->owner(
-			'20260101T000001Z-aaaaaa',
-			[
-				'database_owner'   => self::binding( str_repeat( '1', 32 ) ),
-				'database_cleanup' => 'unreadable',
-			]
-		);
-		$this->owner(
-			'20260101T000002Z-bbbbbb',
-			[
-				'database_owner'   => self::binding( str_repeat( '2', 32 ) ),
-				'database_cleanup' => 'unreadable',
-			]
-		);
+		$older = $this->owner( '20260101T000001Z-aaaaaa', [ 'database_owner' => self::binding( str_repeat( '1', 32 ) ) ] );
+		$this->owner( '20260101T000002Z-bbbbbb', [ 'database_owner' => self::binding( str_repeat( '2', 32 ) ) ] );
 		try {
-			$this->changes( $this->server() )->expire( false, microtime( true ) - 1 );
+			$this->changes( $this->refusing() )->expire( false, microtime( true ) - 1 );
 			self::fail( 'A stuck cleanup was not reported.' );
-		} catch ( FormatException ) {
+		} catch ( DatabaseFailed ) {
 			self::assertArrayNotHasKey( 'database_cleanup_pending', $this->jobs->get( $older->id )?->result ?? [] );
 		}
 	}
@@ -1537,6 +1532,68 @@ final class DatabaseChangesTest extends TestCase {
 		}
 		$this->jobs->save( $job );
 		self::assertSame( $review, $changes->discard_review( $job->id, 7 ) );
+	}
+
+	public function test_an_interrupted_import_whose_cleanup_cannot_go_on_from_its_record_holds_no_other_job_and_says_how_to_end_it(): void {
+		$token  = str_repeat( 'c', 32 );
+		$number = 2;
+		foreach ( [
+			'a cursor past the count'                  => [ 'database_cleanup_unreadable', [], [ 'database_cleanup' => 4 ] ],
+			'a cursor that is not a number'            => [ 'database_cleanup_unreadable', [], [ 'database_cleanup' => 'unreadable' ] ],
+			'a cursor before the first table'          => [ 'database_cleanup_unreadable', [], [ 'database_cleanup' => -1 ] ],
+			'a generation that no exchange has'        => [ 'database_cleanup_unreadable', [], [ 'database_cleanup_generation' => 'swapped' ] ],
+			'a database name of another form'          => [ 'database_binding_unreadable', [ 'database' => 'site/' ], [] ],
+			'another version of the binding'           => [ 'database_binding_unreadable', [ 'version' => 2 ], [] ],
+			'another server, a plan of another prefix' => [ 'database_binding_unreadable', [ 'uuid' => self::OTHER ], [ 'exchange_plan' => self::plan( 'xy_' ) ] ],
+		] as $case => [ $code, $binding, $data ] ) {
+			$id  = sprintf( '20260101T00000%dZ-aaaaaa', $number++ );
+			$job = $this->owner( $id, [ 'database_owner' => $binding + array_replace( self::binding( $token ), [ 'count' => 3 ] ) ] + $data );
+			// Until the heartbeat has looked at it, it holds every new job, as an interrupted import does.
+			self::refused( 'database_exchange_cleanup', fn () => $this->jobs->create( JobType::Backup, 'schedule', $this->clock->seconds ) );
+			// The heartbeat cannot clean it up, as often as it tries, and says so once. Before, each
+			// expiry was refused, the record held every new job for good, and its warning sent the
+			// administrator to the database connection.
+			for ( $expiry = 0; $expiry < 3; ++$expiry ) {
+				self::assertTrue( $this->changes( $this->server() )->expire( false, microtime( true ) + 5 ), $case );
+			}
+			$saved = $this->jobs->get( $id );
+			self::assertNotNull( $saved );
+			self::assertSame( $job->data['database_owner'], $saved->data['database_owner'] ?? null, $case . ': nothing is forgotten.' );
+			self::assertSame( $this->clock->seconds, $saved->data['database_unreadable'] ?? null, $case );
+			self::assertArrayNotHasKey( 'database_cleanup_pending', $saved->result, $case );
+			self::assertCount( 1, $saved->warnings, $case );
+			self::assertSame( 1, $saved->warnings_kept, $case );
+			self::assertStringContainsString( 'Backups and other jobs go on; no other database restore can start, and the plugin cannot be deleted', $saved->warnings[0], $case );
+			self::assertStringContainsString( "move this job's folder, which has its ID as its name, out of jobs/ in the private working directory and keep that copy", $saved->warnings[0], $case );
+			self::assertStringNotContainsString( 'database connection', $saved->warnings[0], $case );
+			// Where the binding can be read, the warning names every table that it can own;
+			// otherwise how to find them, by its token.
+			self::assertStringContainsString( 'database_cleanup_unreadable' === $code ? '_bfr_r_' . $token . '_p, _bfr_r_' . $token . '_a, _bfr_r_' . $token . '_u, _bfr_r_' . $token . '_t0, _bfr_r_' . $token . '_b0' : 'begin with _bfr_r_' . $token . ' or bfr_r_' . $token . ', and their comment, which begins with backups-for-restic-restore/1:' . $token, $saved->warnings[0], $case );
+			self::assertSame( [ $code ], array_column( array_column( $this->jobs->log( $saved )->read(), 'context' ), 'code' ), $case );
+			// Every other job starts now; a new database apply waits (DatabaseExchangeTest).
+			$backup = $this->jobs->create( JobType::Backup, 'schedule', $this->clock->seconds );
+			self::assertSame( JobState::Queued, $backup->state, $case );
+			TempDir::remove( $this->jobs->directory( $backup ) );
+			// The review of its discard says what is the case. Before, a cursor past the count
+			// was called the connected database's, which the heartbeat would clean up.
+			self::refused( $code, fn () => $this->changes( $this->server() )->discard_review( $id, 7 ) );
+			// Uninstall refuses with the job and the code, which its text names.
+			try {
+				$this->changes( $this->server() )->expire( true, microtime( true ) + 5 );
+				self::fail( 'Uninstall forgot a binding whose tables it cannot remove: ' . $case );
+			} catch ( JobConflict $refused ) {
+				self::assertSame(
+					[
+						'job'  => $id,
+						'code' => $code,
+					],
+					$refused->context(),
+					$case
+				);
+			}
+			self::assertSame( $job->data['database_owner'], $this->jobs->get( $id )?->data['database_owner'] ?? null, $case );
+			TempDir::remove( $this->jobs->directory( $job ) );
+		}
 	}
 
 	public function test_a_binding_whose_saved_database_name_the_plugin_cannot_have_saved_is_never_foreign(): void {

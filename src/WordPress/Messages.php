@@ -405,7 +405,11 @@ final class Messages {
 			],
 			'database_binding_unreadable' => [
 				'message' => __( 'The record of the private tables of this database restore cannot be read, so the plugin cannot name them.', 'backups-for-restic' ),
-				'hint'    => __( 'Nothing was discarded. The document of that database restore job in the private working directory was changed or damaged outside the plugin. A database administrator can find its private tables by their names, which begin with _bfr_r_ or bfr_r_.', 'backups-for-restic' ),
+				'hint'    => __( 'Nothing was discarded. The document of that database restore job in the private working directory was changed or damaged outside the plugin, so the plugin can neither remove its private tables nor discard their binding. Once the heartbeat has found this, backups and other jobs go on, but no other database restore can start and the plugin cannot be deleted while that job is there. A database administrator can find its private tables by their names, which begin with _bfr_r_ or bfr_r_, and by their comment, which begins with backups-for-restic-restore/1:. Once those of this restore are dropped, move the job\'s folder, which has its ID as its name, out of jobs/ in the private working directory and keep that copy.', 'backups-for-restic' ),
+			],
+			'database_cleanup_unreadable' => [
+				'message' => __( 'The record of how far the cleanup of the private tables of this database restore got cannot be read, so the plugin can neither remove those tables nor discard their binding.', 'backups-for-restic' ),
+				'hint'    => __( 'Nothing was changed. The document of that database restore job in the private working directory was changed outside the plugin. Once the heartbeat has found this, backups and other jobs go on, but no other database restore can start and the plugin cannot be deleted while that job is there. The warnings of the job name its private tables: a database administrator can drop by hand those of them that exist and are this restore\'s copies. Then move the job\'s folder, which has its ID as its name, out of jobs/ in the private working directory and keep that copy.', 'backups-for-restic' ),
 			],
 			'database_binding_unasked' => [
 				'message' => __( 'The plugin could not ask the database server whether it holds the private tables of an earlier database restore, so no database restore can start now.', 'backups-for-restic' ),

@@ -253,7 +253,7 @@ final readonly class DatabaseGeneration {
 	 * @param Job $job Owning apply.
 	 */
 	public static function forget( Job $job ): void {
-		unset( $job->data['database_owner'], $job->data['database_cleanup'], $job->data['database_cleanup_generation'], $job->data['exchange_plan'], $job->data['database_generation'], $job->data['retained_until'], $job->data['database_foreign'], $job->data['database_undo_attempt'] );
+		unset( $job->data['database_owner'], $job->data['database_cleanup'], $job->data['database_cleanup_generation'], $job->data['exchange_plan'], $job->data['database_generation'], $job->data['retained_until'], $job->data['database_foreign'], $job->data['database_unreadable'], $job->data['database_undo_attempt'] );
 	}
 
 	/**
@@ -347,13 +347,38 @@ final readonly class DatabaseGeneration {
 	}
 
 	/**
+	 * Whether the record of how far the cleanup of a readable binding got is one that the plugin
+	 * saves: no cursor, or one from the first table to the witness, which comes after the
+	 * binding's tables (its count), and no generation of the cleanup, or one of the three that an
+	 * exchange has. The call of clean() that passes the witness forgets the binding in the same
+	 * save, so no cursor beyond it is ever saved. A record of another value was changed outside
+	 * the plugin: clean() refuses it with database_cleanup_unreadable, and a new database apply
+	 * waits with that code (DatabaseChanges::blockers()).
+	 *
+	 * @param Job $job Owning apply, whose binding readable() accepts.
+	 * @return bool Whether its cleanup can go on from its record.
+	 */
+	public static function cleanable( Job $job ): bool {
+		$count  = is_array( $job->data['database_owner'] ?? null ) ? ( $job->data['database_owner']['count'] ?? null ) : null;
+		$cursor = $job->data['database_cleanup'] ?? 0;
+		$phase  = $job->data['database_cleanup_generation'] ?? null;
+		return is_int( $count ) && is_int( $cursor ) && $cursor >= 0 && $cursor <= $count && ( null === $phase || in_array( $phase, [ 'prepared', 'applied', 'undone' ], true ) );
+	}
+
+	/**
 	 * Discards a failed import or expires a completed recovery window. Save the observed
 	 * generation before any DROP. A missing final witness can then indicate a lost reply.
 	 * Caller holds the runner lock and excludes a racing undo start through Staging::guard.
 	 * The saved cursor names the next table to drop, at most the binding's count, which is the
-	 * witness: the call that passes it forgets the binding in the same save. A cursor beyond it
-	 * was changed outside the plugin and is refused; until 2026-11-28 the cleanup began there,
-	 * dropped nothing and forgot the binding, whose tables stayed on the server named nowhere.
+	 * witness: the call that passes it forgets the binding in the same save. A cursor beyond it,
+	 * or a generation of the cleanup that an exchange does not have, was changed outside the
+	 * plugin and is refused with database_cleanup_unreadable (cleanable()), as is a generation
+	 * or a recovery window that the record cannot give where the witness says that the exchange
+	 * was made or undone; the expiry then records that on the job, and the job no longer holds
+	 * every other one (DatabaseChanges::expire()). Until 2026-11-28 a cursor beyond the count
+	 * made the cleanup begin there, drop nothing and forget the binding, whose tables stayed on
+	 * the server named nowhere, and the other refusals had no code: they held every new job
+	 * where the record was an interrupted import, and pointed at the database connection.
 	 *
 	 * @param Connection $connection Current, verified server.
 	 * @param JobStore   $jobs Directory-local store.
@@ -362,13 +387,13 @@ final readonly class DatabaseGeneration {
 	 * @param int        $now Current time.
 	 * @param bool       $uninstall Also discard a still-valid retention window.
 	 * @return bool Whether this request has finished all cleanup that is currently due.
-	 * @throws FormatException If a persisted cursor or generation is invalid.
+	 * @throws FormatException With the code database_cleanup_unreadable if the record of the cleanup cannot be read.
 	 */
 	public static function clean( Connection $connection, JobStore $jobs, Job $job, float $deadline, int $now, bool $uninstall ): bool {
 		$binding = self::load( $connection, $job );
 		$cursor  = $job->data['database_cleanup'] ?? 0;
-		if ( ! is_int( $cursor ) || $cursor > $binding->count ) {
-			throw new FormatException( 'The database cleanup cursor is unreadable.' );
+		if ( ! is_int( $cursor ) || ! self::cleanable( $job ) ) {
+			FormatException::raise( 'The record of how far the cleanup of the private tables of this database restore got cannot be read.', [ 'code' => 'database_cleanup_unreadable' ] );
 		}
 		if ( null === $binding->plan ) {
 			$next = $binding->owned->clean( $binding->count, $cursor, $deadline );
@@ -387,10 +412,10 @@ final readonly class DatabaseGeneration {
 						self::undone( $jobs, $job );
 					}
 					if ( ! $uninstall && ( $job->data['database_generation'] ?? null ) !== $phase ) {
-						throw new FormatException( 'The database undo result must be reconciled before its retention window can expire.' );
+						FormatException::raise( 'The database undo result must be reconciled before its retention window can expire.', [ 'code' => 'database_cleanup_unreadable' ] );
 					}
 					if ( ! $uninstall && ! is_int( $job->data['retained_until'] ?? null ) ) {
-						throw new FormatException( 'The database undo deadline must be recovered before its tables can expire.' );
+						FormatException::raise( 'The database undo deadline must be recovered before its tables can expire.', [ 'code' => 'database_cleanup_unreadable' ] );
 					}
 					if ( ! $uninstall && $job->data['retained_until'] > $now ) {
 						return true;
@@ -401,7 +426,7 @@ final readonly class DatabaseGeneration {
 				$jobs->save( $job );
 			}
 			if ( ! is_string( $phase ) ) {
-				throw new FormatException( 'The database cleanup generation is unreadable.' );
+				FormatException::raise( 'The database cleanup generation is unreadable.', [ 'code' => 'database_cleanup_unreadable' ] );
 			}
 			$next = $exchange->clean( $plan, $phase, $cursor, $deadline );
 			if ( $next > $binding->count ) {

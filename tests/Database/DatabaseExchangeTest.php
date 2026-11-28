@@ -703,13 +703,10 @@ final class DatabaseExchangeTest extends TestCase {
 			'database_cleanup' => 'unreadable',
 		];
 		$services['jobs']->save( $stuck );
-		try {
-			$services['changes']->expire( false, microtime( true ) + 10 );
-			self::fail( 'The stuck generation was not reported.' );
-		} catch ( FormatException $error ) {
-			self::assertSame( 'The database cleanup cursor is unreadable.', $error->getMessage() );
-		}
-		self::assertTrue( $services['jobs']->get( $stuck->id )?->result['database_cleanup_pending'] ?? false );
+		// The stuck generation cannot go on from its record: the expiry records that on its job.
+		self::assertTrue( $services['changes']->expire( false, microtime( true ) + 10 ) );
+		self::assertIsInt( $services['jobs']->get( $stuck->id )?->data['database_unreadable'] ?? null );
+		self::assertArrayHasKey( 'database_owner', $services['jobs']->get( $stuck->id )?->data ?? [] );
 		self::assertArrayNotHasKey( 'database_owner', $services['jobs']->get( $applied->id )?->data ?? [ 'database_owner' => true ] );
 		self::assertFalse( $this->present( $retained ), 'The older, expired generation was dropped.' );
 		self::assertSame( 'snapshot-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
@@ -2303,15 +2300,18 @@ final class DatabaseExchangeTest extends TestCase {
 			self::not_discarded( 'database_binding_unreadable', fn () => $services['changes']->preview_undo( $applied->id, 1 ) );
 			// A backup keeps every table, as it did for a binding of another server.
 			self::assertSame( [], DatabaseGeneration::exclusions( $this->direct, $damaged ), $case );
-			// Its expiry is deferred and reported, and records no other server.
+			// Its expiry cannot clean it up: it records that once on the job, which then holds no
+			// other job, and records no other server. Until 2026-11-28 the expiry was deferred and
+			// refused again at every heartbeat.
 			$expired                         = clone $damaged;
 			$expired->data['retained_until'] = $services['clock']->seconds - 1;
 			$services['jobs']->save( $expired );
-			self::not_discarded( 'database_binding_unreadable', fn () => $services['changes']->expire( false, microtime( true ) + 5 ) );
+			self::assertTrue( $services['changes']->expire( false, microtime( true ) + 5 ), $case );
 			$saved = $services['jobs']->get( $applied->id );
 			self::assertArrayNotHasKey( 'database_foreign', $saved?->data ?? [], $case );
 			self::assertArrayHasKey( 'database_owner', $saved?->data ?? [], $case );
-			self::assertTrue( $saved?->result['database_cleanup_pending'] ?? false, $case );
+			self::assertIsInt( $saved?->data['database_unreadable'] ?? null, $case );
+			self::assertArrayNotHasKey( 'database_cleanup_pending', $saved?->result ?? [], $case );
 			self::assertSame( $private, $this->private_tables(), $case . ': nothing was dropped.' );
 		}
 		// A record that cannot be read at all blocks the same way, also one that an earlier
@@ -2359,16 +2359,19 @@ final class DatabaseExchangeTest extends TestCase {
 			self::not_discarded( 'database_binding_unreadable', fn () => $services['changes']->preview_undo( $applied->id, 1 ) );
 			// A backup keeps every table, as for a binding whose saved identity is gone.
 			self::assertSame( [], DatabaseGeneration::exclusions( $this->direct, $damaged ), $case );
-			// Its expiry is deferred and reported, and records no other server.
+			// Its expiry cannot clean it up: it records that once on the job, which then holds no
+			// other job, and records no other server. Until 2026-11-28 the expiry was deferred and
+			// refused again at every heartbeat.
 			$expired                         = clone $damaged;
 			$expired->data['retained_until'] = $services['clock']->seconds - 1;
 			$services['jobs']->save( $expired );
-			self::not_discarded( 'database_binding_unreadable', fn () => $services['changes']->expire( false, microtime( true ) + 5 ) );
+			self::assertTrue( $services['changes']->expire( false, microtime( true ) + 5 ), $case );
 			$saved = $services['jobs']->get( $applied->id );
 			self::assertArrayNotHasKey( 'database_foreign', $saved?->data ?? [], $case );
 			self::assertArrayHasKey( 'database_owner', $saved?->data ?? [], $case );
 			self::assertArrayHasKey( 'exchange_plan', $saved?->data ?? [], $case );
-			self::assertTrue( $saved?->result['database_cleanup_pending'] ?? false, $case );
+			self::assertIsInt( $saved?->data['database_unreadable'] ?? null, $case );
+			self::assertArrayNotHasKey( 'database_cleanup_pending', $saved?->result ?? [], $case );
 			self::assertSame( $private, $this->private_tables(), $case . ': nothing was dropped.' );
 		}
 		// The record as the plugin saved it is the binding of this database, as before.
@@ -2458,17 +2461,15 @@ final class DatabaseExchangeTest extends TestCase {
 		$expired->data['retained_until']   = $services['clock']->seconds - 1;
 		$expired->data['database_cleanup'] = $document->data['database_owner']['count'] + 1;
 		$services['jobs']->save( $expired );
-		try {
-			$services['changes']->expire( false, microtime( true ) + 5 );
-			self::fail( 'A cleanup began past its last table.' );
-		} catch ( FormatException $refused ) {
-			self::assertSame( 'The database cleanup cursor is unreadable.', $refused->getMessage() );
-		}
+		self::assertTrue( $services['changes']->expire( false, microtime( true ) + 5 ) );
 		// Before, the cleanup began there, dropped nothing and forgot the binding: the earlier
 		// tables and the witness stayed on the server, out of every exclusion and named nowhere.
+		// Now the expiry records once that it cannot go on, with a code of its own and the names.
 		$saved = $services['jobs']->get( $applied->id );
 		self::assertArrayHasKey( 'database_owner', $saved?->data ?? [] );
-		self::assertTrue( $saved?->result['database_cleanup_pending'] ?? false );
+		self::assertIsInt( $saved?->data['database_unreadable'] ?? null );
+		self::assertSame( [ 'database_cleanup_unreadable' ], array_column( array_column( $services['jobs']->log( $saved )->read(), 'context' ), 'code' ) );
+		self::assertSame( [], array_values( array_filter( $own, static fn ( string $table ): bool => ! str_contains( $saved->warnings[0] ?? '', $table ) ) ), 'The warning names every table of the binding.' );
 		self::assertSame( $private, $this->private_tables(), 'Nothing was dropped.' );
 		// The cursor as the plugin saves it: the expiry drops the binding's tables and forgets it.
 		$expired->data['database_cleanup'] = 0;
@@ -2621,6 +2622,120 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertNotContains( 'database_exchange_foreign', $blockers );
 		self::assertSame( [], $services['changes']->foreign_bindings()['jobs'] );
 		self::not_discarded( 'database_binding_verified', fn () => $services['changes']->discard_review( $import->id, 1 ) );
+	}
+
+	/**
+	 * Binds the suite's own import as an apply's preflight binds its own, on a failed apply: an
+	 * interrupted import of this server, without a plan and without a window, which holds every
+	 * new job until the heartbeat has removed its tables.
+	 *
+	 * @param array<string,mixed> $owner Fields of the binding that replace the saved ones.
+	 * @param array<string,mixed> $data Job data beside the binding.
+	 */
+	private function import_binding( array $services, array $owner = [], array $data = [] ): Job {
+		$facts = ( new SwapCatalog( $this->direct ) )->facts();
+		self::assertSame( 1, preg_match( '/\A_bfr_r_([0-9a-f]{32})_p\z/', $this->importer->tables->progress(), $match ) );
+		$job              = new Job( gmdate( 'Ymd\THis\Z', $services['clock']->seconds ) . '-a1b2c3', JobType::DatabaseApply, 'manual', $services['clock']->seconds );
+		$job->state       = JobState::Failed;
+		$job->finished_at = $services['clock']->seconds;
+		$job->data        = $data + [
+			'restore'        => $services['source']->id,
+			'user'           => 1,
+			'database_owner' => $owner + [
+				'version'     => 1,
+				'prefix'      => 'wp_',
+				'fingerprint' => $this->manifest->fingerprint,
+				'count'       => count( $this->manifest->tables ),
+				'token'       => $match[1],
+				'database'    => $facts['database'],
+				'uuid'        => $facts['uuid'],
+			],
+		];
+		$services['jobs']->save( $job );
+		return $job;
+	}
+
+	/**
+	 * Interrupted imports whose record this plugin refuses since 2026-11-28 and that it can
+	 * neither clean up nor discard: their tables stay, every other job starts again once the
+	 * heartbeat has found them, a new database apply waits with the code that names them, and
+	 * uninstall refuses with that code and the job.
+	 *
+	 * @return iterable<string,array{string,\Closure(self,array<string,mixed>):Job}>
+	 */
+	public static function refused_records(): iterable {
+		yield 'a cleanup cursor past the count' => [
+			'database_cleanup_unreadable',
+			static fn ( self $test, array $services ): Job => $test->import_binding( $services, [], [ 'database_cleanup' => count( $test->manifest->tables ) + 1 ] ),
+		];
+		yield 'a saved database name of another form' => [
+			'database_binding_unreadable',
+			static fn ( self $test, array $services ): Job => $test->import_binding( $services, [ 'database' => $test->database . '/' ] ),
+		];
+		yield 'another server, with a plan of another prefix' => [
+			'database_binding_unreadable',
+			static function ( self $test, array $services ): Job {
+				// An exchange that stopped before its swap, as after a failover: its binding and its
+				// plan name another server, and the plan another prefix than the binding.
+				$stopped              = self::before_swap( $services );
+				$stopped->state       = JobState::Failed;
+				$stopped->finished_at = $services['clock']->seconds;
+				$services['jobs']->save( $stopped );
+				$moved                                  = self::failover( $services['jobs'], $stopped );
+				$moved->data['exchange_plan']['prefix'] = 'wp2_';
+				$services['jobs']->save( $moved );
+				return $moved;
+			},
+		];
+	}
+
+	/**
+	 * @param \Closure(self,array<string,mixed>):Job $record The record.
+	 */
+	#[DataProvider( 'refused_records' )]
+	public function test_an_interrupted_import_whose_record_the_plugin_refuses_holds_no_other_job_and_uninstall_says_why( string $code, \Closure $record ): void {
+		$this->mysql_only();
+		$services = $this->services();
+		$job      = $record( $this, $services );
+		self::assertArrayNotHasKey( 'retained_until', $job->data );
+		$private = $this->private_tables();
+		self::assertNotSame( [], $private );
+		// Three expiries of the heartbeat. Before, each of them was refused, so that the record
+		// held every new job for good and the plugin could not be deleted, with texts that sent
+		// the administrator to the database connection. Before this branch, the expiry forgot
+		// the record of the cursor and called the record of the name another database's.
+		for ( $expiry = 0; $expiry < 3; ++$expiry ) {
+			self::assertTrue( $services['changes']->expire( false, microtime( true ) + 10 ), (string) $expiry );
+		}
+		$saved = $services['jobs']->get( $job->id );
+		self::assertNotNull( $saved );
+		self::assertSame( $job->data['database_owner'], $saved->data['database_owner'] ?? null, 'Nothing is forgotten.' );
+		self::assertSame( $private, $this->private_tables(), 'Nothing is dropped.' );
+		self::assertIsInt( $saved->data['database_unreadable'] ?? null );
+		self::assertCount( 1, $saved->warnings );
+		self::assertStringContainsString( "move this job's folder", $saved->warnings[0] );
+		// Every other job starts again; a new database apply waits with that code.
+		$backup        = $services['jobs']->create( JobType::Backup, 'schedule', $services['clock']->seconds );
+		$backup->state = JobState::Succeeded;
+		$services['jobs']->save( $backup );
+		self::assertContains( $code, $services['changes']->preview( $services['source']->id, 1 )['blockers'] );
+		self::assertSame( [], array_values( array_diff( DatabaseGeneration::exclusions( $this->direct, $saved ), $private ) ), 'A backup of all tables goes on.' );
+		self::not_discarded( $code, fn () => $services['changes']->discard_review( $job->id, 1 ) );
+		// Uninstall refuses with the job and the code, which its text names.
+		try {
+			$services['changes']->expire( true, microtime( true ) + 10 );
+			self::fail( 'Uninstall forgot a binding whose tables it cannot remove.' );
+		} catch ( JobConflict $refused ) {
+			self::assertSame(
+				[
+					'job'  => $job->id,
+					'code' => $code,
+				],
+				$refused->context()
+			);
+		}
+		self::assertArrayHasKey( 'database_owner', $services['jobs']->get( $job->id )?->data ?? [] );
+		self::assertSame( $private, $this->private_tables() );
 	}
 
 	public function test_a_binding_and_plan_of_one_prefix_whose_tables_are_those_of_another_are_neither_listed_nor_discarded(): void {

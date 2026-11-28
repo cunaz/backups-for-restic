@@ -820,6 +820,10 @@ final class JobStore {
 	 * not on this one, so they cannot reach a backup and need no cleanup here. Whether a new
 	 * database apply waits for that binding is for what the connected server says now, which
 	 * this store cannot ask: the review of that apply decides it (DatabaseChanges::blockers()).
+	 * An interrupted import whose cleanup the heartbeat found impossible because its record
+	 * cannot be read (`database_unreadable`, DatabaseChanges::expire()) holds no other job
+	 * either: no heartbeat gets further, and it would keep every backup from starting for good.
+	 * Until 2026-11-28 it did; a new database apply still waits for it.
 	 *
 	 * @throws JobConflict If a job is active or its state cannot be established.
 	 */
@@ -832,7 +836,8 @@ final class JobStore {
 			// A binding that the heartbeat found on another server holds no other job. Whether it holds
 			// a new database apply is for what the server says now, which the review of that apply
 			// asks right before it is created (DatabaseChanges::start_apply()); this store cannot.
-			if ( null !== $job && $job->state->is_terminal() && isset( $job->data['database_owner'], $job->data['database_foreign'] ) ) {
+			// Neither does one whose cleanup the heartbeat found impossible from its record.
+			if ( null !== $job && $job->state->is_terminal() && isset( $job->data['database_owner'] ) && ( isset( $job->data['database_foreign'] ) || isset( $job->data['database_unreadable'] ) ) ) {
 				continue;
 			}
 			if ( null !== $job && $job->state->is_terminal() && ( isset( $job->data['database_binding'] ) || ( isset( $job->data['database_owner'] ) && ! isset( $job->data['retained_until'] ) ) ) ) {

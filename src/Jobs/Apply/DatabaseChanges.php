@@ -69,7 +69,7 @@ final readonly class DatabaseChanges implements StepProvider {
 	 * Codes of a review or discard of a binding that failed, which say what failed: any other
 	 * failure is unexpected, and nothing records it.
 	 */
-	public const array DISCARD_FAILURES = [ 'database_binding_unreadable', 'database_discard_failed', 'database_discard_storage' ];
+	public const array DISCARD_FAILURES = [ 'database_binding_unreadable', 'database_cleanup_unreadable', 'database_discard_failed', 'database_discard_storage' ];
 
 	/**
 	 * Version of what the review of a discard shows and of what its digest covers besides
@@ -199,6 +199,9 @@ final readonly class DatabaseChanges implements StepProvider {
 			} elseif ( 'unknown' === $place ) {
 				// The record names a server; this one does not say whether it is that one.
 				$blockers[] = 'database_binding_unverified';
+			} elseif ( ! DatabaseGeneration::cleanable( $owner ) || isset( $owner->data['database_unreadable'] ) ) {
+				// Its cleanup cannot go on from its record (DatabaseGeneration::clean()).
+				$blockers[] = 'database_cleanup_unreadable';
 			} elseif ( ! isset( $owner->data['retained_until'] ) ) {
 				$blockers[] = 'database_exchange_cleanup';
 			}
@@ -635,6 +638,10 @@ final readonly class DatabaseChanges implements StepProvider {
 			// A refusal without a code is that of a server that does not say which one it is
 			// (DatabaseGeneration::place()): it cannot be told apart from the original one.
 			JobConflict::raise( 'The connected database server does not report a server UUID.', [ 'code' => 'database_binding_unverified' ] );
+		}
+		if ( ! DatabaseGeneration::cleanable( $owner ) || isset( $owner->data['database_unreadable'] ) ) {
+			// Its tables are here, but the heartbeat cannot remove them: the record says so.
+			JobConflict::raise( 'This binding belongs to the connected database, and the record of how far its cleanup got cannot be read.', [ 'code' => 'database_cleanup_unreadable' ] );
 		}
 		JobConflict::raise( 'This binding belongs to the connected database. The heartbeat removes its private tables when they expire.', [ 'code' => 'database_binding_verified' ] );
 	}
@@ -1194,7 +1201,10 @@ final readonly class DatabaseChanges implements StepProvider {
 							$this->jobs->save( $job );
 						} while ( ! $done && microtime( true ) < $deadline );
 					} catch ( DatabaseFailed $error ) {
-						if ( 'database_exchange_foreign' !== ( $error->context()['code'] ?? null ) ) {
+						$code = $error->context()['code'] ?? null;
+						if ( 'database_binding_unreadable' === $code ) {
+							$failure ??= $this->unreadable( $job, $code, $uninstall );
+						} elseif ( 'database_exchange_foreign' !== $code ) {
 							$this->deferred( $job );
 							$failure ??= $error;
 						} elseif ( $uninstall ) {
@@ -1205,8 +1215,12 @@ final readonly class DatabaseChanges implements StepProvider {
 							$this->unverified( $job );
 						}
 					} catch ( PluginException $error ) {
-						$this->deferred( $job );
-						$failure ??= $error;
+						if ( 'database_cleanup_unreadable' === ( $error->context()['code'] ?? null ) ) {
+							$failure ??= $this->unreadable( $job, 'database_cleanup_unreadable', $uninstall );
+						} else {
+							$this->deferred( $job );
+							$failure ??= $error;
+						}
 					}
 					if ( microtime( true ) >= $deadline ) {
 						return null === $failure ? false : throw $failure;
@@ -1230,6 +1244,70 @@ final readonly class DatabaseChanges implements StepProvider {
 			$this->jobs->save( $job );
 			$this->jobs->log( $job )->write( 'warning', 'Database generation cleanup was deferred.', [ 'code' => 'database_exchange_cleanup' ] );
 		}
+	}
+
+	/**
+	 * Records once on the owning job that its cleanup cannot go on because its record cannot
+	 * be read: the binding (database_binding_unreadable), or how far the cleanup got
+	 * (database_cleanup_unreadable). The record was changed outside the plugin, so no later
+	 * heartbeat gets further, and the binding cannot be discarded either: its tables may be on
+	 * this server. The mark (`database_unreadable`) lets every other job start again, as for a
+	 * binding of another server (JobStore::require_idle()), while a new database apply waits
+	 * (blockers()); the warning, which the limit of a job's warnings keeps, says what is the case
+	 * and how to end it by hand. Uninstall is refused with the job and the code: deleting the
+	 * plugin would leave the tables on the server with no record that names them. Until
+	 * 2026-11-28 such a cleanup was deferred like one that met a database failure: an
+	 * interrupted import held every new job for good, and its warning sent the administrator to
+	 * the database connection.
+	 *
+	 * @param Job    $owner Owning apply.
+	 * @param string $code database_binding_unreadable or database_cleanup_unreadable.
+	 * @param bool   $uninstall Whether uninstall asked for the cleanup.
+	 * @return JobConflict|null The refusal of uninstall, or null.
+	 */
+	private function unreadable( Job $owner, string $code, bool $uninstall ): ?JobConflict {
+		if ( ! isset( $owner->data['database_unreadable'] ) ) {
+			$owner->data['database_unreadable'] = $this->clock->now()[0];
+			$owner->warn_kept( $this->unreadable_warning( $owner, $code ) );
+			$this->jobs->save( $owner );
+			$this->jobs->log( $owner )->write( 'warning', 'The cleanup of the database restore cannot go on: its record cannot be read.', [ 'code' => $code ] );
+		}
+		return $uninstall ? new JobConflict(
+			'The record of the private tables of a database restore cannot be read.',
+			[
+				'job'  => $owner->id,
+				'code' => $code,
+			]
+		) : null;
+	}
+
+	/**
+	 * What the warning of unreadable() says: what is the case, and how to end it by hand. Where
+	 * the binding can be read, it names every table that it can own; otherwise how to find them,
+	 * by the token where its record has one of its form.
+	 *
+	 * @param Job    $owner Owning apply.
+	 * @param string $code database_binding_unreadable or database_cleanup_unreadable.
+	 * @return string Warning.
+	 */
+	private function unreadable_warning( Job $owner, string $code ): string {
+		$after   = 'Backups and other jobs go on; no other database restore can start, and the plugin cannot be deleted, while this job holds the record. Once those tables are dropped, move this job\'s folder, which has its ID as its name, out of jobs/ in the private working directory and keep that copy.';
+		$binding = null;
+		if ( 'database_cleanup_unreadable' === $code ) {
+			try {
+				// Only the names are derived: the cleanup that was refused has just used this connection.
+				$binding = DatabaseGeneration::names( ( $this->connection )(), $owner );
+			} catch ( FormatException | DatabaseFailed ) {
+				$binding = null;
+			}
+		}
+		if ( null !== $binding ) {
+			return sprintf( 'The record of how far the cleanup of the private tables of this database restore got, or of the generation that it removes, cannot be read: its job document was changed outside the plugin, so the heartbeat cannot go on removing them, and their binding cannot be discarded. %1$s A database administrator can drop by hand those of these tables in the database %2$s that exist and that are this restore\'s copies: %3$s', $after, self::printable( $binding['database'] ), implode( ', ', $binding['tables'] ) );
+		}
+		$data  = is_array( $owner->data['database_owner'] ?? null ) ? $owner->data['database_owner'] : [];
+		$token = is_string( $data['token'] ?? null ) && 1 === preg_match( '/\A[0-9a-f]{32}\z/', $data['token'] ) ? $data['token'] : null;
+		$names = null === $token ? 'their names, which begin with _bfr_r_ or bfr_r_, and their comment, which begins with backups-for-restic-restore/1:' : sprintf( 'their names, which begin with _bfr_r_%1$s or bfr_r_%1$s, and their comment, which begins with backups-for-restic-restore/1:%1$s', $token );
+		return sprintf( 'The record of the private tables of this database restore cannot be read: its job document was changed or damaged outside the plugin, so the heartbeat cannot remove those tables, and their binding cannot be discarded. %1$s A database administrator can find them by %2$s, on the server that holds them.', $after, $names );
 	}
 
 	/**

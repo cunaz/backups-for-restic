@@ -80,3 +80,8 @@ BackupsForRestic\Tests\Database\DatabaseExchangeTest::test_the_review_and_the_di
 # A binding and plan whose tables are not those of their prefix: it needs an exchange on its
 # own server, as the others do.
 BackupsForRestic\Tests\Database\DatabaseExchangeTest::test_a_binding_and_plan_of_one_prefix_whose_tables_are_those_of_another_are_neither_listed_nor_discarded
+# Interrupted imports whose record the plugin refuses: they need an exchange on its own server,
+# as the others do.
+BackupsForRestic\Tests\Database\DatabaseExchangeTest::test_an_interrupted_import_whose_record_the_plugin_refuses_holds_no_other_job_and_uninstall_says_why with data set "a cleanup cursor past the count"
+BackupsForRestic\Tests\Database\DatabaseExchangeTest::test_an_interrupted_import_whose_record_the_plugin_refuses_holds_no_other_job_and_uninstall_says_why with data set "a saved database name of another form"
+BackupsForRestic\Tests\Database\DatabaseExchangeTest::test_an_interrupted_import_whose_record_the_plugin_refuses_holds_no_other_job_and_uninstall_says_why with data set "another server, with a plan of another prefix"
