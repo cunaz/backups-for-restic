@@ -264,6 +264,23 @@ final class JobMessagesTest extends TestCase {
 		self::assertSame( 'This server cannot run this job right now.', Messages::job_error( 'environment', 'check' )['message'] );
 	}
 
+	/**
+	 * database_restore_packet_limit comes from the check of each table's largest statement before
+	 * the first statement of a tick, and from the check of a CREATE just before it is sent, after
+	 * the tables before it were imported (TableImporter): its texts hold for both, in the
+	 * rehearsal and in the database change.
+	 */
+	public function test_a_statement_beyond_the_packet_limit_is_described_for_both_of_its_checks(): void {
+		self::text( 'internal' );
+		foreach ( [ 'restore', 'database_apply' ] as $kind ) {
+			$text = Messages::job_error( 'database_restore_packet_limit', $kind );
+			self::assertSame( 'A statement of the database dump of this backup is larger than the database server takes in one statement (max_allowed_packet), so the database import stopped and did not send it.', $text['message'] );
+			self::assertStringContainsString( 'The job log names the table and the max_allowed_packet that the statement needs.', $text['hint'] );
+			self::assertStringContainsString( 'Tables that the import created before it are private copies, which the job’s cleanup removes.', $text['hint'] );
+			self::assertStringContainsString( 'For an import by hand, stage the snapshot’s database directory again', $text['hint'] );
+		}
+	}
+
 	#[RunInSeparateProcess]
 	public function test_a_failed_job_is_described_as_its_kind_and_a_background_undo_review_as_one(): void {
 		self::text( 'internal' );
