@@ -2148,9 +2148,10 @@ final class DatabaseExchangeTest extends TestCase {
 	public function test_the_review_says_that_the_apply_creates_timestamp_columns_with_implicit_defaults(): void {
 		$refusing = false;
 		// By reference: the review asks for the connection each time, and the test switches it.
-		$services = $this->services( null, null, function () use ( &$refusing ): Connection {
+		$connection = function () use ( &$refusing ): Connection {
 			return $refusing ? new RefusesTimestampSwitch( $this->direct ) : $this->direct;
-		} );
+		};
+		$services   = $this->services( null, null, $connection );
 		// A server that lets the account switch the variable answers false, with it on or off; one that
 		// does not (MariaDB 10.6.8, read only) answers true already, which the rehearsal's test covers.
 		$before = $this->db->rows( "SHOW SESSION VARIABLES LIKE 'explicit_defaults_for_timestamp'" )[0]['Value'] ?? null;
