@@ -2336,6 +2336,71 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertNotContains( 'database_binding_unreadable', $services['changes']->preview( $services['source']->id, 1 )['blockers'] );
 	}
 
+	public function test_a_binding_whose_plan_names_another_prefix_or_whose_database_name_the_plugin_cannot_save_is_never_discarded(): void {
+		$this->mysql_only();
+		$services = $this->services();
+		// An exchange whose retained tables are on this server, in this database, which is
+		// connected, with the plan that the plugin saved for it.
+		$applied  = self::applied( $services );
+		$private  = $this->private_tables();
+		$document = $services['jobs']->get( $applied->id );
+		self::assertNotNull( $document );
+		self::assertSame( [ 'wp_', 'wp_' ], [ $document->data['database_owner']['prefix'] ?? null, $document->data['exchange_plan']['prefix'] ?? null ] );
+		$moved = self::failover( $services['jobs'], $document );
+		self::assertSame( [ $applied->id ], array_column( $services['changes']->foreign_bindings()['jobs'], 'job' ), 'As another server\'s, the record that the plugin saved is offered.' );
+		$elsewhere = $services['changes']->discard_review( $applied->id, 1 );
+		$own       = array_values( array_filter( $private, static fn ( string $table ): bool => str_starts_with( $table, '_bfr_r_' . $document->data['database_owner']['token'] . '_' ) ) );
+		self::assertNotSame( [], $own );
+		self::assertSame( [], array_diff( $own, $elsewhere['tables'] ), 'Its review names every private table of the binding here.' );
+		$name = $this->database . '/';
+		foreach ( [
+			// As another server's: the private tables of the prefix _wp_ would begin with bfr_r_.
+			'a plan of another prefix, elsewhere'     => [ $moved, [ 'exchange_plan' => [ 'prefix' => '_wp_' ] + $moved->data['exchange_plan'] ] ],
+			'an owner of another prefix, elsewhere'   => [ $moved, [ 'database_owner' => [ 'prefix' => '_wp_' ] + $moved->data['database_owner'] ] ],
+			// Here: a name of the database that the apply cannot have saved.
+			'a database name with a slash, here'      => [
+				$document,
+				[
+					'database_owner' => [ 'database' => $name ] + $document->data['database_owner'],
+					'exchange_plan'  => [ 'database' => $name ] + $document->data['exchange_plan'],
+				],
+			],
+			'a database name with a slash, no plan'   => [ $document, [ 'database_owner' => [ 'database' => $name ] + $document->data['database_owner'] ] ],
+			'a plan of another prefix, on its server' => [ $document, [ 'exchange_plan' => [ 'prefix' => '_wp_' ] + $document->data['exchange_plan'] ] ],
+		] as $case => [ $base, $change ] ) {
+			$damaged       = clone $base;
+			$damaged->data = $change + $base->data;
+			if ( 'a database name with a slash, no plan' === $case ) {
+				unset( $damaged->data['exchange_plan'] );
+			}
+			$services['jobs']->save( $damaged );
+			// Before, the plan was not compared with the owner in its prefix, and a saved database
+			// name was taken in any form: as another server's, the review listed the names of the
+			// owner's prefix, bfr_r_ for _wp_, while the plan was made for wp_, whose tables here
+			// begin with _bfr_r_; and place() called a binding of this database with a name of
+			// another form another database's. The discard forgot the binding either way.
+			self::not_discarded( 'database_binding_unreadable', fn () => $services['changes']->discard_review( $applied->id, 1 ) );
+			self::not_discarded( 'database_binding_unreadable', fn () => $services['changes']->discard( $applied->id, 1, 'rest', $elsewhere['digest'] ) );
+			self::assertNotContains( $applied->id, array_column( $services['changes']->foreign_bindings()['jobs'], 'job' ), $case );
+			// A new database apply waits for that record, not for a discard. Before, a plan of
+			// another prefix on its own server held nothing: the record counted as this server's.
+			$blockers = $services['changes']->preview( $services['source']->id, 1 )['blockers'];
+			self::assertContains( 'database_binding_unreadable', $blockers, $case );
+			self::assertNotContains( 'database_exchange_foreign', $blockers, $case );
+			self::not_discarded( 'database_binding_unreadable', fn () => $services['changes']->preview_undo( $applied->id, 1 ) );
+			// A backup keeps every table, as for a binding whose saved identity is gone. Before,
+			// the plan's own check refused a plan of another prefix here with a FormatException.
+			self::assertSame( [], DatabaseGeneration::exclusions( $this->direct, $damaged ), $case );
+			$saved = $services['jobs']->get( $applied->id );
+			self::assertSame( $damaged->data, $saved?->data, $case . ': nothing was forgotten.' );
+			self::assertSame( $private, $this->private_tables(), $case . ': nothing was dropped.' );
+		}
+		// The record as the plugin saved it is the binding of this database, as before.
+		$services['jobs']->save( $document );
+		self::not_discarded( 'database_binding_verified', fn () => $services['changes']->discard_review( $applied->id, 1 ) );
+		self::assertNotContains( 'database_binding_unreadable', $services['changes']->preview( $services['source']->id, 1 )['blockers'] );
+	}
+
 	public function test_the_block_of_a_new_apply_the_list_and_the_review_follow_what_the_server_says_now(): void {
 		$this->mysql_only();
 		$server          = new \stdClass();

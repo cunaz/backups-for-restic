@@ -1033,14 +1033,16 @@ test( 'a restore of a snapshot that another client forgot says so', async ( { pa
 
 test( 'a binding to private tables on another database server is reviewed and discarded on the Restores tab', async ( { page } ) => {
 	// A database restore that keeps the earlier tables for its undo, on a database server that
-	// the site no longer uses, as after a failover. The name of its database holds a right-to-left
-	// override, which the page shows escaped. A second one has no undo left.
+	// the site no longer uses, as after a failover. A second one has no undo left. A binding never
+	// names a database whose name does not print: the plugin saves only names of the form that the
+	// exchange takes and refuses a record with another. The name of the database that the site
+	// uses comes from its server and can, and the page shows a right-to-left override in it escaped.
 	const job = '20261126T140000Z-0d1700';
 	const other = '20261126T140000Z-0d1701';
 	const jobs = path.join( siteRoot(), 'wp-content/backups-for-restic/jobs' );
 	const stored = ( id ) => JSON.parse( fs.readFileSync( path.join( jobs, id, 'job.json' ), 'utf8' ) );
 	const create = 'global $wpdb; $container = new BackupsForRestic\\WordPress\\Container( WP_PLUGIN_DIR . "/backups-for-restic/backups-for-restic.php" ); $apply = new BackupsForRestic\\Jobs\\Job( $argv[2], BackupsForRestic\\Jobs\\JobType::DatabaseApply, "manual", time() - 120 ); $apply->state = BackupsForRestic\\Jobs\\JobState::Succeeded; $apply->finished_at = time() - 60; $apply->data = [ "restore" => "20261126T130000Z-0d16ff", "user" => 1, "digest" => str_repeat( "d", 64 ), "database_owner" => [ "version" => 1, "prefix" => $wpdb->prefix, "fingerprint" => str_repeat( "f", 64 ), "count" => 2, "token" => str_repeat( $argv[4], 32 ), "database" => $argv[3], "uuid" => "7c4dd2a2-d1b4-11f1-9b6f-0242ac120002" ] ] + ( "c" === $argv[4] ? [ "database_generation" => "applied", "retained_until" => time() + 3600 ] : [] ); $container->jobs()->save( $apply );';
-	wordpress( siteRoot(), create, [ job, 'bfr_‮site', 'c' ] );
+	wordpress( siteRoot(), create, [ job, 'bfr_failover', 'c' ] );
 	wordpress( siteRoot(), create, [ other, 'bfr_moved', 'e' ] );
 	// Request interception stays on for the whole test (see the test of live apply and undo).
 	await page.route( '**/*', ( route ) => route.fallback() );
@@ -1067,10 +1069,16 @@ test( 'a binding to private tables on another database server is reviewed and di
 		await expect( undo ).toContainText( 'A database restore keeps private tables on another database server or in another database.' );
 		await expect( undo.getByRole( 'button', { name: 'Review the discard of this binding' } ) ).toBeVisible();
 
+		await page.route( isReview, async ( route ) => {
+			const response = await route.fetch();
+			const answer = await response.json();
+			await route.fulfill( { response, json: { ...answer, connected: { ...answer.connected, database: 'bfr_\u202esite' } } } );
+		}, { times: 1 } );
 		await foreign( job ).getByRole( 'button', { name: 'Review the discard of this binding' } ).click();
 		const review = foreign( job ).locator( '.bfr-database-discard' );
+		await expect( review.locator( 'bdi' ).filter( { hasText: /^bfr_failover$/ } ) ).toBeVisible();
 		await expect( review.locator( 'bdi' ).filter( { hasText: '"bfr_\\u202esite"' } ) ).toBeVisible();
-		await expect( review ).not.toContainText( '‮' );
+		await expect( review ).not.toContainText( '\u202e' );
 		await expect( review ).toContainText( '7c4dd2a2-d1b4-11f1-9b6f-0242ac120002' );
 		const tables = foreign( job ).locator( '.bfr-database-discard-tables code' );
 		await expect( tables ).toHaveCount( 7 );
@@ -1153,13 +1161,13 @@ test( 'a binding to private tables on another database server is reviewed and di
 		const result = page.locator( '.bfr-discarded' );
 		await expect( result ).toContainText( 'The binding was discarded. Nothing was dropped.' );
 		await expect( result ).toBeFocused();
-		await expect( result.locator( 'bdi' ).filter( { hasText: '"bfr_\\u202esite"' } ) ).toBeVisible();
+		await expect( result.locator( 'bdi' ).filter( { hasText: /^bfr_failover$/ } ) ).toBeVisible();
 		await expect( result.locator( '.bfr-database-discarded-tables code' ) ).toHaveCount( 7 );
 		// The binding leaves the list of those to discard; its tables stay listed until they are taken care of.
 		await expect( foreign( job ) ).toHaveCount( 0 );
 		await expect( undo ).toHaveCount( 0 );
 		await expect( listed( job ).locator( '.bfr-discarded-binding-tables code' ) ).toHaveCount( 7 );
-		await expect( listed( job ).locator( 'bdi' ).filter( { hasText: '"bfr_\\u202esite"' } ) ).toBeVisible();
+		await expect( listed( job ).locator( 'bdi' ).filter( { hasText: /^bfr_failover$/ } ) ).toBeVisible();
 		await expect( listed( job ) ).toContainText( 'so this page cannot mark these tables as taken care of here. On the command line, "wp backups-for-restic database-discarded ' + job + ' --done" can, run without --user.' );
 		await expect( listed( job ).getByRole( 'button', { name: 'Mark these tables as taken care of' } ) ).toHaveCount( 0 );
 		// The older answer, from before the discard, arrives now and changes nothing. Before, it

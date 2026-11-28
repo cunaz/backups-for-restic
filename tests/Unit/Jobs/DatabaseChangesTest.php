@@ -904,15 +904,16 @@ final class DatabaseChangesTest extends TestCase {
 		self::assertSame( $unknown, $this->changes_through( static fn (): Connection => throw new DatabaseFailed( 'The database connection could not be opened again.', [ 'code' => 'database_restore_busy' ] ) )->foreign_bindings() );
 	}
 
-	public function test_the_warning_of_a_discard_quotes_a_name_that_does_not_print(): void {
-		// Another database chose the name: a right-to-left override must not turn the warning around.
-		$job    = $this->owner( '20260101T000001Z-aaaaaa', [ 'database_owner' => self::binding( str_repeat( 'c', 32 ), self::OTHER, "bfr_\u{202E}site" ) ] );
-		$review = $this->changes( $this->server() )->discard_review( $job->id, 7 );
-		self::assertSame( "bfr_\u{202E}site", $review['database'], 'The review gives the stored name; the page escapes it.' );
-		$this->changes( $this->server() )->discard( $job->id, 7, 'rest', $review['digest'] );
-		$warning = $this->jobs->get( $job->id )?->warnings[0] ?? '';
-		self::assertStringContainsString( 'in the database "bfr_\u202esite" on the server ' . self::OTHER . ' was discarded.', $warning );
-		self::assertStringNotContainsString( "\u{202E}", $warning );
+	public function test_a_binding_that_names_a_database_whose_name_does_not_print_is_neither_reviewed_nor_discarded(): void {
+		// A right-to-left override would turn the warning of a discard around. The apply saves only
+		// a database name that the review takes (dictionary_names), so such a record was changed
+		// outside the plugin. Until 2026-11-28 its discard was offered, and the warning quoted it.
+		$job = $this->owner( '20260101T000001Z-aaaaaa', [ 'database_owner' => self::binding( str_repeat( 'c', 32 ), self::OTHER, "bfr_\u{202E}site" ) ] );
+		self::refused( 'database_binding_unreadable', fn () => $this->changes( $this->server() )->discard_review( $job->id, 7 ) );
+		self::refused( 'database_binding_unreadable', fn () => $this->changes( $this->server() )->discard( $job->id, 7, 'rest', str_repeat( 'd', 64 ) ) );
+		self::assertSame( [], $this->changes( $this->server() )->foreign_bindings()['jobs'] );
+		$saved = $this->jobs->get( $job->id );
+		self::assertSame( [ [], $job->data ], [ $saved?->warnings, $saved?->data ], 'Nothing is forgotten, and no warning quotes the name.' );
 	}
 
 	public function test_the_warning_of_a_discard_is_kept_in_a_job_that_holds_as_many_warnings_as_it_keeps(): void {
@@ -1379,5 +1380,116 @@ final class DatabaseChangesTest extends TestCase {
 		self::assertSame( [ [ $job->id ], [] ], [ array_column( $lists['jobs'], 'job' ), array_column( $lists['discarded'], 'job' ) ] );
 		$next = $this->changes( $this->server() )->foreign_bindings();
 		self::assertSame( [ [], [ $job->id ] ], [ array_column( $next['jobs'], 'job' ), array_column( $next['discarded'], 'job' ) ] );
+	}
+
+	/**
+	 * The saved exchange plan of three tables of a table prefix, in a database of a server, as
+	 * the plugin saves it for a binding (ExchangePlan::prepare()).
+	 *
+	 * @return array<string,mixed>
+	 */
+	private static function plan( string $prefix, string $database = 'site', string $uuid = self::OTHER ): array {
+		$pairs = [];
+		foreach ( [ 'options', 'users', 'usermeta' ] as $number => $table ) {
+			$pairs[] = [
+				'name'          => $prefix . $table,
+				'before'        => (string) ( 2 * $number + 2 ),
+				'after'         => (string) ( 2 * $number + 3 ),
+				'before_schema' => str_repeat( 'a', 64 ),
+				'after_schema'  => str_repeat( 'b', 64 ),
+			];
+		}
+		return [
+			'version'  => 1,
+			'database' => $database,
+			'uuid'     => $uuid,
+			'prefix'   => $prefix,
+			'witness'  => '1',
+			'pairs'    => $pairs,
+		];
+	}
+
+	public function test_a_binding_whose_saved_plan_names_another_table_prefix_than_its_owner_is_not_offered_for_a_discard(): void {
+		$token = str_repeat( 'c', 32 );
+		// An exchange on another server as the plugin saves it: the owner and its plan name one prefix.
+		$job     = $this->owner(
+			'20260101T000001Z-aaaaaa',
+			[
+				'database_owner' => array_replace( self::binding( $token, self::OTHER ), [ 'count' => 3 ] ),
+				'exchange_plan'  => self::plan( 'wp_' ),
+			]
+		);
+		$changes = $this->changes( $this->server() );
+		$home    = $this->server( self::OTHER );
+		$review  = $changes->discard_review( $job->id, 7 );
+		self::assertSame( '_bfr_r_' . $token . '_p', $review['tables'][0], 'The private tables of the prefix wp_ begin with _bfr_r_.' );
+		self::assertTrue( DatabaseGeneration::readable( $job ) );
+		self::assertSame( 'wp_', DatabaseGeneration::load( $home, $job )->plan?->document['prefix'], 'Where the site uses that database, the binding is its own.' );
+		// Records that only a change outside the plugin leaves: the private tables of the prefix
+		// _wp_ begin with bfr_r_, so the owner and the plan name two sets of tables.
+		foreach ( [
+			'a plan of the prefix _wp_'           => [ 'exchange_plan' => self::plan( '_wp_' ) ],
+			'an owner of the prefix _wp_'         => [ 'database_owner' => [ 'prefix' => '_wp_' ] + $job->data['database_owner'] ],
+			'a plan of another prefix'            => [ 'exchange_plan' => self::plan( 'xy_' ) ],
+			'a plan that names no prefix'         => [ 'exchange_plan' => array_diff_key( self::plan( 'wp_' ), [ 'prefix' => true ] ) ],
+			'a plan whose prefix is not a string' => [ 'exchange_plan' => [ 'prefix' => 5 ] + self::plan( 'wp_' ) ],
+		] as $case => $change ) {
+			$damaged       = clone $job;
+			$damaged->data = $change + $job->data;
+			$this->jobs->save( $damaged );
+			self::assertFalse( DatabaseGeneration::readable( $damaged ), $case );
+			// Before, the plan was compared with the owner in its database, server and number of
+			// tables, not in its prefix: the review listed the names of the owner's prefix while
+			// the plan was made for another, and the discard forgot both.
+			self::refused( 'database_binding_unreadable', fn () => $changes->discard_review( $job->id, 7 ) );
+			self::refused( 'database_binding_unreadable', fn () => $changes->discard( $job->id, 7, 'rest', $review['digest'] ) );
+			self::assertSame( [], $changes->foreign_bindings()['jobs'], $case );
+			self::assertSame( $damaged->data, $this->jobs->get( $job->id )?->data, $case . ': nothing was forgotten.' );
+			// Where its server is connected, the record is refused for the same reason before the
+			// server is asked, and a backup excludes none of its tables. Before, the plan's own
+			// check refused it there with a FormatException, which ended a backup.
+			self::refused( 'database_binding_unreadable', static fn () => DatabaseGeneration::load( $home, $damaged ) );
+			self::assertSame( [], DatabaseGeneration::exclusions( $home, $damaged ), $case );
+		}
+		$this->jobs->save( $job );
+		self::assertSame( $review, $changes->discard_review( $job->id, 7 ) );
+	}
+
+	public function test_a_binding_whose_saved_database_name_the_plugin_cannot_have_saved_is_never_foreign(): void {
+		$number = 2;
+		foreach ( [
+			'a slash after the name'     => 'site/',
+			'a space after the name'     => 'site ',
+			'a line break after it'      => "site\n",
+			'a hyphen'                   => 'my-site',
+			'a dot'                      => 'site.db',
+			'a letter that is not ASCII' => "s\u{00EF}te",
+			'65 characters'              => str_repeat( 's', 65 ),
+		] as $case => $database ) {
+			foreach ( [
+				'without a plan'                    => [],
+				'with a plan that names it as well' => [ 'exchange_plan' => self::plan( 'wp_', $database, self::UUID ) ],
+			] as $planned => $plan ) {
+				$job = $this->owner( sprintf( '20260101T0000%02dZ-aaaaaa', $number++ ), [ 'database_owner' => array_replace( self::binding( str_repeat( 'c', 32 ), self::UUID, $database ), [ 'count' => 3 ] ) ] + $plan );
+				// The server and the database that made it are connected. A review only takes a
+				// database whose name has the form of the plan's (dictionary_names), so the apply
+				// never saves another. Before, place() found the two names unequal and called the
+				// binding another database's: its discard was offered for the tables here.
+				foreach ( [ 'site', $database ] as $connected ) {
+					self::assertSame( 'unknown', DatabaseGeneration::place( ( new SwapCatalog( $this->server( self::UUID, $connected ) ) )->facts(), $job ), $case . ', ' . $planned );
+				}
+				self::assertFalse( DatabaseGeneration::readable( $job ), $case . ', ' . $planned );
+				self::refused( 'database_binding_unreadable', fn () => $this->changes( $this->server() )->discard_review( $job->id, 7 ) );
+				self::refused( 'database_binding_unreadable', fn () => $this->changes( $this->server() )->discard( $job->id, 7, 'rest', str_repeat( 'd', 64 ) ) );
+				self::assertSame( [], $this->changes( $this->server() )->foreign_bindings()['jobs'], $case . ', ' . $planned );
+				self::refused( 'database_binding_unreadable', fn () => DatabaseGeneration::load( $this->server(), $job ) );
+				self::assertArrayHasKey( 'database_owner', $this->jobs->get( $job->id )?->data ?? [], $case . ', ' . $planned );
+				TempDir::remove( $this->jobs->directory( $job ) );
+			}
+		}
+		// The longest name of that form is a name.
+		$long = $this->owner( '20260101T000099Z-aaaaaa', [ 'database_owner' => self::binding( str_repeat( 'c', 32 ), self::UUID, str_repeat( 's', 64 ) ) ] );
+		self::assertTrue( DatabaseGeneration::readable( $long ) );
+		self::assertSame( [ $long->id ], array_column( $this->changes( $this->server() )->foreign_bindings()['jobs'], 'job' ) );
 	}
 }

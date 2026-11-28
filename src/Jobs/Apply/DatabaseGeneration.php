@@ -35,6 +35,13 @@ final readonly class DatabaseGeneration {
 	public const string UUID = '/\A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\z/';
 
 	/**
+	 * A database name or table prefix of the form that the exchange takes: the review of an apply
+	 * refuses a database of another name (`dictionary_names`, SwapCatalog::simple()), so a binding
+	 * never names one, and a saved exchange plan has this form (ExchangePlan::load()).
+	 */
+	public const string NAME = '/\A[A-Za-z0-9_]{1,64}\z/';
+
+	/**
 	 * Keeps the validated durable ownership binding.
 	 *
 	 * @param OwnedTables       $owned Generated names.
@@ -52,10 +59,10 @@ final readonly class DatabaseGeneration {
 	 * reported with the code database_exchange_foreign; a server without a readable UUID
 	 * cannot be told apart and is reported without it. A binding whose saved identity is
 	 * missing or malformed, whose token or fingerprint cannot name its tables, or whose saved
-	 * exchange plan names another database, server or number of tables than the binding does,
-	 * is reported with the code database_binding_unreadable, before the server is asked:
-	 * nothing can tell where its tables are (readable()). Before, the plan was compared with
-	 * the connected server, and only for a binding of that server: one whose owner named
+	 * exchange plan names another database, server, table prefix or number of tables than the
+	 * binding does, is reported with the code database_binding_unreadable, before the server is
+	 * asked: nothing can tell where its tables are (readable()). Before, the plan was compared
+	 * with the connected server, and only for a binding of that server: one whose owner named
 	 * another database than its plan counted as another database's where the plan's was
 	 * connected, and its discard would have forgotten both.
 	 *
@@ -76,7 +83,7 @@ final readonly class DatabaseGeneration {
 			DatabaseFailed::raise( 'The database restore belongs to another server or database. Reconnect its original database to recover its private tables.', 'foreign' === $place ? [ 'code' => 'database_exchange_foreign' ] : [] );
 		}
 		$owned = new OwnedTables( $connection, $data['prefix'], $data['fingerprint'], $data['token'] );
-		// A plan that is there names this server, this database and the binding's count (planned()).
+		// A plan that is there names this server, this database and the binding's prefix and count (planned()).
 		return new self( $owned, $data['count'], $data['prefix'], isset( $job->data['exchange_plan'] ) ? ExchangePlan::load( $job->data['exchange_plan'], $owned, $data['prefix'] ) : null );
 	}
 
@@ -109,11 +116,11 @@ final readonly class DatabaseGeneration {
 	/**
 	 * Whether the record of a binding can be read as the plugin saves it: its fields, the
 	 * identity of the server and the database that held its private tables when it was made, a
-	 * server UUID and a database name, the token and fingerprint that name those tables, and a
-	 * saved exchange plan, if there is one, that names the same database, server and number of
-	 * tables (planned()). Where it cannot, it was changed outside the plugin, and where its
-	 * tables are cannot be told: load() refuses it with database_binding_unreadable, and place()
-	 * calls one without its identity unknown.
+	 * server UUID and a database name of the form that the exchange takes (NAME), the token and
+	 * fingerprint that name those tables, and a saved exchange plan, if there is one, that names
+	 * the same database, server, table prefix and number of tables (planned()). Where it cannot,
+	 * it was changed outside the plugin, and where its tables are cannot be told: load() refuses
+	 * it with database_binding_unreadable, and place() calls one without its identity unknown.
 	 *
 	 * @param Job $job Owning apply.
 	 * @return bool Whether the record can be read.
@@ -125,32 +132,44 @@ final readonly class DatabaseGeneration {
 			return false;
 		}
 		$saved = self::identity( $data );
-		return null !== $saved && OwnedTables::valid( $data['fingerprint'], $data['token'] ) && self::planned( $job, $saved, $data['count'] );
+		return null !== $saved && OwnedTables::valid( $data['fingerprint'], $data['token'] ) && self::planned( $job, $saved, $data['prefix'], $data['count'] );
 	}
 
 	/**
 	 * Whether the saved exchange plan of a binding, if there is one, names the database, the
-	 * server and as many tables as the binding does. The plugin saves a plan only for a binding
-	 * that load() accepted, with the identity of the server that it asked then. A plan that
-	 * names another place was changed outside the plugin, and so was a binding beside it:
-	 * neither says where the private tables are. Whether the plan is valid in everything else
-	 * is for ExchangePlan::load(), where it is used.
+	 * server, the table prefix and as many tables as the binding does. The plugin saves a plan
+	 * only for a binding that load() accepted, with the identity of the server that it asked then
+	 * and the binding's prefix, which the source of the apply must have (DatabaseChanges::source()).
+	 * A plan that names another place was changed outside the plugin, and so was a binding beside
+	 * it: neither says where the private tables are. The prefix decides by its first character
+	 * whether their names begin with `_bfr_r_` or `bfr_r_` (OwnedTables), so a plan of another
+	 * prefix was made for tables of other names than those that the binding gives. Until
+	 * 2026-11-28 the prefix was not compared: on another server, the review of a discard listed
+	 * the names of the binding's prefix while the plan was made for another, and the discard
+	 * forgot both. Whether the plan is valid in everything else is for ExchangePlan::load(),
+	 * where it is used.
 	 *
 	 * @param Job                                $job Owning apply.
 	 * @param array{database:string,uuid:string} $saved Saved identity of the binding (identity()).
+	 * @param string                             $prefix Saved table prefix of the binding.
 	 * @param int                                $count Saved number of tables of the binding.
 	 * @return bool Whether there is no plan, or one that agrees with the binding.
 	 */
-	private static function planned( Job $job, array $saved, int $count ): bool {
+	private static function planned( Job $job, array $saved, string $prefix, int $count ): bool {
 		if ( ! isset( $job->data['exchange_plan'] ) ) {
 			return true;
 		}
 		$plan = $job->data['exchange_plan'];
-		return is_array( $plan ) && $saved['database'] === ( $plan['database'] ?? null ) && $saved['uuid'] === ( $plan['uuid'] ?? null ) && is_array( $plan['pairs'] ?? null ) && count( $plan['pairs'] ) === $count;
+		return is_array( $plan ) && $saved['database'] === ( $plan['database'] ?? null ) && $saved['uuid'] === ( $plan['uuid'] ?? null ) && $prefix === ( $plan['prefix'] ?? null ) && is_array( $plan['pairs'] ?? null ) && count( $plan['pairs'] ) === $count;
 	}
 
 	/**
-	 * The saved identity of a binding, or null where it is missing or malformed.
+	 * The saved identity of a binding, or null where it is missing or malformed: a server UUID,
+	 * and a database name of the form that the exchange takes (NAME). The apply saves the name of
+	 * the database that its review found, and that review refuses a database of another name, so
+	 * a name such as `site/` beside `site` was changed outside the plugin. Until 2026-11-28 any
+	 * name that was not empty was taken, and such a name made place() call a binding of the
+	 * connected database another database's: its discard was offered for the tables here.
 	 *
 	 * @param array<string,mixed> $data Saved binding (binding()).
 	 * @return array{database:string,uuid:string}|null Database name and server UUID.
@@ -158,7 +177,7 @@ final readonly class DatabaseGeneration {
 	private static function identity( array $data ): ?array {
 		$database = $data['database'] ?? null;
 		$uuid     = $data['uuid'] ?? null;
-		if ( ! is_string( $database ) || '' === $database || ! is_string( $uuid ) || 1 !== preg_match( self::UUID, $uuid ) ) {
+		if ( ! is_string( $database ) || 1 !== preg_match( self::NAME, $database ) || ! is_string( $uuid ) || 1 !== preg_match( self::UUID, $uuid ) ) {
 			return null;
 		}
 		return [
@@ -176,7 +195,7 @@ final readonly class DatabaseGeneration {
 	 */
 	private static function binding( Job $job ): array {
 		$data = $job->data['database_owner'] ?? null;
-		if ( JobType::DatabaseApply !== $job->type || ! is_array( $data ) || 1 !== ( $data['version'] ?? null ) || ! is_string( $data['prefix'] ?? null ) || 1 !== preg_match( '/\A[A-Za-z0-9_]{1,64}\z/', $data['prefix'] ) || ! is_string( $data['fingerprint'] ?? null ) || ! is_string( $data['token'] ?? null ) || ! is_int( $data['count'] ?? null ) || $data['count'] < 1 || $data['count'] > SwapCatalog::MAX_TABLES ) {
+		if ( JobType::DatabaseApply !== $job->type || ! is_array( $data ) || 1 !== ( $data['version'] ?? null ) || ! is_string( $data['prefix'] ?? null ) || 1 !== preg_match( self::NAME, $data['prefix'] ) || ! is_string( $data['fingerprint'] ?? null ) || ! is_string( $data['token'] ?? null ) || ! is_int( $data['count'] ?? null ) || $data['count'] < 1 || $data['count'] > SwapCatalog::MAX_TABLES ) {
 			throw new FormatException( 'The database restore lost its saved table ownership.' );
 		}
 		return $data;

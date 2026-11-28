@@ -446,8 +446,9 @@ on one site, without retries:
   of the working directory, and the check says "protected";
 - a backup of 1 GiB of new data that is cancelled from the dashboard while it runs;
 - a database restore whose private tables are on another database server: the undo card and
-  the list on the Restores tab offer the review of its discard, which shows a database name
-  with a right-to-left override escaped and the table names; a wrong site address, a wrong
+  the list on the Restores tab offer the review of its discard, which shows the table names and
+  the name of the site's database with a right-to-left override escaped (a binding never names
+  such a database); a wrong site address, a wrong
   password and a lost answer discard nothing, and the confirmed discard says what it forgot,
   also when an older answer to the lists arrives after it; a log that cannot be read is
   announced, and a lost answer to marking the tables as taken care of reads the lists again.

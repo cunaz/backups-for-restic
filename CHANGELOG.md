@@ -237,9 +237,15 @@ All notable changes are documented here. The format follows
   with that blocker, and its expiry is deferred and reported on its job. The same holds for a
   binding whose token or fingerprint cannot name its tables, which the list of bindings to
   discard offered although its review refused it, and for one whose saved exchange plan names
-  another database, server or number of tables than the binding itself: where the plan's
-  database was connected and the binding named another, the discard was offered and would have
-  forgotten both.
+  another database, server, table prefix or number of tables than the binding itself: where the
+  plan's database was connected and the binding named another, the discard was offered and
+  would have forgotten both, and on another server the review of a binding whose plan named
+  another prefix listed private table names of another form than those of the plan's exchange
+  (`bfr_r_` in place of `_bfr_r_`). A saved database name counts as malformed unless it has the
+  form that the exchange takes (letters, digits and underscores, at most 64), the only form that
+  the review of a database restore lets the plugin save: a name such as `site/` beside the
+  connected `site` made the binding of this database another database's, and its discard was
+  offered for the private tables here.
 - A live database restore brings back the roles, the active plugins and the scheduled events
   of the backup. Before, it kept those of the running site, so a change made after the
   backup survived the restore: a capability given to a role reached every restored account,

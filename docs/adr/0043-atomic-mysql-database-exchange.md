@@ -198,7 +198,12 @@ from the original one and counts as unreachable, as before.
 
 The plugin saves a binding with the server UUID and the database name of the server that holds
 its tables. A binding whose saved UUID or database name is missing or malformed was changed
-outside the plugin, and nothing can tell it apart from this server's: it is never `foreign`
+outside the plugin, and nothing can tell it apart from this server's. A database name is
+malformed unless it has the form that the exchange takes, letters, digits and underscores, at
+most 64 (`DatabaseGeneration::NAME`): the review of an apply refuses a database of another name
+(`dictionary_names`), so the plugin never saves one, and until 2026-11-28 a name such as `site/`
+beside the connected `site` made the binding of this database another database's, so that its
+discard was offered for the private tables here. Such a binding is never `foreign`
 (`DatabaseGeneration::place()` answers `unknown`), and `load()` refuses it with
 `database_binding_unreadable` before it asks the server. Until 2026-11-26 such a binding was
 compared with `null`, counted as another server's, and offered for a discard that would have
@@ -267,15 +272,19 @@ database could not get rid of the binding. Since then:
   says that the list may be incomplete (`complete: false`). A binding whose record its review
   refuses as unreadable is not listed in any case: one without its saved identity, one whose
   token or fingerprint cannot name its tables, or one whose saved exchange plan names another
-  database, server or number of tables than the binding does (`DatabaseGeneration::readable()`,
-  with the rules of `OwnedTables::valid()`). `load()` refuses such a record with
-  `database_binding_unreadable` before it asks the server. The plugin saves a plan only for a
-  binding that `load()` accepted, with the identity of the server that it asked then, so a
-  plan and a binding that disagree were changed outside the plugin, and neither says where
-  the private tables are. Until 2026-11-27 the plan was compared with the connected server,
-  and only for a binding of that server: a binding that named another database than its plan
-  counted as another database's where the plan's was connected, and its discard would have
-  forgotten the binding and the plan.
+  database, server, table prefix or number of tables than the binding does
+  (`DatabaseGeneration::readable()`, with the rules of `OwnedTables::valid()`). `load()` refuses
+  such a record with `database_binding_unreadable` before it asks the server. The plugin saves a
+  plan only for a binding that `load()` accepted, with the identity of the server that it asked
+  then and the binding's prefix, which the source of the apply must have, so a plan and a
+  binding that disagree were changed outside the plugin, and neither says where the private
+  tables are. Until 2026-11-27 the plan was compared with the connected server, and only for a
+  binding of that server: a binding that named another database than its plan counted as
+  another database's where the plan's was connected, and its discard would have forgotten the
+  binding and the plan. Until 2026-11-28 the prefix was not compared: it decides by its first
+  character whether the private names begin with `_bfr_r_` or `bfr_r_`, and on another server
+  the review of a binding whose plan named another prefix listed the names of the binding's
+  prefix while the plan's exchange had made tables of the other form.
 - `POST /database-changes/{id}/discard-review` (`DatabaseChanges::discard_review()`) says what
   a discard forgets and what stays: the job and its restore, the database and server UUID that
   the binding names, the database and server UUID that the site uses now (`connected`), the
