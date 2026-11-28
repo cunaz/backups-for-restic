@@ -50,6 +50,17 @@ php <wordpress-path>/wp-cron.php
 Replace `<wordpress-path>` with the folder that holds `wp-config.php`; the file manager of
 your hosting panel shows it.
 
+## A live database restore on a site that cannot call itself
+
+The exchange of the live database tables runs only in a request that the plugin brings at
+once, after it has put the site into maintenance for a few seconds, and a cron job's next
+request comes minutes later. Where the site cannot call itself, a cron job therefore does not
+put the site into maintenance for it: keep the **Restores** tab open, in the browser in which
+you confirmed the restore, until the exchange has run, or run `wp backups-for-restic tick` at a
+terminal, which then tells you to run it once more. The review says so before you confirm.
+Without either, the restore waits with the site up and stops after 15 minutes, before it changes
+the live database; backups and file restores are not affected.
+
 ## Optional: turn off WP-Cron on visits
 
 Once the cron job runs, visitors no longer need to trigger WP-Cron. Add this line to

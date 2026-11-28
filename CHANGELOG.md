@@ -222,14 +222,25 @@ All notable changes are documented here. The format follows
   entered maintenance ran the exchange and went on with the code of every plugin that was
   active when it started: WP-Cron ran the other due events of its list against the restored
   database and rescheduled them into its cron array, and every request ran its plugins'
-  shutdown hooks there. The tick that enters maintenance now ends there. A database marker
-  stops holding the site two minutes after its last renewal; the next tick then leaves
-  maintenance and stops the job with `database_exchange_unadmitted` before it changes a table.
-  A WP-CLI run that started before maintenance ends its loop and says so. A request whose
-  exchange may have committed and failed afterwards, as after a lost reply, drops what it
-  cached of the options, so that it writes no cron array of the earlier database back. A
-  capability that only a regular plugin or the theme grants the confirming administrator now
-  stops the job at the exchange, as for a file change.
+  shutdown hooks there. The tick that enters maintenance now ends there, and enters it only
+  where the plugin brings that request at once: a site that requests itself chains it, the
+  Restores tab with the job's control token sends its next tick at once, and the plugin's
+  WP-CLI command at a terminal says to run it again. Any other tick, such as a cron service's
+  request to a site that does not request itself while the tab is closed, leaves the site up:
+  the job waits, says what for, and stops with `database_exchange_unadmitted` after 15 minutes.
+  Where the site does not request itself, the review says before the confirmation that the tab
+  has to stay open until the exchange has run, or the command be run. A database marker stops
+  holding the site a minute after its last renewal, which the request that runs the exchange
+  makes only while the marker still holds the site and then every second while it waits for
+  earlier requests; where that request does not come, the next tick leaves maintenance and
+  stops the job before it changes a table. The maintenance gate decides when WordPress boots a
+  request: a later look at the marker, as WordPress's fatal error handler takes at the end of
+  every request, admits nothing. A session that stays still ends the job after five attempts,
+  and the wait for earlier requests has its whole minute however late in the window the
+  request comes. A request whose exchange may have committed and failed afterwards, as after a
+  lost reply, drops what it cached of the options, so that it writes no cron array of the
+  earlier database back. A capability that only a regular plugin or the theme grants the
+  confirming administrator now stops the job at the exchange, as for a file change.
 - The discard of a database restore binding whose private tables are on another database
   server or in another database is reviewed and confirmed as an undo is. Before, the REST
   route forgot the binding, and with it the undo of that restore, after the WordPress password
@@ -364,14 +375,18 @@ All notable changes are documented here. The format follows
   inactive: a file on the site whose plugin header has this plugin's text domain, also in a
   renamed folder or under a renamed main file, or, without a file, a main file named as this
   plugin's. The review lists these copies apart, with whether each file is on the site, before
-  the administrator confirms, and the exchange stops where the list names other copies than the
-  review found.
+  the administrator confirms, its digest binds every one of them, and the exchange stops where
+  the list names a copy that the review did not find, also under its write barrier, where a
+  folder could have received this plugin's header while the site waited in maintenance.
 - On a site whose database tables and connection use latin1, the review, the exchange and the
   undo read the backup's and the earlier database's roles, active plugins and the
   administrator's record as WordPress reads them. Before, they were read in utf8mb4, and a
   role or capability whose name is not ASCII refused the restore as a role map that WordPress
   does not write; where the connection converts into latin1 tables, the list of active plugins
-  that the exchange wrote held bytes that WordPress read as others.
+  that the exchange wrote held bytes that WordPress read as others. A value that the site's
+  connection cannot receive as stored, a character of four bytes for a connection in utf8mb3 or
+  on MariaDB one that the site's character set lacks, is refused with the code of the value, as
+  WordPress cannot read it either.
 - The review of a database undo that the site's policy blocks answers with its blockers, as the
   review of the restore does. Before, it compared the two generations first, and another request
   working on the private tables ended it with an error that hid the blockers.
