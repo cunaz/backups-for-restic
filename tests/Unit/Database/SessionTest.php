@@ -248,6 +248,42 @@ final class SessionTest extends TestCase {
 		self::assertDoesNotMatchRegularExpression( '/explicit_defaults_for_timestamp/', implode( "\n", $cleanup->writes ), 'A Session that imports nothing creates no table.' );
 	}
 
+	/** @return iterable<string, array{string, int}> */
+	public static function failures_while_the_notes_are_set(): iterable {
+		yield 'the connection lost at the statement that sets note_verbosity' => [ 'verbosity', 2006 ];
+		yield 'the connection lost at the read-back of sql_notes' => [ 'read-back', 2013 ];
+		yield 'the server refusing the statement that sets sql_notes' => [ 'statement', 1227 ];
+	}
+
+	/**
+	 * Only what the Session decides about the notes has the code database_restore_notes: a failure
+	 * of the server or of the connection while it sets them keeps its own, in every Session, so
+	 * that a lost connection reads as one (database_restore_busy). Before, an import gave it the
+	 * notes code, and a Session that imports nothing went on.
+	 *
+	 * @param string $where Which statement fails.
+	 * @param int    $code  Its error.
+	 */
+	#[DataProvider( 'failures_while_the_notes_are_set' )]
+	public function test_a_failure_of_the_server_or_the_connection_while_the_notes_are_set_keeps_its_code( string $where, int $code ): void {
+		foreach ( [ true, false ] as $import ) {
+			$db = $this->mariadb_notes_off();
+			if ( 'verbosity' === $where ) {
+				$db->errors = [ "SET SESSION note_verbosity = 'basic'" => $code ];
+			} elseif ( 'read-back' === $where ) {
+				$db->lost = [ 'sql_notes' ];
+			} else {
+				$db->errors = [ 'SET SESSION sql_notes = 1' => $code ];
+			}
+			try {
+				new Session( $db, $import ? StagedDump::write( $this->directory ) : null );
+				self::fail( 'A failure while the notes were set was taken for a refusal for notes, or passed over.' );
+			} catch ( DatabaseFailed $failure ) {
+				self::assertSame( $code, $failure->context()['code'] ?? null, $import ? 'An import.' : 'A Session that imports nothing.' );
+			}
+		}
+	}
+
 	/** A warning for a variable that is not ACCEPTED refuses, also when close() gives it back. */
 	public function test_a_warning_of_another_setting_refuses_its_statement(): void {
 		$db       = $this->connection();
@@ -390,6 +426,10 @@ final class SessionTest extends TestCase {
 			public array $reads = [];
 			/** Whether the read of the settings returns no row, as a row limit of 0 makes it. */
 			public bool $empty = false;
+			/** @var array<string, int> Statements that the server refuses, with its error number. */
+			public array $errors = [];
+			/** @var list<string> Variables whose read-back fails as on a lost connection (2013). */
+			public array $lost = [];
 			public function rows( string $sql ): array {
 				$this->reads[] = $sql;
 				if ( str_starts_with( $sql, 'SHOW ' ) ) {
@@ -398,6 +438,9 @@ final class SessionTest extends TestCase {
 					return $this->notes;
 				}
 				if ( 1 === preg_match( '/\ASELECT @@SESSION\.([a-z_]+) AS value LIMIT 1\z/', $sql, $read ) ) {
+					if ( in_array( $read[1], $this->lost, true ) ) {
+						throw new DatabaseFailed( 'Simulated lost connection.', [ 'code' => 2013 ] );
+					}
 					return [ [ 'value' => $this->values[ $read[1] ] ?? null ] ];
 				}
 				if ( $this->empty ) {
@@ -425,6 +468,9 @@ final class SessionTest extends TestCase {
 				$this->writes[] = $sql;
 				if ( $this->refuse === $sql ) {
 					throw new DatabaseFailed( 'Simulated database refusal.' );
+				}
+				if ( isset( $this->errors[ $sql ] ) ) {
+					throw new DatabaseFailed( 'Simulated refusal of the server.', [ 'code' => $this->errors[ $sql ] ] );
 				}
 				if ( 1 === preg_match( '/\ASET SESSION ([a-z_]+) = ([01])\z/', $sql, $set ) && ! in_array( $set[1], $this->stuck, true ) ) {
 					$this->values[ $set[1] ] = $set[2];

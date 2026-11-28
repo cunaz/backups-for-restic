@@ -187,7 +187,8 @@ final class Session {
 	 *                     does, and only then does it create tables.
 	 * @throws DatabaseFailed If an import cannot make notes count as warnings (code
 	 *                        database_restore_notes) or cannot create TIMESTAMP columns without
-	 *                        implicit defaults.
+	 *                        implicit defaults, or if a statement fails, with the code of the
+	 *                        server or of the connection.
 	 */
 	private function detect( bool $import ): void {
 		$found = [];
@@ -198,9 +199,10 @@ final class Session {
 			$this->notes( $found );
 		} catch ( DatabaseFailed $refused ) {
 			// No note can change what a Session does that imports nothing: cleanup only drops the
-			// tables that its binding names.
-			if ( $import ) {
-				DatabaseFailed::raise( $refused->getMessage(), [ 'code' => 'database_restore_notes' ], $refused );
+			// tables that its binding names. What notes() did not decide itself, a failure of the
+			// server or of the connection, refuses every Session with its own code.
+			if ( $import || 'database_restore_notes' !== ( $refused->context()['code'] ?? null ) ) {
+				throw $refused;
 			}
 		}
 		if ( $import && 'OFF' === ( $found['explicit_defaults_for_timestamp'] ?? null ) ) {
@@ -215,18 +217,22 @@ final class Session {
 	 * Makes a note count as a warning, which the port refuses: otherwise a value that the server
 	 * changed with a note, as a time that a DATE column drops, was imported. MariaDB records a
 	 * note only when note_verbosity has basic notes and sql_notes is on; MySQL has sql_notes only.
+	 * Only what this decides has the code database_restore_notes: a statement that the server or
+	 * the connection fails keeps its own, so that a lost connection reads as one.
 	 *
 	 * @param array<string, string|null> $found What the server reports of DETECT.
-	 * @throws DatabaseFailed If the server reports neither variable or an unexpected value, or if
-	 *                        sql_notes does not read back as on once set.
+	 * @throws DatabaseFailed With the code database_restore_notes if the server reports neither
+	 *                        variable or an unexpected value, or if sql_notes does not read back
+	 *                        as on once set; with the server's or the connection's code if a
+	 *                        statement fails.
 	 */
 	private function notes( array $found ): void {
 		$notes = $found['sql_notes'] ?? null;
 		if ( ! in_array( $notes, [ null, 'ON', 'OFF' ], true ) ) {
-			throw new DatabaseFailed( 'The database server reports sql_notes with an unexpected value, so the restore could not tell whether a note counts as a warning.' );
+			DatabaseFailed::raise( 'The database server reports sql_notes with an unexpected value, so the restore could not tell whether a note counts as a warning.', [ 'code' => 'database_restore_notes' ] );
 		}
 		if ( null === $notes && ! isset( $found['note_verbosity'] ) ) {
-			throw new DatabaseFailed( 'The database server reports no setting that makes a note count as a warning.' );
+			DatabaseFailed::raise( 'The database server reports no setting that makes a note count as a warning.', [ 'code' => 'database_restore_notes' ] );
 		}
 		if ( isset( $found['note_verbosity'] ) ) {
 			$this->connection->execute( "SET SESSION note_verbosity = '" . self::VERBOSITY . "'" );
@@ -237,7 +243,11 @@ final class Session {
 			try {
 				$this->set( 'sql_notes', '1', '1' );
 			} catch ( DatabaseFailed $refused ) {
-				DatabaseFailed::raise( 'The database session does not record notes (sql_notes is off), and the server did not let the restore switch them on, so it could not see a value that the server changes with a note.', [], $refused );
+				// A warning that set() did not accept: sql_notes did not read back as on.
+				if ( ! isset( $refused->context()['warnings'] ) ) {
+					throw $refused;
+				}
+				DatabaseFailed::raise( 'The database session does not record notes (sql_notes is off), and the server did not let the restore switch them on, so it could not see a value that the server changes with a note.', [ 'code' => 'database_restore_notes' ], $refused );
 			}
 		}
 	}
