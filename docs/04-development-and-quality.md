@@ -453,6 +453,11 @@ on one site, without retries:
   password and a lost answer discard nothing, and the confirmed discard says what it forgot,
   also when an older answer to the lists arrives after it; a log that cannot be read is
   announced, and a lost answer to marking the tables as taken care of reads the lists again.
+  The review whose answer was lost offers nothing until the lists show its outcome, and after
+  a few readings that do not, it says that the page cannot tell; the outcome of each of two
+  discards whose answers were lost or arrived in between is shown once the lists show it, also
+  where the first request reaches the server only after a reading; an older answer to the list
+  of database changes does not put back the undo of a binding that a discard forgot.
 
 The restore tests download the selected file, ZIP and report, and a restore of a snapshot
 that another client forgot after the page listed it says so in the restore's own words. On a

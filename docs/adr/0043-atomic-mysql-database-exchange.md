@@ -357,8 +357,18 @@ database could not get rid of the binding. Since then:
   point to something that can be opened: its card, and the card of the review, have "Show the
   log of this job", and WP-CLI names `wp backups-for-restic logs`; the Logs tab lists only the
   latest jobs. After a lost answer to a confirmation the page reads the lists again and shows
-  the result of a discard that the server recorded. Uninstall forgets the listing with every
-  job.
+  the result of a discard that the server recorded. It keeps every discard whose answer was
+  lost until an answer or a list shows what became of it: among the discarded bindings, or in
+  neither list. Until then that review offers nothing, since a second confirmation could meet
+  the first at work; the page reads the lists again every three seconds, four times in all,
+  and as long as they still show the binding to discard, which a request that did not reach
+  the server or has not ended leaves, it then says that it cannot tell and to open the review
+  again, which says whether the binding was discarded. Every list of one reading of the
+  Restores tab is shown only while that reading is the latest, so that an older answer cannot
+  put back the card of a binding that a discard forgot meanwhile. Until 2026-11-28 the page
+  kept one discard whose answer was lost, which the next list or the answer to another discard
+  cleared without its outcome, offered the confirmation again at once, and checked only the
+  list of bindings for its age. Uninstall forgets the listing with every job.
 - A binding that cannot be discarded is answered with what is the case:
   `database_binding_missing` (no database apply with a binding of this ID), `job_unreadable`
   or `job_inaccessible` with the ID of a stored job whose document cannot be read, this one's
