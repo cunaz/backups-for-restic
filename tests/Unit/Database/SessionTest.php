@@ -335,6 +335,29 @@ final class SessionTest extends TestCase {
 		}
 	}
 
+	/**
+	 * Where the variable is on, as MySQL 8.4 and MariaDB 11.4 have it, or the server has none,
+	 * no Session switches it or keeps anything of it, and none says that an import keeps
+	 * implicit TIMESTAMP defaults.
+	 */
+	public function test_a_session_with_the_variable_on_or_without_it_switches_nothing(): void {
+		foreach ( [ 'ON', null ] as $value ) {
+			foreach ( [ true, false ] as $import ) {
+				$db = $this->connection();
+				if ( null !== $value ) {
+					$db->notes[] = [
+						'Variable_name' => 'explicit_defaults_for_timestamp',
+						'Value'         => $value,
+					];
+				}
+				$session = new Session( $db, $import ? StagedDump::write( $this->directory ) : null );
+				self::assertFalse( $session->implicit_timestamps() );
+				$session->close();
+				self::assertDoesNotMatchRegularExpression( '/explicit_defaults_for_timestamp/', implode( "\n", $db->writes ) );
+			}
+		}
+	}
+
 	/** @return iterable<string, array{string, int}> */
 	public static function failures_while_the_notes_are_set(): iterable {
 		yield 'the connection lost at the statement that sets note_verbosity' => [ 'verbosity', 2006 ];
