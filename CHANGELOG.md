@@ -364,8 +364,12 @@ All notable changes are documented here. The format follows
   discarded already, one whose job or undo has not ended, a server that reports no server UUID,
   a damaged record and an unreadable job document each have a code and text of their own, and a
   database failure says that nothing was discarded and that the log of that database restore
-  job names the error, where it is written. Before, the route answered with a backup's text
-  that pointed to "the log of the job", which a discard does not have. A private directory
+  job names the error, where it is written, unless the log has reached its size limit of 1 MiB,
+  after which it records nothing more, and that `wp backups-for-restic database-discard` prints
+  the error itself in any case; it says too that the binding and its tables stay meanwhile and
+  that no other database restore starts while it is there. Before, the route answered with a
+  backup's text that pointed to "the log of the job", which a discard does not have. A private
+  directory
   whose jobs cannot be read is answered as such (`database_discard_storage`), and any other
   failure as unexpected, recorded nowhere, with its details in WP-CLI
   (`database_discard_unexpected`). While a stored job cannot be read, no binding is reviewed or

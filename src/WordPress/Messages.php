@@ -417,7 +417,7 @@ final class Messages {
 			],
 			'database_discard_failed' => [
 				'message' => __( 'The plugin could not ask the database server whether it holds the private tables of this database restore.', 'backups-for-restic' ),
-				'hint'    => __( 'Nothing was discarded. The log of that database restore job names the database error: “Show the log of this job” beside the review of the discard opens it, and so does "wp backups-for-restic logs" with the ID of the job. Once the site reaches its database server again, open the review of the discard again.', 'backups-for-restic' ),
+				'hint'    => __( 'Nothing was discarded: the binding stays, and so do its private tables, wherever they are, and no other database restore can start while it is there. The log of that database restore job names the database error, unless the log has reached its size limit of 1 MiB and records nothing more: “Show the log of this job” beside the review of the discard opens it, and so does "wp backups-for-restic logs" with the ID of the job; "wp backups-for-restic database-discard" with that ID prints the error itself in any case. Once the site reaches its database server again, open the review of the discard again.', 'backups-for-restic' ),
 			],
 			'database_discard_storage' => [
 				'message' => __( 'The plugin could not read or write the jobs in its private working directory.', 'backups-for-restic' ),

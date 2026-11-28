@@ -368,7 +368,13 @@ database could not get rid of the binding. Since then:
   from the original one) and `database_binding_unreadable` (a damaged record). The discard has
   no job of its own: a database failure during its review or the discard itself is written to
   the log of the job that holds the binding and answered with `database_discard_failed`, which
-  points there. Until 2026-11-26 such a failure was answered with the text of a failed backup,
+  points there. The log takes nothing more once it has reached its size limit of 1 MiB
+  (`EventLog::write()`), and the job document records nothing of the failure: the answer is
+  then all that holds it. Its hint says so, and that WP-CLI, which appends what the database
+  raised to the text, prints the error in any case; and that the binding stays meanwhile, with
+  its tables, so that no other database restore starts, until the discard is reviewed again
+  once the server answers (until 2026-11-28 it said that the log names the error, full or not).
+  Until 2026-11-26 such a failure was answered with the text of a failed backup,
   "The log of the job contains the database error". A private directory whose jobs cannot be
   read, or in which the decision cannot be recorded, is answered with
   `database_discard_storage`, a runner lock held by another request with

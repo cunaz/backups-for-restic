@@ -555,8 +555,13 @@ Deleting the plugin forgets the listing with everything else.
 Drop the tables by hand only on the server and in the database where you can verify them:
 tables with these names in the database that the site uses now, for example after its data
 directory was copied to a new server, cannot be proven to be the restore's copies. If the
-review or the discard says that the database server could not be asked, the log of that
-restore job names the database error. Deleting the plugin forgets such a binding as well,
+review or the discard says that the database server could not be asked, nothing was discarded:
+the binding stays, and with it the private tables wherever they are, and no other database
+restore can start while it is there. The log of that restore job names the database error,
+unless the log has reached its size limit of 1 MiB, after which it records nothing more;
+`wp backups-for-restic database-discard <apply-job-id>` prints the error itself in any case.
+Open the review of the discard again once the site reaches its database server. Deleting the
+plugin forgets such a binding as well,
 without dropping anything; the leftover tables have names that begin with `_bfr_r_` or
 `bfr_r_`.
 

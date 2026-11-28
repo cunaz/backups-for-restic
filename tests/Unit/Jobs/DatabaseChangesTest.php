@@ -13,6 +13,7 @@ use BackupsForRestic\Jobs\Apply\DatabaseChanges;
 use BackupsForRestic\Jobs\Apply\DatabaseGeneration;
 use BackupsForRestic\Jobs\Apply\DatabaseReview;
 use BackupsForRestic\Jobs\Apply\ExchangeSite;
+use BackupsForRestic\Jobs\EventLog;
 use BackupsForRestic\Jobs\Job;
 use BackupsForRestic\Jobs\JobError;
 use BackupsForRestic\Jobs\JobState;
@@ -1539,6 +1540,29 @@ final class DatabaseChangesTest extends TestCase {
 		}
 		$this->jobs->save( $job );
 		self::assertSame( $review['digest'], $this->changes( $this->server() )->discard_review( $job->id, 7 )['digest'] );
+	}
+
+	public function test_a_database_failure_of_a_discard_whose_log_is_full_is_recorded_nowhere_but_in_its_answer(): void {
+		$job = $this->stranded();
+		// The log has reached its size limit: it says so in its last line and takes nothing more.
+		$log = $this->jobs->directory( $job ) . '/events.log';
+		file_put_contents( $log, str_repeat( '{"level":"info","message":"x"}' . "\n", intdiv( EventLog::MAX_BYTES, 31 ) ) );
+		$this->jobs->log( $job )->write( 'info', str_repeat( 'y', 64 ) );
+		$full = (string) file_get_contents( $log );
+		self::assertStringEndsWith( '{"level":"warning","message":"The log reached its size limit; later entries are dropped."}' . "\n", $full );
+		foreach ( [ fn () => $this->changes( $this->lost( new \ArrayObject() ) )->discard_review( $job->id, 7 ), fn () => $this->changes( $this->lost( new \ArrayObject() ) )->discard( $job->id, 7, 'rest', str_repeat( 'd', 64 ) ) ] as $work ) {
+			try {
+				$work();
+				self::fail( 'A review was made without the server.' );
+			} catch ( DatabaseFailed $failed ) {
+				// The answer names the failure and carries what the database raised, which WP-CLI
+				// prints; the log and the job hold nothing of it.
+				self::assertSame( 'database_discard_failed', $failed->context()['code'] ?? null );
+				self::assertSame( [ 'Lost connection to the server.', 2013 ], [ $failed->getPrevious()?->getMessage(), $failed->getPrevious() instanceof DatabaseFailed ? $failed->getPrevious()->context()['code'] ?? null : null ] );
+			}
+			self::assertSame( $full, file_get_contents( $log ) );
+			self::assertSame( $job->data, $this->jobs->get( $job->id )?->data, 'Nothing was discarded or recorded in the job.' );
+		}
 	}
 
 	public function test_the_review_and_the_discard_ask_the_server_who_it_is_once(): void {

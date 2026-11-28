@@ -463,7 +463,7 @@ final class AccessTest extends TestCase {
 			self::assertSame( 200, $first, $output );
 			self::assertSame( [ 500, 'backups_for_restic_database_discard_failed' ], [ $status, $code ], $output );
 			self::assertSame( 'The plugin could not ask the database server whether it holds the private tables of this database restore.', $message );
-			self::assertStringContainsString( 'Nothing was discarded. The log of that database restore job names the database error: “Show the log of this job” beside the review of the discard opens it', $hint );
+			self::assertStringContainsString( 'The log of that database restore job names the database error, unless the log has reached its size limit of 1 MiB and records nothing more: “Show the log of this job” beside the review of the discard opens it', $hint );
 			self::assertStringNotContainsString( 'The log of the job contains', $message . ' ' . $hint );
 			// The log of that job names what the database raised, whichever PHP's mysqli raises for the handle.
 			$entries = array_map( static fn ( string $line ): mixed => json_decode( $line, true ), array_filter( explode( "\n", TestSite::job_log( $failing ) ) ) );

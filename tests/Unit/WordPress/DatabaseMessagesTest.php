@@ -46,6 +46,20 @@ final class DatabaseMessagesTest extends TestCase {
 	}
 
 	#[RunInSeparateProcess]
+	public function test_a_failed_discard_says_where_its_database_error_is_also_when_the_log_is_full(): void {
+		$text = self::text( 'database_discard_failed' );
+		// The log takes nothing more once it reached its size limit (EventLog::MAX_BYTES), so it
+		// names the error only where it has room; WP-CLI prints the error itself in any case.
+		// Before, the hint said that the log names it, full or not.
+		self::assertStringContainsString( 'The log of that database restore job names the database error, unless the log has reached its size limit of 1 MiB and records nothing more', $text );
+		self::assertSame( 1048576, \BackupsForRestic\Jobs\EventLog::MAX_BYTES, 'The hint names the size limit of the log.' );
+		self::assertStringContainsString( '"wp backups-for-restic database-discard" with that ID prints the error itself in any case.', $text );
+		// What the failure leaves as it was meanwhile, and the next step.
+		self::assertStringContainsString( 'Nothing was discarded: the binding stays, and so do its private tables, wherever they are, and no other database restore can start while it is there.', $text );
+		self::assertStringEndsWith( 'Once the site reaches its database server again, open the review of the discard again.', $text );
+	}
+
+	#[RunInSeparateProcess]
 	public function test_the_packet_hint_says_how_to_get_the_sql_and_which_limits_count(): void {
 		$text = self::text( 'database_restore_packet' );
 		self::assertStringContainsString( 'stage the snapshot’s database directory again with the rehearsal switched off', $text );
