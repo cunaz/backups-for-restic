@@ -245,7 +245,10 @@ All notable changes are documented here. The format follows
   form that the exchange takes (letters, digits and underscores, at most 64), the only form that
   the review of a database restore lets the plugin save: a name such as `site/` beside the
   connected `site` made the binding of this database another database's, and its discard was
-  offered for the private tables here.
+  offered for the private tables here. A saved cleanup cursor past the binding's last table,
+  which the plugin never saves either, made the expiry forget the binding without dropping
+  anything, so that its tables stayed on the server named nowhere; it is refused, and the
+  cleanup is deferred and reported on its job.
 - A live database restore brings back the roles, the active plugins and the scheduled events
   of the backup. Before, it kept those of the running site, so a change made after the
   backup survived the restore: a capability given to a role reached every restored account,

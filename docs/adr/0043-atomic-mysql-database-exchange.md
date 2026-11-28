@@ -455,6 +455,13 @@ Expiry visits the owning jobs newest first. A generation whose cleanup fails is 
 its job, and the older ones are still expired; the first failure is raised after every due
 generation had its turn.
 
+The saved cleanup cursor names the next table to drop, at most the binding's number of tables,
+which stands for the witness: the call that passes it forgets the binding in the same save, so
+the plugin never saves a cursor beyond it. Such a cursor is refused as unreadable, and the
+cleanup is deferred and reported as above. Until 2026-11-28 the cleanup began there, dropped
+nothing and forgot the binding; its tables stayed on the server, out of every exclusion of a
+backup and named nowhere.
+
 ### Roles, active plugins and scheduled events
 
 Until 2026-11-23 the exchange copied the running site's role map (`{prefix}user_roles`), its

@@ -327,6 +327,10 @@ final readonly class DatabaseGeneration {
 	 * Discards a failed import or expires a completed recovery window. Save the observed
 	 * generation before any DROP. A missing final witness can then indicate a lost reply.
 	 * Caller holds the runner lock and excludes a racing undo start through Staging::guard.
+	 * The saved cursor names the next table to drop, at most the binding's count, which is the
+	 * witness: the call that passes it forgets the binding in the same save. A cursor beyond it
+	 * was changed outside the plugin and is refused; until 2026-11-28 the cleanup began there,
+	 * dropped nothing and forgot the binding, whose tables stayed on the server named nowhere.
 	 *
 	 * @param Connection $connection Current, verified server.
 	 * @param JobStore   $jobs Directory-local store.
@@ -340,7 +344,7 @@ final readonly class DatabaseGeneration {
 	public static function clean( Connection $connection, JobStore $jobs, Job $job, float $deadline, int $now, bool $uninstall ): bool {
 		$binding = self::load( $connection, $job );
 		$cursor  = $job->data['database_cleanup'] ?? 0;
-		if ( ! is_int( $cursor ) ) {
+		if ( ! is_int( $cursor ) || $cursor > $binding->count ) {
 			throw new FormatException( 'The database cleanup cursor is unreadable.' );
 		}
 		if ( null === $binding->plan ) {

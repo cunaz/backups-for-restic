@@ -2401,6 +2401,42 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertNotContains( 'database_binding_unreadable', $services['changes']->preview( $services['source']->id, 1 )['blockers'] );
 	}
 
+	public function test_a_cleanup_cursor_past_the_last_table_forgets_no_binding(): void {
+		$this->mysql_only();
+		$services = $this->services();
+		$applied  = self::applied( $services );
+		$private  = $this->private_tables();
+		$document = $services['jobs']->get( $applied->id );
+		self::assertNotNull( $document );
+		$own = array_values( array_filter( $private, static fn ( string $table ): bool => str_starts_with( $table, '_bfr_r_' . $document->data['database_owner']['token'] . '_' ) ) );
+		self::assertNotSame( [], $own );
+		// The undo window has ended. A cleanup that reaches the end forgets the binding in the same
+		// save that would hold its last cursor, so the plugin never saves a cursor past the last
+		// table: only a change outside the plugin leaves one.
+		$expired                           = clone $document;
+		$expired->data['retained_until']   = $services['clock']->seconds - 1;
+		$expired->data['database_cleanup'] = $document->data['database_owner']['count'] + 1;
+		$services['jobs']->save( $expired );
+		try {
+			$services['changes']->expire( false, microtime( true ) + 5 );
+			self::fail( 'A cleanup began past its last table.' );
+		} catch ( FormatException $refused ) {
+			self::assertSame( 'The database cleanup cursor is unreadable.', $refused->getMessage() );
+		}
+		// Before, the cleanup began there, dropped nothing and forgot the binding: the earlier
+		// tables and the witness stayed on the server, out of every exclusion and named nowhere.
+		$saved = $services['jobs']->get( $applied->id );
+		self::assertArrayHasKey( 'database_owner', $saved?->data ?? [] );
+		self::assertTrue( $saved?->result['database_cleanup_pending'] ?? false );
+		self::assertSame( $private, $this->private_tables(), 'Nothing was dropped.' );
+		// The cursor as the plugin saves it: the expiry drops the binding's tables and forgets it.
+		$expired->data['database_cleanup'] = 0;
+		$services['jobs']->save( $expired );
+		self::assertTrue( $services['changes']->expire( false, microtime( true ) + 30 ) );
+		self::assertArrayNotHasKey( 'database_owner', $services['jobs']->get( $applied->id )?->data ?? [ 'database_owner' => true ] );
+		self::assertSame( [], array_intersect( $own, $this->private_tables() ) );
+	}
+
 	public function test_the_block_of_a_new_apply_the_list_and_the_review_follow_what_the_server_says_now(): void {
 		$this->mysql_only();
 		$server          = new \stdClass();
