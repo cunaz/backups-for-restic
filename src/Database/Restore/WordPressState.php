@@ -86,7 +86,7 @@ final readonly class WordPressState {
 		if ( null === $name ) {
 			return 'binary';
 		}
-		if ( ! is_string( $name ) || 1 !== preg_match( '/\A[a-z0-9_]{1,32}\z/', $name ) ) {
+		if ( 1 !== preg_match( '/\A[a-z0-9_]{1,32}\z/', $name ) ) {
 			throw new DatabaseFailed( 'The database connection of the site uses a character set that the restore cannot name.' );
 		}
 		return 'utf8' === $name ? 'utf8mb3' : $name;
