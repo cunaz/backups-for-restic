@@ -14,6 +14,11 @@
 	// before it says that it cannot tell. Each reading starts POLL_MS after the last one answered.
 	const DISCARD_READINGS = 4;
 	const JOB_ID = /^\d{8}T\d{6}Z-[0-9a-f]{6}$/;
+	// Refusals of a review or discard that say that a binding is gone, or not as the lists showed
+	// it: the Restores tab reads its lists again, so that no card goes on offering its review or
+	// its undo. Another session may have discarded it, the site may use its database again, or its
+	// record may have changed.
+	const BINDING_CHANGED = [ 'binding_discarded', 'binding_missing', 'binding_verified', 'discard_changed', 'binding_unreadable', 'cleanup_unreadable' ].map( ( code ) => 'backups_for_restic_database_' + code );
 
 	/**
 	 * Creates an element.
@@ -2247,9 +2252,10 @@
 	 * @param {boolean}                                             undo      Whether to bring back retained originals.
 	 * @param {(binding: Object) => void}                           [discard] For an undo: called with the binding that a discard of its binding forgot.
 	 * @param {(id: string, offer: (text: string) => void) => void} [lost]    For an undo: called as the discard's `recheck` when the answer to the confirmation of that discard is lost.
+	 * @param {() => void}                                          [changed] For an undo: called when an answer says that the reviewed exchange, or the binding of the discard offered in its place, is no longer as the list showed it: the tab reads its lists again.
 	 * @return {Element} Reviewed exchange.
 	 */
-	function databaseChange( id, undo, discard, lost ) {
+	function databaseChange( id, undo, discard, lost, changed ) {
 		const base = ( undo ? '/database-changes/' : '/restores/' ) + encodeURIComponent( id );
 		const body = el( 'div' );
 		const status = el( 'p', { role: 'status', className: 'screen-reader-text' } );
@@ -2295,8 +2301,13 @@
 		}
 		function showError( error ) {
 			const elsewhere = undo && discard && error && 'backups_for_restic_database_exchange_foreign' === error.code;
-			replace( body, [ notice( 'error', errorText( error ), false ), elsewhere ? databaseDiscard( id, discard, lost ) : null ] );
+			replace( body, [ notice( 'error', errorText( error ), false ), elsewhere ? databaseDiscard( id, discard, lost, changed ) : null ] );
 			status.textContent = errorText( error );
+			// The undo window ended or changed, for example because another session discarded the
+			// binding: the list says what is left.
+			if ( undo && changed && error && 'backups_for_restic_database_exchange_changed' === error.code ) {
+				changed();
+			}
 		}
 		return el( 'div', {}, [ preview, status, body ] );
 	}
@@ -2307,12 +2318,13 @@
 	 * the tables to remove by hand and what stays. The confirmation is that of an undo. Every
 	 * name comes from another database or server and is shown as text.
 	 *
-	 * @param {string}                                              id       Database apply job that holds the binding.
-	 * @param {(binding: Object) => void}                           finished Called with the binding that a confirmed discard forgot.
-	 * @param {(id: string, offer: (text: string) => void) => void} recheck  Called with the job ID when the answer to a confirmation is lost: the page reads the lists again until they show what became of the binding, and otherwise calls `offer` with what to do.
+	 * @param {string}                                              id        Database apply job that holds the binding.
+	 * @param {(binding: Object) => void}                           finished  Called with the binding that a confirmed discard forgot.
+	 * @param {(id: string, offer: (text: string) => void) => void} recheck   Called with the job ID when the answer to a confirmation is lost: the page reads the lists again until they show what became of the binding, and otherwise calls `offer` with what to do.
+	 * @param {() => void}                                          [changed] Called when a refusal says that the binding is gone or no longer as the list showed it (BINDING_CHANGED): the tab reads its lists again.
 	 * @return {Element} Review.
 	 */
-	function databaseDiscard( id, finished, recheck ) {
+	function databaseDiscard( id, finished, recheck, changed ) {
 		const base = '/database-changes/' + encodeURIComponent( id );
 		const body = el( 'div' );
 		const status = el( 'p', { role: 'status', className: 'screen-reader-text' } );
@@ -2378,6 +2390,9 @@
 		function showError( error ) {
 			replace( body, [ notice( 'error', errorText( error ), false ) ] );
 			status.textContent = errorText( error );
+			if ( changed && error && BINDING_CHANGED.includes( error.code ) ) {
+				changed();
+			}
 		}
 		function undoText( plan ) {
 			if ( 'number' === typeof plan.undo_until ) {
@@ -2660,7 +2675,7 @@
 					/* translators: %s: date and time when the previous live database tables expire. */
 					sprintf( __( 'Previous database tables available until %s.', 'backups-for-restic' ), formatTime( job.expires ) ),
 				] ),
-				databaseChange( job.job, true, discardDone, discardLost ),
+				databaseChange( job.job, true, discardDone, discardLost, load ),
 			] );
 		}
 		// What a confirmed discard forgot stays on the page after its card has left the lists.
@@ -2714,7 +2729,7 @@
 					/* translators: %s: ID of the restore job whose staged database was applied. */
 					sprintf( __( 'Database restore of the staged restore %s.', 'backups-for-restic' ), job.restore ),
 				] ) : null,
-				databaseDiscard( job.job, discardDone, discardLost ),
+				databaseDiscard( job.job, discardDone, discardLost, load ),
 			] );
 		}
 		// Reads every list of the tab after something that may have changed them, such as a

@@ -1678,3 +1678,68 @@ test( 'a second click on "Show the log of this job" while its read is on its way
 		removeJobs( [ job ] );
 	}
 } );
+
+/**
+ * Discards a binding in a session of its own, as another administrator does: its review and
+ * its confirmation on the Restores tab of a second browser context.
+ *
+ * @param {import('@playwright/test').Browser} browser Browser.
+ * @param {string}                             id      Job ID.
+ * @param {string}                             address The site address as typed.
+ */
+async function discardInAnotherSession( browser, id, address ) {
+	const context = await browser.newContext();
+	try {
+		const other = await context.newPage();
+		await signIn( other );
+		await openBackups( other, 'restores' );
+		await bindingToDiscard( other, id ).getByRole( 'button', { name: 'Review the discard of this binding' } ).click();
+		await expect( bindingToDiscard( other, id ).locator( '.bfr-database-discard-tables code' ) ).toHaveCount( 7 );
+		await confirmDiscardUnlessBusy( other, id, address, ADMIN.password );
+	} finally {
+		await context.close();
+	}
+	expect( storedJob( id ).data ).not.toHaveProperty( 'database_owner' );
+}
+
+test( 'the Restores tab reads its lists again when an answer says that another session discarded a binding', async ( { page, browser } ) => {
+	// Two bindings of another server whose undo windows last: the tab offers the discard and the
+	// undo of each. Another session discards them, the first while this tab shows the review of
+	// its discard. Before, the cards kept offering that review and the undo until a reload,
+	// although the answers said that the binding was discarded and the undo no longer available.
+	const reviewed = '20261128T160000Z-0d3020';
+	const undone = '20261128T160000Z-0d3021';
+	const undoOf = ( id ) => card( page, id ).filter( { has: page.getByRole( 'button', { name: 'Preview database undo' } ) } );
+	try {
+		foreignBinding( reviewed, 'bfr_moved', 'c' );
+		foreignBinding( undone, 'bfr_moved', 'c' );
+		// Request interception stays on for the whole test (see the test of live apply and undo).
+		await page.route( '**/*', ( route ) => route.fallback() );
+		await openBackups( page, 'restores' );
+		const url = new URL( page.url() ).origin;
+		for ( const id of [ reviewed, undone ] ) {
+			await expect( undoOf( id ) ).toHaveCount( 1 );
+			await expect( bindingToDiscard( page, id ) ).toHaveCount( 1 );
+		}
+		await bindingToDiscard( page, reviewed ).getByRole( 'button', { name: 'Review the discard of this binding' } ).click();
+		await expect( bindingToDiscard( page, reviewed ).locator( '.bfr-database-discard-tables code' ) ).toHaveCount( 7 );
+		await discardInAnotherSession( browser, reviewed, url );
+		// This tab confirms the review that it still shows: the binding was discarded already, and
+		// the tab reads its lists again.
+		await confirmDiscard( page, reviewed, url, ADMIN.password );
+		await expect( bindingToDiscard( page, reviewed ) ).toHaveCount( 0 );
+		await expect( undoOf( reviewed ) ).toHaveCount( 0 );
+		await expect( discardedBinding( page, reviewed ).locator( '.bfr-discarded-binding-tables code' ) ).toHaveCount( 7 );
+		// The other binding is discarded after that reading: the preview of its undo, which this
+		// tab still offers, says that the exchange is no longer available, and the tab reads its
+		// lists again.
+		await expect( undoOf( undone ) ).toHaveCount( 1 );
+		await discardInAnotherSession( browser, undone, url );
+		await undoOf( undone ).getByRole( 'button', { name: 'Preview database undo' } ).click();
+		await expect( undoOf( undone ) ).toHaveCount( 0 );
+		await expect( bindingToDiscard( page, undone ) ).toHaveCount( 0 );
+		await expect( discardedBinding( page, undone ).locator( '.bfr-discarded-binding-tables code' ) ).toHaveCount( 7 );
+	} finally {
+		removeJobs( [ reviewed, undone ] );
+	}
+} );
