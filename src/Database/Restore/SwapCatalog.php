@@ -371,7 +371,7 @@ final readonly class SwapCatalog {
 	 * grants, the settings and the list of live tables short without an error.
 	 *
 	 * @param list<string> $names Logical site tables in the snapshot.
-	 * @return array{inspection:Inspection,schemas:array<string,string>,invisible_keys:bool} Current live bindings, and whether the server gives a table without a primary key an invisible one (invisible_keys()).
+	 * @return array{inspection:Inspection,schemas:array<string,string>,invisible_keys:bool,implicit_timestamps:bool} Current live bindings, whether the server gives a table without a primary key an invisible one (invisible_keys()), and whether an import creates TIMESTAMP columns with the server's implicit defaults (Session::implicit_timestamps()).
 	 * @throws \Throwable If the inspection fails, or the session cannot be set or given back.
 	 */
 	public function review( array $names ): array {
@@ -379,6 +379,7 @@ final readonly class SwapCatalog {
 		try {
 			$inspection = $this->inspect( $names );
 			$invisible  = $this->invisible_keys();
+			$implicit   = $session->implicit_timestamps();
 			$schemas    = [];
 			if ( [] === $inspection['blockers'] ) {
 				try {
@@ -401,9 +402,10 @@ final readonly class SwapCatalog {
 		}
 		$session->close();
 		return [
-			'inspection'     => $inspection,
-			'schemas'        => $schemas,
-			'invisible_keys' => $invisible,
+			'inspection'          => $inspection,
+			'schemas'             => $schemas,
+			'invisible_keys'      => $invisible,
+			'implicit_timestamps' => $implicit,
 		];
 	}
 

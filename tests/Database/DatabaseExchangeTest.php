@@ -41,6 +41,7 @@ use BackupsForRestic\Exception\StorageFailed;
 use BackupsForRestic\Tests\Support\MysqliConnection;
 use BackupsForRestic\Tests\Support\TempDir;
 use BackupsForRestic\Tests\Support\WordPressRoles;
+use BackupsForRestic\Tests\Support\RefusesTimestampSwitch;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
@@ -2132,6 +2133,42 @@ final class DatabaseExchangeTest extends TestCase {
 			$this->db->execute( 'SET SESSION sql_generate_invisible_primary_key = OFF' );
 		}
 		self::assertTrue( $with['invisible_primary_key'] );
+		self::assertSame( $without['blockers'], $with['blockers'] );
+		self::assertNotSame( $without['digest'], $with['digest'] );
+	}
+
+	/**
+	 * The review of an apply says whether the apply's import creates TIMESTAMP columns with the
+	 * server's implicit defaults: on a server that does not let the session switch
+	 * explicit_defaults_for_timestamp on, as MariaDB 10.6.8 (1238) and MySQL 5.7.37 (1227) answer,
+	 * here a connection that refuses the switch as they do. By MySQL's manual, 8.0.18 and later
+	 * let every account make the switch, and the exchange needs 8.0.22. It is shown and bound by
+	 * the digest, and it blocks nothing.
+	 */
+	public function test_the_review_says_that_the_apply_creates_timestamp_columns_with_implicit_defaults(): void {
+		$refusing = false;
+		// By reference: the review asks for the connection each time, and the test switches it.
+		$services = $this->services( null, null, function () use ( &$refusing ): Connection {
+			return $refusing ? new RefusesTimestampSwitch( $this->direct ) : $this->direct;
+		} );
+		$without  = $services['changes']->preview( $services['source']->id, 1 );
+		self::assertFalse( $without['implicit_timestamp_defaults'] );
+		$before = $this->db->rows( "SHOW SESSION VARIABLES LIKE 'explicit_defaults_for_timestamp'" )[0]['Value'] ?? null;
+		if ( true !== $this->db->mysqli->query( 'SET SESSION explicit_defaults_for_timestamp = 0' ) ) {
+			self::markTestSkipped( 'The server does not let this account switch explicit_defaults_for_timestamp for its session (' . $this->db->mysqli->errno . ').' );
+		}
+		try {
+			$switched = $services['changes']->preview( $services['source']->id, 1 );
+			$after    = $this->db->rows( "SHOW SESSION VARIABLES LIKE 'explicit_defaults_for_timestamp'" )[0]['Value'] ?? null;
+			$refusing = true;
+			$with     = $services['changes']->preview( $services['source']->id, 1 );
+		} finally {
+			$refusing = false;
+			$this->db->execute( 'SET SESSION explicit_defaults_for_timestamp = ' . ( 'OFF' === $before ? '0' : '1' ) );
+		}
+		self::assertFalse( $switched['implicit_timestamp_defaults'], 'A server that lets the session switch it.' );
+		self::assertSame( 'OFF', $after, 'The review gave the session its setting back.' );
+		self::assertTrue( $with['implicit_timestamp_defaults'] );
 		self::assertSame( $without['blockers'], $with['blockers'] );
 		self::assertNotSame( $without['digest'], $with['digest'] );
 	}
