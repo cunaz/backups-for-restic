@@ -959,4 +959,43 @@ final class TestSite {
 			$admin->execute( 'DROP DATABASE `' . $name . '`' );
 		}
 	}
+
+	/**
+	 * Runs work while the site's database account holds PROCESS, which an applicable review of
+	 * a database restore needs on MySQL: without it the dictionary of InnoDB stays hidden, the
+	 * review has the blocker dictionary_privilege and no review token. CI's integration jobs
+	 * install the site as most shared hosts give one, without PROCESS, and keep it so; a test
+	 * that is about what comes after an applicable review gives itself the privilege here.
+	 *
+	 * It grants PROCESS to each account of bin/test-site.sh (the site's user at localhost and at
+	 * %) that does not hold it, and afterwards takes back exactly what it granted, so that a site
+	 * installed with the grant keeps it. A global privilege reaches only the connections that
+	 * open after the grant, and every request of api() and php() opens its own. Needs
+	 * BFR_TEST_MYSQL_* for an account that may grant.
+	 *
+	 * @template T
+	 * @param \Closure(): T $work Work.
+	 * @return T What the work returns.
+	 */
+	public static function with_process_privilege( \Closure $work ): mixed {
+		$admin = MysqliConnection::connect();
+		Assert::assertNotNull( $admin, 'This test needs BFR_TEST_MYSQL_* for an account that may grant PROCESS to the site.' );
+		$account = MysqliConnection::environment( 'BFR_DB_USER', 'bfr_site' );
+		$granted = [];
+		try {
+			foreach ( [ 'localhost', '%' ] as $host ) {
+				$holds = $admin->rows( "SELECT Process_priv FROM mysql.user WHERE User = '" . $admin->mysqli->real_escape_string( $account ) . "' AND Host = '" . $host . "'" );
+				if ( [] !== $holds && 'Y' !== $holds[0]['Process_priv'] ) {
+					$grantee = "'" . $admin->mysqli->real_escape_string( $account ) . "'@'" . $host . "'";
+					$admin->execute( 'GRANT PROCESS ON *.* TO ' . $grantee );
+					$granted[] = $grantee;
+				}
+			}
+			return $work();
+		} finally {
+			foreach ( $granted as $grantee ) {
+				$admin->execute( 'REVOKE PROCESS ON *.* FROM ' . $grantee );
+			}
+		}
+	}
 }

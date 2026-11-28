@@ -370,7 +370,7 @@ final class RestoreJobTest extends TestCase {
 			$review = static fn (): WP_REST_Response => rest_do_request( new WP_REST_Request( "POST", $route . "/plan" ) );
 			$first  = $review();
 			$plan   = $first->get_data();
-			$broken = [ $answer( $first ) ];
+			$broken = [ [ ...$answer( $first ), true === ( $plan["applicable"] ?? null ) && is_string( $plan["review_token"] ?? null ), wp_json_encode( [ "blockers" => $plan["blockers"] ?? null, "missing_privileges" => $plan["missing_privileges"] ?? null ] ) ] ];
 			if ( "connection" === $arguments[1] ) {
 				global $wpdb;
 				$host         = $wpdb->dbhost;
@@ -408,9 +408,15 @@ final class RestoreJobTest extends TestCase {
 			TempDir::remove( TestSite::private_dir() . '/jobs/' . $binding );
 			// The staged manifest cannot be read: the review, and the confirmation of the review made
 			// before, which reviews again. Before, both answered repository_damaged, with the advice
-			// to check the repository, which holds no staged file.
-			[ $first, $review, $confirmed ] = $answers( TestSite::php( $script, [ $restore, 'manifest', $staged, TestSite::ADMIN_PASSWORD ] ) );
+			// to check the repository, which holds no staged file. The confirmation reviews again
+			// only after an applicable review with a token: without one it is refused before, as
+			// database_exchange_changed. That review needs PROCESS, which the site's account of CI's
+			// integration jobs does not hold.
+			[ $first, $review, $confirmed ] = TestSite::with_process_privilege(
+				static fn (): array => $answers( TestSite::php( $script, [ $restore, 'manifest', $staged, TestSite::ADMIN_PASSWORD ] ) )
+			);
 			self::assertSame( 200, $first[0], $first[2] );
+			self::assertTrue( $first[3], 'The first review is applicable and has a review token: ' . $first[4] );
 			foreach ( [
 				'review'       => $review,
 				'confirmation' => $confirmed,
