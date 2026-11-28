@@ -1179,7 +1179,7 @@ test( 'a binding to private tables on another database server is reviewed and di
 	try {
 		// The fixtures are written inside the try, so that the cleanup below also removes the first
 		// when the second cannot be written. Before, a failure between them left one on the site.
-		foreignBinding( job, 'bfr_‮site', 'c' );
+		foreignBinding( job, 'bfr_\u202esite', 'c' );
 		foreignBinding( other, 'bfr_moved', 'e' );
 		// Request interception stays on for the whole test (see the test of live apply and undo).
 		await page.route( '**/*', ( route ) => route.fallback() );
@@ -1193,7 +1193,7 @@ test( 'a binding to private tables on another database server is reviewed and di
 		await foreign( job ).getByRole( 'button', { name: 'Review the discard of this binding' } ).click();
 		const review = foreign( job ).locator( '.bfr-database-discard' );
 		await expect( review.locator( 'bdi' ).filter( { hasText: '"bfr_\\u202esite"' } ) ).toBeVisible();
-		await expect( review ).not.toContainText( '‮' );
+		await expect( review ).not.toContainText( '\u202e' );
 		await expect( review ).toContainText( '7c4dd2a2-d1b4-11f1-9b6f-0242ac120002' );
 		const tables = foreign( job ).locator( '.bfr-database-discard-tables code' );
 		await expect( tables ).toHaveCount( 7 );
