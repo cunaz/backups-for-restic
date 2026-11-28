@@ -1031,6 +1031,50 @@ test( 'a restore of a snapshot that another client forgot says so', async ( { pa
 	}
 } );
 
+/**
+ * Holds the runner lock of the test site in a process of its own, as another request does,
+ * until release() is called. It returns once that process holds the lock, and fails at once
+ * when the process ends or prints anything else before, or does not hold it within 30 seconds.
+ * Before, the process said that it held the lock whether fopen() and flock() succeeded or not,
+ * and a process that died first left the test waiting until its timeout.
+ *
+ * @return {Promise<{release: () => Promise<void>}>} The holder.
+ */
+async function holdRunnerLock() {
+	const lock = path.join( siteRoot(), 'wp-content/backups-for-restic/runner.lock' );
+	const holder = spawn( 'php', [ '-r', '$lock = fopen( $argv[1], "c" ); if ( false === $lock || ! flock( $lock, LOCK_EX ) ) { exit( 1 ); } echo "held\n"; fgets( STDIN );', lock ], { stdio: [ 'pipe', 'pipe', 'inherit' ] } );
+	const ended = new Promise( ( resolve ) => holder.once( 'close', ( code, signal ) => resolve( signal || code ) ) );
+	let bound;
+	try {
+		await new Promise( ( resolve, reject ) => {
+			let printed = '';
+			holder.stdout.setEncoding( 'utf8' );
+			holder.stdout.on( 'data', ( data ) => {
+				printed += data;
+				if ( 'held\n' === printed ) {
+					resolve();
+				} else if ( ! 'held\n'.startsWith( printed ) ) {
+					reject( new Error( 'The process that was to hold the runner lock printed something else: ' + printed.trim() ) );
+				}
+			} );
+			holder.once( 'error', reject );
+			ended.then( ( status ) => reject( new Error( 'The process that was to hold the runner lock ended (' + status + ') before it held it.' ) ) );
+			bound = setTimeout( () => reject( new Error( 'The process that was to hold the runner lock did not hold it within 30 seconds.' ) ), 30 * 1000 );
+		} );
+	} catch ( error ) {
+		holder.kill( 'SIGKILL' );
+		throw error;
+	} finally {
+		clearTimeout( bound );
+	}
+	return {
+		async release() {
+			holder.stdin.end();
+			await ended;
+		},
+	};
+}
+
 test( 'a binding to private tables on another database server is reviewed and discarded on the Restores tab', async ( { page } ) => {
 	// A database restore that keeps the earlier tables for its undo, on a database server that
 	// the site no longer uses, as after a failover. The name of its database holds a right-to-left
@@ -1131,15 +1175,12 @@ test( 'a binding to private tables on another database server is reviewed and di
 		expect( stored( job ).data ).toHaveProperty( 'database_owner' );
 		// Another request holds the runner lock: the review stays valid, and so does the form as it
 		// was filled in. Before, the page removed it as if the review had changed.
-		const holder = spawn( 'php', [ '-r', '$lock = fopen( $argv[1], "c" ); flock( $lock, LOCK_EX ); echo "held\n"; fgets( STDIN );', path.join( siteRoot(), 'wp-content/backups-for-restic/runner.lock' ) ], { stdio: [ 'pipe', 'pipe', 'inherit' ] } );
-		const released = new Promise( ( resolve ) => holder.once( 'exit', resolve ) );
-		await new Promise( ( resolve ) => holder.stdout.once( 'data', resolve ) );
+		const holder = await holdRunnerLock();
 		try {
 			await confirm( job, url, ADMIN.password );
 			await expect( foreign( job ) ).toContainText( 'The review is still valid: confirm it again in a moment.' );
 		} finally {
-			holder.stdin.end();
-			await released;
+			await holder.release();
 		}
 		await expect( foreign( job ).getByLabel( 'I have reviewed what this discard forgets and noted the table names.' ) ).toBeChecked();
 		await expect( foreign( job ).getByLabel( 'Type the site address to confirm' ) ).toHaveValue( url );
