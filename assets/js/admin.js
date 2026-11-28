@@ -3605,12 +3605,21 @@
 	 */
 	function jobLogButton( id ) {
 		const detail = el( 'div', { className: 'bfr-job-log' } );
+		// One read at a time: a click while one is on its way starts none, so that the answer of an
+		// earlier read, a failure among them, cannot replace the log that a later one showed. The
+		// button stays focusable, and the focus stays on it.
 		const show = button( __( 'Show the log of this job', 'backups-for-restic' ), function () {
+			if ( 'true' === show.getAttribute( 'aria-disabled' ) ) {
+				return;
+			}
+			show.setAttribute( 'aria-disabled', 'true' );
 			api( '/jobs/' + encodeURIComponent( id ) + '/log' ).then( function ( log ) {
 				replace( detail, jobLogDetail( log ) );
 			} ).catch( function ( error ) {
 				// Announced: the focus stays on the button, and the place of the log is no live region.
 				replace( detail, [ notice( 'error', errorText( error ) ) ] );
+			} ).finally( function () {
+				show.setAttribute( 'aria-disabled', 'false' );
 			} );
 		} );
 		return el( 'div', {}, [ show, detail ] );

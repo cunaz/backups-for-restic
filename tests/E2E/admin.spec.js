@@ -1584,3 +1584,43 @@ test( 'an older answer to a list of the Restores tab changes nothing', async ( {
 		removeJobs( [ kept, plain ] );
 	}
 } );
+
+test( 'a second click on "Show the log of this job" while its read is on its way starts no read', async ( { page } ) => {
+	const job = '20261128T150000Z-0d2920';
+	try {
+		foreignBinding( job, 'bfr_moved', 'e' );
+		fs.writeFileSync( path.join( jobsDirectory(), job, 'events.log' ), JSON.stringify( { time: Math.floor( Date.now() / 1000 ), level: 'info', message: 'Written for the test of the log button.', context: {} } ) + '\n' );
+		// Request interception stays on for the whole test (see the test of live apply and undo).
+		await page.route( '**/*', ( route ) => route.fallback() );
+		await openBackups( page, 'restores' );
+		await expect( bindingToDiscard( page, job ) ).toHaveCount( 1 );
+		// The first read fails, and its answer is held back until a second click. Before, that
+		// click started a read of its own, and the failure of the first then replaced the log
+		// that the second showed with its error.
+		const logs = await countRequests( page, 'bfrLogReads', '/jobs/[^/?&]+/log(?:[?&]|$)' );
+		let fail;
+		const failing = new Promise( ( resolve ) => {
+			fail = resolve;
+		} );
+		await page.route( isLog, async ( route ) => {
+			await failing;
+			await route.fulfill( { status: 500, json: { code: 'backups_for_restic_environment', message: 'The log could not be read.', data: { status: 500, hint: '' } } } );
+		}, { times: 1 } );
+		const show = bindingToDiscard( page, job ).getByRole( 'button', { name: 'Show the log of this job' } );
+		await show.click();
+		// The button says that it is busy (aria-disabled), which Playwright waits out; a person
+		// clicks it all the same.
+		await show.click( { force: true } );
+		expect( await logs() ).toEqual( { open: 1, handled: 0 } );
+		fail();
+		await expect( bindingToDiscard( page, job ).locator( '.bfr-job-log' ).getByRole( 'alert' ) ).toContainText( 'The log could not be read.' );
+		await expect.poll( async () => ( await logs() ).handled, { timeout: 30 * 1000 } ).toBe( 1 );
+		await expect( show ).toBeFocused();
+		// Once that read has ended, the button reads the log again.
+		await show.click();
+		await expect( bindingToDiscard( page, job ).locator( '.bfr-log' ) ).toContainText( 'Written for the test of the log button.' );
+		await expect.poll( logs, { timeout: 30 * 1000 } ).toEqual( { open: 0, handled: 2 } );
+	} finally {
+		removeJobs( [ job ] );
+	}
+} );

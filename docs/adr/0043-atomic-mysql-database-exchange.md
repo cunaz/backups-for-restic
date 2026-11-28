@@ -365,10 +365,12 @@ database could not get rid of the binding. Since then:
   the server or has not ended leaves, it then says that it cannot tell and to open the review
   again, which says whether the binding was discarded. Every list of one reading of the
   Restores tab is shown only while that reading is the latest, so that an older answer cannot
-  put back the card of a binding that a discard forgot meanwhile. Until 2026-11-28 the page
-  kept one discard whose answer was lost, which the next list or the answer to another discard
-  cleared without its outcome, offered the confirmation again at once, and checked only the
-  list of bindings for its age. Uninstall forgets the listing with every job.
+  put back the card of a binding that a discard forgot meanwhile, and "Show the log of this
+  job" reads the log once at a time. Until 2026-11-28 the page kept one discard whose answer
+  was lost, which the next list or the answer to another discard cleared without its outcome,
+  offered the confirmation again at once, checked only the list of bindings for its age, and
+  let a failed earlier read of a log replace the one that a later read showed. Uninstall
+  forgets the listing with every job.
 - A binding that cannot be discarded is answered with what is the case:
   `database_binding_missing` (no database apply with a binding of this ID), `job_unreadable`
   or `job_inaccessible` with the ID of a stored job whose document cannot be read, this one's

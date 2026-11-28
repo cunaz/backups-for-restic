@@ -457,7 +457,8 @@ on one site, without retries:
   a few readings that do not, it says that the page cannot tell; the outcome of each of two
   discards whose answers were lost or arrived in between is shown once the lists show it, also
   where the first request reaches the server only after a reading; an older answer to the list
-  of database changes does not put back the undo of a binding that a discard forgot.
+  of database changes does not put back the undo of a binding that a discard forgot; and a
+  second click on "Show the log of this job" while a read is on its way starts no read.
 
 The restore tests download the selected file, ZIP and report, and a restore of a snapshot
 that another client forgot after the page listed it says so in the restore's own words. On a
