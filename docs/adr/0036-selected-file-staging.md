@@ -382,8 +382,9 @@ Final-head CI remains the merge gate.
   pack, in pieces of up to 8 MiB that are halved while three copies of a piece do not fit,
   down to 512 KiB (`CheckRun::SMALLEST_PIECE`), measured before each piece: three copies of
   that piece take one block, as those of any smaller piece do, so a smaller piece fits
-  nowhere that it does not, and a pack of 16 MiB takes at most 32 requests (until 2026-11-28
-  the halving went on to 64 KiB, which was never chosen). A blob is opened
+  nowhere that it does not, and 32 pieces of that size cover a pack of 16 MiB; a piece is
+  shorter only where the next blob to open or the end of the pack comes first (until
+  2026-11-28 the halving went on to 64 KiB, which was never chosen). A blob is opened
   when it fits; one that does not fit by itself, or no longer fits once its piece has
   arrived, or that the decoder cannot decode in the memory left, is read with the bytes
   around it and hashed, but not opened. The findings are the ones of before, in their

@@ -39,7 +39,7 @@ a state every restic tool understands.
   (ADR 0036): the piece is let go when its last blob to be opened is taken out of it. Memory
   keeps a blob from being opened, never the pack from being read (2026-11-27): after the
   length of the header and the header, every byte of the pack is read, in pieces that are
-  halved while they do not fit, down to 64 KiB, and the hash and the header are compared
+  halved while they do not fit, down to 512 KiB, and the hash and the header are compared
   whatever memory is left. Damage is reported as before. A blob that does not fit, or that
   cannot be decoded in the memory left, is hashed but not opened; a pack whose name and
   header are right then reports the warning `pack_memory`, which says how many of its blobs

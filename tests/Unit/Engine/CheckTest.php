@@ -1524,7 +1524,7 @@ final class CheckTest extends TestCase {
 	/**
 	 * Three copies of a piece of 512 KiB take one block, as those of any smaller piece do: where
 	 * the smallest piece does not fit, no smaller one would, and a piece is not halved below it
-	 * (at most 32 requests for a pack of 16 MiB). With a block left, a piece of 960 KiB, whose
+	 * (32 pieces of it cover a pack of 16 MiB). With a block left, a piece of 960 KiB, whose
 	 * three copies take two blocks unless PHP has free pages for them, was halved to 480 KiB.
 	 */
 	public function test_a_piece_without_a_blob_to_open_is_halved_down_to_the_smallest_piece_and_no_further(): void {

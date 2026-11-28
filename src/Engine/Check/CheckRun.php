@@ -107,10 +107,11 @@ final class CheckRun {
 	public const int READ_ATTEMPTS = 3;
 
 	/**
-	 * The smallest piece in which a pack is read when the memory left takes no larger one: at
-	 * most 32 requests for a pack of 16 MiB. PHP takes one block for the three copies of its
-	 * response, as for those of any smaller piece, so a smaller piece fits nowhere that this one
-	 * does not.
+	 * The smallest size to which a piece without a blob to open is halved when the memory left
+	 * takes no larger one: 32 pieces of it cover a pack of 16 MiB. A piece is shorter only where
+	 * the next blob to open or the end of the pack comes first, and the two reads of the header
+	 * come before all of them. PHP takes one block for the three copies of its response, as for
+	 * those of any smaller piece, so a smaller piece fits nowhere that this one does not.
 	 */
 	public const int SMALLEST_PIECE = 524288;
 
