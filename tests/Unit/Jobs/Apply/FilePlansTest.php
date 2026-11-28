@@ -229,16 +229,27 @@ final class FilePlansTest extends TestCase {
 		return $review['actions'] ?? [];
 	}
 
+	/**
+	 * The six totals of a review by action, in their order.
+	 *
+	 * @return array<string, int>
+	 */
+	private static function totals( int $create = 0, int $replace = 0, int $mkdir = 0, int $keep = 0, int $skip = 0, int $refuse = 0 ): array {
+		return compact( 'create', 'replace', 'mkdir', 'keep', 'skip', 'refuse' );
+	}
+
 	public function test_the_totals_of_an_inline_review_name_every_action_with_the_number_of_its_rows(): void {
-		// The live root and the folders above it are kept rows of every review.
+		// The live root and the folders above it are kept rows of every review. Before, the test
+		// compared the five other totals, which a review without the total of kept rows passed.
+		$kept = count( explode( '/', trim( $this->site->live, '/' ) ) );
 		$this->stage_only( $this->site->live . '/c-new.txt', 'created' );
-		self::assertSame( [ 1, 0, 0, 0, 0 ], array_values( array_intersect_key( $this->inline_totals(), array_flip( [ 'create', 'replace', 'mkdir', 'skip', 'refuse' ] ) ) ) );
+		self::assertSame( self::totals( create: 1, keep: $kept ), $this->inline_totals() );
 		$this->stage_only( $this->site->live . '/a-existing', 'replacement' );
-		self::assertSame( [ 0, 1, 0, 0, 0 ], array_values( array_intersect_key( $this->inline_totals(), array_flip( [ 'create', 'replace', 'mkdir', 'skip', 'refuse' ] ) ) ) );
+		self::assertSame( self::totals( replace: 1, keep: $kept ), $this->inline_totals() );
 		// A staged file in place of a live folder is refused.
 		mkdir( $this->site->live . '/conflict' );
 		$this->stage_only( $this->site->live . '/conflict', 'a file' );
-		self::assertSame( [ 0, 0, 0, 0, 1 ], array_values( array_intersect_key( $this->inline_totals(), array_flip( [ 'create', 'replace', 'mkdir', 'skip', 'refuse' ] ) ) ) );
+		self::assertSame( self::totals( keep: $kept, refuse: 1 ), $this->inline_totals() );
 	}
 
 	/**
