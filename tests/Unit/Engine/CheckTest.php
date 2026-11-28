@@ -1283,7 +1283,7 @@ final class CheckTest extends TestCase {
 			self::assertSame( [ $large ], array_column( $unverified, 'object' ), 'The blob of 3 MiB is not verified.' );
 			self::assertSame( 1, $result['warnings'] );
 			self::assertSame( 'warning', $unverified[0]['severity'] );
-			self::assertSame( '1 of the 1 blobs of the pack could not be opened in the memory that PHP has left and were not verified; the pack matches its name and its header the index. Run restic check --read-data from another computer to verify them.', $unverified[0]['message'] );
+			self::assertSame( 'The only blob of the pack could not be opened in the memory that PHP has left and was not verified; the pack matches its name, and its header matches the index. Raise PHP\'s memory limit and check again, or run restic check --read-data on another computer to verify it.', $unverified[0]['message'] );
 			self::assertSame( $packs, $result['stats']['packs_read'], 'Every pack is read, that one for its hash and its header.' );
 			self::assertSame( array_sum( array_map( 'strlen', $this->backend->objects['data'] ) ), $result['stats']['bytes_read'], 'Every byte of every pack.' );
 			self::assertGreaterThan( 2 * $packs, $ranges );
@@ -1839,7 +1839,7 @@ final class CheckTest extends TestCase {
 			// A limit of one byte: not even the smallest piece fits beside the memory in use.
 			[ $findings, $ranges, , $messages ] = $this->read_one_pack( $name, static fn (): MemoryBudget => new MemoryBudget( 1 ) );
 			self::assertSame( [ 'warning:pack_unread' ], $findings, 'Memory, not damage.' );
-			self::assertSame( 'Beyond its header, the pack could not be read at all in the memory that PHP has left: not even its smallest piece fits. It was not verified; run restic check --read-data from another computer to verify it.', $messages[0] );
+			self::assertSame( 'Beyond its header, the pack could not be read at all in the memory that PHP has left: not even its smallest piece fits. It was not verified; raise PHP\'s memory limit and check again, or run restic check --read-data on another computer to verify it.', $messages[0] );
 			self::assertSame( 2, $ranges, 'The length of the header and the header.' );
 		} finally {
 			unset( $this->backend->objects['data'][ $name ] );
@@ -1854,7 +1854,7 @@ final class CheckTest extends TestCase {
 	 */
 	public static function kept_while_a_piece_arrives(): iterable {
 		$mib = 1048576;
-		yield 'one blob' => [ [ 3 * $mib ], 1, 4, 0, '1 of the 1 blobs' ];
+		yield 'one blob' => [ [ 3 * $mib ], 1, 4, 0, 'The only blob' ];
 		yield 'two blobs' => [ [ 3 * $mib, 3 * $mib ], 2, 4, 0, '1 of the 2 blobs' ];
 		// Of 2.5 MiB, so that three fit into a piece of 8 MiB.
 		yield 'three blobs' => [ [ 2621440, 2621440, 2621440 ], 3, 10, 0, '2 of the 3 blobs' ];
@@ -1911,6 +1911,7 @@ final class CheckTest extends TestCase {
 			$found = array_values( array_filter( $run->result()['findings'], static fn ( array $finding ): bool => $name === $finding['object'] ) );
 			self::assertSame( [ 'warning:pack_memory' ], array_map( static fn ( array $finding ): string => $finding['severity'] . ':' . $finding['code'], $found ) );
 			self::assertStringStartsWith( $message . ' of the pack could not be opened', $found[0]['message'] );
+			self::assertStringEndsWith( str_starts_with( $message, '2 ' ) ? 'to verify them.' : 'to verify it.', $found[0]['message'], 'One blob is it, more are them.' );
 			self::assertCount( 1, $kept );
 		} finally {
 			$kept = [];

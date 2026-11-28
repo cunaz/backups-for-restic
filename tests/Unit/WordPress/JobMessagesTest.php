@@ -293,9 +293,9 @@ final class JobMessagesTest extends TestCase {
 		self::text( 'internal' );
 		$label = Messages::check_finding( 'pack_memory' );
 		self::assertNotSame( Messages::check_finding( 'some_other_finding' ), $label );
-		self::assertSame( 'Some blobs of a sampled pack could not be verified in the memory that PHP has left. The pack matches its name, but those blobs may still be damaged; "restic check --read-data" on another computer verifies them.', $label );
+		self::assertSame( 'Some blobs of a sampled pack could not be verified in the memory that PHP has left. The pack matches its name, but those blobs may still be damaged. Raise PHP\'s memory limit and check again, or verify them with "restic check --read-data" on another computer.', $label );
 		$unread = Messages::check_finding( 'pack_unread' );
 		self::assertNotSame( Messages::check_finding( 'some_other_finding' ), $unread );
-		self::assertSame( 'A sampled pack could not be read in the memory that PHP has left and was not verified; "restic check --read-data" on another computer verifies it.', $unread );
+		self::assertSame( 'A sampled pack could not be read in the memory that PHP has left and was not verified. Raise PHP\'s memory limit and check again, or verify it with "restic check --read-data" on another computer.', $unread );
 	}
 }

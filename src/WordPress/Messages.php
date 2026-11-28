@@ -883,8 +883,8 @@ final class Messages {
 			'pack_header'             => __( 'The header of a pack does not match the index.', 'backups-for-restic' ),
 			'blob_corrupt'            => __( 'Stored data failed its integrity check.', 'backups-for-restic' ),
 			'compressed_unverified'   => __( 'Compressed data could not be verified without the zstd PHP extension.', 'backups-for-restic' ),
-			'pack_memory'             => __( 'Some blobs of a sampled pack could not be verified in the memory that PHP has left. The pack matches its name, but those blobs may still be damaged; "restic check --read-data" on another computer verifies them.', 'backups-for-restic' ),
-			'pack_unread'             => __( 'A sampled pack could not be read in the memory that PHP has left and was not verified; "restic check --read-data" on another computer verifies it.', 'backups-for-restic' ),
+			'pack_memory'             => __( 'Some blobs of a sampled pack could not be verified in the memory that PHP has left. The pack matches its name, but those blobs may still be damaged. Raise PHP\'s memory limit and check again, or verify them with "restic check --read-data" on another computer.', 'backups-for-restic' ),
+			'pack_unread'             => __( 'A sampled pack could not be read in the memory that PHP has left and was not verified. Raise PHP\'s memory limit and check again, or verify it with "restic check --read-data" on another computer.', 'backups-for-restic' ),
 			default                   => __( 'The check found a problem.', 'backups-for-restic' ),
 		};
 	}

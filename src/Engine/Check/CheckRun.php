@@ -114,14 +114,21 @@ final class CheckRun {
 	 */
 	public const int SMALLEST_PIECE = 524288;
 
-	/** What the finding pack_memory says, with the blobs not verified and those in the header. */
-	private const string PACK_MEMORY = '%1$d of the %2$d blobs of the pack could not be opened in the memory that PHP has left and were not verified; the pack matches its name and its header the index. Run restic check --read-data from another computer to verify them.';
+	/**
+	 * What the finding pack_memory says of one blob not verified, with the blobs in the header,
+	 * of several, and of the only blob of a pack.
+	 */
+	private const array PACK_MEMORY = [
+		'one'  => '1 of the %2$d blobs of the pack could not be opened in the memory that PHP has left and was not verified; the pack matches its name, and its header matches the index. Raise PHP\'s memory limit and check again, or run restic check --read-data on another computer to verify it.',
+		'more' => '%1$d of the %2$d blobs of the pack could not be opened in the memory that PHP has left and were not verified; the pack matches its name, and its header matches the index. Raise PHP\'s memory limit and check again, or run restic check --read-data on another computer to verify them.',
+		'only' => 'The only blob of the pack could not be opened in the memory that PHP has left and was not verified; the pack matches its name, and its header matches the index. Raise PHP\'s memory limit and check again, or run restic check --read-data on another computer to verify it.',
+	];
 
 	/** What the finding pack_unread says when not even the smallest piece of the pack fits. */
-	private const string PACK_UNREAD = 'Beyond its header, the pack could not be read at all in the memory that PHP has left: not even its smallest piece fits. It was not verified; run restic check --read-data from another computer to verify it.';
+	private const string PACK_UNREAD = 'Beyond its header, the pack could not be read at all in the memory that PHP has left: not even its smallest piece fits. It was not verified; raise PHP\'s memory limit and check again, or run restic check --read-data on another computer to verify it.';
 
 	/** What the finding pack_unread says when memory ran short while the pack was read. */
-	private const string PACK_UNREAD_PART = 'The pack could not be read to its end in the memory that PHP has left, so it was not verified as a whole; run restic check --read-data from another computer to verify it.';
+	private const string PACK_UNREAD_PART = 'The pack could not be read to its end in the memory that PHP has left, so it was not verified as a whole; raise PHP\'s memory limit and check again, or run restic check --read-data on another computer to verify it.';
 
 	/** Within a call, the checkpoint is written again once it is this many seconds old. */
 	private const int CHECKPOINT_SECONDS = 5;
@@ -932,7 +939,12 @@ final class CheckRun {
 		if ( '' !== $unread ) {
 			$this->find( 'warning', 'pack_unread', $pack, $unread );
 		} elseif ( $header_right && [] !== $skipped ) {
-			$this->find( 'warning', 'pack_memory', $pack, sprintf( self::PACK_MEMORY, count( $skipped ), count( $entries ) ) );
+			$text = match ( true ) {
+				1 === count( $entries ) => self::PACK_MEMORY['only'],
+				1 === count( $skipped ) => self::PACK_MEMORY['one'],
+				default                 => self::PACK_MEMORY['more'],
+			};
+			$this->find( 'warning', 'pack_memory', $pack, sprintf( $text, count( $skipped ), count( $entries ) ) );
 		}
 	}
 

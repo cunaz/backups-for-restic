@@ -412,13 +412,14 @@ final class ReadMemoryTest extends TestCase {
 			return;
 		}
 		self::assertSame( 'read', $result['outcome'], (string) json_encode( $result ) );
-		self::assertSame( [ 'warning:pack_memory: ' . sprintf( '%d of the %d blobs', $unverified, count( $blobs ) ) ], array_map( static fn ( string $finding ): string => (string) preg_replace( '/ blobs .*/', ' blobs', $finding ), $result['findings'] ?? [] ) );
+		$expected = 1 === count( $blobs ) ? 'The only blob' : sprintf( '%d of the %d blobs', $unverified, count( $blobs ) );
+		self::assertSame( [ 'warning:pack_memory: ' . $expected ], array_map( static fn ( string $finding ): string => (string) preg_replace( '/ of the pack .*/', '', $finding ), $result['findings'] ?? [] ) );
 		self::assertSame( 1 + count( $blobs ) - $unverified, $result['verified'] ?? null, 'The tree and the blobs that fitted.' );
 	}
 
 	public function test_a_check_with_less_than_a_block_left_says_that_it_could_not_read_the_pack(): void {
 		$result = self::boundary( 'check', [ 'raw:1048576' ], 'short', true );
 		self::assertSame( 'read', $result['outcome'], (string) json_encode( $result ) );
-		self::assertSame( [ 'warning:pack_unread: Beyond its header, the pack could not be read at all in the memory that PHP has left: not even its smallest piece fits. It was not verified; run restic check --read-data from another computer to verify it.' ], $result['findings'] ?? null );
+		self::assertSame( [ 'warning:pack_unread: Beyond its header, the pack could not be read at all in the memory that PHP has left: not even its smallest piece fits. It was not verified; raise PHP\'s memory limit and check again, or run restic check --read-data on another computer to verify it.' ], $result['findings'] ?? null );
 	}
 }
