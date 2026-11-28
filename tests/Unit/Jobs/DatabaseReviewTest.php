@@ -418,6 +418,8 @@ final class DatabaseReviewTest extends TestCase {
 		$facts = $this->reviewer( capabilities: [ '' ] )->state( self::live( WordPressRoles::defaults(), [ self::OWN ] ), 1, serialize( WordPressRoles::defaults() ), serialize( [ self::OWN ] ) );
 		self::assertSame( [ 'database_account' ], $facts['blockers'] );
 		self::assertSame( [], $facts['capabilities'] );
+		self::assertSame( [], $facts['copies'] );
+		self::assertSame( [ 'state', 'blockers', 'capabilities', 'copies' ], array_keys( $facts ) );
 	}
 
 	public function test_the_digest_covers_the_facts_and_no_review_from_before_them_matches(): void {

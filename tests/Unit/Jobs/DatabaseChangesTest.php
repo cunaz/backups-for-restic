@@ -79,7 +79,12 @@ final class DatabaseChangesTest extends TestCase {
 		};
 	}
 
-	private function changes( Connection $server ): DatabaseChanges {
+	/**
+	 * Job-level database operations against the given server.
+	 *
+	 * @param \Closure(string):bool|null $admitted Whether the maintenance of a job admitted this request; by default it did.
+	 */
+	private function changes( Connection $server, ?\Closure $admitted = null ): DatabaseChanges {
 		$site = realpath( $this->directory . '/site' );
 		self::assertIsString( $site );
 		return new DatabaseChanges(
@@ -93,7 +98,7 @@ final class DatabaseChangesTest extends TestCase {
 			static fn ( int $user ): array => [],
 			new FileMaintenance( $site ),
 			static function (): void {},
-			new ExchangeSite( 'backups-for-restic/backups-for-restic.php', static fn (): array => [ 'manage_options' ], static fn ( string $plugin ): bool => true, static fn ( string $path ): bool => false, static fn ( string $job ): bool => true )
+			new ExchangeSite( 'backups-for-restic/backups-for-restic.php', static fn (): array => [ 'manage_options' ], static fn ( string $plugin ): bool => true, static fn ( string $path ): bool => false, $admitted ?? static fn ( string $job ): bool => true )
 		);
 	}
 
@@ -129,6 +134,28 @@ final class DatabaseChangesTest extends TestCase {
 		] + $data;
 		$this->jobs->save( $job );
 		return $job;
+	}
+
+	public function test_only_a_database_job_whose_exchange_waits_in_its_maintenance_waits_for_a_request_that_it_admitted(): void {
+		$admitted = new \ArrayObject( [ 'job' => null ] );
+		$changes  = $this->changes( $this->server(), static fn ( string $job ): bool => $admitted['job'] === $job );
+		$job      = static function ( JobType $type, JobState $state = JobState::Running, string $step = 'swapping_database', bool $maintenance = true ): Job {
+			$job        = new Job( '20260101T000000Z-' . substr( hash( 'sha256', $type->value . $state->value . $step . ( $maintenance ? '1' : '0' ) ), 0, 6 ), $type, 'manual', 1 );
+			$job->state = $state;
+			$job->step  = $step;
+			$job->data  = $maintenance ? [ 'database_maintenance' => 1767225600.5 ] : [];
+			return $job;
+		};
+		self::assertTrue( $changes->awaits_admission( $job( JobType::DatabaseApply ) ) );
+		self::assertTrue( $changes->awaits_admission( $job( JobType::DatabaseUndo ) ) );
+		self::assertFalse( $changes->awaits_admission( $job( JobType::Apply ) ), 'A file apply has its own maintenance.' );
+		self::assertFalse( $changes->awaits_admission( $job( JobType::DatabaseApply, JobState::Failed ) ) );
+		self::assertFalse( $changes->awaits_admission( $job( JobType::DatabaseApply, JobState::Running, 'preparing_database' ) ) );
+		self::assertFalse( $changes->awaits_admission( $job( JobType::DatabaseApply, JobState::Running, 'swapping_database', false ) ), 'The exchange has not put the site into maintenance yet.' );
+		$waiting         = $job( JobType::DatabaseApply );
+		$admitted['job'] = $waiting->id;
+		self::assertFalse( $changes->awaits_admission( $waiting ), 'This request runs the exchange.' );
+		self::assertTrue( $changes->awaits_admission( $job( JobType::DatabaseUndo ) ), 'The maintenance of another job admitted this request.' );
 	}
 
 	public function test_a_stuck_generation_does_not_keep_older_ones_from_their_cleanup(): void {
