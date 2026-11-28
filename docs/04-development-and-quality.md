@@ -264,7 +264,21 @@ checksums, including invisible columns and expression defaults, and check that l
 stay unchanged. A parent sends SIGKILL at six DDL/transaction boundaries, then resumes the
 import and verifies duplicate rows exactly once. Foreign table collisions, an active
 transaction, session restoration, truncation warnings and wrong INSERT destinations are
-also exercised ([ADR 0035](adr/0035-transactional-shadow-import.md)).
+also exercised ([ADR 0035](adr/0035-transactional-shadow-import.md)), and so are the
+settings that a server, its `init_connect` or earlier code can leave on the site's
+session: a row limit, also of 0, through rehearsal, review, exchange, undo and expiry, a
+completion type that chains or releases, notes that do not count as warnings (switched off
+with each server's own variable, `sql_notes` off on MariaDB as well, which the restore
+switches on), `explicit_defaults_for_timestamp` off, also on a connection that refuses its
+switch as MariaDB 10.6.8 does (`tests/Support/RefusesTimestampSwitch.php`), the safe-updates
+mode and a latin1 connection; a rehearsal under a condition that refuses its import ends
+before it records its binding, and its cleanup and the next backup job go through
+([ADR 0043](adr/0043-atomic-mysql-database-exchange.md), "Session settings", "A condition
+that lasts"). A test that needs to switch a variable that the server does not let its account
+switch skips there and says why. A dump whose largest statement the server cannot take is
+refused before the progress table exists, one of whose CREATE statements it cannot take at
+that table, after which a run with a larger limit imports it; and a duplicate key names its
+table.
 
 The **integration suite** (`phpunit-integration.xml.dist`) uses real WordPress installations.
 `bin/test-site.sh install` downloads a pinned, checksum-verified WordPress, creates its
@@ -362,7 +376,8 @@ warning or deprecation reaches neither a response nor a test, only these logs. T
   `database-discard`, which prints its review and digest, refuses `--yes`, a missing or wrong
   site address, a digest of another review, `--site-url` without `--digest`, a `--digest`
   without a value or an empty one, and a prompt without a terminal, and discards once the
-  address is typed on a terminal (`TestSite::wp_terminal()`, through script(1)) or passed with
+  address is typed on a terminal (`TestSite::wp_terminal()`, through the script(1) of
+  util-linux, without which the test skips and so fails the suite) or passed with
   `--site-url` and the digest of an earlier run; `database-discarded`, which lists the tables
   of a discarded binding and ends that listing with `--done`.
 - **`MultisiteTest`**: on a second WordPress that is a multisite network
@@ -717,7 +732,9 @@ escape all of the 630 but two, and one more:
 - `WordPressState.php:124` (ConcatOperandRemoval) was killed by
   `test_killing_the_worker_on_either_side_of_rename_resumes_from_the_physical_witness`, whose
   worker, a program of its own that runs the unmutated code, did not reach its `RENAME` within
-  the test's 30 seconds. Of the 2,079 processes that ran this test it failed in this one.
+  the test's 30 seconds. Of the 2,079 processes that ran this test it failed in this one. Since
+  then the test follows what its worker says it does, and gives up only when the worker says
+  nothing for a minute, or after four minutes in all.
 - `DatabaseReview.php:136` (DecrementInteger: the review reads 10,000 tables instead of 10,001,
   so it never sees more than the limit) escaped, which all three shared runs had killed; no test
   reaches 10,000 tables.
@@ -731,7 +748,7 @@ process let escape exactly the mutants that at least one of CI's three runs let 
 shared server, with the same timeout of 600 s and `main`'s code, the same 423 mutants came out
 with 3 kills more (82.98 % against 82.27 %): `SwapCatalog.php:70` and `:118` and
 `WriteBarrier.php:42`, which two of CI's three runs had let escape. Two runs of the same code
-now differ only where a test keeps a deadline of its own that a heavily loaded machine can miss,
+differed only where a test kept a deadline of its own that a heavily loaded machine can miss,
 as the worker's 30 seconds above, in one process of 4,081 there. The floors stay at the whole
 numbers below, 80 % and 84 %, but now below what the tests kill, not below an upper bound.
 

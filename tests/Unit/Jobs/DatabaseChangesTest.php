@@ -79,22 +79,9 @@ final class DatabaseChangesTest extends TestCase {
 		};
 	}
 
+	/** The service on one connection. */
 	private function changes( Connection $server ): DatabaseChanges {
-		$site = realpath( $this->directory . '/site' );
-		self::assertIsString( $site );
-		return new DatabaseChanges(
-			$this->jobs,
-			new Staging( $this->directory . '/restores', $this->jobs, $this->clock ),
-			$this->clock,
-			new FixedRandom(),
-			24,
-			'wp_',
-			static fn (): Connection => $server,
-			static fn ( int $user ): array => [],
-			new FileMaintenance( $site ),
-			static function (): void {},
-			new ExchangeSite( 'backups-for-restic/backups-for-restic.php', static fn (): array => [ 'manage_options' ], static fn ( string $plugin ): bool => true )
-		);
+		return $this->changes_through( static fn (): Connection => $server );
 	}
 
 	/**
@@ -257,6 +244,20 @@ final class DatabaseChangesTest extends TestCase {
 		self::assertArrayNotHasKey( 'database_foreign', $saved?->data ?? [] );
 		self::assertTrue( $saved?->result['database_cleanup_pending'] ?? false );
 		self::refused( 'database_exchange_cleanup', fn () => $this->jobs->create( JobType::Backup, 'schedule', $this->clock->seconds ) );
+	}
+
+	public function test_the_review_and_the_apply_of_a_restore_whose_snapshot_holds_no_database_say_so(): void {
+		$restore        = $this->jobs->create( JobType::Restore, 'manual', $this->clock->seconds, [ 'snapshot' => str_repeat( 'a', 64 ) ] );
+		$restore->state = JobState::Failed;
+		$restore->error = new JobError( 'database_not_in_snapshot', 'The snapshot has no site manifest, so it holds no database dump of this plugin to rehearse.', false );
+		$this->jobs->save( $restore );
+		$changes = $this->changes( $this->server() );
+		// As the rehearsal said: a new rehearsal would find the same, so none is asked for.
+		self::refused( 'database_not_in_snapshot', fn () => $changes->preview( $restore->id, 1 ) );
+		self::refused( 'database_not_in_snapshot', fn () => $changes->start_apply( $restore->id, 1, str_repeat( 'b', 64 ) ) );
+		self::assertSame( 'database_not_in_snapshot', JobError::from_throwable( new JobConflict( 'Refused.', [ 'code' => 'database_not_in_snapshot' ] ) )->code, 'The routes answer with the code.' );
+		// A restore that does not exist still asks for one with a rehearsal.
+		self::refused( 'database_review_required', fn () => $changes->preview( '20990101T000000Z-ffffff', 1 ) );
 	}
 
 	public function test_a_foreign_binding_is_discarded_with_its_private_names_and_nothing_is_dropped(): void {
