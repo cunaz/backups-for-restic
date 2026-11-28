@@ -368,6 +368,14 @@ All notable changes are documented here. The format follows
   (`database_discard_unexpected`). While a stored job cannot be read, no binding is reviewed or
   discarded: that job may be a queued undo of the binding (`job_unreadable` or
   `job_inaccessible`, with its ID).
+- The review and the confirmation of a database restore or its undo answer a failure that has
+  no refusal of its own with 500 `database_review_failed`, which says that nothing was changed
+  and that nothing recorded the error, since a review has no job and no log, and what may have
+  failed. Before, a database statement that the server refused or did not answer was answered
+  with the text of a failed backup, "The log of the job contains the database error", a lost
+  connection with that of a job that tried again, and a staged database manifest that could not
+  be read with the advice to check the repository. A failure with a code and text of its own,
+  such as `database_binding_unasked`, keeps them.
 - The review and the discard of a database binding ask the server who it is once. Before, they
   asked once for the answer and the check of the binding asked again, so a connection that
   answered the first time and failed the second ended the review with `database_discard_failed`,

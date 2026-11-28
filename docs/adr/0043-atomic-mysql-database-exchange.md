@@ -230,7 +230,12 @@ another server.
   `database_binding_unreadable`; and a server that cannot be asked who it is ends the review
   with a refusal of its own (`database_binding_unasked`): its tables may be on that server, and
   a review has no job whose log could name the database error, which the text of a failed
-  dump that it gave until 2026-11-27 pointed to. Until
+  dump that it gave until 2026-11-27 pointed to. The routes of the review and the confirmation
+  answer every other failure the same way since 2026-11-28 (`RestRoutes::database_failure()`):
+  with the code that names it where it has one with texts of its own, otherwise with
+  `database_review_failed`, which says that nothing recorded it; before, a database statement
+  that failed without such a code was answered with the text of a failed dump as well, and a
+  staged manifest that could not be read with the advice to check the repository. Until
   2026-11-27 the mark alone blocked, in the review and in `JobStore::create()`, which cannot ask
   the server: once the original database was connected again, a new apply was refused with the
   advice to discard a binding that the list did not offer and the review refused as verified,

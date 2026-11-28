@@ -338,6 +338,95 @@ final class RestoreJobTest extends TestCase {
 		self::assertSame( [ 'backups_for_restic_heartbeat', 'bfr_backup_event' ], $stored );
 	}
 
+	/**
+	 * A review or a confirmation of a database restore that fails without a refusal of its own
+	 * says so, with texts that point to no log: a review has no job. One whose failure has a code
+	 * of its own keeps it.
+	 *
+	 * @param string $restore Restore job with the rehearsal.
+	 */
+	#[Depends( 'test_a_database_preview_verifies_the_dump_and_removes_its_private_tables' )]
+	public function test_a_database_review_or_confirmation_that_fails_says_so_and_points_to_no_log( string $restore ): void {
+		$binding = '20261128T120000Z-0d2801';
+		$report  = json_decode( (string) file_get_contents( TestSite::private_dir() . '/restores/' . $restore . '/database-preview.json' ), true, flags: JSON_THROW_ON_ERROR );
+		$staged  = TestSite::private_dir() . '/restores/' . $restore . '/files' . $report['source_directory'] . '/manifest.json';
+		$saved   = (string) file_get_contents( $staged );
+		$answers = static function ( string $output ): array {
+			$answers = json_decode( TestSite::last_line( $output ), true, flags: JSON_THROW_ON_ERROR );
+			self::assertIsArray( $answers, $output );
+			return $answers;
+		};
+		// What the review and the confirmation answer in one request: the first review while the
+		// database connection works, so that WordPress and the plugin have read their options;
+		// then, while the plugin's own connection is broken or the staged manifest damaged, the
+		// review again, and the confirmation of the first review where it is asked for.
+		$script = '
+			wp_set_current_user( 1 );
+			$route  = "/backups-for-restic/v1/restores/" . $arguments[0] . "/database";
+			$answer = static function ( WP_REST_Response $response ): array {
+				$data = $response->get_data();
+				return [ $response->get_status(), $data["code"] ?? null, ( $data["message"] ?? "" ) . " " . ( $data["data"]["hint"] ?? "" ) ];
+			};
+			$review = static fn (): WP_REST_Response => rest_do_request( new WP_REST_Request( "POST", $route . "/plan" ) );
+			$first  = $review();
+			$plan   = $first->get_data();
+			$broken = [ $answer( $first ) ];
+			if ( "connection" === $arguments[1] ) {
+				global $wpdb;
+				$host         = $wpdb->dbhost;
+				$handle       = $wpdb->dbh;
+				$wpdb->dbhost = "127.0.0.1:1";
+				$wpdb->dbh    = mysqli_init();
+				$broken[]     = $answer( $review() );
+				$wpdb->dbhost = $host;
+				$wpdb->dbh    = $handle;
+				$wpdb->ready  = true;
+			} else {
+				file_put_contents( $arguments[2], "{" );
+				$broken[] = $answer( $review() );
+				$confirm  = new WP_REST_Request( "POST", $route . "/apply" );
+				$confirm->set_header( "content-type", "application/json" );
+				$confirm->set_body( wp_json_encode( [ "reviewed" => true, "site_url" => home_url(), "digest" => $plan["digest"] ?? "", "review_token" => $plan["review_token"] ?? "", "user_password" => $arguments[3] ] ) );
+				$broken[] = $answer( rest_do_request( $confirm ) );
+			}
+			echo "\n", wp_json_encode( $broken );
+		';
+		$jobs   = array_column( TestSite::api( 'GET', '/jobs' )[1]['jobs'] ?? [], 'id' );
+		try {
+			// The site's database connection fails while the review asks the server: without a
+			// finished binding in the review's own reading, with one where it asks about that binding.
+			[ $first, $failed ] = $answers( TestSite::php( $script, [ $restore, 'connection' ] ) );
+			self::assertSame( 200, $first[0], $first[2] );
+			// Before: 500 database_dump_failed, "The log of the job contains the database error."
+			self::assertSame( [ 500, 'backups_for_restic_database_review_failed' ], [ $failed[0], $failed[1] ], $failed[2] );
+			self::assertStringContainsString( 'Nothing recorded what failed: a review has no job and no log.', $failed[2] );
+			self::assertStringNotContainsString( 'The log of the job', $failed[2] );
+			TestSite::database_binding( $binding, true );
+			[ $first, $unasked ] = $answers( TestSite::php( $script, [ $restore, 'connection' ] ) );
+			self::assertSame( 200, $first[0], $first[2] );
+			self::assertSame( [ 500, 'backups_for_restic_database_binding_unasked' ], [ $unasked[0], $unasked[1] ], $unasked[2] );
+			TempDir::remove( TestSite::private_dir() . '/jobs/' . $binding );
+			// The staged manifest cannot be read: the review, and the confirmation of the review made
+			// before, which reviews again. Before, both answered repository_damaged, with the advice
+			// to check the repository, which holds no staged file.
+			[ $first, $review, $confirmed ] = $answers( TestSite::php( $script, [ $restore, 'manifest', $staged, TestSite::ADMIN_PASSWORD ] ) );
+			self::assertSame( 200, $first[0], $first[2] );
+			foreach ( [
+				'review'       => $review,
+				'confirmation' => $confirmed,
+			] as $case => $answer ) {
+				self::assertSame( [ 500, 'backups_for_restic_database_review_failed' ], [ $answer[0], $answer[1] ], $case . ': ' . $answer[2] );
+				self::assertStringNotContainsString( 'repository check', $answer[2], $case );
+			}
+			self::assertSame( $jobs, array_column( TestSite::api( 'GET', '/jobs' )[1]['jobs'] ?? [], 'id' ), 'No database restore was queued.' );
+		} finally {
+			file_put_contents( $staged, $saved );
+			TempDir::remove( TestSite::private_dir() . '/jobs/' . $binding );
+		}
+		[ $status, , $raw ] = TestSite::api( 'POST', '/restores/' . $restore . '/database/plan' );
+		self::assertSame( 200, $status, $raw );
+	}
+
 	#[Depends( 'test_a_backup_for_the_restore' )]
 	public function test_a_schedule_slot_waits_while_a_restore_is_active( string $snapshot ): void {
 		TestSite::idle( 600 );

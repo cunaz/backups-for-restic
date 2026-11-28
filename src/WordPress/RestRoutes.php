@@ -864,6 +864,8 @@ final class RestRoutes {
 			$plan    = $undo ? $service->preview_undo( $id, get_current_user_id() ) : $service->preview( $id, get_current_user_id() );
 		} catch ( InvalidArgument | JobConflict $refused ) {
 			return $this->plan_error( $refused );
+		} catch ( PluginException $failure ) {
+			return $this->database_failure( $failure );
 		}
 		return $this->reviewed_response( $plan, $id, $undo ? 'undo' : 'apply', false, true );
 	}
@@ -906,6 +908,8 @@ final class RestRoutes {
 			$job     = $undo ? $service->start_undo( $id, get_current_user_id(), $digest ) : $service->start_apply( $id, get_current_user_id(), $digest );
 		} catch ( InvalidArgument | JobConflict $refused ) {
 			return $this->plan_error( $refused );
+		} catch ( PluginException $failure ) {
+			return $this->database_failure( $failure );
 		}
 		Cron::chain( $this->container );
 		return $this->respond( [ 'job' => $this->job_summary( $job ) ], 201, true );
@@ -1239,6 +1243,30 @@ final class RestRoutes {
 			return $this->conflict( $refused );
 		}
 		return $this->error( 'database_review_required', 400 );
+	}
+
+	/**
+	 * Answers a review or confirmation of a database apply or undo that failed, as the routes of
+	 * a discard answer a failure (discard_error()): with 500 and the code that names what
+	 * happened, where the failure carries one with texts of its own (JobError), such as
+	 * `database_binding_unasked`, the refusals of the importer's session, a record of the
+	 * approving account that cannot be read, or `database_exchange_foreign`, for which the page
+	 * offers the discard of the binding. Any other failure is `database_review_failed`, whose
+	 * texts say that nothing recorded it: a review has no job and no log. So is
+	 * `database_restore_busy`, which on this path means that the database connection could not
+	 * be opened again, and whose texts tell of a job that tried again. Until 2026-11-28 these
+	 * failures left the route as a database failure without a code, with the texts of a failed
+	 * backup, "The log of the job contains the database error", or as the code of their class,
+	 * `repository_damaged` for a staged manifest that could not be read and `environment` for the
+	 * private directory, which named a repository check or a backup.
+	 *
+	 * @param PluginException $failure Failure of the review or of the service under it.
+	 * @return \WP_Error Error.
+	 */
+	private function database_failure( PluginException $failure ): \WP_Error {
+		$code = JobError::from_throwable( $failure )->code;
+		$own  = $code === ( $failure->context()['code'] ?? null ) && 'database_restore_busy' !== $code;
+		return $this->error( $own ? $code : 'database_review_failed', 500 );
 	}
 
 	/**
@@ -2087,6 +2115,10 @@ final class RestRoutes {
 			'live_plan_failed'              => [
 				'message' => __( 'The plugin could not finish this file preview or confirmation.', 'backups-for-restic' ),
 				'hint'    => __( 'A file may have changed while it was read, or a private record of this restore or apply could not be read or written. Open the preview again. If it fails again, check the working directory and the free disk space on the Environment tab.', 'backups-for-restic' ),
+			],
+			'database_review_failed'        => [
+				'message' => __( 'The plugin could not finish this review or confirmation of a database change, so nothing was changed.', 'backups-for-restic' ),
+				'hint'    => __( 'Nothing recorded what failed: a review has no job and no log. The database server refused a statement of the review or did not answer, or the staged database files or a private record of the restore could not be read. Open the review again. If it fails again, check the working directory and the free disk space on the Environment tab; if they are in order, ask the host whether the database server refuses or drops the site\'s connections.', 'backups-for-restic' ),
 			],
 			'live_confirmation'             => [
 				'message' => __( 'Review the listed changes, acknowledge them and type the exact site address.', 'backups-for-restic' ),
