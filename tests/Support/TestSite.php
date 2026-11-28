@@ -774,13 +774,18 @@ final class TestSite {
 	 * Runs a WP-CLI command with its standard input on a terminal of its own, as wp_terminal()
 	 * does, and its standard output redirected into a file, as `wp … > file` typed on a terminal
 	 * does: what the command prints goes into the file, what it writes to standard error, such as
-	 * its errors, to the terminal, and what is typed reaches it.
+	 * its errors, to the terminal, and what is typed reaches it. Skipped as wp_terminal() is where
+	 * no script(1) of util-linux is on the PATH.
 	 *
 	 * @param list<string> $arguments Command and arguments.
 	 * @param string       $input     What is typed.
 	 * @return array{int, string, string} Exit status, what the terminal showed with "\n" line ends, and what the file holds.
 	 */
 	public static function wp_redirected_on_terminal( array $arguments, string $input ): array {
+		$missing = self::no_terminal();
+		if ( null !== $missing ) {
+			Assert::markTestSkipped( $missing );
+		}
 		$file = tempnam( sys_get_temp_dir(), 'bfr-cli-output-' );
 		Assert::assertIsString( $file );
 		$command = 'php -d opcache.jit=disable -d memory_limit=512M ' . escapeshellarg( self::wp_cli() ) . ' --no-color --path=' . escapeshellarg( self::root() );
