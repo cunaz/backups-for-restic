@@ -360,13 +360,19 @@ database could not get rid of the binding. Since then:
   the result of a discard that the server recorded. It keeps every discard whose answer was
   lost until an answer or a list shows what became of it: among the discarded bindings, or in
   neither list. Until then that review offers nothing, since a second confirmation could meet
-  the first at work; the page reads the lists again every three seconds, four times in all,
-  and as long as they still show the binding to discard, which a request that did not reach
-  the server or has not ended leaves, it then says that it cannot tell and to open the review
-  again, which says whether the binding was discarded. Every list of one reading of the
-  Restores tab is shown only while that reading is the latest, so that an older answer cannot
-  put back the card of a binding that a discard forgot meanwhile, and "Show the log of this
-  job" reads the log once at a time. Until 2026-11-28 the page kept one discard whose answer
+  the first at work. The page reads the lists again three seconds after every list of its
+  last reading has answered (nine after a failed list of bindings, and not at all where that
+  failure says that the account may no longer read them), never beside a reading that has not
+  answered: where the lists answer slowly, each answer can still show the outcome, and a host
+  that answers slowly gets no more requests than it answers. Once four readings that answered
+  have not shown the binding discarded, which a request that did not reach the server or has
+  not ended leaves, it says that it cannot tell and to open the review again, which says
+  whether the binding was discarded; a reading that failed counts for nothing. An answer to a
+  reading sent before the latest that a change on the page asked for changes nothing, and
+  neither does an answer to a list that shows the answer of a newer reading already, so that
+  an older answer cannot put back the card of a binding that a discard forgot meanwhile, nor
+  count as a reading after a lost answer; and "Show the log of this job" reads the log once at
+  a time. Until 2026-11-28 the page kept one discard whose answer
   was lost, which the next list or the answer to another discard cleared without its outcome,
   offered the confirmation again at once, checked only the list of bindings for its age, and
   let a failed earlier read of a log replace the one that a later read showed. Uninstall

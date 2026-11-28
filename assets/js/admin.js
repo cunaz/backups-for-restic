@@ -10,7 +10,8 @@
 	const { __, _n, sprintf } = wp.i18n;
 	const config = window.backupsForRestic || {};
 	const POLL_MS = 3000;
-	// How often the Restores tab reads the lists after a discard whose answer was lost, POLL_MS apart.
+	// How many answers of the lists the Restores tab waits for after a discard whose answer was lost
+	// before it says that it cannot tell. Each reading starts POLL_MS after the last one answered.
 	const DISCARD_READINGS = 4;
 	const JOB_ID = /^\d{8}T\d{6}Z-[0-9a-f]{6}$/;
 
@@ -2610,12 +2611,15 @@
 		const databaseCards = new Map();
 		const foreignCards = new Map();
 		const discardedCards = new Map();
-		// The discards whose answer did not arrive, by job ID: how many readings of the lists were
-		// asked for since, and how to offer each review that waits for it again. An ID leaves when
+		// The discards whose answer did not arrive, by job ID: how many readings of the lists have
+		// answered since, and how to offer each review that waits for it again. An ID leaves when
 		// an answer or a list shows what became of the binding, or when the page stops asking.
 		const pendingDiscards = new Map();
-		// The latest load() of the lists: an answer to a request of an older one changes nothing.
-		let loads = 0;
+		// The readings of the lists, numbered: the newest one, the first one sent after the latest
+		// load(), and for each list the reading whose answer it shows.
+		let readings = 0;
+		let fresh = 0;
+		const applied = { undo: 0, changes: 0, bindings: 0, restores: 0 };
 		// The next reading of the lists while a discard is pending.
 		let asking = null;
 		const noStaged = el( 'p', {}, [ __( 'No staged files. Open a snapshot to restore files or directories.', 'backups-for-restic' ) ] );
@@ -2666,6 +2670,7 @@
 		}
 		function discardLost( id, offer ) {
 			const pending = pendingDiscards.get( id ) || { asked: 0, offers: [] };
+			// Only the lists read from now on count: an answer sent before cannot show this discard.
 			pending.asked = 0;
 			pending.offers.push( offer );
 			pendingDiscards.set( id, pending );
@@ -2675,33 +2680,30 @@
 			replace( discarded, [ result ] );
 			result.focus();
 		}
-		// What the lists show of the discards whose answer was lost: one among the discarded bindings
-		// was discarded, and one that left both lists is no longer there to discard. One still listed
-		// to discard may not have reached the server, or not have ended: the page reads the lists
-		// again, DISCARD_READINGS times in all, and then says that it cannot tell.
+		// What a list of bindings that answered shows of the discards whose answer was lost: one
+		// among the discarded bindings was discarded, and one that left a complete list is no
+		// longer there to discard. A discard of one still listed to discard may not have reached the
+		// server, or not have ended, and an incomplete list may leave it out: once DISCARD_READINGS
+		// lists have answered so, the page says that it cannot tell. The answers that count are those
+		// of readings sent after the answer was lost, since load() makes the earlier ones stale; a
+		// reading that failed counts for nothing.
 		function settle( response ) {
 			pendingDiscards.forEach( function ( pending, id ) {
-				const entry = response ? response.discarded.find( ( listed ) => listed.job === id ) : null;
+				const entry = response.discarded.find( ( listed ) => listed.job === id );
 				if ( entry ) {
 					pendingDiscards.delete( id );
 					show( discardedBinding( entry, true ) );
-				} else if ( response && response.complete && ! response.jobs.some( ( listed ) => listed.job === id ) ) {
+				} else if ( response.complete && ! response.jobs.some( ( listed ) => listed.job === id ) ) {
 					pendingDiscards.delete( id );
+				} else if ( ++pending.asked >= DISCARD_READINGS ) {
+					pendingDiscards.delete( id );
+					pending.offers.forEach( ( offer ) => offer( __( 'The answer to the confirmation did not arrive, and the lists that this tab read again since do not show that this binding was discarded: its discard may not have reached the server, or may not have ended. Open the review of the discard again: it says whether the binding was discarded. “Show the log of this job” names the discard where it was recorded.', 'backups-for-restic' ) ) );
 				}
 			} );
-			unknown();
 			if ( ! pendingDiscards.size ) {
 				window.clearTimeout( asking );
 				asking = null;
 			}
-		}
-		function unknown() {
-			pendingDiscards.forEach( function ( pending, id ) {
-				if ( pending.asked >= DISCARD_READINGS ) {
-					pendingDiscards.delete( id );
-					pending.offers.forEach( ( offer ) => offer( __( 'The answer to the confirmation did not arrive, and the lists that this tab read again since still show this binding to discard: its discard may not have reached the server, or may not have ended. Open the review of the discard again: it says whether the binding was discarded. “Show the log of this job” names the discard where it was recorded.', 'backups-for-restic' ) ) );
-				}
-			} );
 		}
 		function foreignCard( job ) {
 			return el( 'section', { className: 'bfr-card' }, [
@@ -2713,50 +2715,54 @@
 				databaseDiscard( job.job, discardDone, discardLost ),
 			] );
 		}
-		// Reads every list of the tab. An answer of an older reading changes nothing, also where it
-		// arrives after a newer one, as on a slow connection: it could put back the card of a
-		// binding that a discard forgot meanwhile, with the actions of a binding that is still there.
+		// Reads every list of the tab after something that may have changed them, such as a
+		// discard. The answers of the readings sent before change nothing, also where they arrive
+		// after this one's, as on a slow connection: they could put back the card of a binding that
+		// a discard forgot meanwhile, with the actions of a binding that is still there.
 		function load() {
-			const generation = ++loads;
-			const current = () => generation === loads;
 			window.clearTimeout( asking );
 			asking = null;
-			if ( pendingDiscards.size ) {
-				// The lists are read again in a moment, whether this reading answers or not.
-				pendingDiscards.forEach( ( pending ) => pending.asked++ );
-				asking = window.setTimeout( function () {
-					asking = null;
-					unknown();
-					if ( pendingDiscards.size ) {
-						load();
-					}
-				}, POLL_MS );
-			}
-			api( '/undo' ).then( function ( response ) {
-				if ( ! current() ) {
-					return;
+			fresh = read();
+		}
+		// One reading of the four lists. Its answer to a list changes nothing where that list shows
+		// the answer of a newer reading, or where load() was called after it was sent. While a
+		// discard is pending, the next reading starts POLL_MS after every list of the newest one
+		// has answered or failed, never beside it: a host that answers slowly gets no more requests
+		// than it answers, and each answer can show the outcome. After a failure of the list of
+		// bindings it waits three times as long, and where the failure says that this account may
+		// no longer read the lists, it stops: the list shows why.
+		function read() {
+			const generation = ++readings;
+			function take( key ) {
+				if ( generation < fresh || generation < applied[ key ] ) {
+					return false;
 				}
-				const cards = keyedCards( undoCards, response.jobs, undoCard );
-				place( history, cards.length ? [ undoHeading, ...cards ] : [] );
+				applied[ key ] = generation;
+				return true;
+			}
+			const undoAnswer = api( '/undo' ).then( function ( response ) {
+				if ( take( 'undo' ) ) {
+					const cards = keyedCards( undoCards, response.jobs, undoCard );
+					place( history, cards.length ? [ undoHeading, ...cards ] : [] );
+				}
 			} ).catch( function ( error ) {
-				if ( current() ) {
+				if ( take( 'undo' ) ) {
 					place( history, [ notice( 'error', errorText( error ) ) ] );
 				}
 			} );
-			api( '/database-changes' ).then( function ( response ) {
-				if ( ! current() ) {
-					return;
+			const changesAnswer = api( '/database-changes' ).then( function ( response ) {
+				if ( take( 'changes' ) ) {
+					const cards = keyedCards( databaseCards, response.jobs, databaseCard );
+					place( databaseHistory, cards.length ? [ databaseHeading, ...cards ] : [] );
 				}
-				const cards = keyedCards( databaseCards, response.jobs, databaseCard );
-				place( databaseHistory, cards.length ? [ databaseHeading, ...cards ] : [] );
 			} ).catch( function ( error ) {
-				if ( current() ) {
+				if ( take( 'changes' ) ) {
 					place( databaseHistory, [ notice( 'error', errorText( error ) ) ] );
 				}
 			} );
-			api( '/database-changes/foreign' ).then( function ( response ) {
-				if ( ! current() ) {
-					return;
+			const bindingsAnswer = api( '/database-changes/foreign' ).then( function ( response ) {
+				if ( ! take( 'bindings' ) ) {
+					return null;
 				}
 				const cards = keyedCards( foreignCards, response.jobs, foreignCard );
 				const partial = response.complete ? [] : [ notice( 'warning', __( 'The database server could not be asked about every database restore that keeps private tables, so this list may be incomplete. Reload the page to ask again.', 'backups-for-restic' ), false ) ];
@@ -2769,22 +2775,37 @@
 					...( forgotten.length ? [ discardedHeading, discardedIntro, ...forgotten ] : [] ),
 				] : [] );
 				settle( response );
+				return null;
 			} ).catch( function ( error ) {
-				if ( ! current() ) {
-					return;
+				if ( take( 'bindings' ) ) {
+					place( foreignHistory, [ notice( 'error', errorText( error ) ) ] );
 				}
-				place( foreignHistory, [ notice( 'error', errorText( error ) ) ] );
-				settle( null );
+				return error || {};
 			} );
-			api( '/restores' ).then( function ( response ) {
-				if ( current() ) {
+			const stagedAnswer = api( '/restores' ).then( function ( response ) {
+				if ( take( 'restores' ) ) {
 					render( response );
 				}
 			} ).catch( function ( error ) {
-				if ( current() ) {
+				if ( take( 'restores' ) ) {
 					place( list, [ notice( 'error', errorText( error ) ), button( __( 'Try again', 'backups-for-restic' ), load ) ] );
 				}
 			} );
+			Promise.all( [ undoAnswer, changesAnswer, bindingsAnswer, stagedAnswer ] ).then( function ( [ , , failure ] ) {
+				if ( generation !== readings || ! pendingDiscards.size ) {
+					return;
+				}
+				if ( failure && failure.data && [ 401, 403, 404 ].includes( failure.data.status ) ) {
+					return;
+				}
+				asking = window.setTimeout( function () {
+					asking = null;
+					if ( pendingDiscards.size ) {
+						read();
+					}
+				}, failure ? POLL_MS * 3 : POLL_MS );
+			} );
+			return generation;
 		}
 		replace( root, [
 			el( 'h2', {}, [ __( 'Staged restores', 'backups-for-restic' ) ] ),

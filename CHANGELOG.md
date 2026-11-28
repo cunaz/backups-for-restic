@@ -158,11 +158,13 @@ All notable changes are documented here. The format follows
   card opens. While another request holds the lock of the job runner, marking them changes
   nothing and says so. After a lost answer to the confirmation, the page shows the result of a
   discard that the server recorded, also of several and also where the server records it after
-  the page has read the lists once; until it knows, that review offers nothing, and after a few
-  readings that do not show the outcome it says so and how to find it out. After a lost answer
-  to marking the tables it reads the lists again; an older answer to any list of the Restores
-  tab that arrives after a newer one changes nothing, and "Show the log of this job" reads the
-  log once at a time.
+  the page has read the lists once, and where the lists answer more slowly than the page
+  reads them: it reads them again only once its last reading has answered. Until it knows,
+  that review offers nothing, and after four readings that answered without the outcome it says
+  so and how to find it out. After a lost answer to marking the tables it reads the lists
+  again; an older answer to any list of the Restores tab that arrives after a newer one, or to
+  a reading sent before the page read the lists again after a change, changes nothing, and
+  "Show the log of this job" reads the log once at a time.
   On a site under `DISALLOW_FILE_MODS`, where WordPress gives no
   account the capability `update_core` that a discard needs, the page says so and names the
   WP-CLI command that can, instead of only saying that the account cannot. A discard that meets
