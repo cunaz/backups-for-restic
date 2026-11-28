@@ -782,7 +782,8 @@ final class CheckRun {
 	 * not verified, as the warning pack_memory. When not even the smallest piece fits, the read
 	 * ends there and the pack is the warning pack_unread, beside the damage that its header and
 	 * the blobs read before showed. PHP gives back what it keeps for reuse only when a blob or a
-	 * piece would not fit otherwise.
+	 * piece would not fit otherwise, at most once for each piece: other code may have kept memory
+	 * again while the piece before arrived.
 	 *
 	 * @param string $pack Pack ID (hex).
 	 * @throws BackendException If the server cannot be reached.
@@ -809,12 +810,13 @@ final class CheckRun {
 			$verified = 0;
 			$offset   = 0;
 			$next     = 0;
-			$given    = false;
 			$room     = PHP_INT_MAX;
 			$unread   = '';
 			// A piece of the next blob by itself.
 			$single = new RangePlan();
 			while ( $offset < $size ) {
+				// PHP is asked to give back what it keeps at most once for each piece.
+				$given = false;
 				if ( null !== $memory ) {
 					$room = $memory->measure();
 				}

@@ -1978,6 +1978,49 @@ final class CheckTest extends TestCase {
 	}
 
 	/**
+	 * In a process of its own, whose blocks the small strings must take; the code of the check
+	 * runs once before. A pack of a chunk of 8 MiB, which does not fit into the 6 MiB left, and
+	 * eight blobs of 400 KiB, which do. PHP is asked to give back what it keeps for the chunk, and
+	 * again for a later piece that small strings, which other code made and let go while the
+	 * piece arrived, left short of room. Asked once for the pack, the check ended it as
+	 * pack_unread after its first piece.
+	 */
+	#[RunInSeparateProcess]
+	public function test_php_is_asked_to_give_back_for_each_piece_that_would_not_fit_otherwise(): void {
+		$name = $this->add_pack( [ 8388608, ...array_fill( 0, 8, 409600 ) ] );
+		$this->warm_up();
+		$gives      = new GiveBacks();
+		$loads      = 0;
+		$repository = null;
+		$backend    = new HookedBackend(
+			$this->backend,
+			static function ( string $method, ?ObjectType $type, string $requested = '', int $offset = 0, ?int $length = null ) use ( $name, $gives, &$loads, &$repository ): void {
+				if ( ObjectType::Data !== $type || $name !== $requested ) {
+					return;
+				}
+				if ( 'size' === $method ) {
+					gc_mem_caches();
+					$repository?->limit_memory( $gives->budget( memory_get_usage( true ) + 6 * 1048576 + MemoryBudget::MARGIN ) );
+				} elseif ( 'load' === $method && null !== $length && $length > 4096 && ++$loads > 1 ) {
+					$small = [];
+					for ( $i = 0; $i < 60000; ++$i ) {
+						$small[] = str_repeat( 's', 60 ) . $i;
+					}
+				}
+			}
+		);
+		$repository = Repository::open( $backend, $this->repository->master_key(), new SystemRandom() );
+		$run        = CheckRun::start( $repository, $this->work_dir(), $this->identity, new SystemClock(), new SystemRandom(), 100 );
+		while ( ! $run->advance( INF ) ) {
+			continue;
+		}
+		$found = array_values( array_filter( $run->result()['findings'], static fn ( array $finding ): bool => $name === $finding['object'] ) );
+		self::assertSame( [ 'warning:pack_memory' ], array_map( static fn ( array $finding ): string => $finding['severity'] . ':' . $finding['code'], $found ) );
+		self::assertStringStartsWith( '1 of the 9 blobs of the pack could not be opened', $found[0]['message'], 'Only the chunk.' );
+		self::assertGreaterThan( 1, $gives->asked, 'Asked for the chunk and again for a later piece.' );
+	}
+
+	/**
 	 * In a process of its own. Right before the pack is read, PHP's blocks are filled so that
 	 * its piece must take a new block: then less than a block is left once it has arrived, and
 	 * measuring again would count a new block for the copies of the blob, which find room in
