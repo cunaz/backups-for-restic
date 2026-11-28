@@ -24,6 +24,14 @@ defined( 'ABSPATH' ) || exit;
 final readonly class RehearsalReport {
 
 	/**
+	 * Findings that do not hold up an exchange, so that the preflight's blockers leave them out:
+	 * what the backup's rows may hold, and how the server created the rehearsal's tables. The
+	 * review of an apply asks the server again about the tables that the apply creates
+	 * (SwapCatalog::review()).
+	 */
+	private const array NOTES = [ 'read_by_position', 'implicit_timestamp_defaults' ];
+
+	/**
 	 * Opens the metadata service on the same SQL connection as the import.
 	 *
 	 * @param Connection $connection Non-reconnecting session.
@@ -46,7 +54,7 @@ final readonly class RehearsalReport {
 		$received = WordPressState::charset( $this->connection );
 		return $owned->locked(
 			$manifest,
-			function () use ( $manifest, $owned, $received ): array {
+			function ( Session $session ) use ( $manifest, $owned, $received ): array {
 				if ( ! $owned->exists( $owned->progress() ) ) {
 					throw new DatabaseFailed( 'The completed database rehearsal lost its import ledger.' );
 				}
@@ -85,6 +93,17 @@ final readonly class RehearsalReport {
 				}
 				$count    = 0;
 				$findings = [];
+				// The server did not let the import's sessions switch explicit_defaults_for_timestamp
+				// on: a TIMESTAMP column of the dump that is NOT NULL without a default was created
+				// with an implicit one, as an import by hand on this server would create it. The
+				// tables are not named: the import reads each definition once, in the tick that
+				// creates its table, and records nothing of it beyond the ledger.
+				if ( $session->implicit_timestamps() ) {
+					$findings[] = [
+						'code'  => 'implicit_timestamp_defaults',
+						'table' => '',
+					];
+				}
 				if ( null === $manifest->trigger_tables ) {
 					$findings[] = [
 						'code'  => 'snapshot_triggers_unknown',
@@ -131,6 +150,16 @@ final readonly class RehearsalReport {
 							'table' => $name,
 						];
 					}
+					// A table without a key to order its pages that the dump read at more than one
+					// moment: rows added or removed in between can be missing or in it twice
+					// (ADR 0021). The backup's job warned; the exchange is not held up by it.
+					$read = $manifest->reads[ $number ] ?? null;
+					if ( null !== $read && [] === $read['key'] && false === $read['snapshot'] ) {
+						$findings[] = [
+							'code'  => 'read_by_position',
+							'table' => $name,
+						];
+					}
 					if ( null !== $rows[ $name ]['live_type'] && 'BASE TABLE' !== $rows[ $name ]['live_type'] ) {
 						$findings[] = [
 							'code'  => 'live_object_type',
@@ -167,7 +196,7 @@ final readonly class RehearsalReport {
 					'wordpress_state'    => $this->wordpress_state( $manifest, $owned, $received ),
 					'content_digest'     => Ledger::content_digest( $this->connection, $owned, $manifest ),
 					'swap_preflight'     => [
-						'blockers'                     => array_values( array_unique( [ ...$inspection['blockers'], ...array_column( $findings, 'code' ) ] ) ),
+						'blockers'                     => array_values( array_unique( [ ...$inspection['blockers'], ...array_diff( array_column( $findings, 'code' ), self::NOTES ) ] ) ),
 						'missing_privileges'           => $inspection['missing_privileges'],
 						'required_database_privileges' => SwapCatalog::PRIVILEGES,
 						'required_global_privileges'   => [ 'PROCESS' ],

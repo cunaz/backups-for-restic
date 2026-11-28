@@ -23,6 +23,7 @@ use BackupsForRestic\Exception\DatabaseFailed;
 use BackupsForRestic\Jobs\JobState;
 use BackupsForRestic\Jobs\JobStore;
 use BackupsForRestic\Jobs\JobType;
+use BackupsForRestic\Jobs\Restore\RestoreSteps;
 use BackupsForRestic\Jobs\Restore\StagedDatabase;
 use BackupsForRestic\Restore\Staging;
 use BackupsForRestic\Support\Bytes;
@@ -43,8 +44,8 @@ defined( 'ABSPATH' ) || exit;
  * @phpstan-type Role array{role:string,change:string,added:Listing,removed:Listing,denials_added:Listing,denials_removed:Listing}
  * @phpstan-type Roles array{entries:list<Role>,more:int,readable:bool}
  * @phpstan-type PluginChanges array{deactivated:Plugins,activated:Plugins,copies:Plugins,readable:bool}
- * @phpstan-type State array{kept:list<string>,restored:list<string>,plugin:array{entry:string|null,added:bool},plugins:PluginChanges,roles:Roles,missing_capabilities:list<string>}
- * @phpstan-type Preview array{restore:string,digest:string,applicable:bool,entries:list<Entry>,blockers:list<string>,missing_privileges:list<string>,kept:list<string>,restored:list<string>,plugin:array{entry:string|null,added:bool},plugins:PluginChanges,roles:Roles,missing_capabilities:list<string>}
+ * @phpstan-type State array{kept:list<string>,restored:list<string>,plugin:array{entry:string|null,added:bool},plugins:PluginChanges,roles:Roles,missing_capabilities:list<string>,invisible_primary_key?:bool,implicit_timestamp_defaults?:bool}
+ * @phpstan-type Preview array{restore:string,digest:string,applicable:bool,entries:list<Entry>,blockers:list<string>,missing_privileges:list<string>,kept:list<string>,restored:list<string>,plugin:array{entry:string|null,added:bool},plugins:PluginChanges,roles:Roles,missing_capabilities:list<string>,invisible_primary_key?:bool,implicit_timestamp_defaults?:bool}
  * @phpstan-type Target array{database:string,uuid:string,ids:array<string,string>,schemas:array<string,string>}
  */
 final readonly class DatabaseReview {
@@ -96,6 +97,10 @@ final readonly class DatabaseReview {
 		$job   = $this->jobs->get( $restore );
 		$sha   = $job?->result['database_report_sha256'] ?? '';
 		$files = $this->staging->files_directory( $restore, $this->hours, $retained );
+		if ( RestoreSteps::NO_DATABASE === $job?->error?->code ) {
+			// The rehearsal found that the snapshot holds no database dump: a new one would too.
+			JobConflict::raise( 'The snapshot of this restore holds no database dump.', [ 'code' => RestoreSteps::NO_DATABASE ] );
+		}
 		if ( null === $job || JobType::Restore !== $job->type || JobState::Succeeded !== $job->state || ! is_string( $sha ) || 1 !== preg_match( '/\A[a-f0-9]{64}\z/', $sha ) || null === $files ) {
 			JobConflict::raise( 'Stage and rehearse the complete database before applying it.', [ 'code' => 'database_review_required' ] );
 		}
@@ -133,7 +138,9 @@ final readonly class DatabaseReview {
 				$blockers[] = $finding['code'];
 			}
 		}
-		$rows = $connection->rows( 'SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND CAST(LEFT(TABLE_NAME,' . strlen( $this->prefix ) . ') AS BINARY)=' . Session::literal( $this->prefix ) . ' ORDER BY TABLE_NAME LIMIT ' . ( Manifest::MAX_TABLES + 1 ) );
+		// The names as stored, whatever character set the site's connection returns results in:
+		// a latin1 connection would turn a name in another script into question marks.
+		$rows = $connection->rows( 'SELECT CAST(TABLE_NAME AS BINARY) AS TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND CAST(LEFT(TABLE_NAME,' . strlen( $this->prefix ) . ') AS BINARY)=' . Session::literal( $this->prefix ) . ' ORDER BY TABLE_NAME LIMIT ' . ( Manifest::MAX_TABLES + 1 ) );
 		if ( count( $rows ) > Manifest::MAX_TABLES ) {
 			$blockers[] = 'table_count';
 		}
@@ -185,8 +192,23 @@ final readonly class DatabaseReview {
 		];
 		return [
 			// Every copy, also beyond those that the review shows: which entries are copies follows
-			// from the files on the site, not from the backup.
-			'preview'      => self::summary( $restore, $user, $entries, $blockers, $inspection['missing_privileges'], [ 'apply', $sha, $target, $authority, $facts['capabilities'], $facts['copies'] ], $facts['state'] ),
+			// from the files on the site, not from the backup. Whether the tables of the backup
+			// without a primary key come live with an invisible one, which the server adds and the
+			// site's account cannot switch off, and whether the apply's import creates TIMESTAMP
+			// columns with the server's implicit defaults, which MySQL 8.0.18 and later let every
+			// account switch off for its session; neither is a blocker.
+			'preview'      => self::summary(
+				$restore,
+				$user,
+				$entries,
+				$blockers,
+				$inspection['missing_privileges'],
+				[ 'apply', $sha, $target, $authority, $facts['capabilities'], $facts['copies'] ],
+				$facts['state'] + [
+					'invisible_primary_key'       => $review['invisible_keys'],
+					'implicit_timestamp_defaults' => $review['implicit_timestamps'],
+				]
+			),
 			'source'       => $source,
 			'authority'    => $authority,
 			'path'         => $report['source_directory'],
@@ -420,7 +442,8 @@ final readonly class DatabaseReview {
 	 * Binds one visible plan and its private physical inputs to its confirming user. Version 2
 	 * of the digest covered what the exchange keeps and how the generations differ; version 3
 	 * covers the other copies of this plugin that the review shows, and every one of them in the
-	 * private inputs, so no review from before either can be confirmed.
+	 * private inputs, beside whether the tables come live with an invisible primary key and keep
+	 * the server's implicit TIMESTAMP defaults, so no review from before either can be confirmed.
 	 *
 	 * @param string       $restore Restore identifier.
 	 * @param int          $user Current user ID.

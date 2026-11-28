@@ -122,12 +122,14 @@ final class TableFile {
 				'SET UNIQUE_CHECKS = 0;',
 				'DROP TABLE IF EXISTS ' . $name . ';',
 			];
+			// A header line is no longer than a definition: its bound, not the 16 MiB of a row's
+			// statement, so that no read of a header takes that much.
 			foreach ( $header as $expected ) {
-				if ( $expected !== $this->line() ) {
+				if ( $expected !== $this->line( CreateStatement::MAX_BYTES ) ) {
 					throw new FormatException( 'The staged database table header differs from the dump format.' );
 				}
 			}
-			$definition          = $this->line();
+			$definition          = $this->line( CreateStatement::MAX_BYTES );
 			$this->create        = CreateStatement::parse( $definition, $this->table['name'], $shadow, $owner );
 			$this->data_offset   = $this->position();
 			$header              = implode( "\n", $header ) . "\n" . $definition;
@@ -241,11 +243,12 @@ final class TableFile {
 	/**
 	 * Reads exactly one bounded physical line; embedded newlines must be SQL escapes.
 	 *
+	 * @param positive-int $limit Longest line in bytes, without its LF.
 	 * @return string Complete line without LF.
 	 * @throws FormatException If a line is missing, oversized or unfinished.
 	 */
-	private function line(): string {
-		$line = null === $this->handle ? false : fgets( $this->handle, SqlLexer::MAX_BYTES + 2 );
+	private function line( int $limit = SqlLexer::MAX_BYTES ): string {
+		$line = null === $this->handle ? false : fgets( $this->handle, $limit + 2 );
 		if ( false === $line || ! str_ends_with( $line, "\n" ) ) {
 			throw new FormatException( 'A staged database statement is missing, too large or unfinished.' );
 		}
