@@ -9,6 +9,7 @@ use BackupsForRestic\Crypto\ScryptParameters;
 use BackupsForRestic\Crypto\SystemRandom;
 use BackupsForRestic\Engine\Identity;
 use BackupsForRestic\Engine\MemoryBudget;
+use BackupsForRestic\Engine\RangePlan;
 use BackupsForRestic\Engine\Repository;
 use BackupsForRestic\Engine\Restore\BlobBatch;
 use BackupsForRestic\Exception\AuthenticationFailed;
@@ -101,6 +102,19 @@ final class RestoreBlobBatchTest extends TestCase {
 			},
 			$ids
 		);
+	}
+
+	/**
+	 * What the budget says that reading the blobs as one group takes (RangePlan).
+	 */
+	private static function plan( PackEntry ...$entries ): int {
+		$plan = new RangePlan();
+		$last = array_pop( $entries );
+		self::assertNotNull( $last );
+		foreach ( $entries as $entry ) {
+			$plan->add( $entry );
+		}
+		return $plan->with( $last );
 	}
 
 	/**
@@ -283,7 +297,7 @@ final class RestoreBlobBatchTest extends TestCase {
 		$entries = $this->entries( $ids );
 		// Two uncompressed blobs of 3 MiB: their response, held three times, takes more than
 		// opening the first one beside it. Every string has memory of its own.
-		$two = MemoryBudget::range( $entries[0]->length + $entries[1]->length, $entries[0], $entries[1] );
+		$two = self::plan( $entries[0], $entries[1] );
 		self::assertSame( MemoryBudget::response( $entries[0]->length + $entries[1]->length ), $two );
 		self::assertGreaterThan( MemoryBudget::opening( $entries[0], $entries[0]->length + $entries[1]->length ), $two );
 
@@ -309,7 +323,7 @@ final class RestoreBlobBatchTest extends TestCase {
 		self::assertGreaterThan( MemoryBudget::BLOCK, $entries[2]->length );
 		// Compressed blobs are decoded into twice their content: the first one, opened beside the
 		// whole group of two, is the most that reading the two takes.
-		$two = MemoryBudget::range( $entries[0]->length + $entries[1]->length, $entries[0], $entries[1] );
+		$two = self::plan( $entries[0], $entries[1] );
 		self::assertSame( MemoryBudget::opening( $entries[0], $entries[0]->length + $entries[1]->length ), $two );
 		self::assertGreaterThan( MemoryBudget::response( $entries[0]->length + $entries[1]->length ), $two );
 
@@ -318,7 +332,7 @@ final class RestoreBlobBatchTest extends TestCase {
 		$this->leave( $two - 1 );
 		self::assertSame( self::digests( [ $values[0] ] ), $this->read_digests( $ids, 0 ) );
 		// The group of the last two: the last blob, opened by itself, takes the most.
-		$last = MemoryBudget::range( $entries[1]->length + $entries[2]->length, $entries[1], $entries[2] );
+		$last = self::plan( $entries[1], $entries[2] );
 		self::assertSame( MemoryBudget::opening( $entries[2], 0 ), $last );
 		$this->leave( $last );
 		self::assertSame(
@@ -336,6 +350,30 @@ final class RestoreBlobBatchTest extends TestCase {
 	}
 
 	/**
+	 * Blobs of 50, 500 and 50 KB: by itself each takes a block to open, and the middle one, opened
+	 * beside the whole group of 600 KB, takes two. With one byte less than that left, the group ends
+	 * before the third blob (RangePlan). Counted beside the group was only the blob whose opening
+	 * by itself takes the most, the first one; the group was read whole and ran into PHP's limit in
+	 * a heap without a free run of the middle blob's size (ReadMemoryTest).
+	 */
+	public function test_a_group_ends_before_a_blob_beside_which_an_earlier_one_would_take_more_than_the_memory_left(): void {
+		$values  = [ random_bytes( 51168 ), random_bytes( 511968 ), random_bytes( 51168 ) ];
+		$ids     = $this->pack( $values );
+		$entries = $this->entries( $ids );
+		$group   = $entries[0]->length + $entries[1]->length + $entries[2]->length;
+		self::assertSame( MemoryBudget::opening( $entries[0], 0 ), MemoryBudget::opening( $entries[1], 0 ) );
+		self::assertSame( MemoryBudget::BLOCK, MemoryBudget::opening( $entries[0], $group ) );
+		$three = MemoryBudget::opening( $entries[1], $group );
+		self::assertSame( 2 * MemoryBudget::BLOCK, $three );
+
+		$this->leave( $three );
+		self::assertSame( self::digests( $values ), $this->read_digests( $ids, 0 ), 'With what the middle blob takes beside the group left, the group is read whole.' );
+		$this->leave( $three - 1 );
+		self::assertSame( self::digests( [ $values[0], $values[1] ] ), $this->read_digests( $ids, 0 ), 'One byte less, and the group ends before the third blob.' );
+		self::assertSame( 2, $this->counted->loads['data'] );
+	}
+
+	/**
 	 * In a process of its own, whose blocks are filled first so that the range must take a new
 	 * block when it arrives: then less than a block is left, and measuring again would count a
 	 * new block for the copies of the blob, which find room in the block of the range. The range
@@ -346,7 +384,7 @@ final class RestoreBlobBatchTest extends TestCase {
 		$values  = [ random_bytes( 600000 ) ];
 		$ids     = $this->pack( $values );
 		$entries = $this->entries( $ids );
-		$alone   = MemoryBudget::range( $entries[0]->length, null, $entries[0] );
+		$alone   = self::plan( $entries[0] );
 		self::assertSame( MemoryBudget::BLOCK, $alone );
 		$expected = self::digests( $values );
 		// Strings of the range's 147 pages fill every run of free pages that is as long, until PHP
@@ -371,7 +409,7 @@ final class RestoreBlobBatchTest extends TestCase {
 		// A blob of 600,000 bytes: its three copies fit into one new block while it arrives, and
 		// again while it is decrypted. The next blob, of 3 MiB, has memory of its own and does
 		// not fit beside it.
-		$alone = MemoryBudget::range( $entries[0]->length, null, $entries[0] );
+		$alone = self::plan( $entries[0] );
 		self::assertSame( MemoryBudget::BLOCK, $alone );
 
 		$this->leave( $alone );
@@ -411,7 +449,7 @@ final class RestoreBlobBatchTest extends TestCase {
 		$values     = [ random_bytes( 3 * self::MIB ) ];
 		$ids        = $this->pack( $values );
 		$entries    = $this->entries( $ids );
-		$alone      = MemoryBudget::range( $entries[0]->length, null, $entries[0] );
+		$alone      = self::plan( $entries[0] );
 		$kept       = [];
 		$repository = Repository::open(
 			new HookedBackend(
@@ -508,7 +546,7 @@ final class RestoreBlobBatchTest extends TestCase {
 		$values  = [ random_bytes( 3 * self::MIB ), random_bytes( 3 * self::MIB ) ];
 		$ids     = $this->pack( $values );
 		$entries = $this->entries( $ids );
-		$two     = MemoryBudget::range( $entries[0]->length + $entries[1]->length, $entries[0], $entries[1] );
+		$two     = self::plan( $entries[0], $entries[1] );
 		$churn   = static function (): void {
 			$small = [];
 			for ( $i = 0; $i < 100000; ++$i ) {

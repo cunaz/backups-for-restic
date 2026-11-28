@@ -18,6 +18,7 @@ use BackupsForRestic\Engine\Identity;
 use BackupsForRestic\Engine\IndexCache;
 use BackupsForRestic\Engine\Locking;
 use BackupsForRestic\Engine\MemoryBudget;
+use BackupsForRestic\Engine\RangePlan;
 use BackupsForRestic\Engine\Repository;
 use BackupsForRestic\Exception\BackendException;
 use BackupsForRestic\Exception\InvalidArgument;
@@ -1197,14 +1198,14 @@ final class CheckTest extends TestCase {
 	}
 
 	/**
-	 * What reading the largest blob of the repository takes by itself (MemoryBudget::range()).
+	 * What reading the largest blob of the repository takes by itself (RangePlan).
 	 */
 	private function largest_blob(): int {
 		$largest = 0;
 		foreach ( array_keys( $this->backend->list( ObjectType::Index ) ) as $name ) {
 			foreach ( IndexFile::decode( $this->repository->load_unpacked( ObjectType::Index, Id::from_hex( $name ) ) ) as $entries ) {
 				foreach ( $entries as $entry ) {
-					$largest = max( $largest, MemoryBudget::range( $entry->length, null, $entry ) );
+					$largest = max( $largest, ( new RangePlan() )->with( $entry ) );
 				}
 			}
 		}
@@ -1528,7 +1529,9 @@ final class CheckTest extends TestCase {
 			// Two blobs: their response, held three times, takes more than opening the first one
 			// beside them.
 			$entry = new PackEntry( BlobType::Data, Id::of( 'blob' ), 0, $stored );
-			$two   = MemoryBudget::range( 2 * $stored, $entry, $entry );
+			$plan  = new RangePlan();
+			$plan->add( $entry );
+			$two = $plan->with( $entry );
 			self::assertSame( MemoryBudget::response( 2 * $stored ), $two );
 			self::assertGreaterThan( MemoryBudget::opening( $entry, 2 * $stored ), $two );
 			[ $findings, $ranges ] = $this->read_one_pack( $name, static fn (): MemoryBudget => self::leaving( $two ) );
@@ -1537,6 +1540,34 @@ final class CheckTest extends TestCase {
 			[ $findings, $ranges ] = $this->read_one_pack( $name, static fn (): MemoryBudget => self::leaving( $two - 1 ) );
 			self::assertSame( [], $findings );
 			self::assertSame( 2 + 4 + 1, $ranges );
+		} finally {
+			unset( $this->backend->objects['data'][ $name ] );
+		}
+	}
+
+	/**
+	 * Blobs of 50, 500 and 50 KB in one pack: by itself each takes a block to open, and the middle
+	 * one, opened beside a piece of all three, takes two. With one byte less than that left, the
+	 * piece ends before the third blob (RangePlan). Counted beside the piece was only the blob
+	 * whose opening by itself takes the most, the first one; the piece of three was read and ran
+	 * into PHP's limit in a heap without a free run of the middle blob's size (ReadMemoryTest).
+	 */
+	public function test_a_piece_ends_before_a_blob_beside_which_an_earlier_one_would_take_more_than_the_memory_left(): void {
+		$name = $this->add_pack( [ 51168, 511968, 51168 ] );
+		try {
+			$first  = new PackEntry( BlobType::Data, Id::of( 'first' ), 0, 51200 );
+			$middle = new PackEntry( BlobType::Data, Id::of( 'middle' ), 51200, 512000 );
+			self::assertSame( MemoryBudget::opening( $first, 0 ), MemoryBudget::opening( $middle, 0 ) );
+			self::assertSame( MemoryBudget::BLOCK, MemoryBudget::opening( $first, 614400 ) );
+			$three = MemoryBudget::opening( $middle, 614400 );
+			self::assertSame( 2 * MemoryBudget::BLOCK, $three );
+			// Two header reads, the blobs in pieces, and the header as the rest of the pack.
+			[ $findings, $ranges ] = $this->read_one_pack( $name, static fn (): MemoryBudget => self::leaving( $three ) );
+			self::assertSame( [], $findings );
+			self::assertSame( 2 + 1 + 1, $ranges, 'With what the middle blob takes beside the piece left, the three blobs are one piece.' );
+			[ $findings, $ranges ] = $this->read_one_pack( $name, static fn (): MemoryBudget => self::leaving( $three - 1 ) );
+			self::assertSame( [], $findings );
+			self::assertSame( 2 + 2 + 1, $ranges, 'One byte less, and the piece ends before the third blob.' );
 		} finally {
 			unset( $this->backend->objects['data'][ $name ] );
 		}
@@ -1552,7 +1583,7 @@ final class CheckTest extends TestCase {
 		$name = $this->compressed_pack( [ self::text( 7 * 1048576, 1 ), self::text( 7 * 1048576, 2 ) ] );
 		try {
 			$entries = PackReader::read_header( $this->repository->cipher(), substr( $this->backend->objects['data'][ $name ], -4 - unpack( 'V', substr( $this->backend->objects['data'][ $name ], -4 ) )[1], -4 ), strlen( $this->backend->objects['data'][ $name ] ) );
-			$needs   = array_map( static fn ( PackEntry $entry ): int => MemoryBudget::range( $entry->length, null, $entry ), $entries );
+			$needs   = array_map( static fn ( PackEntry $entry ): int => ( new RangePlan() )->with( $entry ), $entries );
 			foreach ( $entries as $number => $entry ) {
 				self::assertGreaterThan( MemoryBudget::BLOCK, $entry->length );
 				// The frame, and what the decoder requires for twice the content; far more than the
@@ -1712,7 +1743,7 @@ final class CheckTest extends TestCase {
 	public function test_a_blob_that_fits_the_memory_left_exactly_is_opened(): void {
 		// A blob of 2.5 MiB: its copies have memory of their own, so what it takes is exact.
 		$name = $this->add_pack( [ 2621440 ] );
-		$need = MemoryBudget::range( 2621472, null, new PackEntry( BlobType::Data, Id::of( 'blob' ), 0, 2621472 ) );
+		$need = ( new RangePlan() )->with( new PackEntry( BlobType::Data, Id::of( 'blob' ), 0, 2621472 ) );
 		try {
 			[ $findings ] = $this->read_one_pack( $name, static fn (): MemoryBudget => self::leaving( $need ) );
 			self::assertSame( [], $findings, 'With exactly its need left, the blob is verified.' );
@@ -1744,7 +1775,7 @@ final class CheckTest extends TestCase {
 	 */
 	public function test_memory_that_other_code_keeps_while_a_piece_arrives_leaves_its_blob_unverified(): void {
 		$name       = $this->add_pack( [ 3 * 1048576 ] );
-		$need       = MemoryBudget::range( 3 * 1048576 + 32, null, new PackEntry( BlobType::Data, Id::of( 'blob' ), 0, 3 * 1048576 + 32 ) );
+		$need       = ( new RangePlan() )->with( new PackEntry( BlobType::Data, Id::of( 'blob' ), 0, 3 * 1048576 + 32 ) );
 		$kept       = [];
 		$repository = null;
 		$backend    = new HookedBackend(
@@ -1814,7 +1845,7 @@ final class CheckTest extends TestCase {
 	#[RunInSeparateProcess]
 	public function test_php_gives_back_what_it_keeps_when_a_blob_would_not_fit_otherwise(): void {
 		$name              = $this->add_pack( [ 3 * 1048576 ] );
-		$need              = MemoryBudget::range( 3 * 1048576 + 32, null, new PackEntry( BlobType::Data, Id::of( 'blob' ), 0, 3 * 1048576 + 32 ) );
+		$need              = ( new RangePlan() )->with( new PackEntry( BlobType::Data, Id::of( 'blob' ), 0, 3 * 1048576 + 32 ) );
 		[ $churn, $freed ] = self::churn();
 		[ $findings ]      = $this->read_one_pack(
 			$name,
@@ -1851,7 +1882,7 @@ final class CheckTest extends TestCase {
 	#[RunInSeparateProcess]
 	public function test_a_blob_whose_piece_took_the_block_of_its_plan_is_opened_as_planned(): void {
 		$name = $this->add_pack( [ 600000 ] );
-		$need = MemoryBudget::range( 600032, null, new PackEntry( BlobType::Data, Id::of( 'blob' ), 0, 600032 ) );
+		$need = ( new RangePlan() )->with( new PackEntry( BlobType::Data, Id::of( 'blob' ), 0, 600032 ) );
 		self::assertSame( MemoryBudget::BLOCK, $need );
 		$fill = array_fill( 0, 4096, '' );
 		$made = 0;

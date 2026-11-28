@@ -40,7 +40,8 @@ defined( 'ABSPATH' ) || exit;
  * a range takes follows from the copies that exist at once (ADR 0036): the response while it
  * arrives, and then, blob by blob, the range beside what opening the blob takes. The range is
  * let go when its last blob is taken out of it. A reader measures the memory left before a
- * download (measure()) and makes its range smaller when it does not fit, down to one blob.
+ * download (measure()) and makes its range smaller when it does not fit, down to one blob
+ * (RangePlan).
  *
  * Each copy is counted as what PHP reserves for it (reserves()), not by its length. A string
  * too large for one of PHP's blocks of 2 MiB gets memory of its own, rounded up to the
@@ -87,8 +88,11 @@ final class MemoryBudget {
 	 */
 	public const int RESPONSE_HEAD = 4096;
 
-	/** The pages inside a block, of which the first holds the block's own header. */
-	private const int BLOCK_PAGE = 4096;
+	/**
+	 * A page of a block: a string smaller than a block takes whole pages of one, of which a block
+	 * has 512 and the first holds the block's own header.
+	 */
+	public const int BLOCK_PAGE = 4096;
 
 	/** The pages of a block that allocations can use. */
 	private const int BLOCK_PAGES = 511;
@@ -302,6 +306,17 @@ final class MemoryBudget {
 	}
 
 	/**
+	 * Whether opening a stored blob decodes it: it is compressed, and claims no more content than
+	 * Compression decodes at all; a blob that claims more is refused before its frame is decoded.
+	 *
+	 * @param PackEntry $entry Index or header entry of the blob.
+	 * @return bool Whether it is decoded.
+	 */
+	public static function decoded( PackEntry $entry ): bool {
+		return 0 !== $entry->uncompressed_length && $entry->uncompressed_length <= Compression::MAX_DECOMPRESSED_SIZE;
+	}
+
+	/**
 	 * What opening one stored blob takes beside the memory in use, with the range it was read in
 	 * still held or not: while it is decrypted, its stored bytes, the ciphertext without nonce
 	 * and tag, and the plaintext; for a compressed blob then, while it is decoded, the decrypted
@@ -319,7 +334,7 @@ final class MemoryBudget {
 		$held       = 0 === $range ? [] : [ $range ];
 		$frame      = $entry->length - Cipher::OVERHEAD;
 		$decrypting = self::step( [ ...$held, $entry->length, $frame, $frame ], 0, $room );
-		if ( 0 === $entry->uncompressed_length || $entry->uncompressed_length > Compression::MAX_DECOMPRESSED_SIZE ) {
+		if ( ! self::decoded( $entry ) ) {
 			return $decrypting;
 		}
 		return max( $decrypting, self::step( [ ...$held, $frame ], self::decoding( $entry->uncompressed_length ), $room ) );
@@ -347,7 +362,7 @@ final class MemoryBudget {
 		} else {
 			$decrypting = max( self::step( [ $entry->length ], 0, $room ), self::step( [ $entry->length, $frame, $frame ], 0, $room ) - $released );
 		}
-		if ( 0 === $entry->uncompressed_length || $entry->uncompressed_length > Compression::MAX_DECOMPRESSED_SIZE ) {
+		if ( ! self::decoded( $entry ) ) {
 			return max( 0, $decrypting );
 		}
 		return max( 0, $decrypting, self::step( [ $frame ], self::decoding( $entry->uncompressed_length ), $room ) - $released );
@@ -374,23 +389,9 @@ final class MemoryBudget {
 	}
 
 	/**
-	 * Of two blobs, the one whose opening takes the most by itself.
-	 *
-	 * @param PackEntry|null $one   A blob, or none.
-	 * @param PackEntry|null $other Another blob, or none.
-	 * @return PackEntry|null The larger one, or the one given.
-	 */
-	public static function larger( ?PackEntry $one, ?PackEntry $other ): ?PackEntry {
-		if ( null === $one || null === $other ) {
-			return $one ?? $other;
-		}
-		return self::opening( $other, 0 ) > self::opening( $one, 0 ) ? $other : $one;
-	}
-
-	/**
 	 * Takes a blob's stored bytes out of the range it was downloaded in. The last blob takes the
 	 * range with it: the caller passes the result on as a temporary value, and the blob is then
-	 * opened beside nothing else of the range (range()).
+	 * opened beside nothing else of the range (RangePlan).
 	 *
 	 * @param string $range  Downloaded range; emptied when the last blob is taken.
 	 * @param int    $start  Offset of the blob in the range.
@@ -404,25 +405,6 @@ final class MemoryBudget {
 			$range = '';
 		}
 		return $bytes;
-	}
-
-	/**
-	 * What reading a range of stored blobs takes beside the memory in use: the response while it
-	 * arrives (response()); then each blob but the last beside the whole range; then the last
-	 * one alone, because the range is let go when it is taken out.
-	 *
-	 * @param int            $range  Bytes of the range.
-	 * @param PackEntry|null $before Of the blobs before the last one that are opened, the one whose opening takes the most; null for none.
-	 * @param PackEntry|null $last   The last blob that is opened; null for a range without one.
-	 * @param int            $room   What may be taken (measure()); with less than the most it can take, PHP is asked (step()).
-	 * @return int Bytes.
-	 */
-	public static function range( int $range, ?PackEntry $before, ?PackEntry $last, int $room = PHP_INT_MAX ): int {
-		return max(
-			self::response( $range, $room ),
-			null === $before ? 0 : self::opening( $before, $range, $room ),
-			null === $last ? 0 : self::opening( $last, 0, $room )
-		);
 	}
 
 	/**

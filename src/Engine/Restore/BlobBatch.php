@@ -12,6 +12,7 @@ namespace BackupsForRestic\Engine\Restore;
 use BackupsForRestic\Backend\ObjectType;
 use BackupsForRestic\Crypto\Cipher;
 use BackupsForRestic\Engine\MemoryBudget;
+use BackupsForRestic\Engine\RangePlan;
 use BackupsForRestic\Engine\Repository;
 use BackupsForRestic\Exception\FormatException;
 use BackupsForRestic\Exception\IndexTooLarge;
@@ -53,7 +54,7 @@ final class BlobBatch {
 	 * Downloads one bounded group and hands its blobs, verified, to the writer one at a time.
 	 *
 	 * With a memory budget the group also stays within what the memory left can take
-	 * (MemoryBudget::range()): it ends before a blob that would not fit, and a first blob that
+	 * (RangePlan): it ends before a blob that would not fit, and a first blob that
 	 * does not fit by itself is refused before anything is downloaded. Only when the group
 	 * would be cut or refused does PHP first give back what it keeps for reuse. Once the group
 	 * has arrived, and other code kept memory meanwhile, the memory left is measured again
@@ -81,9 +82,7 @@ final class BlobBatch {
 		$pack      = null;
 		$offset    = 0;
 		$length    = 0;
-		// Of the blobs before the latest one, the one whose opening takes the most.
-		$before = null;
-		$latest = null;
+		$plan      = new RangePlan();
 		if ( null !== $memory ) {
 			$room = $memory->measure();
 		}
@@ -103,14 +102,12 @@ final class BlobBatch {
 			if ( null !== $pack && ( ! $pack->equals( $location->pack ) || $entry->offset !== $offset + $length || $entry->length > self::MAX_BYTES - $length ) ) {
 				break;
 			}
-			$prior = null;
 			if ( null !== $memory ) {
-				$prior = MemoryBudget::larger( $before, $latest );
-				$need  = MemoryBudget::range( $length + $entry->length, $prior, $entry, $room );
+				$need = $plan->with( $entry, $room );
 				if ( $need > $room && ! $given ) {
 					$given = true;
 					$room  = $memory->measure( true );
-					$need  = MemoryBudget::range( $length + $entry->length, $prior, $entry, $room );
+					$need  = $plan->with( $entry, $room );
 				}
 				if ( $need > $room ) {
 					if ( null === $pack ) {
@@ -131,8 +128,7 @@ final class BlobBatch {
 			}
 			$locations[ $number ] = $entry;
 			$length              += $entry->length;
-			$before               = $prior;
-			$latest               = $entry;
+			$plan->add( $entry );
 		}
 		if ( null === $pack ) {
 			throw new FormatException( 'The restore could not plan a data range.' );

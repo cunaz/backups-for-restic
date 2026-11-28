@@ -311,7 +311,11 @@ final class ReadMemoryTest extends TestCase {
 	 * bytes after it, is read through three copies of its response as WordPress holds them; so
 	 * is a group whose raw copy, with the response's head in front, takes a page more than its
 	 * body, which ran into PHP's limit before the budget counted that head
-	 * (MemoryBudget::RESPONSE_HEAD).
+	 * (MemoryBudget::RESPONSE_HEAD). So are groups and pieces in which a blob before the last
+	 * takes more beside the range than the blob whose opening by itself takes the most: they ran
+	 * into PHP's limit, or were refused after their download, while the budget counted only that
+	 * one beside the range (RangePlan), in a heap whose blocks have no free run of the longest
+	 * blob's size left as well as in a quiet one.
 	 *
 	 * @return iterable<string, array{string, list<string>, string, bool}>
 	 */
@@ -325,6 +329,11 @@ final class ReadMemoryTest extends TestCase {
 			yield $job . ': chunk of 1.5 MiB that compresses, blocks cut up' => [ $job, [ 'ztext:1572864' ], 'fragmented', false ];
 			yield $job . ': uncompressed chunk of 1.1 MiB, blocks cut up' => [ $job, [ 'raw:1153434' ], 'fragmented', false ];
 			yield $job . ': blob of 200 bytes without a declared size' => [ $job, [ 'ztiny:200' ], 'quiet', false ];
+			foreach ( [ 'quiet', 'full' ] as $state ) {
+				yield $job . ': blobs of 50, 500 and 50 KB, the middle one beside the range, ' . $state => [ $job, [ 'raw:51168', 'raw:511968', 'raw:51168' ], $state, true ];
+				yield $job . ': a compressed blob of 1.1 MB content, then raw blobs of 1.1 MB and 270 KB, the first raw one beside the range, ' . $state => [ $job, [ 'zmix:1100000:39900', 'raw:1153400', 'raw:274504' ], $state, true ];
+			}
+			yield $job . ': four compressed blobs, each decoded beside the range' => [ $job, [ 'zmix:635428:476400', 'zmix:681502:347400', 'zmix:542422:292700', 'zmix:668410:554600' ], 'quiet', true ];
 		}
 		foreach ( [ 'quiet', 'churn', 'fragmented' ] as $state ) {
 			yield 'restore: two chunks that fill a group, three copies of the response, ' . $state => [ 'restore', [ 'raw:8388576', 'raw:8388576' ], $state, true ];

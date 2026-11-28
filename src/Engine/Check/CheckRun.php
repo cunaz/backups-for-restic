@@ -19,6 +19,7 @@ use BackupsForRestic\Engine\Locking;
 use BackupsForRestic\Engine\MemoryBudget;
 use BackupsForRestic\Engine\Restore\BlobBatch;
 use BackupsForRestic\Engine\Prune\PackTable;
+use BackupsForRestic\Engine\RangePlan;
 use BackupsForRestic\Engine\Repository;
 use BackupsForRestic\Exception\BackendException;
 use BackupsForRestic\Exception\FormatException;
@@ -771,7 +772,7 @@ final class CheckRun {
 	 * and the blobs show.
 	 *
 	 * With a memory budget a piece is no larger than the memory left can take
-	 * (MemoryBudget::range()), measured before each piece. Memory keeps a blob from being
+	 * (RangePlan), measured before each piece. Memory keeps a blob from being
 	 * opened, never the pack from being read: a blob whose opening does not fit by itself, or
 	 * no longer fits once its piece has arrived beside memory that other code kept meanwhile
 	 * (MemoryBudget::arrived_alone()), or whose decoding the decoder finds too large
@@ -811,16 +812,18 @@ final class CheckRun {
 			$given    = false;
 			$room     = PHP_INT_MAX;
 			$unread   = '';
+			// A piece of the next blob by itself.
+			$single = new RangePlan();
 			while ( $offset < $size ) {
 				if ( null !== $memory ) {
 					$room = $memory->measure();
 				}
 				$open = isset( $entries[ $next ] ) && $entries[ $next ]->offset === $offset && self::opened( $statuses, $skipped, $next );
-				if ( $open && null !== $memory && MemoryBudget::range( $entries[ $next ]->length, null, $entries[ $next ], $room ) > $room ) {
+				if ( $open && null !== $memory && $single->with( $entries[ $next ], $room ) > $room ) {
 					// Only now: giving back what PHP keeps costs time in a heap of many small strings.
 					$room  = $given ? $room : $memory->measure( true );
 					$given = true;
-					if ( MemoryBudget::range( $entries[ $next ]->length, null, $entries[ $next ], $room ) > $room ) {
+					if ( $single->with( $entries[ $next ], $room ) > $room ) {
 						$skipped[ $next ] = true;
 						$open             = false;
 					}
@@ -1059,7 +1062,7 @@ final class CheckRun {
 	/**
 	 * The next piece of blobs to open: whole blobs from the next entry on, all of them to be
 	 * opened, together at most $limit bytes unless a single blob is larger, and no more than
-	 * $room can take beside the memory in use (MemoryBudget::range()). The header lists its
+	 * $room can take beside the memory in use (RangePlan). The header lists its
 	 * blobs back to back from offset 0, so the pieces of blobs and the pieces between them
 	 * (verify_pack()) cover the pack exactly once.
 	 *
@@ -1073,20 +1076,17 @@ final class CheckRun {
 	 * @return array{int, int} End of the piece (exclusive) and the first entry after it.
 	 */
 	private static function blob_piece( array $entries, array $statuses, array $skipped, int $next, int $offset, int $limit, int $room ): array {
-		$end    = $offset;
-		$last   = $next;
-		$before = null;
-		$latest = null;
+		$end  = $offset;
+		$last = $next;
+		$plan = new RangePlan();
 		while ( isset( $entries[ $last ] ) && self::opened( $statuses, $skipped, $last ) ) {
 			$entry  = $entries[ $last ];
 			$length = $entry->offset + $entry->length - $offset;
-			$prior  = MemoryBudget::larger( $before, $latest );
-			if ( $last !== $next && ( $length > $limit || MemoryBudget::range( $length, $prior, $entry, $room ) > $room ) ) {
+			if ( $last !== $next && ( $length > $limit || $plan->with( $entry, $room ) > $room ) ) {
 				break;
 			}
-			$before = $prior;
-			$latest = $entry;
-			$end    = $entry->offset + $entry->length;
+			$plan->add( $entry );
+			$end = $entry->offset + $entry->length;
 			++$last;
 		}
 		return [ $end, $last ];

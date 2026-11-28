@@ -62,6 +62,9 @@ BackupsForRestic\Tests\Unit\Engine\ReadMemoryTest::test_what_the_budget_lets_thr
 BackupsForRestic\Tests\Unit\Engine\ReadMemoryTest::test_what_the_budget_lets_through_is_not_refused_for_memory_once_it_is_downloaded with data set "restore: chunk of 1.5 MiB that compresses, small strings while it arrives"
 BackupsForRestic\Tests\Unit\Engine\ReadMemoryTest::test_what_the_budget_lets_through_is_not_refused_for_memory_once_it_is_downloaded with data set "restore: chunk of 1.5 MiB that compresses, blocks cut up"
 BackupsForRestic\Tests\Unit\Engine\ReadMemoryTest::test_what_the_budget_lets_through_is_not_refused_for_memory_once_it_is_downloaded with data set "restore: blob of 200 bytes without a declared size"
+BackupsForRestic\Tests\Unit\Engine\ReadMemoryTest::test_what_the_budget_lets_through_is_not_refused_for_memory_once_it_is_downloaded with data set "restore: a compressed blob of 1.1 MB content, then raw blobs of 1.1 MB and 270 KB, the first raw one beside the range, quiet"
+BackupsForRestic\Tests\Unit\Engine\ReadMemoryTest::test_what_the_budget_lets_through_is_not_refused_for_memory_once_it_is_downloaded with data set "restore: a compressed blob of 1.1 MB content, then raw blobs of 1.1 MB and 270 KB, the first raw one beside the range, full"
+BackupsForRestic\Tests\Unit\Engine\ReadMemoryTest::test_what_the_budget_lets_through_is_not_refused_for_memory_once_it_is_downloaded with data set "restore: four compressed blobs, each decoded beside the range"
 BackupsForRestic\Tests\Unit\Engine\ReadMemoryTest::test_what_the_budget_lets_through_is_not_refused_for_memory_once_it_is_downloaded with data set "check: full chunk in raw blocks"
 BackupsForRestic\Tests\Unit\Engine\ReadMemoryTest::test_what_the_budget_lets_through_is_not_refused_for_memory_once_it_is_downloaded with data set "check: full chunk in raw blocks, small strings while it arrives"
 BackupsForRestic\Tests\Unit\Engine\ReadMemoryTest::test_what_the_budget_lets_through_is_not_refused_for_memory_once_it_is_downloaded with data set "check: full chunk that compresses"
@@ -69,6 +72,9 @@ BackupsForRestic\Tests\Unit\Engine\ReadMemoryTest::test_what_the_budget_lets_thr
 BackupsForRestic\Tests\Unit\Engine\ReadMemoryTest::test_what_the_budget_lets_through_is_not_refused_for_memory_once_it_is_downloaded with data set "check: chunk of 1.5 MiB that compresses, small strings while it arrives"
 BackupsForRestic\Tests\Unit\Engine\ReadMemoryTest::test_what_the_budget_lets_through_is_not_refused_for_memory_once_it_is_downloaded with data set "check: chunk of 1.5 MiB that compresses, blocks cut up"
 BackupsForRestic\Tests\Unit\Engine\ReadMemoryTest::test_what_the_budget_lets_through_is_not_refused_for_memory_once_it_is_downloaded with data set "check: blob of 200 bytes without a declared size"
+BackupsForRestic\Tests\Unit\Engine\ReadMemoryTest::test_what_the_budget_lets_through_is_not_refused_for_memory_once_it_is_downloaded with data set "check: a compressed blob of 1.1 MB content, then raw blobs of 1.1 MB and 270 KB, the first raw one beside the range, quiet"
+BackupsForRestic\Tests\Unit\Engine\ReadMemoryTest::test_what_the_budget_lets_through_is_not_refused_for_memory_once_it_is_downloaded with data set "check: a compressed blob of 1.1 MB content, then raw blobs of 1.1 MB and 270 KB, the first raw one beside the range, full"
+BackupsForRestic\Tests\Unit\Engine\ReadMemoryTest::test_what_the_budget_lets_through_is_not_refused_for_memory_once_it_is_downloaded with data set "check: four compressed blobs, each decoded beside the range"
 BackupsForRestic\Tests\Unit\Engine\RestoreBlobBatchTest::test_a_group_ends_before_a_blob_that_would_be_opened_beside_more_than_the_memory_left
 BackupsForRestic\Tests\Unit\Engine\RestoreBlobBatchTest::test_a_blob_that_the_decoder_finds_too_large_for_the_memory_left_is_refused_as_restore_blob_memory
 BackupsForRestic\Tests\Unit\Format\PackReaderTest::test_the_stored_bytes_of_a_compressed_blob_are_let_go_before_it_is_decoded

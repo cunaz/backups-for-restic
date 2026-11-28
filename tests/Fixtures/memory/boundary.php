@@ -15,6 +15,9 @@
  *   with its headers and hooks; PHP keeps their pages until it gives them back;
  * - fragmented: before the read, strings of 1 MiB fill PHP's blocks of 2 MiB so that none has
  *   room left for a string of more than 1 MiB, and each such string needs a block of its own;
+ * - full: right before the read, strings of as many pages as the ciphertext of the longest blob
+ *   takes fill PHP's blocks, so that none has a free run of that many pages left and every copy
+ *   of a blob that size needs room in a new block;
  * - taken: once a range has arrived, other code keeps 4 MiB, which the budget could not count
  *   before the download (the reader measures again before it opens a blob);
  * - short (a check only): when the pack is read, the limit leaves less than a new block, which
@@ -26,7 +29,8 @@
  * Blobs are given as kind:bytes: raw (stored uncompressed, random), zraw (random in raw zstd
  * blocks, as restic stores a chunk that does not compress), ztext (text that compresses
  * about three times, zstd level 3), ztiny (no declared size and a window of 1 KiB, as restic
- * 0.20.0 writes a blob below 256 bytes).
+ * 0.20.0 writes a blob below 256 bytes), and zmix:bytes:random (that many random bytes, then
+ * the letter a, zstd level 3: a frame of about the random bytes).
  *
  * Usage: php boundary.php <request.json>. Prints JSON: what ended the read ("read" when every
  * blob of the group was read in one range and matched), and for a check the findings and the
@@ -43,12 +47,14 @@ require $request['root'] . '/vendor/autoload.php';
 
 use BackupsForRestic\Backend\Backend;
 use BackupsForRestic\Backend\ObjectType;
+use BackupsForRestic\Crypto\Cipher;
 use BackupsForRestic\Crypto\ScryptParameters;
 use BackupsForRestic\Crypto\SystemRandom;
 use BackupsForRestic\Engine\BlobStore;
 use BackupsForRestic\Engine\Check\CheckRun;
 use BackupsForRestic\Engine\Identity;
 use BackupsForRestic\Engine\MemoryBudget;
+use BackupsForRestic\Engine\RangePlan;
 use BackupsForRestic\Engine\Repository;
 use BackupsForRestic\Engine\Restore\BlobBatch;
 use BackupsForRestic\Exception\PluginException;
@@ -150,13 +156,18 @@ $header     = '';
 $entries    = [];
 $digests    = [];
 foreach ( $request['blobs'] as $number => $blob ) {
-	[ $kind, $size ] = explode( ':', $blob );
-	$size            = (int) $size;
-	$content         = 'ztext' === $kind ? text( $size, $number ) : random_bytes( $size );
-	$frame           = match ( $kind ) {
+	$parts   = explode( ':', $blob );
+	$kind    = $parts[0];
+	$size    = (int) $parts[1];
+	$content = match ( $kind ) {
+		'ztext' => text( $size, $number ),
+		'zmix'  => random_bytes( (int) $parts[2] ) . str_repeat( 'a', $size - (int) $parts[2] ),
+		default => random_bytes( $size ),
+	};
+	$frame   = match ( $kind ) {
 		'raw'   => null,
 		'zraw'  => ResticFrame::raw( $content ),
-		'ztext' => (string) zstd_compress( $content, 3 ),
+		'ztext', 'zmix' => (string) zstd_compress( $content, 3 ),
 		'ztiny' => "\x28\xb5\x2f\xfd\x00\x00" . substr( pack( 'V', $size << 3 | 1 ), 0, 3 ) . $content,
 	};
 	$sealed    = $cipher->seal( $frame ?? $content );
@@ -214,26 +225,41 @@ if ( 'fragmented' === $request['state'] ) {
  */
 $need = static function () use ( $request, $entries ): int {
 	if ( 'check' === $request['job'] ) {
-		return max( array_map( static fn ( PackEntry $entry ): int => MemoryBudget::range( $entry->length, null, $entry ), $entries ) );
+		return max( array_map( static fn ( PackEntry $entry ): int => ( new RangePlan() )->with( $entry ), $entries ) );
 	}
-	$length = 0;
-	$before = null;
-	$latest = null;
-	foreach ( $entries as $entry ) {
-		$length += $entry->length;
-		$prior   = MemoryBudget::larger( $before, $latest );
-		$before  = $prior;
-		$latest  = $entry;
+	$plan = new RangePlan();
+	foreach ( array_slice( $entries, 0, -1 ) as $entry ) {
+		$plan->add( $entry );
 	}
-	return MemoryBudget::range( $length, $before, $latest );
+	return $plan->with( $entries[ count( $entries ) - 1 ] );
+};
+
+/**
+ * In the state full: strings of as many pages as the ciphertext of the longest blob takes, made
+ * until PHP takes a new block for one, and then as many more as that block holds.
+ */
+$full = [];
+$fill = static function () use ( $request, $entries, &$full ): void {
+	if ( 'full' !== $request['state'] ) {
+		return;
+	}
+	$pages  = intdiv( MemoryBudget::string_size( max( array_map( static fn ( PackEntry $entry ): int => $entry->length, $entries ) ) - Cipher::OVERHEAD ) + 4095, 4096 );
+	$before = memory_get_usage( true );
+	while ( memory_get_usage( true ) === $before ) {
+		$full[] = str_repeat( 'f', $pages * 4096 - 32 );
+	}
+	for ( $i = 1; $i < intdiv( 511, $pages ); ++$i ) {
+		$full[] = str_repeat( 'f', $pages * 4096 - 32 );
+	}
 };
 
 /**
  * Sets PHP's limit, and the job's budget from it, to leave exactly what reading takes beside
  * the memory reserved now.
  */
-$tighten = static function ( Repository $repository ) use ( $need, $request ): void {
+$tighten = static function ( Repository $repository ) use ( $need, $request, $fill ): void {
 	gc_mem_caches();
+	$fill();
 	$limit = memory_get_usage( true ) + $need();
 	if ( 'short' === $request['state'] ) {
 		$limit = memory_get_usage( true ) + MemoryBudget::BLOCK - 1;

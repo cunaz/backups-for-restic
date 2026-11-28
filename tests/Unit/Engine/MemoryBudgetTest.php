@@ -664,16 +664,6 @@ final class MemoryBudgetTest extends TestCase {
 		self::assertSame( $bytes(), MemoryBudget::opening( $entry, 0 ) );
 	}
 
-	public function test_reading_a_range_takes_its_response_then_each_blob_beside_the_range_and_the_last_alone(): void {
-		$id    = Id::of( 'blob' );
-		$chunk = new PackEntry( BlobType::Data, $id, 0, 8388640 );
-		$text  = new PackEntry( BlobType::Data, $id, 0, 2654000, 8388608 );
-		self::assertSame( MemoryBudget::response( 2 * 8388640 ), MemoryBudget::range( 2 * 8388640, $chunk, $chunk ), 'Two full chunks: the response is held three times while it arrives.' );
-		self::assertSame( self::pages( 2 * 2654000 ) + MemoryBudget::opening( $text, 0 ), MemoryBudget::range( 2 * 2654000, $text, $text ), 'A blob before the last is opened beside the whole range.' );
-		self::assertSame( MemoryBudget::opening( $text, 0 ), MemoryBudget::range( 2654000, null, $text ), 'The last blob is opened by itself.' );
-		self::assertSame( MemoryBudget::response( 1000 ), MemoryBudget::range( 1000, null, null ), 'A range without a blob to open takes its response.' );
-	}
-
 	public function test_once_a_range_has_arrived_the_rest_of_opening_a_blob_is_counted_beside_it(): void {
 		$id    = Id::of( 'blob' );
 		$chunk = new PackEntry( BlobType::Data, $id, 0, 8388640 );
@@ -690,17 +680,6 @@ final class MemoryBudgetTest extends TestCase {
 		self::assertSame( self::BLOCK, MemoryBudget::rest( $filled, self::filling( 200 ), true ), 'A small blob that is the whole range: its stored bytes are the range, two copies follow.' );
 		$third = new PackEntry( BlobType::Data, $id, 0, self::filling( 170 ) );
 		self::assertSame( self::BLOCK, MemoryBudget::rest( $third, self::filling( 170 ) + 100000, false ), 'The stored bytes and two copies without nonce and tag share a block.' );
-	}
-
-	public function test_of_two_blobs_the_one_whose_opening_takes_the_most_counts(): void {
-		$id    = Id::of( 'blob' );
-		$small = new PackEntry( BlobType::Data, $id, 0, 40032 );
-		$chunk = new PackEntry( BlobType::Data, $id, 0, 8388640 );
-		self::assertSame( $chunk, MemoryBudget::larger( $small, $chunk ) );
-		self::assertSame( $chunk, MemoryBudget::larger( $chunk, $small ) );
-		self::assertSame( $small, MemoryBudget::larger( null, $small ) );
-		self::assertSame( $small, MemoryBudget::larger( $small, null ) );
-		self::assertNull( MemoryBudget::larger( null, null ) );
 	}
 
 	public function test_a_blob_is_taken_out_of_its_range_and_the_last_takes_the_range_with_it(): void {
