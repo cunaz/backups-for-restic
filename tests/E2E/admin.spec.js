@@ -1844,3 +1844,115 @@ test( 'the Logs tab reads one log at a time and says where a read failed', async
 		removeJobs( [ first, second ] );
 	}
 } );
+
+test( 'a lost answer whose fourth reading of the lists shows the discard later than POLL_MS shows the outcome', async ( { page } ) => {
+	// The request of the discard reaches the server only after the page has read the lists three
+	// times, all of them showing the binding to discard; the fourth reading shows it discarded,
+	// and its answer takes longer than POLL_MS. Before, the timer of that fourth reading, which
+	// ran from its request, said that the page could not tell and offered the confirmation again
+	// before the answer arrived, which then found nothing to settle.
+	const id = '20261128T160000Z-0d3060';
+	try {
+		foreignBinding( id, 'bfr_moved', 'b' );
+		// Request interception stays on for the whole test (see the test of live apply and undo).
+		await page.route( '**/*', ( route ) => route.fallback() );
+		await openBackups( page, 'restores' );
+		const url = new URL( page.url() ).origin;
+		await bindingToDiscard( page, id ).getByRole( 'button', { name: 'Review the discard of this binding' } ).click();
+		await expect( bindingToDiscard( page, id ).locator( '.bfr-database-discard-tables code' ) ).toHaveCount( 7 );
+		let request = null;
+		await page.route( isDiscard, async ( route ) => {
+			request = route.request();
+			await route.abort( 'connectionreset' );
+		}, { times: 1 } );
+		const shown = [];
+		await page.route( isList, async ( route ) => {
+			if ( 3 === shown.length ) {
+				// The discard that the lost answer sent reaches the server now; WP-Cron's heartbeat may
+				// hold the runner lock for a moment, and the request is then sent again.
+				let answered = null;
+				for ( let attempt = 1; attempt <= 10; attempt++ ) {
+					answered = await page.request.post( request.url(), {
+						headers: { 'content-type': 'application/json', 'x-wp-nonce': request.headers()[ 'x-wp-nonce' ] },
+						data: request.postData(),
+					} );
+					if ( 'backups_for_restic_database_discard_busy' !== ( await answered.json() ).code ) {
+						break;
+					}
+					await new Promise( ( resolve ) => setTimeout( resolve, 1000 ) );
+				}
+				expect( answered.status() ).toBe( 200 );
+			}
+			const response = await route.fetch();
+			shown.push( ( await response.json() ).discarded.some( ( entry ) => entry.job === id ) );
+			if ( 4 === shown.length ) {
+				await new Promise( ( resolve ) => setTimeout( resolve, 4000 ) );
+			}
+			await route.fulfill( { response } );
+		} );
+		await confirmDiscard( page, id, url, ADMIN.password );
+		await expect( bindingToDiscard( page, id ) ).toContainText( 'The answer to the confirmation did not arrive, so the binding may or may not have been discarded.' );
+		await expect( page.locator( '.bfr-discarded' ).filter( { hasText: id } ) ).toContainText( 'The answer to the confirmation was lost, but the binding was discarded. Nothing was dropped.', { timeout: 60 * 1000 } );
+		await expect( bindingToDiscard( page, id ) ).toHaveCount( 0 );
+		expect( shown ).toEqual( [ false, false, false, true ] );
+	} finally {
+		removeJobs( [ id ] );
+	}
+} );
+
+test( 'a reading of the lists that never answers keeps the Restores tab from asking for ten times POLL_MS at most', async ( { page } ) => {
+	// The server records the discard and the answer is lost; the request for the lists that the
+	// page sends then never answers. The page reads the lists again only once the last reading has
+	// answered, so without a bound such a request would keep it from asking for good: after
+	// READING_MS (ten times POLL_MS) it reads them again, and that reading shows the outcome. The
+	// answer that never came, delivered at the end, changes nothing.
+	const id = '20261128T160000Z-0d3061';
+	try {
+		foreignBinding( id, 'bfr_moved', 'b' );
+		// Request interception stays on for the whole test (see the test of live apply and undo).
+		await page.route( '**/*', ( route ) => route.fallback() );
+		await openBackups( page, 'restores' );
+		const url = new URL( page.url() ).origin;
+		await bindingToDiscard( page, id ).getByRole( 'button', { name: 'Review the discard of this binding' } ).click();
+		await expect( bindingToDiscard( page, id ).locator( '.bfr-database-discard-tables code' ) ).toHaveCount( 7 );
+		const lists = await countRequests( page, 'bfrHungLists', '/database-changes/foreign(?:[?&]|$)' );
+		let release;
+		const held = new Promise( ( resolve ) => {
+			release = resolve;
+		} );
+		let delivered;
+		const late = new Promise( ( resolve ) => {
+			delivered = resolve;
+		} );
+		await page.route( isList, async ( route ) => {
+			const response = await route.fetch();
+			await held;
+			await route.fulfill( { response } );
+			delivered();
+		}, { times: 1 } );
+		await page.route( isDiscard, async ( route ) => {
+			for ( let attempt = 1; attempt <= 10; attempt++ ) {
+				const response = await route.fetch();
+				if ( 'backups_for_restic_database_discard_busy' !== ( await response.json() ).code ) {
+					break;
+				}
+				await new Promise( ( resolve ) => setTimeout( resolve, 1000 ) );
+			}
+			await route.abort( 'connectionreset' );
+		}, { times: 1 } );
+		const sent = Date.now();
+		await confirmDiscard( page, id, url, ADMIN.password );
+		await expect( bindingToDiscard( page, id ) ).toContainText( 'The answer to the confirmation did not arrive, so the binding may or may not have been discarded.' );
+		await expect( page.locator( '.bfr-discarded' ).filter( { hasText: id } ) ).toContainText( 'The answer to the confirmation was lost, but the binding was discarded. Nothing was dropped.', { timeout: 90 * 1000 } );
+		// Not before the bound: the reading that did not answer held the next one until then.
+		expect( Date.now() - sent ).toBeGreaterThanOrEqual( 30 * 1000 );
+		expect( ( await lists() ).open ).toBe( 1 );
+		release();
+		await late;
+		await expect.poll( async () => ( await lists() ).open, { timeout: 30 * 1000 } ).toBe( 0 );
+		await expect( bindingToDiscard( page, id ) ).toHaveCount( 0 );
+		await expect( discardedBinding( page, id ).locator( '.bfr-discarded-binding-tables code' ) ).toHaveCount( 7 );
+	} finally {
+		removeJobs( [ id ] );
+	}
+} );

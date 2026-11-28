@@ -11,8 +11,10 @@
 	const config = window.backupsForRestic || {};
 	const POLL_MS = 3000;
 	// How many answers of the lists the Restores tab waits for after a discard whose answer was lost
-	// before it says that it cannot tell. Each reading starts POLL_MS after the last one answered.
+	// before it says that it cannot tell. Each reading starts POLL_MS after the last one answered,
+	// or READING_MS after it began where it has not answered by then.
 	const DISCARD_READINGS = 4;
+	const READING_MS = 10 * POLL_MS;
 	const JOB_ID = /^\d{8}T\d{6}Z-[0-9a-f]{6}$/;
 	// Refusals of a review or discard that say that a binding is gone, or not as the lists showed
 	// it: the Restores tab reads its lists again, so that no card goes on offering its review or
@@ -2793,7 +2795,10 @@
 		// has answered or failed, never beside it: a host that answers slowly gets no more requests
 		// than it answers, and each answer can show the outcome. After a failure of the list of
 		// bindings it waits three times as long, and where the failure says that this account may
-		// no longer read the lists, it stops: the list shows why.
+		// no longer read the lists, it stops: the list shows why. A reading that has not answered
+		// READING_MS after it began holds the next one no longer, so that a request that never
+		// answers does not keep the page from asking; its answer, should it come, is still taken
+		// where no newer one has been.
 		function read() {
 			const generation = ++readings;
 			function take( key ) {
@@ -2854,11 +2859,14 @@
 					place( list, [ notice( 'error', errorText( error ) ), button( __( 'Try again', 'backups-for-restic' ), load ) ] );
 				}
 			} );
-			Promise.all( [ undoAnswer, changesAnswer, bindingsAnswer, stagedAnswer ] ).then( function ( [ , , failure ] ) {
-				if ( generation !== readings || ! pendingDiscards.size ) {
+			let settled = false;
+			function next( delay ) {
+				if ( settled ) {
 					return;
 				}
-				if ( failure && failure.data && [ 401, 403, 404 ].includes( failure.data.status ) ) {
+				settled = true;
+				window.clearTimeout( bound );
+				if ( generation !== readings || ! pendingDiscards.size ) {
 					return;
 				}
 				asking = window.setTimeout( function () {
@@ -2866,7 +2874,16 @@
 					if ( pendingDiscards.size ) {
 						read();
 					}
-				}, failure ? POLL_MS * 3 : POLL_MS );
+				}, delay );
+			}
+			const bound = window.setTimeout( () => next( POLL_MS ), READING_MS );
+			Promise.all( [ undoAnswer, changesAnswer, bindingsAnswer, stagedAnswer ] ).then( function ( [ , , failure ] ) {
+				if ( failure && failure.data && [ 401, 403, 404 ].includes( failure.data.status ) ) {
+					settled = true;
+					window.clearTimeout( bound );
+					return;
+				}
+				next( failure ? POLL_MS * 3 : POLL_MS );
 			} );
 			return generation;
 		}
