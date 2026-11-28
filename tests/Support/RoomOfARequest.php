@@ -28,6 +28,10 @@ use PHPUnit\Framework\Attributes\Before;
  * So the tests of the job steps, which are not tests of that edge, run under twice the suite's
  * limit, unless the process already has that much or no limit. A test that is about a limit
  * sets one of its own inside and puts this one back.
+ *
+ * Since 2026-11-28 the unit suite's own bootstrap gives its whole process that room
+ * (tests/bootstrap-unit.php), so there this changes nothing; it still gives the room to a
+ * process that runs these classes under the 128 MiB of phpunit.xml.dist.
  */
 trait RoomOfARequest {
 
