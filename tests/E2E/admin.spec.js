@@ -1417,8 +1417,11 @@ async function countRequests( page, name, route ) {
 /**
  * Confirms the discard of a binding as confirmDiscard() does, and again while another request
  * holds the runner lock, at most ten times: WP-Cron's heartbeat holds it for a moment, and the
- * page then keeps the review, which is confirmed again. Returns once the result of the discard is
- * on the page.
+ * page then keeps the review, which is confirmed again. Each attempt waits for the answer to its
+ * own request before it looks at the card: the notice of the attempt before stays there until
+ * that answer, and before, the helper took it for the answer, confirmed once more than it should
+ * and, where the attempt before had succeeded and its form was gone, waited for controls that no
+ * longer were there. Returns once the result of the discard is on the page.
  *
  * @param {import('@playwright/test').Page} page     Page.
  * @param {string}                          id       Job ID.
@@ -1427,15 +1430,31 @@ async function countRequests( page, name, route ) {
  */
 async function confirmDiscardUnlessBusy( page, id, address, password ) {
 	const result = page.locator( '.bfr-discarded' ).filter( { hasText: id } );
-	const busy = bindingToDiscard( page, id ).getByText( 'Another request is working on the jobs of the plugin right now, so the binding was not discarded.' );
+	const answers = await discardAnswers( page );
 	for ( let attempt = 1; attempt <= 10; attempt++ ) {
+		const before = ( await answers() ).handled;
 		await confirmDiscard( page, id, address, password );
-		await expect( result.or( busy ) ).toBeVisible();
+		await expect.poll( async () => ( await answers() ).handled, { message: 'the answer to this confirmation arrived', timeout: 60 * 1000 } ).toBeGreaterThan( before );
 		if ( await result.isVisible() ) {
 			return;
 		}
+		await expect( bindingToDiscard( page, id ).getByText( 'Another request is working on the jobs of the plugin right now, so the binding was not discarded.' ) ).toBeVisible();
 	}
 	await expect( result ).toBeVisible();
+}
+
+/**
+ * The count of the page's requests for a discard and their answers that it has handled
+ * (countRequests()), set up once for each page that the tab has loaded.
+ *
+ * @param {import('@playwright/test').Page} page Page.
+ * @return {Promise<() => Promise<{open: number, handled: number}>>} Reads the count.
+ */
+async function discardAnswers( page ) {
+	if ( await page.evaluate( () => 'object' === typeof globalThis.bfrDiscardAnswers ) ) {
+		return () => page.evaluate( () => ( { ...globalThis.bfrDiscardAnswers } ) );
+	}
+	return countRequests( page, 'bfrDiscardAnswers', '/database-changes/[^/?&]+/discard(?:[?&]|$)' );
 }
 
 test( 'the outcome of each discard whose answer was lost is shown once the lists show it', async ( { page } ) => {
