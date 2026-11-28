@@ -1387,21 +1387,23 @@ final class CheckTest extends TestCase {
 	 * gives it, and only for that pack.
 	 *
 	 * @param (\Closure(): MemoryBudget)|null $budget Budget for the pack.
-	 * @return array{list<string>, int, int, list<string>} Severity:code of its findings, ranges read, peak, and the findings' messages.
+	 * @return array{list<string>, int, int, list<string>, list<int>} Severity:code of its findings, ranges read, peak, the findings' messages, and the lengths of the ranges.
 	 */
 	private function read_one_pack( string $name, ?\Closure $budget = null, int $piece = CheckRun::READ_PIECE ): array {
-		$before     = null;
-		$peak       = null;
-		$ranges     = 0;
-		$within     = false;
-		$backend    = new HookedBackend(
+		$before  = null;
+		$peak    = null;
+		$ranges  = 0;
+		$lengths = [];
+		$within  = false;
+		$backend = new HookedBackend(
 			$this->backend,
-			static function ( string $method, ?ObjectType $type, string $requested = '' ) use ( $name, $budget, &$repository, &$before, &$peak, &$ranges, &$within ): void {
+			static function ( string $method, ?ObjectType $type, string $requested = '', int $offset = 0, ?int $length = null ) use ( $name, $budget, &$repository, &$before, &$peak, &$ranges, &$lengths, &$within ): void {
 				if ( ObjectType::Data !== $type ) {
 					return;
 				}
 				if ( 'load' === $method && $within ) {
 					++$ranges;
+					$lengths[] = (int) $length;
 				}
 				if ( 'size' !== $method ) {
 					return;
@@ -1429,7 +1431,7 @@ final class CheckTest extends TestCase {
 		}
 		self::assertNotNull( $peak, 'The pack was read.' );
 		$about = array_values( array_filter( $run->result()['findings'], static fn ( array $finding ): bool => $name === $finding['object'] ) );
-		return [ array_map( static fn ( array $finding ): string => $finding['severity'] . ':' . $finding['code'], $about ), $ranges, $peak, array_column( $about, 'message' ) ];
+		return [ array_map( static fn ( array $finding ): string => $finding['severity'] . ':' . $finding['code'], $about ), $ranges, $peak, array_column( $about, 'message' ), $lengths ];
 	}
 
 	/**
@@ -1570,6 +1572,10 @@ final class CheckTest extends TestCase {
 	 * piece ends before the third blob (RangePlan). Counted beside the piece was only the blob
 	 * whose opening by itself takes the most, the first one; the piece of three was read and ran
 	 * into PHP's limit in a heap without a free run of the middle blob's size (ReadMemoryTest).
+	 * With one byte less, the pieces after the first may find a block short: PHP can keep the
+	 * block that the first piece emptied in its cache, which counts as reserved, and then the
+	 * pack is not read to its end (pack_unread; ADR 0036). That is no damage, and the first
+	 * piece has ended where it should.
 	 */
 	public function test_a_piece_ends_before_a_blob_beside_which_an_earlier_one_would_take_more_than_the_memory_left(): void {
 		$name = $this->add_pack( [ 51168, 511968, 51168 ] );
@@ -1581,12 +1587,13 @@ final class CheckTest extends TestCase {
 			$three = MemoryBudget::opening( $middle, 614400 );
 			self::assertSame( 2 * MemoryBudget::BLOCK, $three );
 			// Two header reads, the blobs in pieces, and the header as the rest of the pack.
-			[ $findings, $ranges ] = $this->read_one_pack( $name, static fn (): MemoryBudget => self::leaving( $three ) );
+			[ $findings, $ranges, , , $lengths ] = $this->read_one_pack( $name, static fn (): MemoryBudget => self::leaving( $three ) );
 			self::assertSame( [], $findings );
 			self::assertSame( 2 + 1 + 1, $ranges, 'With what the middle blob takes beside the piece left, the three blobs are one piece.' );
-			[ $findings, $ranges ] = $this->read_one_pack( $name, static fn (): MemoryBudget => self::leaving( $three - 1 ) );
-			self::assertSame( [], $findings );
-			self::assertSame( 2 + 2 + 1, $ranges, 'One byte less, and the piece ends before the third blob.' );
+			self::assertSame( 614400, $lengths[2] );
+			[ $findings, , , , $lengths ] = $this->read_one_pack( $name, static fn (): MemoryBudget => self::leaving( $three - 1 ) );
+			self::assertSame( 563200, $lengths[2], 'One byte less, and the piece ends before the third blob.' );
+			self::assertContains( $findings, [ [], [ 'warning:pack_unread' ] ], 'Nothing is damage.' );
 		} finally {
 			unset( $this->backend->objects['data'][ $name ] );
 		}
