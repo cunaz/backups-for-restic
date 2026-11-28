@@ -1051,6 +1051,7 @@ final readonly class DatabaseChanges implements StepProvider {
 	 * @param float $deadline End of this tick.
 	 * @return bool Whether the swap has finished.
 	 * @throws JobConflict If the user or host no longer permits the operation, or no admitted request came in time.
+	 * @throws PluginException Any failure of an attempt in an admitted request, after it was counted.
 	 */
 	private function swap( Job $job, float $deadline ): bool {
 		$undo       = JobType::DatabaseUndo === $job->type;
@@ -1121,6 +1122,14 @@ final readonly class DatabaseChanges implements StepProvider {
 			( $this->refresh )();
 			$refreshed = true;
 			$this->jobs->log( $job )->write( 'info', 'The database exchange ran in a request that WordPress started in maintenance.', [ 'seconds' => round( microtime( true ) - $entered, 3 ) ] );
+		} catch ( PluginException $failure ) {
+			// The runner retries a failure as often as the job's consecutive failures allow, and
+			// the tick that entered maintenance for this attempt reset them: the attempts of the
+			// exchange carry them over, so that the job ends after as many as any step's.
+			$failures                                = $job->data['database_exchange_failures'] ?? 0;
+			$job->consecutive_failures               = max( $job->consecutive_failures, is_int( $failures ) ? $failures : 0 );
+			$job->data['database_exchange_failures'] = $job->consecutive_failures + 1;
+			throw $failure;
 		} finally {
 			if ( $attempted && ! $refreshed ) {
 				// The RENAME may have committed: nothing that this request cached of the options

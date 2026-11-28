@@ -2983,4 +2983,39 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertSame( JobState::Succeeded, $applied->state, $applied->error?->message ?? '' );
 		self::assertSame( 'snapshot-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
 	}
+
+	public function test_a_session_that_stays_through_every_attempt_ends_the_job_after_five_retries(): void {
+		$this->mysql_only();
+		$services = $this->services( new SessionDrain( 0.05, 0.3, 0.3, 0.02, 0.1 ) );
+		$job      = self::before_swap( $services );
+		// Another session of the site's account stays in the site's database, as a persistent
+		// connection, a long WP-CLI process or another application would.
+		$stays = MysqliConnection::connect( $this->database );
+		self::assertNotNull( $stays );
+		$failures = [];
+		try {
+			for ( $tick = 0; $tick < 60; ++$tick ) {
+				$job = $services['runner']->tick( 5.0 )->job ?? $job;
+				if ( $job->state->is_terminal() ) {
+					break;
+				}
+				if ( $job->not_before > $services['clock']->seconds ) {
+					$failures[]                 = [ $job->consecutive_failures, $job->not_before - $services['clock']->seconds ];
+					$services['clock']->seconds = $job->not_before + 1;
+				}
+			}
+		} finally {
+			$stays->mysqli->close();
+		}
+		// Each attempt entered maintenance in a tick of its own, which the runner counts as a
+		// step that went well. Before, the count never passed one, the back-off stayed at 30
+		// seconds and the job went round through maintenance without end.
+		self::assertSame( JobState::Failed, $job->state );
+		self::assertSame( 'database_exchange_sessions', $job->error?->code );
+		self::assertSame( [ [ 1, 30 ], [ 2, 60 ], [ 3, 120 ], [ 4, 240 ], [ 5, 480 ] ], $failures );
+		$entries = array_filter( array_column( $services['jobs']->log( $job )->read( 200 ), 'message' ), static fn ( string $message ): bool => str_starts_with( $message, 'The site is in maintenance' ) );
+		self::assertCount( 6, $entries );
+		self::assertFileDoesNotExist( $services['site'] . '/.maintenance' );
+		self::assertSame( 'live-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
+	}
 }
