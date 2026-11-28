@@ -32,6 +32,8 @@ use BackupsForRestic\Tests\Support\InMemoryBackend;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use PHPUnit\Framework\TestCase;
+use Random\Engine\Mt19937;
+use Random\Randomizer;
 
 final class RestoreBlobBatchTest extends TestCase {
 
@@ -148,15 +150,16 @@ final class RestoreBlobBatchTest extends TestCase {
 	 * Words of a small vocabulary, which zstd compresses about three times.
 	 */
 	private static function text( int $size, int $seed ): string {
-		mt_srand( $seed );
-		$words = [];
+		// A generator of its own: reseeding PHP's shared one would change what other tests draw.
+		$random = new Randomizer( new Mt19937( $seed ) );
+		$words  = [];
 		for ( $i = 0; $i < 4096; ++$i ) {
 			$words[] = bin2hex( random_bytes( 1 + $i % 6 ) );
 		}
 		$text   = '';
 		$length = 0;
 		while ( $length < $size ) {
-			$word    = $words[ mt_rand( 0, 4095 ) ] . ' ';
+			$word    = $words[ $random->getInt( 0, 4095 ) ] . ' ';
 			$text   .= $word;
 			$length += strlen( $word );
 		}

@@ -6,6 +6,8 @@ namespace BackupsForRestic\Tests\Unit\Engine;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use PHPUnit\Framework\TestCase;
+use Random\Engine\Mt19937;
+use Random\Randomizer;
 use BackupsForRestic\Backend\Backend;
 use BackupsForRestic\Backend\ObjectType;
 use BackupsForRestic\Crypto\ScryptParameters;
@@ -1336,12 +1338,9 @@ final class CheckTest extends TestCase {
 			};
 			unset( $stored );
 			[ $result ] = $this->check_with_budget( static fn (): MemoryBudget => self::leaving( $room * 1048576 ) );
-			$found      = array_values(
-				array_map(
-					static fn ( array $finding ): string => $finding['severity'] . ':' . $finding['code'],
-					array_filter( $result['findings'], static fn ( array $finding ): bool => $name === $finding['object'] )
-				)
-			);
+			// Every finding of the check, also those about the pack's blobs: the other packs are
+			// sound, and their blobs fit.
+			$found = array_map( static fn ( array $finding ): string => $finding['severity'] . ':' . $finding['code'] . ( $name === $finding['object'] ? '' : ' of a blob' ), $result['findings'] );
 			self::assertSame( $expected, $found );
 		} finally {
 			unset( $this->backend->objects['data'][ $name ] );
@@ -1438,15 +1437,16 @@ final class CheckTest extends TestCase {
 	 * Words of a small vocabulary, which zstd compresses about three times.
 	 */
 	private static function text( int $size, int $seed ): string {
-		mt_srand( $seed );
-		$words = [];
+		// A generator of its own: reseeding PHP's shared one would change what other tests draw.
+		$random = new Randomizer( new Mt19937( $seed ) );
+		$words  = [];
 		for ( $i = 0; $i < 4096; ++$i ) {
 			$words[] = bin2hex( random_bytes( 1 + $i % 6 ) );
 		}
 		$text   = '';
 		$length = 0;
 		while ( $length < $size ) {
-			$word    = $words[ mt_rand( 0, 4095 ) ] . ' ';
+			$word    = $words[ $random->getInt( 0, 4095 ) ] . ' ';
 			$text   .= $word;
 			$length += strlen( $word );
 		}
