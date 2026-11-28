@@ -1162,8 +1162,11 @@ test( 'a binding to private tables on another database server is reviewed and di
 		const late = new Promise( ( resolve ) => {
 			delivered = resolve;
 		} );
+		// What the server listed when it answered the request that is held back.
+		let heldList = null;
 		await page.route( isList, async ( route ) => {
 			const response = await route.fetch();
+			heldList = await response.json();
 			await held;
 			await route.fulfill( { response } );
 			delivered();
@@ -1173,6 +1176,14 @@ test( 'a binding to private tables on another database server is reviewed and di
 		await expect( foreign( job ) ).toContainText( 'The answer to the confirmation did not arrive, so the binding may or may not have been discarded.' );
 		await expect( foreign( job ).locator( '.bfr-database-discard-tables code' ) ).toHaveCount( 7 );
 		expect( stored( job ).data ).toHaveProperty( 'database_owner' );
+		// The request that is held back is the one that the lost answer sent, and the server listed
+		// the binding among those to discard when it answered it: its answer, which arrives late,
+		// is one from before the discard. Before, nothing showed that the request was sent before
+		// the confirmation of the discard below, after which it would have held back a list that
+		// no longer names the binding.
+		await expect.poll( () => heldList, { message: 'the request for the lists that the lost answer sent reached the server', timeout: 30 * 1000 } ).not.toBeNull();
+		expect( heldList.jobs.map( ( entry ) => entry.job ) ).toContain( job );
+		expect( heldList.discarded.map( ( entry ) => entry.job ) ).not.toContain( job );
 		// Another request holds the runner lock: the review stays valid, and so does the form as it
 		// was filled in. Before, the page removed it as if the review had changed.
 		const holder = await holdRunnerLock();
