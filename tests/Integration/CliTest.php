@@ -801,6 +801,52 @@ final class CliTest extends TestCase {
 		}
 	}
 
+	public function test_an_end_that_does_not_fit_into_a_time_is_printed_as_no_end(): void {
+		// A binding of another server whose undo window has no end, and a discard recorded at a
+		// time whose listing has none: JobStore::later() gives PHP_INT_MAX for an end that does
+		// not fit into an integer. Before, gmdate() printed it as the year 292277026596.
+		$open      = '20261126T130000Z-0d1607';
+		$discarded = '20261126T130000Z-0d1608';
+		try {
+			TestSite::database_binding(
+				$open,
+				true,
+				[
+					'database_generation' => 'applied',
+					'retained_until'      => PHP_INT_MAX,
+				],
+				'succeeded'
+			);
+			TestSite::database_binding(
+				$discarded,
+				true,
+				[
+					'database_owner'     => null,
+					'database_discarded' => [
+						'at'       => PHP_INT_MAX - 10,
+						'via'      => 'wp-cli',
+						'user'     => 0,
+						'database' => 'bfr_moved',
+						'server'   => '7c4dd2a2-d1b4-11f1-9b6f-0242ac120002',
+						'tables'   => [ '_bfr_r_' . str_repeat( 'c', 32 ) . '_p' ],
+					],
+				],
+				'succeeded'
+			);
+			[ , $output ] = TestSite::wp_input( [ 'backups-for-restic', 'database-discard', $open ], '' );
+			self::assertStringContainsString( 'Discarding ends the undo of this database restore for good. Its undo window has no end: it could still bring the earlier tables back once the site uses the database that holds them again.', $output );
+			self::assertStringNotContainsString( '292277026596', $output );
+			[ $status, $output ] = self::command( [ 'database-discarded', $discarded ] );
+			self::assertSame( 0, $status, $output );
+			self::assertStringContainsString( ' on the server 7c4dd2a2-d1b4-11f1-9b6f-0242ac120002 (listed until they are marked as taken care of):', $output );
+			self::assertStringNotContainsString( 'listed until 292277026596', $output );
+		} finally {
+			foreach ( [ $open, $discarded ] as $job ) {
+				TempDir::remove( TestSite::private_dir() . '/jobs/' . $job );
+			}
+		}
+	}
+
 	public function test_database_discarded_lists_the_tables_of_a_discarded_binding_until_they_are_taken_care_of(): void {
 		$job = '20261126T130000Z-0d1604';
 		TestSite::database_binding( $job, true );

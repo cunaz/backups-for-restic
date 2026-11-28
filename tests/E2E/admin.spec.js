@@ -1743,3 +1743,56 @@ test( 'the Restores tab reads its lists again when an answer says that another s
 		removeJobs( [ reviewed, undone ] );
 	}
 } );
+
+test( 'an end that does not fit into a time is shown as no end on the Restores tab', async ( { page } ) => {
+	// A binding of another server whose undo window has no end: JobStore::later() gives
+	// PHP_INT_MAX for an end that does not fit into an integer, past every time of a Date. A file
+	// apply's undo, a staged restore and a discarded binding come with such ends as well. Before,
+	// each was shown as "Invalid Date".
+	const job = '20261128T160000Z-0d3040';
+	const apply = '20261128T160000Z-0d3041';
+	const never = 9223372036854775807;
+	try {
+		foreignBinding( job, 'bfr_moved', 'c' );
+		wordpress( siteRoot(), '$container = new BackupsForRestic\\WordPress\\Container( WP_PLUGIN_DIR . "/backups-for-restic/backups-for-restic.php" ); $job = $container->jobs()->get( $argv[2] ); $job->data["retained_until"] = PHP_INT_MAX; $container->jobs()->save( $job );', [ job ] );
+		// Request interception stays on for the whole test (see the test of live apply and undo).
+		await page.route( '**/*', ( route ) => route.fallback() );
+		await page.route( ( requestURL ) => /\/undo(?:[?&]|$)/.test( decodeURIComponent( requestURL.href ) ), async ( route ) => {
+			const response = await route.fetch();
+			const answer = await response.json();
+			await route.fulfill( { response, json: { ...answer, jobs: [ ...answer.jobs, { job: apply, expires: never, state: 'applied' } ] } } );
+		} );
+		await page.route( ( requestURL ) => /\/restores(?:[?&]|$)/.test( decodeURIComponent( requestURL.href ) ), async ( route ) => {
+			const response = await route.fetch();
+			const answer = await response.json();
+			await route.fulfill( { response, json: { ...answer, restores: [ ...answer.restores, { job: '20261128T160000Z-0d3042', snapshot: 'a'.repeat( 64 ), files: 1, bytes: 1, expires: never } ] } } );
+		} );
+		await openBackups( page, 'restores' );
+		const url = new URL( page.url() ).origin;
+		await expect( page.getByText( 'Invalid Date' ) ).toHaveCount( 0 );
+		await expect( card( page, apply ) ).toContainText( 'Original files available, with no end to the undo window.' );
+		await expect( card( page, '20261128T160000Z-0d3042' ) ).toContainText( 'Never' );
+		const undo = card( page, job ).filter( { has: page.getByRole( 'button', { name: 'Preview database undo' } ) } );
+		await expect( undo ).toContainText( 'Previous database tables available, with no end to their recovery window.' );
+		await bindingToDiscard( page, job ).getByRole( 'button', { name: 'Review the discard of this binding' } ).click();
+		await expect( bindingToDiscard( page, job ) ).toContainText( 'Its undo window has no end: the undo would still be possible once this site uses the database that holds these tables again.' );
+		// The answer of the discard and the list of discarded bindings with an end of the listing
+		// that does not fit.
+		await page.route( isDiscard, async ( route ) => {
+			const response = await route.fetch();
+			const answer = await response.json();
+			await route.fulfill( { response, json: response.ok() ? { ...answer, discarded: { ...answer.discarded, until: never } } : answer } );
+		} );
+		await page.route( isList, async ( route ) => {
+			const response = await route.fetch();
+			const answer = await response.json();
+			await route.fulfill( { response, json: { ...answer, discarded: answer.discarded.map( ( entry ) => ( { ...entry, until: never } ) ) } } );
+		} );
+		await confirmDiscardUnlessBusy( page, job, url, ADMIN.password );
+		await expect( page.locator( '.bfr-discarded' ).filter( { hasText: job } ) ).toContainText( 'Until you mark them as taken care of, “Discarded bindings” on this tab lists them.' );
+		await expect( discardedBinding( page, job ) ).toContainText( 'The tables are listed until they are marked as taken care of; the plugin drops none of them.' );
+		await expect( page.getByText( 'Invalid Date' ) ).toHaveCount( 0 );
+	} finally {
+		removeJobs( [ job ] );
+	}
+} );

@@ -89,6 +89,18 @@
 		return seconds ? new Date( seconds * 1000 ).toLocaleString() : '–';
 	}
 
+	/**
+	 * Whether an end that the server gives has none: an end that does not fit into an integer
+	 * comes as PHP_INT_MAX (JobStore::later()), past every time that a Date can hold, which
+	 * formatTime() would show as "Invalid Date".
+	 *
+	 * @param {number} seconds Unix time.
+	 * @return {boolean} Whether there is no end to show.
+	 */
+	function endless( seconds ) {
+		return 'number' === typeof seconds && ! Number.isFinite( new Date( seconds * 1000 ).getTime() );
+	}
+
 	function replace( root, children ) {
 		root.replaceChildren( ...children.filter( ( child ) => null !== child && undefined !== child ) );
 	}
@@ -402,8 +414,13 @@
 					sprintf( _n( '%d table exchanged.', '%d tables exchanged.', result.database_tables, 'backups-for-restic' ), result.database_tables ),
 				] ),
 				result.retained_until && 'database_apply' === job.type ? el( 'p', {}, [
-					/* translators: %s: date and time when the previous live database tables expire. */
-					sprintf( __( 'Previous database tables available until %s.', 'backups-for-restic' ), formatTime( result.retained_until ) ),
+					endless( result.retained_until )
+						? __( 'Previous database tables available, with no end to their recovery window.', 'backups-for-restic' )
+						: sprintf(
+							/* translators: %s: date and time when the previous live database tables expire. */
+							__( 'Previous database tables available until %s.', 'backups-for-restic' ),
+							formatTime( result.retained_until ),
+						),
 				] ) : null,
 			] );
 		}
@@ -2396,12 +2413,22 @@
 		}
 		function undoText( plan ) {
 			if ( 'number' === typeof plan.undo_until ) {
-				/* translators: %s: date and time when the undo window of the database restore ends. */
-				return sprintf( __( 'The discard ends the undo of this database restore for good. Until %s, the undo would still be possible once this site uses the database that holds these tables again.', 'backups-for-restic' ), formatTime( plan.undo_until ) );
+				return endless( plan.undo_until )
+					? __( 'The discard ends the undo of this database restore for good. Its undo window has no end: the undo would still be possible once this site uses the database that holds these tables again.', 'backups-for-restic' )
+					: sprintf(
+						/* translators: %s: date and time when the undo window of the database restore ends. */
+						__( 'The discard ends the undo of this database restore for good. Until %s, the undo would still be possible once this site uses the database that holds these tables again.', 'backups-for-restic' ),
+						formatTime( plan.undo_until ),
+					);
 			}
 			if ( 'undone' === plan.generation && 'number' === typeof plan.retained_until ) {
-				/* translators: %s: date and time until which the tables that the undo replaced are kept. */
-				return sprintf( __( 'This database restore was undone. Among these tables are those that the undo replaced, which the plugin would have kept until %s.', 'backups-for-restic' ), formatTime( plan.retained_until ) );
+				return endless( plan.retained_until )
+					? __( 'This database restore was undone. Among these tables are those that the undo replaced, which the plugin would have kept with no end.', 'backups-for-restic' )
+					: sprintf(
+						/* translators: %s: date and time until which the tables that the undo replaced are kept. */
+						__( 'This database restore was undone. Among these tables are those that the undo replaced, which the plugin would have kept until %s.', 'backups-for-restic' ),
+						formatTime( plan.retained_until ),
+					);
 			}
 			if ( 'applied' === plan.generation && 'number' === typeof plan.retained_until && plan.retained_until <= plan.reviewed_at ) {
 				/* translators: %s: date and time when the undo window of the database restore ended. */
@@ -2473,11 +2500,13 @@
 				[ __( 'Server of the private tables (UUID)', 'backups-for-restic' ), binding.server ? untrusted( binding.server ) : '–' ],
 			] ),
 			el( 'p', {}, [
-				sprintf(
-					/* translators: %s: date and time until which the tables are listed. */
-					__( 'Remove those of these tables that exist there by hand, where you can verify them. Until %s, or until you mark them as taken care of, “Discarded bindings” on this tab lists them.', 'backups-for-restic' ),
-					formatTime( binding.until ),
-				),
+				endless( binding.until )
+					? __( 'Remove those of these tables that exist there by hand, where you can verify them. Until you mark them as taken care of, “Discarded bindings” on this tab lists them.', 'backups-for-restic' )
+					: sprintf(
+						/* translators: %s: date and time until which the tables are listed. */
+						__( 'Remove those of these tables that exist there by hand, where you can verify them. Until %s, or until you mark them as taken care of, “Discarded bindings” on this tab lists them.', 'backups-for-restic' ),
+						formatTime( binding.until ),
+					),
 			] ),
 			databaseTables( 'bfr-database-discarded-tables', [ __( 'Private table to remove by hand', 'backups-for-restic' ) ], binding.tables, ( name ) => [ el( 'code', {}, [ untrusted( name ) ] ) ] ),
 		] );
@@ -2508,12 +2537,18 @@
 		return el( 'section', { className: 'bfr-card bfr-discarded-binding' }, [
 			el( 'h3', {}, [ entry.job ] ),
 			el( 'p', {}, [
-				sprintf(
-					/* translators: 1: date and time of the discard, 2: date and time until which the tables are listed. */
-					__( 'Its binding was discarded on %1$s. The tables are listed until %2$s, or until they are marked as taken care of; the plugin drops none of them.', 'backups-for-restic' ),
-					formatTime( entry.at ),
-					formatTime( entry.until ),
-				),
+				endless( entry.until )
+					? sprintf(
+						/* translators: %s: date and time of the discard. */
+						__( 'Its binding was discarded on %s. The tables are listed until they are marked as taken care of; the plugin drops none of them.', 'backups-for-restic' ),
+						formatTime( entry.at ),
+					)
+					: sprintf(
+						/* translators: 1: date and time of the discard, 2: date and time until which the tables are listed. */
+						__( 'Its binding was discarded on %1$s. The tables are listed until %2$s, or until they are marked as taken care of; the plugin drops none of them.', 'backups-for-restic' ),
+						formatTime( entry.at ),
+						formatTime( entry.until ),
+					),
 			] ),
 			detailTable( 'bfr-discarded-binding', [
 				[ __( 'Database of the private tables', 'backups-for-restic' ), untrusted( entry.database ) ],
@@ -2592,7 +2627,8 @@
 				[ __( 'Snapshot', 'backups-for-restic' ), staged.snapshot ? el( 'code', {}, [ staged.snapshot ] ) : null ],
 				[ __( 'Files', 'backups-for-restic' ), staged.files ],
 				[ __( 'Size', 'backups-for-restic' ), formatBytes( staged.bytes ) ],
-				[ __( 'Expires', 'backups-for-restic' ), formatTime( staged.expires ) ],
+				// An end that does not fit into an integer: the staging is kept until it is deleted.
+				[ __( 'Expires', 'backups-for-restic' ), endless( staged.expires ) ? __( 'Never', 'backups-for-restic' ) : formatTime( staged.expires ) ],
 			] ),
 			field( __( 'Absolute file path in the snapshot', 'backups-for-restic' ), path, shownFile ),
 			field( __( 'WordPress password for downloads', 'backups-for-restic' ), password, __( 'Your WordPress password, needed for every download of a restored file or the ZIP, which is recorded. The reports need no password.', 'backups-for-restic' ) ),
@@ -2660,8 +2696,13 @@
 			return el( 'section', { className: 'bfr-card' }, [
 				el( 'h3', {}, [ job.job ] ),
 				el( 'p', {}, [
-					/* translators: %s: date and time when the saved original files expire. */
-					sprintf( __( 'Original files available until %s.', 'backups-for-restic' ), formatTime( job.expires ) ),
+					endless( job.expires )
+						? __( 'Original files available, with no end to the undo window.', 'backups-for-restic' )
+						: sprintf(
+							/* translators: %s: date and time when the saved original files expire. */
+							__( 'Original files available until %s.', 'backups-for-restic' ),
+							formatTime( job.expires ),
+						),
 				] ),
 				undoState( job ),
 				// An undo whose records cannot be read is refused: the list offers it again once they can.
@@ -2672,8 +2713,13 @@
 			return el( 'section', { className: 'bfr-card' }, [
 				el( 'h3', {}, [ job.job ] ),
 				el( 'p', {}, [
-					/* translators: %s: date and time when the previous live database tables expire. */
-					sprintf( __( 'Previous database tables available until %s.', 'backups-for-restic' ), formatTime( job.expires ) ),
+					endless( job.expires )
+						? __( 'Previous database tables available, with no end to their recovery window.', 'backups-for-restic' )
+						: sprintf(
+							/* translators: %s: date and time when the previous live database tables expire. */
+							__( 'Previous database tables available until %s.', 'backups-for-restic' ),
+							formatTime( job.expires ),
+						),
 				] ),
 				databaseChange( job.job, true, discardDone, discardLost, load ),
 			] );

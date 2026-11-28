@@ -636,6 +636,11 @@ final class CliCommand {
 		} finally {
 			$lock->release();
 		}
+		if ( PHP_INT_MAX === $discarded['until'] ) {
+			/* translators: 1: number of private table names, 2: database name, 3: MySQL server UUID. */
+			\WP_CLI::success( sprintf( __( 'The binding was discarded and nothing was dropped. Remove those of the %1$d tables listed above that exist in the database %2$s on the server %3$s by hand, where you can verify them. Until you mark them as taken care of, "wp backups-for-restic database-discarded" lists them.', 'backups-for-restic' ), count( $discarded['tables'] ), SnapshotBrowser::printable( $discarded['database'] ), SnapshotBrowser::printable( $discarded['server'] ) ) );
+			return;
+		}
 		/* translators: 1: number of private table names, 2: database name, 3: MySQL server UUID, 4: date and time until which the tables are listed. */
 		\WP_CLI::success( sprintf( __( 'The binding was discarded and nothing was dropped. Remove those of the %1$d tables listed above that exist in the database %2$s on the server %3$s by hand, where you can verify them. Until %4$s, or until you mark them as taken care of, "wp backups-for-restic database-discarded" lists them.', 'backups-for-restic' ), count( $discarded['tables'] ), SnapshotBrowser::printable( $discarded['database'] ), SnapshotBrowser::printable( $discarded['server'] ), gmdate( 'Y-m-d H:i:s', $discarded['until'] ) . ' UTC' ) );
 	}
@@ -711,8 +716,13 @@ final class CliCommand {
 		foreach ( $listed as $entry ) {
 			/* translators: 1: ID of the database apply job, 2: date and time of the discard. */
 			\WP_CLI::line( sprintf( __( 'Database restore %1$s, discarded on %2$s', 'backups-for-restic' ), $entry['job'], gmdate( 'Y-m-d H:i:s', $entry['at'] ) . ' UTC' ) );
-			/* translators: 1: database name, 2: MySQL server UUID, 3: date and time until which the tables are listed. */
-			\WP_CLI::line( sprintf( __( 'Private tables to remove by hand where they exist, in the database %1$s on the server %2$s (listed until %3$s):', 'backups-for-restic' ), SnapshotBrowser::printable( $entry['database'] ), '' === $entry['server'] ? '–' : SnapshotBrowser::printable( $entry['server'] ), gmdate( 'Y-m-d H:i:s', $entry['until'] ) . ' UTC' ) );
+			if ( PHP_INT_MAX === $entry['until'] ) {
+				/* translators: 1: database name, 2: MySQL server UUID. */
+				\WP_CLI::line( sprintf( __( 'Private tables to remove by hand where they exist, in the database %1$s on the server %2$s (listed until they are marked as taken care of):', 'backups-for-restic' ), SnapshotBrowser::printable( $entry['database'] ), '' === $entry['server'] ? '–' : SnapshotBrowser::printable( $entry['server'] ) ) );
+			} else {
+				/* translators: 1: database name, 2: MySQL server UUID, 3: date and time until which the tables are listed. */
+				\WP_CLI::line( sprintf( __( 'Private tables to remove by hand where they exist, in the database %1$s on the server %2$s (listed until %3$s):', 'backups-for-restic' ), SnapshotBrowser::printable( $entry['database'] ), '' === $entry['server'] ? '–' : SnapshotBrowser::printable( $entry['server'] ), gmdate( 'Y-m-d H:i:s', $entry['until'] ) . ' UTC' ) );
+			}
 			foreach ( $entry['tables'] as $table ) {
 				\WP_CLI::line( '  ' . SnapshotBrowser::printable( $table ) );
 			}
@@ -732,9 +742,14 @@ final class CliCommand {
 		\WP_CLI::line( sprintf( __( 'Its private tables are in the database %1$s on the server %2$s.', 'backups-for-restic' ), SnapshotBrowser::printable( $review['database'] ), '' === $review['server'] ? '–' : SnapshotBrowser::printable( $review['server'] ) ) );
 		/* translators: 1: database name, 2: MySQL server UUID. */
 		\WP_CLI::line( sprintf( __( 'This site uses the database %1$s on the server %2$s.', 'backups-for-restic' ), SnapshotBrowser::printable( $review['connected']['database'] ), '' === $review['connected']['server'] ? __( 'that reports no server UUID', 'backups-for-restic' ) : SnapshotBrowser::printable( $review['connected']['server'] ) ) );
-		if ( null !== $review['undo_until'] ) {
+		if ( PHP_INT_MAX === $review['undo_until'] ) {
+			// An end that does not fit into an integer (JobStore::later()): gmdate() would print the year 292277026596.
+			\WP_CLI::line( __( 'Discarding ends the undo of this database restore for good. Its undo window has no end: it could still bring the earlier tables back once the site uses the database that holds them again.', 'backups-for-restic' ) );
+		} elseif ( null !== $review['undo_until'] ) {
 			/* translators: %s: date and time when the undo window of the database restore ends. */
 			\WP_CLI::line( sprintf( __( 'Discarding ends the undo of this database restore for good. Until %s, it could still bring the earlier tables back once the site uses the database that holds them again.', 'backups-for-restic' ), gmdate( 'Y-m-d H:i:s', $review['undo_until'] ) . ' UTC' ) );
+		} elseif ( 'undone' === $review['generation'] && PHP_INT_MAX === $review['retained_until'] ) {
+			\WP_CLI::line( __( 'This database restore was undone. Among these tables are those that the undo replaced, which the plugin would have kept with no end.', 'backups-for-restic' ) );
 		} elseif ( 'undone' === $review['generation'] && null !== $review['retained_until'] ) {
 			/* translators: %s: date and time until which the tables that the undo replaced are kept. */
 			\WP_CLI::line( sprintf( __( 'This database restore was undone. Among these tables are those that the undo replaced, which the plugin would have kept until %s.', 'backups-for-restic' ), gmdate( 'Y-m-d H:i:s', $review['retained_until'] ) . ' UTC' ) );
