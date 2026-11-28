@@ -376,16 +376,18 @@ final readonly class WordPressState {
 	 * fresh option/meta row IDs, and preserve the administrator's primary user ID. The roles,
 	 * the active plugins and the scheduled events of the generation that becomes live stay.
 	 * Under its roles the approving administrator must keep every capability that a database
-	 * restore needs, and its list of active plugins must hold this plugin and none of the
-	 * other copies of it that the review found.
+	 * restore needs, and its list of active plugins must hold this plugin and no other copy of
+	 * it: neither one that the review found nor one that the list names now, as where the
+	 * folder of an entry received this plugin's header after the review.
 	 *
-	 * @param string               $prefix Current WordPress table prefix.
-	 * @param array<string,string> $targets Logical names mapped to private destination tables.
-	 * @param int                  $admin Confirmed WordPress user ID.
-	 * @param Continuity           $continuity Capabilities the administrator keeps and this plugin's path.
+	 * @param string                              $prefix Current WordPress table prefix.
+	 * @param array<string,string>                $targets Logical names mapped to private destination tables.
+	 * @param int                                 $admin Confirmed WordPress user ID.
+	 * @param Continuity                          $continuity Capabilities the administrator keeps and this plugin's path.
+	 * @param \Closure(list<string>):list<string> $copies The entries of a list that name another copy of this plugin now.
 	 * @throws DatabaseFailed If a required source row is missing, the generation would leave the administrator or this plugin without what they need, or the whole copy fails.
 	 */
-	public function copy( string $prefix, array $targets, int $admin, Continuity $continuity ): void {
+	public function copy( string $prefix, array $targets, int $admin, Continuity $continuity, \Closure $copies ): void {
 		$this->check( $prefix, $targets, $admin );
 		$target = $targets[ $prefix . 'options' ];
 		if ( [] !== $this->missing( $prefix, $target, $admin, $continuity->capabilities ) ) {
@@ -395,7 +397,7 @@ final readonly class WordPressState {
 		if ( null !== $continuity->plugin && ! $plugins->has( $continuity->plugin ) ) {
 			DatabaseFailed::raise( 'The active plugins of the generation that the exchange brings live lack this plugin.', [ 'code' => 'database_plugins_invalid' ] );
 		}
-		if ( [] !== array_filter( $continuity->copies, $plugins->has( ... ) ) ) {
+		if ( [] !== array_filter( $continuity->copies, $plugins->has( ... ) ) || [] !== $copies( $plugins->entries ) ) {
 			DatabaseFailed::raise( 'The active plugins of the generation that the exchange brings live name another copy of this plugin.', [ 'code' => 'database_plugins_invalid' ] );
 		}
 		$names   = array_map( Session::literal( ... ), self::OPTIONS );

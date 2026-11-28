@@ -64,5 +64,5 @@ $connection = new class( $direct, $directory . '/exchange-kill', $point ) implem
 $saved = json_decode( (string) file_get_contents( $directory . '/exchange-plan.json' ), true, flags: JSON_THROW_ON_ERROR );
 $owned = new OwnedTables( $connection, 'wp_', $saved['fingerprint'], $saved['token'] );
 $plan  = ExchangePlan::load( $saved['plan'], $owned, 'wp_' );
-( new TableExchange( $connection ) )->run( $plan, 1, 'undo' === $phase, Continuity::of( [ 'manage_options', 'edit_users', 'promote_users', 'update_core' ], null ) );
+( new TableExchange( $connection ) )->run( $plan, 1, 'undo' === $phase, Continuity::of( [ 'manage_options', 'edit_users', 'promote_users', 'update_core' ], null ), static fn ( array $entries ): array => [] );
 throw new RuntimeException( 'The exchange worker missed the requested RENAME boundary.' );

@@ -259,8 +259,8 @@ final class DatabaseExchangeTest extends TestCase {
 		$plan   = $this->prepared();
 		$worker = new TableExchange( $this->direct );
 		self::assertSame( 'prepared', $worker->status( $plan ) );
-		$worker->run( $plan, 1, false, self::continuity() );
-		$worker->run( $plan, 1, false, self::continuity() );
+		$worker->run( $plan, 1, false, self::continuity(), self::no_copies( ... ) );
+		$worker->run( $plan, 1, false, self::continuity(), self::no_copies( ... ) );
 		self::assertSame( 'applied', $worker->status( $plan ) );
 		self::assertSame( 'snapshot-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
 		self::assertSame( 'live-pass', $this->db->rows( 'SELECT user_pass FROM wp_users WHERE ID=1' )[0]['user_pass'] );
@@ -285,8 +285,8 @@ final class DatabaseExchangeTest extends TestCase {
 		$this->option( 'active_plugins', serialize( [ self::SNAPSHOT_PLUGIN, 'after-apply/after-apply.php' ] ) );
 		$this->option( 'cron', self::events( 'after_apply_event' ) );
 		$this->db->execute( 'INSERT INTO wp_snapshot_only VALUES (123)' );
-		$worker->run( $plan, 1, true, self::continuity() );
-		$worker->run( $plan, 1, true, self::continuity() );
+		$worker->run( $plan, 1, true, self::continuity(), self::no_copies( ... ) );
+		$worker->run( $plan, 1, true, self::continuity(), self::no_copies( ... ) );
 		self::assertSame( 'undone', $worker->status( $plan ) );
 		self::assertSame( [ [ 'title' => 'live-post' ] ], $this->db->rows( 'SELECT title FROM wp_posts' ) );
 		self::assertSame( 'after-pass', $this->db->rows( 'SELECT user_pass FROM wp_users WHERE ID=1' )[0]['user_pass'] );
@@ -326,7 +326,7 @@ final class DatabaseExchangeTest extends TestCase {
 		$this->db->execute( 'CREATE TABLE wp_posts LIKE outside_original' );
 		$this->db->execute( "INSERT INTO wp_posts VALUES (1,'replacement-table')" );
 		try {
-			( new TableExchange( $this->direct ) )->run( $plan, 1, false, self::continuity() );
+			( new TableExchange( $this->direct ) )->run( $plan, 1, false, self::continuity(), self::no_copies( ... ) );
 			self::fail( 'A same-named replacement was exchanged.' );
 		} catch ( DatabaseFailed ) {
 			self::assertSame( 'replacement-table', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
@@ -428,7 +428,7 @@ final class DatabaseExchangeTest extends TestCase {
 				unlink( $marker );
 				self::assertSame( 'after' === $point ? ( $undo ? 'undone' : 'applied' ) : ( $undo ? 'applied' : 'prepared' ), $worker->status( $plan ) );
 			}
-			$worker->run( $plan, 1, $undo, self::continuity() );
+			$worker->run( $plan, 1, $undo, self::continuity(), self::no_copies( ... ) );
 		}
 	}
 
@@ -446,7 +446,7 @@ final class DatabaseExchangeTest extends TestCase {
 				}
 			}
 		);
-		( new TableExchange( $probe ) )->run( $plan, 1, false, self::continuity() );
+		( new TableExchange( $probe ) )->run( $plan, 1, false, self::continuity(), self::no_copies( ... ) );
 		self::assertTrue( $queued );
 		self::assertTrue( $writer->mysqli->reap_async_query() );
 		self::assertSame( 'arrived-during-exchange', $this->db->rows( 'SELECT title FROM wp_posts WHERE id=123' )[0]['title'] );
@@ -456,7 +456,7 @@ final class DatabaseExchangeTest extends TestCase {
 		$this->mysql_only();
 		$plan   = $this->prepared();
 		$worker = new TableExchange( $this->direct );
-		$worker->run( $plan, 1, false, self::continuity() );
+		$worker->run( $plan, 1, false, self::continuity(), self::no_copies( ... ) );
 		$number = array_search( 'wp_posts', array_column( $plan->document['pairs'], 'name' ), true );
 		self::assertIsInt( $number );
 		$foreign = $plan->owned->retained( $number );
@@ -478,7 +478,7 @@ final class DatabaseExchangeTest extends TestCase {
 		$auth = ( new WordPressState( $this->direct ) )->authority( 'wp_', 1 );
 		$this->db->execute( "UPDATE wp_usermeta SET meta_value='revoked' WHERE user_id=1 AND meta_key='wp_capabilities'" );
 		try {
-			( new TableExchange( $this->direct ) )->run( $plan, 1, false, self::continuity(), $auth );
+			( new TableExchange( $this->direct ) )->run( $plan, 1, false, self::continuity(), self::no_copies( ... ), $auth );
 			self::fail( 'The exchange accepted revoked authority.' );
 		} catch ( DatabaseFailed $failure ) {
 			self::assertSame( 'database_exchange_changed', $failure->context()['code'] ?? null );
@@ -1221,7 +1221,7 @@ final class DatabaseExchangeTest extends TestCase {
 		}
 		self::assertContains( 'binlog_format', $blockers );
 		try {
-			( new TableExchange( $this->direct ) )->run( $plan, 1, false, self::continuity() );
+			( new TableExchange( $this->direct ) )->run( $plan, 1, false, self::continuity(), self::no_copies( ... ) );
 			self::fail( 'The exchange ran under statement-based logging.' );
 		} catch ( DatabaseFailed ) {
 			self::assertSame( 'prepared', ( new TableExchange( $this->direct ) )->status( $plan ) );
@@ -1234,7 +1234,7 @@ final class DatabaseExchangeTest extends TestCase {
 		$this->mysql_only();
 		$plan     = $this->prepared();
 		$exchange = new TableExchange( $this->direct );
-		$exchange->run( $plan, 1, false, self::continuity() );
+		$exchange->run( $plan, 1, false, self::continuity(), self::no_copies( ... ) );
 		$private = $this->private_tables();
 		self::assertNotSame( [], $private );
 		// Every DROP of a private table runs under the write barrier of the exchange.
@@ -1389,7 +1389,7 @@ final class DatabaseExchangeTest extends TestCase {
 			$this->admin->execute( 'REVOKE TRIGGER ON `' . $scope . '`.* FROM ' . $account );
 			$worker = new TableExchange( $connect() );
 			try {
-				$worker->run( $plan, 1, false, self::continuity() );
+				$worker->run( $plan, 1, false, self::continuity(), self::no_copies( ... ) );
 				self::fail( 'The apply accepted a grant revoked after confirmation.' );
 			} catch ( DatabaseFailed ) {
 				self::assertSame( 'prepared', $worker->status( $plan ) );
@@ -1397,10 +1397,10 @@ final class DatabaseExchangeTest extends TestCase {
 			}
 			$this->admin->execute( 'GRANT TRIGGER ON `' . $scope . '`.* TO ' . $account );
 			$worker = new TableExchange( $connect() );
-			$worker->run( $plan, 1, false, self::continuity() );
+			$worker->run( $plan, 1, false, self::continuity(), self::no_copies( ... ) );
 			self::assertSame( 'snapshot-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
 			$worker->review_undo( $plan, 1 );
-			$worker->run( $plan, 1, true, self::continuity() );
+			$worker->run( $plan, 1, true, self::continuity(), self::no_copies( ... ) );
 			self::assertSame( 'live-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
 			$end = count( $plan->document['pairs'] ) + 1;
 			self::assertSame( $end, $worker->clean( $plan, 'undone', 0, microtime( true ) + 15 ) );
@@ -1422,7 +1422,7 @@ final class DatabaseExchangeTest extends TestCase {
 		$this->db->execute( 'CREATE VIEW reporting_posts AS SELECT title FROM wp_posts' );
 		self::assertContains( 'live_views', ( new SwapCatalog( $this->direct ) )->inspect( [ 'wp_posts' ] )['blockers'] );
 		try {
-			( new TableExchange( $this->direct ) )->run( $plan, 1, false, self::continuity() );
+			( new TableExchange( $this->direct ) )->run( $plan, 1, false, self::continuity(), self::no_copies( ... ) );
 			self::fail( 'The exchange ignored a dependent destination view.' );
 		} catch ( DatabaseFailed ) {
 			self::assertSame( 'live-post', $this->db->rows( 'SELECT title FROM reporting_posts' )[0]['title'] );
@@ -1546,7 +1546,7 @@ final class DatabaseExchangeTest extends TestCase {
 		$shadow = self::private_options( $plan );
 		// The exchange refuses a generation that would leave this plugin inactive.
 		try {
-			$worker->run( $plan, 1, false, self::continuity( self::OWN ) );
+			$worker->run( $plan, 1, false, self::continuity( self::OWN ), self::no_copies( ... ) );
 			self::fail( 'The exchange brought live a list of active plugins without this plugin.' );
 		} catch ( DatabaseFailed $refused ) {
 			self::assertSame( 'database_plugins_invalid', $refused->context()['code'] ?? null );
@@ -1566,7 +1566,7 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertFalse( $worker->activate( $plan, false, self::continuity( self::OWN ), self::no_copies( ... ) ) );
 		self::assertSame( $listed, $this->options( $shadow )['active_plugins'] );
 		self::assertSame( serialize( [ self::OWN, self::LATER_PLUGIN ] ), $this->options()['active_plugins'], 'The live list is not touched before the exchange.' );
-		$worker->run( $plan, 1, false, self::continuity( self::OWN ) );
+		$worker->run( $plan, 1, false, self::continuity( self::OWN ), self::no_copies( ... ) );
 		self::assertSame( $listed, $this->options()['active_plugins'] );
 		// Once the generation is live, nothing is written to it from here.
 		$this->option( 'active_plugins', serialize( [ self::SNAPSHOT_PLUGIN ] ) );
@@ -1578,7 +1578,7 @@ final class DatabaseExchangeTest extends TestCase {
 		$this->private_option( $retained, 'active_plugins', serialize( [ self::LATER_PLUGIN ] ) );
 		self::assertTrue( $worker->activate( $plan, true, self::continuity( self::OWN ), self::no_copies( ... ) ) );
 		self::assertSame( serialize( [ self::LATER_PLUGIN, self::OWN ] ), $this->options( $retained )['active_plugins'] );
-		$worker->run( $plan, 1, true, self::continuity( self::OWN ) );
+		$worker->run( $plan, 1, true, self::continuity( self::OWN ), self::no_copies( ... ) );
 		self::assertSame( serialize( [ self::LATER_PLUGIN, self::OWN ] ), $this->options()['active_plugins'] );
 	}
 
@@ -1888,7 +1888,7 @@ final class DatabaseExchangeTest extends TestCase {
 		$worker = new TableExchange( $this->direct );
 		self::assertSame( $large, $this->options( self::private_options( $plan ) )['wp_user_roles'] );
 		try {
-			$worker->run( $plan, 1, false, self::continuity() );
+			$worker->run( $plan, 1, false, self::continuity(), self::no_copies( ... ) );
 			self::fail( 'A role map beyond the bound was brought live.' );
 		} catch ( DatabaseFailed $refused ) {
 			self::assertSame( 'database_roles_too_large', $refused->context()['code'] ?? null );
@@ -1933,7 +1933,7 @@ final class DatabaseExchangeTest extends TestCase {
 		$worker = new TableExchange( $this->direct );
 		$this->private_option( self::private_options( $plan ), 'wp_user_roles', serialize( [ 'administrator' => [ 'name' => 'Administrator' ] ] ) );
 		try {
-			$worker->run( $plan, 1, false, self::continuity() );
+			$worker->run( $plan, 1, false, self::continuity(), self::no_copies( ... ) );
 			self::fail( 'A role map that WordPress does not write was brought live.' );
 		} catch ( DatabaseFailed $refused ) {
 			self::assertSame( 'database_roles_invalid', $refused->context()['code'] ?? null );
@@ -2920,7 +2920,7 @@ final class DatabaseExchangeTest extends TestCase {
 		$job->data['database_swapping_at'] = $services['clock']->now()[0];
 		$services['jobs']->save( $job );
 		$plan = DatabaseGeneration::load( $this->direct, $job )->exchange();
-		( new TableExchange( $this->direct ) )->run( $plan, 1, false, self::continuity( self::OWN ) );
+		( new TableExchange( $this->direct ) )->run( $plan, 1, false, self::continuity( self::OWN ), self::no_copies( ... ) );
 		// The next tick finds the exchange committed and leaves maintenance, also where its
 		// refresh fails and the job tries again later.
 		$job = $services['runner']->tick( 0.08 )->job;
@@ -3223,5 +3223,23 @@ final class DatabaseExchangeTest extends TestCase {
 			self::assertSame( 'database_exchange_changed', $refused->context()['code'] ?? null );
 		}
 		self::assertSame( serialize( [ self::SNAPSHOT_PLUGIN, self::OWN ] ), $this->options( $shadow )['active_plugins'] );
+	}
+
+	public function test_a_copy_of_this_plugin_that_appears_while_the_site_waits_in_maintenance_stops_the_exchange_under_its_write_barrier(): void {
+		$this->mysql_only();
+		$appeared = new \ArrayObject( [ 'now' => false ] );
+		$services = $this->services( copy: static fn ( string $path ): bool => $appeared['now'] && self::SNAPSHOT_PLUGIN === $path );
+		$job      = self::in_maintenance( $services );
+		self::assertSame( [], $job->data['plugin_copies'] );
+		// The folder of an entry of the backup's list receives this plugin's header after the
+		// activation of the private target. Before, the admitted request checked only the copies
+		// that the review had found, and both copies started after the exchange.
+		$appeared['now'] = true;
+		$stopped         = self::advance( $services['runner'], $job );
+		self::assertSame( JobState::Failed, $stopped->state );
+		self::assertSame( 'database_plugins_invalid', $stopped->error?->code );
+		self::assertFileDoesNotExist( $services['site'] . '/.maintenance' );
+		self::assertSame( 'live-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
+		self::assertSame( serialize( [ self::OWN, self::LATER_PLUGIN ] ), $this->options()['active_plugins'] );
 	}
 }

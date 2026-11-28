@@ -116,18 +116,19 @@ final readonly class TableExchange {
 	 * caller keeps WordPress in maintenance mode through this call and the cache flush.
 	 * Before undo, every current live table is kept intact under its own private name.
 	 *
-	 * @param ExchangePlan $plan Persisted plan.
-	 * @param int          $admin Confirming current WordPress user.
-	 * @param bool         $undo Reverse an applied exchange.
-	 * @param Continuity   $continuity What the generation that becomes live must leave the administrator and this plugin.
-	 * @param string|null  $authority Reviewed administrative credential and role binding.
+	 * @param ExchangePlan                        $plan Persisted plan.
+	 * @param int                                 $admin Confirming current WordPress user.
+	 * @param bool                                $undo Reverse an applied exchange.
+	 * @param Continuity                          $continuity What the generation that becomes live must leave the administrator and this plugin.
+	 * @param \Closure(list<string>):list<string> $copies The entries of a list that name another copy of this plugin now.
+	 * @param string|null                         $authority Reviewed administrative credential and role binding.
 	 * @throws DatabaseFailed If any occupied source, schema, dependency or witness changed.
 	 */
-	public function run( ExchangePlan $plan, int $admin, bool $undo, Continuity $continuity, ?string $authority = null ): void {
+	public function run( ExchangePlan $plan, int $admin, bool $undo, Continuity $continuity, \Closure $copies, ?string $authority = null ): void {
 		$received = WordPressState::charset( $this->connection );
 		$plan->owned->locked(
 			null,
-			function () use ( $plan, $admin, $undo, $continuity, $authority, $received ): void {
+			function () use ( $plan, $admin, $undo, $continuity, $copies, $authority, $received ): void {
 				$facts  = $this->destination( $plan );
 				$from   = $undo ? 'applied' : 'prepared';
 				$to     = $undo ? 'undone' : 'applied';
@@ -141,13 +142,13 @@ final readonly class TableExchange {
 				$expected = $plan->positions( $from );
 				$this->barrier->hold(
 					array_keys( $expected ),
-					function () use ( $plan, $admin, $undo, $continuity, $facts, $from, $to, $authority, $received ): void {
+					function () use ( $plan, $admin, $undo, $continuity, $copies, $facts, $from, $to, $authority, $received ): void {
 						[ $targets, $rename ] = $this->moves( $plan, $facts, $from, $undo );
 						$state                = new WordPressState( $this->connection, $received );
 						if ( null !== $authority && ! hash_equals( $authority, $state->authority( $plan->document['prefix'], $admin ) ) ) {
 							DatabaseFailed::raise( 'The confirming administrator, their permissions or the live roles or active plugins changed after the database review.', [ 'code' => 'database_exchange_changed' ] );
 						}
-						$state->copy( $plan->document['prefix'], $targets, $admin, $continuity );
+						$state->copy( $plan->document['prefix'], $targets, $admin, $continuity, $copies );
 						$this->connection->execute( 'COMMIT' );
 						$rename[] = self::move( $plan->owned->marker( $from ), $plan->owned->marker( $to ) );
 						$this->connection->execute( 'RENAME TABLE ' . implode( ',', $rename ) );

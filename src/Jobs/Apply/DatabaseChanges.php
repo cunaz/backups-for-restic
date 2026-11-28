@@ -1157,7 +1157,7 @@ final readonly class DatabaseChanges implements StepProvider {
 				}
 			);
 			$attempted = true;
-			$exchange->run( $plan, $user, $undo, $this->continuity( $job ), self::field( $job, 'authority' ) );
+			$exchange->run( $plan, $user, $undo, $this->continuity( $job ), $this->site->copies( ... ), self::field( $job, 'authority' ) );
 			DatabaseGeneration::record( $owner, $job, $state );
 			$this->jobs->save( $owner );
 			( $this->refresh )();
