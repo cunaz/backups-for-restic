@@ -843,7 +843,7 @@ final readonly class DatabaseChanges implements StepProvider {
 			}
 		}
 		return [
-			'preview'      => DatabaseReview::summary( self::field( $owner, 'restore' ), $user, $entries, $blockers, [], [ 'undo', $owner->id, $owner->data['retained_until'], $plan->document, $authority, $required ], $state ),
+			'preview'      => DatabaseReview::summary( self::field( $owner, 'restore' ), $user, $entries, $blockers, [], [ 'undo', $owner->id, $owner->data['retained_until'], $plan->document, $authority, $required, $copies ], $state ),
 			'authority'    => $authority,
 			'rebound'      => [
 				'after'   => $after,

@@ -184,7 +184,9 @@ final readonly class DatabaseReview {
 			'schemas'  => $review['schemas'],
 		];
 		return [
-			'preview'      => self::summary( $restore, $user, $entries, $blockers, $inspection['missing_privileges'], [ 'apply', $sha, $target, $authority, $facts['capabilities'] ], $facts['state'] ),
+			// Every copy, also beyond those that the review shows: which entries are copies follows
+			// from the files on the site, not from the backup.
+			'preview'      => self::summary( $restore, $user, $entries, $blockers, $inspection['missing_privileges'], [ 'apply', $sha, $target, $authority, $facts['capabilities'], $facts['copies'] ], $facts['state'] ),
 			'source'       => $source,
 			'authority'    => $authority,
 			'path'         => $report['source_directory'],
@@ -359,7 +361,7 @@ final readonly class DatabaseReview {
 	 * and binds, the confirming user among them. A confirmation names it, so that a review with
 	 * other facts cannot be confirmed, nor one that an earlier version of the plugin built when
 	 * that kind of review showed other facts. The reviews of an exchange and its undo
-	 * (summary(), version 2) and of the discard of a binding (DatabaseChanges::discard_review(),
+	 * (summary(), version 3) and of the discard of a binding (DatabaseChanges::discard_review(),
 	 * version 1) are bound with it.
 	 *
 	 * Facts with bytes that are not UTF-8, such as the name of a database that a connection in
@@ -416,8 +418,9 @@ final readonly class DatabaseReview {
 
 	/**
 	 * Binds one visible plan and its private physical inputs to its confirming user. Version 2
-	 * of the digest covers what the exchange keeps and how the generations differ, so no review
-	 * from before it can be confirmed.
+	 * of the digest covered what the exchange keeps and how the generations differ; version 3
+	 * covers the other copies of this plugin that the review shows, and every one of them in the
+	 * private inputs, so no review from before either can be confirmed.
 	 *
 	 * @param string       $restore Restore identifier.
 	 * @param int          $user Current user ID.
@@ -434,7 +437,7 @@ final readonly class DatabaseReview {
 		sort( $missing, SORT_STRING );
 		return [
 			'restore'            => $restore,
-			'digest'             => self::digest( 2, [ $restore, $user, $entries, $blockers, $missing, $binding, $state ] ),
+			'digest'             => self::digest( 3, [ $restore, $user, $entries, $blockers, $missing, $binding, $state ] ),
 			'applicable'         => $user > 0 && [] === $blockers && [] !== $entries,
 			'entries'            => $entries,
 			'blockers'           => $blockers,

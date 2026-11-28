@@ -438,8 +438,10 @@ final class DatabaseReviewTest extends TestCase {
 		self::assertSame( $state['plugins'], $review['plugins'] );
 		self::assertArrayNotHasKey( 'preserve_admin', $review );
 		self::assertSame( $review['digest'], DatabaseReview::summary( 'restore', 1, $entries, [], [], [ 'apply', 'binding' ], $state )['digest'] );
-		// The digest that the review had before it covered roles and plugins.
+		// The digest that the review had before it covered roles and plugins, and the one before it
+		// covered the other copies of this plugin.
 		self::assertNotSame( hash( 'sha256', json_encode( [ 1, 'restore', 1, $entries, [], [], [ 'apply', 'binding' ] ], JSON_THROW_ON_ERROR ) ), $review['digest'] );
+		self::assertNotSame( DatabaseReview::digest( 2, [ 'restore', 1, $entries, [], [], [ 'apply', 'binding' ], $state ] ), $review['digest'] );
 		$changed                                        = $state;
 		$changed['plugins']['deactivated']['entries'][] = [
 			'plugin' => 'activated-later/plugin.php',
@@ -490,11 +492,12 @@ final class DatabaseReviewTest extends TestCase {
 			],
 		];
 		$review  = DatabaseReview::summary( 'restore', 1, $entries, [ 'wordpress_tables', 'database_account' ], [ 'TRIGGER', 'ALTER' ], [ 'undo', 'binding' ], $state );
-		// Version 2 as summary() built it before DatabaseReview::digest() existed: blockers and privileges sorted.
+		// The bytes that summary() hashed before DatabaseReview::digest() existed, at version 3:
+		// blockers and privileges sorted.
 		$facts = [ 'restore', 1, $entries, [ 'database_account', 'wordpress_tables' ], [ 'ALTER', 'TRIGGER' ], [ 'undo', 'binding' ], $state ];
-		self::assertSame( hash( 'sha256', json_encode( [ 2, ...$facts ], JSON_THROW_ON_ERROR ) ), $review['digest'] );
-		self::assertSame( $review['digest'], DatabaseReview::digest( 2, $facts ) );
-		self::assertNotSame( $review['digest'], DatabaseReview::digest( 1, $facts ), 'The version is part of the digest.' );
+		self::assertSame( hash( 'sha256', json_encode( [ 3, ...$facts ], JSON_THROW_ON_ERROR ) ), $review['digest'] );
+		self::assertSame( $review['digest'], DatabaseReview::digest( 3, $facts ) );
+		self::assertNotSame( $review['digest'], DatabaseReview::digest( 2, $facts ), 'The version is part of the digest.' );
 	}
 
 	public function test_facts_with_bytes_that_are_not_utf8_have_a_digest_and_encodable_facts_keep_theirs(): void {

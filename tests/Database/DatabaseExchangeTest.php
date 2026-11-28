@@ -3242,4 +3242,49 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertSame( 'live-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
 		self::assertSame( serialize( [ self::OWN, self::LATER_PLUGIN ] ), $this->options()['active_plugins'] );
 	}
+
+	/**
+	 * A backup's list with more plugins that start and more copies of this plugin than the review
+	 * shows, whose last two entries are a copy in one review and not in the other.
+	 *
+	 * @return array{list<string>,string,string} The list and the two entries.
+	 */
+	private static function crowded_list(): array {
+		$plugins = array_map( static fn ( int $i ): string => sprintf( 'plugin-%03d/plugin.php', $i ), range( 1, 51 ) );
+		$copies  = array_map( static fn ( int $i ): string => sprintf( 'copy-%03d/backups-for-restic.php', $i ), range( 1, 50 ) );
+		return [ [ ...$plugins, ...$copies, 'copy-x/backups-for-restic.php', 'copy-y/backups-for-restic.php' ], 'copy-x/backups-for-restic.php', 'copy-y/backups-for-restic.php' ];
+	}
+
+	public function test_the_digest_of_an_apply_binds_every_copy_of_this_plugin_also_beyond_those_that_the_review_shows(): void {
+		[ $list, $x, $y ] = self::crowded_list();
+		$this->build( 'utf8mb4', [ 'active_plugins' => serialize( $list ) ] );
+		$last     = new \ArrayObject( [ 'copy' => $x ] );
+		$services = $this->services( copy: static fn ( string $path ): bool => str_starts_with( $path, 'copy-0' ) || $last['copy'] === $path );
+		$first    = $services['changes']->preview( $services['source']->id, 1 );
+		// Another file on the site makes the other of the two last entries a copy.
+		$last['copy'] = $y;
+		$second       = $services['changes']->preview( $services['source']->id, 1 );
+		// Both reviews show the same: the first fifty copies and the first fifty plugins that start.
+		self::assertSame( 1, $first['plugins']['copies']['more'] );
+		self::assertSame( $first['plugins'], $second['plugins'] );
+		// Before, the digest bound only what the review shows, and a confirmation of the first was
+		// one of the second.
+		self::assertNotSame( $first['digest'], $second['digest'] );
+	}
+
+	public function test_the_digest_of_an_undo_binds_every_copy_of_this_plugin_also_beyond_those_that_the_review_shows(): void {
+		$this->mysql_only();
+		[ $list, $x, $y ] = self::crowded_list();
+		$last             = new \ArrayObject( [ 'copy' => $x ] );
+		$services         = $this->services( copy: static fn ( string $path ): bool => str_starts_with( $path, 'copy-0' ) || $last['copy'] === $path );
+		$applied          = self::applied( $services );
+		$retained         = self::private_options( DatabaseGeneration::load( $this->direct, $applied )->exchange(), 'retained' );
+		$this->private_option( $retained, 'active_plugins', serialize( $list ) );
+		$first        = $services['changes']->preview_undo( $applied->id, 1 );
+		$last['copy'] = $y;
+		$second       = $services['changes']->preview_undo( $applied->id, 1 );
+		self::assertSame( 1, $first['plugins']['copies']['more'] );
+		self::assertSame( $first['plugins'], $second['plugins'] );
+		self::assertNotSame( $first['digest'], $second['digest'] );
+	}
 }
