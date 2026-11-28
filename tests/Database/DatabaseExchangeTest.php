@@ -2622,4 +2622,35 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertSame( [], $services['changes']->foreign_bindings()['jobs'] );
 		self::not_discarded( 'database_binding_verified', fn () => $services['changes']->discard_review( $import->id, 1 ) );
 	}
+
+	public function test_a_binding_and_plan_of_one_prefix_whose_tables_are_those_of_another_are_neither_listed_nor_discarded(): void {
+		$this->mysql_only();
+		$services = $this->services();
+		$applied  = self::applied( $services );
+		$private  = $this->private_tables();
+		$document = $services['jobs']->get( $applied->id );
+		self::assertNotNull( $document );
+		// Binding and plan say _wp_, whose private tables begin with bfr_r_, while the plan's
+		// tables are those of wp_, whose private tables begin with _bfr_r_.
+		$prefixed                                   = clone $document;
+		$prefixed->data['database_owner']['prefix'] = '_wp_';
+		$prefixed->data['exchange_plan']['prefix']  = '_wp_';
+		$services['jobs']->save( $prefixed );
+		$elsewhere = self::failover( $services['jobs'], $prefixed );
+		self::assertFalse( DatabaseGeneration::readable( $elsewhere ) );
+		// Before, as another server's binding it was listed, its review named thirteen tables
+		// beginning with bfr_r_, and its discard forgot the binding of the five _bfr_r_ tables here.
+		self::assertNotContains( $applied->id, array_column( $services['changes']->foreign_bindings()['jobs'], 'job' ) );
+		self::not_discarded( 'database_binding_unreadable', fn () => $services['changes']->discard_review( $applied->id, 1 ) );
+		self::not_discarded( 'database_binding_unreadable', fn () => $services['changes']->discard( $applied->id, 1, 'rest', str_repeat( 'd', 64 ) ) );
+		self::assertArrayHasKey( 'database_owner', $services['jobs']->get( $applied->id )?->data ?? [] );
+		// On its own server a new database apply waits for it, and a backup of all tables goes
+		// on. Before, no apply waited, and the backup failed at the plan's own check.
+		$services['jobs']->save( $prefixed );
+		self::assertContains( 'database_binding_unreadable', $services['changes']->preview( $services['source']->id, 1 )['blockers'] );
+		self::assertSame( [], DatabaseGeneration::exclusions( $this->direct, $prefixed ) );
+		self::assertSame( $private, $this->private_tables() );
+		$services['jobs']->save( $document );
+		self::assertTrue( DatabaseGeneration::readable( $document ) );
+	}
 }

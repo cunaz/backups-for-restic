@@ -363,7 +363,10 @@ final class DatabaseChangesTest extends TestCase {
 			$this->changes( $this->server() )->step( JobType::DatabaseApply, 'cleaning_up' )->advance( $job, $this->jobs->log( $job ), microtime( true ) + 5 );
 			self::fail( 'A damaged binding was not reported.' );
 		} catch ( DatabaseFailed $failed ) {
-			self::assertSame( 'database_exchange_cleanup', $failed->context()['code'] ?? null );
+			// Until 2026-11-28 a binding of another layout was refused with a FormatException
+			// and reported as database_exchange_cleanup, whose text sends the administrator to
+			// the database connection.
+			self::assertSame( 'database_binding_unreadable', $failed->context()['code'] ?? null );
 		}
 		self::assertArrayNotHasKey( 'database_reconcile_until', $job->data );
 	}
@@ -1461,6 +1464,74 @@ final class DatabaseChangesTest extends TestCase {
 			// Where its server is connected, the record is refused for the same reason before the
 			// server is asked, and a backup excludes none of its tables. Before, the plan's own
 			// check refused it there with a FormatException, which ended a backup.
+			self::refused( 'database_binding_unreadable', static fn () => DatabaseGeneration::load( $home, $damaged ) );
+			self::assertSame( [], DatabaseGeneration::exclusions( $home, $damaged ), $case );
+		}
+		$this->jobs->save( $job );
+		self::assertSame( $review, $changes->discard_review( $job->id, 7 ) );
+	}
+
+	public function test_a_binding_whose_saved_plan_is_not_one_that_the_plugin_saves_for_it_is_neither_reviewed_nor_discarded(): void {
+		$token   = str_repeat( 'c', 32 );
+		$plan    = self::plan( 'wp_' );
+		$owner   = array_replace( self::binding( $token, self::OTHER ), [ 'count' => 3 ] );
+		$job     = $this->owner(
+			'20260101T000001Z-aaaaaa',
+			[
+				'database_owner' => $owner,
+				'exchange_plan'  => $plan,
+			]
+		);
+		$changes = $this->changes( $this->server() );
+		$home    = $this->server( self::OTHER );
+		$review  = $changes->discard_review( $job->id, 7 );
+		self::assertTrue( DatabaseGeneration::readable( $job ) );
+		$pair = static fn ( int $number, array $change ): array => [ 'pairs' => array_replace( $plan['pairs'], [ $number => $change + $plan['pairs'][ $number ] ] ) ] + $plan;
+		// Records that only a change outside the plugin leaves, beside a binding of the same
+		// database, server and number of tables: the plan's own check (ExchangePlan::load())
+		// refuses each of them, which until 2026-11-28 ran only on the binding's own server.
+		foreach ( [
+			// The case of the review: binding and plan say _wp_, whose private tables begin
+			// with bfr_r_, while the plan's tables are those of wp_, whose begin with _bfr_r_.
+			'tables of another prefix than binding and plan' => [ [ 'prefix' => '_wp_' ] + $owner, [ 'prefix' => '_wp_' ] + $plan ],
+			'another version of the plan'               => [ $owner, [ 'version' => 2 ] + $plan ],
+			'a table of another prefix'                 => [ $owner, $pair( 2, [ 'name' => 'xy_usermeta' ] ) ],
+			'a table name of another form'              => [ $owner, $pair( 2, [ 'name' => 'wp_user-meta' ] ) ],
+			'a table twice'                             => [ $owner, $pair( 2, [ 'name' => 'wp_users' ] ) ],
+			'a state table that was not there before'   => [
+				$owner,
+				$pair(
+					0,
+					[
+						'before'        => null,
+						'before_schema' => null,
+					]
+				),
+			],
+			'one table fewer, the state table usermeta' => [ [ 'count' => 2 ] + $owner, [ 'pairs' => array_slice( $plan['pairs'], 0, 2 ) ] + $plan ],
+			'an identity of another form'               => [ $owner, $pair( 1, [ 'after' => 'x' ] ) ],
+			'an identity twice'                         => [ $owner, $pair( 1, [ 'after' => $plan['pairs'][0]['before'] ] ) ],
+			'a schema digest of another form'           => [ $owner, $pair( 0, [ 'after_schema' => 'b' ] ) ],
+			'a witness of another form'                 => [ $owner, [ 'witness' => '0' ] + $plan ],
+			'tables that are not a list'                => [ $owner, [ 'pairs' => array_combine( array_column( $plan['pairs'], 'name' ), $plan['pairs'] ) ] + $plan ],
+		] as $case => [ $binding, $saved ] ) {
+			$damaged       = clone $job;
+			$damaged->data = [
+				'database_owner' => $binding,
+				'exchange_plan'  => $saved,
+			] + $job->data;
+			$this->jobs->save( $damaged );
+			self::assertFalse( DatabaseGeneration::readable( $damaged ), $case );
+			// Before, it was readable as another server's binding and listed: its review listed
+			// the names of the binding's tables, and the discard forgot a binding whose tables
+			// the plan names otherwise.
+			self::assertSame( [], $changes->foreign_bindings()['jobs'], $case );
+			self::refused( 'database_binding_unreadable', fn () => $changes->discard_review( $job->id, 7 ) );
+			self::refused( 'database_binding_unreadable', fn () => $changes->discard( $job->id, 7, 'rest', $review['digest'] ) );
+			self::assertSame( $damaged->data, $this->jobs->get( $job->id )?->data, $case . ': nothing was forgotten.' );
+			// On its own server it is refused before the server is asked, and a backup of all
+			// tables excludes none of its tables. Before, the plan's check refused it there with a
+			// FormatException, which ended every such backup.
 			self::refused( 'database_binding_unreadable', static fn () => DatabaseGeneration::load( $home, $damaged ) );
 			self::assertSame( [], DatabaseGeneration::exclusions( $home, $damaged ), $case );
 		}

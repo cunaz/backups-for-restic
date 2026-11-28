@@ -635,8 +635,6 @@ final readonly class DatabaseChanges implements StepProvider {
 			// A refusal without a code is that of a server that does not say which one it is
 			// (DatabaseGeneration::place()): it cannot be told apart from the original one.
 			JobConflict::raise( 'The connected database server does not report a server UUID.', [ 'code' => 'database_binding_unverified' ] );
-		} catch ( FormatException ) {
-			JobConflict::raise( 'The record of the private tables of this database restore cannot be read.', [ 'code' => 'database_binding_unreadable' ] );
 		}
 		JobConflict::raise( 'This binding belongs to the connected database. The heartbeat removes its private tables when they expire.', [ 'code' => 'database_binding_verified' ] );
 	}

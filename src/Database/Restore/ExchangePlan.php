@@ -124,6 +124,25 @@ final readonly class ExchangePlan {
 	 * @throws FormatException If the document is not safe to use for this site.
 	 */
 	public static function load( mixed $data, OwnedTables $owned, string $prefix ): self {
+		return new self( self::checked( $data, $prefix ), $owned );
+	}
+
+	/**
+	 * The saved document of a plan as load() takes it, checked without a server: its version;
+	 * the forms of its database name, server UUID and witness identity; its prefix, which must
+	 * be the expected one; and its pairs, a list of at most as many tables as an exchange takes,
+	 * each with a unique name of the simple form that begins with the prefix and identities and
+	 * schema digests of their form, no identity twice, and the WordPress state tables among them
+	 * with a table before the exchange. DatabaseGeneration::readable() checks a binding's plan
+	 * with it on any server, so that a plan whose tables are not those of its binding is never
+	 * reviewed or discarded where load() is not reached.
+	 *
+	 * @param mixed  $data Decoded private job record.
+	 * @param string $prefix Expected WordPress prefix.
+	 * @return Document Validated document.
+	 * @throws FormatException If the document is not one that the plugin saves for this prefix.
+	 */
+	public static function checked( mixed $data, string $prefix ): array {
 		if ( ! is_array( $data ) || 1 !== ( $data['version'] ?? null ) || $prefix !== ( $data['prefix'] ?? null ) || ! is_string( $data['uuid'] ?? null ) || 1 !== preg_match( '/\A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\z/', $data['uuid'] ) || ! is_string( $data['database'] ?? null ) || 1 !== preg_match( '/\A[A-Za-z0-9_]{1,64}\z/', $data['database'] ) || ! self::id( $data['witness'] ?? null ) || ! is_array( $data['pairs'] ?? null ) || ! array_is_list( $data['pairs'] ) || [] === $data['pairs'] || count( $data['pairs'] ) > SwapCatalog::MAX_TABLES || '' === $prefix ) {
 			throw new FormatException( 'The stored database exchange document is invalid.' );
 		}
@@ -159,17 +178,14 @@ final readonly class ExchangePlan {
 				throw new FormatException( 'The database exchange lacks a required WordPress state table.' );
 			}
 		}
-		return new self(
-			[
-				'version'  => 1,
-				'database' => $data['database'],
-				'uuid'     => $data['uuid'],
-				'prefix'   => $prefix,
-				'witness'  => $data['witness'],
-				'pairs'    => $pairs,
-			],
-			$owned
-		);
+		return [
+			'version'  => 1,
+			'database' => $data['database'],
+			'uuid'     => $data['uuid'],
+			'prefix'   => $prefix,
+			'witness'  => $data['witness'],
+			'pairs'    => $pairs,
+		];
 	}
 
 	/**

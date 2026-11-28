@@ -57,31 +57,33 @@ final readonly class DatabaseGeneration {
 	 * failover to an identically named empty database cannot complete cleanup by mistake.
 	 * A server that names itself differently, a MariaDB server or another database is
 	 * reported with the code database_exchange_foreign; a server without a readable UUID
-	 * cannot be told apart and is reported without it. A binding whose saved identity is
-	 * missing or malformed, whose token or fingerprint cannot name its tables, or whose saved
-	 * exchange plan names another database, server, table prefix or number of tables than the
-	 * binding does, is reported with the code database_binding_unreadable, before the server is
-	 * asked: nothing can tell where its tables are (readable()). Before, the plan was compared
-	 * with the connected server, and only for a binding of that server: one whose owner named
-	 * another database than its plan counted as another database's where the plan's was
-	 * connected, and its discard would have forgotten both. A caller that has read the identity of
-	 * the server for its own answer passes it, so that one reading decides both: the review of a
-	 * discard read it twice until 2026-11-28, and a connection that answered the first reading and
-	 * failed the second ended that review as a database failure, or as a record that cannot be read
-	 * where the second answer named no database.
+	 * cannot be told apart and is reported without it. A binding whose fields are not those that
+	 * the plugin saves, whose saved identity is missing or malformed, whose token or fingerprint
+	 * cannot name its tables, or whose saved exchange plan is not one that the plugin saves for
+	 * them, is reported with the code database_binding_unreadable, before the server is asked:
+	 * nothing can tell where its tables are (readable()). Until 2026-11-28 a binding of fields
+	 * that the plugin does not save (another version, a count that is not an integer) was refused
+	 * with a FormatException instead, which ended every backup of all tables beside it. Until
+	 * 2026-11-27 the plan was compared with the connected server, and only for a binding of that
+	 * server: one whose owner named another database than its plan counted as another
+	 * database's where the plan's was connected, and its discard would have forgotten both. A
+	 * caller that has read the identity of the server for its own answer passes it, so that one
+	 * reading decides both: the review of a discard read it twice until 2026-11-28, and a
+	 * connection that answered the first reading and failed the second ended that review as a
+	 * database failure, or as a record that cannot be read where the second answer named no
+	 * database.
 	 *
 	 * @param Connection $connection Current SQL connection.
 	 * @param Job        $job Owning apply.
 	 * @param Facts|null $facts Identity of the connected server that the caller read (SwapCatalog::facts()), or null to ask it here.
 	 * @return self Validated ownership binding.
-	 * @throws FormatException If the filesystem document is corrupted.
-	 * @throws DatabaseFailed If this is a different server or database, or the record contradicts itself.
+	 * @throws DatabaseFailed If this is a different server or database, or the record cannot be read.
 	 */
 	public static function load( Connection $connection, Job $job, ?array $facts = null ): self {
-		$data = self::binding( $job );
 		if ( ! self::readable( $job ) ) {
-			DatabaseFailed::raise( 'The record of the database restore does not say where its private tables are: the identity of their server and database or their names are lost, or its saved exchange plan names another database, server, table prefix or number of tables.', [ 'code' => 'database_binding_unreadable' ] );
+			DatabaseFailed::raise( 'The record of the database restore does not say where its private tables are: its fields, the identity of their server and database or their names are lost, or its saved exchange plan is not one that the plugin saves for them.', [ 'code' => 'database_binding_unreadable' ] );
 		}
+		$data    = self::binding( $job );
 		$facts ??= ( new SwapCatalog( $connection ) )->facts();
 		$place   = self::place( $facts, $job );
 		if ( 'here' !== $place ) {
@@ -122,10 +124,11 @@ final readonly class DatabaseGeneration {
 	 * Whether the record of a binding can be read as the plugin saves it: its fields, the
 	 * identity of the server and the database that held its private tables when it was made, a
 	 * server UUID and a database name of the form that the exchange takes (NAME), the token and
-	 * fingerprint that name those tables, and a saved exchange plan, if there is one, that names
-	 * the same database, server, table prefix and number of tables (planned()). Where it cannot,
-	 * it was changed outside the plugin, and where its tables are cannot be told: load() refuses
-	 * it with database_binding_unreadable, and place() calls one without its identity unknown.
+	 * fingerprint that name those tables, and a saved exchange plan, if there is one, that the
+	 * plugin saves for them: one of their prefix, server and database, with as many tables
+	 * (planned()). Where it cannot, it was changed outside the plugin, and where its tables are
+	 * cannot be told: load() refuses it with database_binding_unreadable, and place() calls one
+	 * without its identity unknown.
 	 *
 	 * @param Job $job Owning apply.
 	 * @return bool Whether the record can be read.
@@ -141,18 +144,22 @@ final readonly class DatabaseGeneration {
 	}
 
 	/**
-	 * Whether the saved exchange plan of a binding, if there is one, names the database, the
-	 * server, the table prefix and as many tables as the binding does. The plugin saves a plan
-	 * only for a binding that load() accepted, with the identity of the server that it asked then
-	 * and the binding's prefix, which the source of the apply must have (DatabaseChanges::source()).
-	 * A plan that names another place was changed outside the plugin, and so was a binding beside
-	 * it: neither says where the private tables are. The prefix decides by its first character
-	 * whether their names begin with `_bfr_r_` or `bfr_r_` (OwnedTables), so a plan of another
-	 * prefix was made for tables of other names than those that the binding gives. Until
-	 * 2026-11-28 the prefix was not compared: on another server, the review of a discard listed
-	 * the names of the binding's prefix while the plan was made for another, and the discard
-	 * forgot both. Whether the plan is valid in everything else is for ExchangePlan::load(),
-	 * where it is used.
+	 * Whether the saved exchange plan of a binding, if there is one, is one that the plugin saves
+	 * for it: a document that ExchangePlan::load() takes for the binding's prefix, checked
+	 * without a server (ExchangePlan::checked()), which names the binding's database and server
+	 * and as many tables. The plugin saves a plan only for a binding that load() accepted, with
+	 * the identity of the server that it asked then and the binding's prefix, which the source of
+	 * the apply must have (DatabaseChanges::source()), and its tables are those of that prefix,
+	 * the WordPress state tables among them. A plan of another kind was changed outside the
+	 * plugin, and so was a binding beside it: neither says where the private tables are. The
+	 * prefix decides by its first character whether their names begin with `_bfr_r_` or
+	 * `bfr_r_` (OwnedTables), so a plan of another prefix was made for tables of other names than
+	 * those that the binding gives. Until 2026-11-28 the prefix was not compared, and until the
+	 * review of that change the plan's tables were not checked here but only by load() on the
+	 * binding's own server: on another server, the review of a discard listed the names of the
+	 * binding's prefix while the plan, or its tables, were those of another, and the discard
+	 * forgot both; on its own server such a record was refused by the plan's own check, which
+	 * ended every backup of all tables, and a new database apply did not wait for it.
 	 *
 	 * @param Job                                $job Owning apply.
 	 * @param array{database:string,uuid:string} $saved Saved identity of the binding (identity()).
@@ -164,8 +171,12 @@ final readonly class DatabaseGeneration {
 		if ( ! isset( $job->data['exchange_plan'] ) ) {
 			return true;
 		}
-		$plan = $job->data['exchange_plan'];
-		return is_array( $plan ) && $saved['database'] === ( $plan['database'] ?? null ) && $saved['uuid'] === ( $plan['uuid'] ?? null ) && $prefix === ( $plan['prefix'] ?? null ) && is_array( $plan['pairs'] ?? null ) && count( $plan['pairs'] ) === $count;
+		try {
+			$plan = ExchangePlan::checked( $job->data['exchange_plan'], $prefix );
+		} catch ( FormatException ) {
+			return false;
+		}
+		return $saved['database'] === $plan['database'] && $saved['uuid'] === $plan['uuid'] && count( $plan['pairs'] ) === $count;
 	}
 
 	/**
