@@ -527,6 +527,18 @@ moment (`read_by_position`): rows that were added or removed while it was read c
 from it or be in it twice; the backup job warned about it when it ran. This does not stop the
 rehearsal or the exchange. Check that table after the restore.
 
+The report and the job log can also say that the database server creates TIMESTAMP columns
+with implicit defaults (`implicit_timestamp_defaults`): `explicit_defaults_for_timestamp` is off
+on the server, and the server did not let the plugin switch it on for its session, as MariaDB
+10.6.8 (read only) and MySQL 5.7.37 (for an account without SUPER) do with their default
+settings. A TIMESTAMP column of the backup that is NOT NULL without a default then has
+`DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP`, the first one of a table, or a zero
+default in the rehearsal's tables, as an import by hand with the command-line client on that
+server gives it; the backup's definition is in the CREATE line of the table's file. This stops
+nothing. Where the database change is available, its review says the same. To keep the
+definitions exactly, ask the host to start the server with `explicit_defaults_for_timestamp`
+on, or restore onto another server.
+
 ### Applying a rehearsed database on a running installation
 
 Open the successful database rehearsal under **Backups > Restores** and review the

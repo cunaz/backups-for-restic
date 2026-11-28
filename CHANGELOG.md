@@ -861,7 +861,8 @@ All notable changes are documented here. The format follows
   `sql_notes` on where it is off, and on MariaDB sets `note_verbosity` as well, and accepts
   the warning of MariaDB 11.4 and 11.8 that `sql_notes` is deprecated once it reads back as
   on. An import that cannot make notes count stops with `database_restore_notes`; a
-  cleanup, a review, an exchange, an undo or an expiry does not stop for notes. The
+  cleanup, a review, an exchange, an undo or an expiry does not stop for notes, and a lost
+  connection while the notes are set reads as one (`database_restore_busy`). The
   safe-updates mode refused the exchange's copy of the protected options. The review and the
   wait for other connections read table and account names as bytes, so that a latin1
   connection no longer turns a name in another script into question marks.
@@ -869,12 +870,16 @@ All notable changes are documented here. The format follows
   setting of the server that refuses the import ends the rehearsal with nothing to clean up.
   Before, such a setting could also refuse the cleanup, and the finished rehearsal then held
   every later job, scheduled backups included, for as long as the setting lasted.
-- The database import creates `TIMESTAMP` columns as the dump defines them. With
-  `explicit_defaults_for_timestamp` off, the default of MariaDB before 10.10 and a setting
-  that configuration files from MySQL 5.7 can still make, the server gave the first
-  `TIMESTAMP NOT NULL` column without a default `DEFAULT CURRENT_TIMESTAMP ON UPDATE
-  CURRENT_TIMESTAMP`, without a warning, and after an exchange the live table changed that
-  column on every update. The import switches it on for its own session.
+- The database import creates `TIMESTAMP` columns as the dump defines them where the server
+  lets the session switch `explicit_defaults_for_timestamp` on. With it off, as MariaDB
+  10.6.8, 10.6.23 and MySQL 5.7.37 have it by default, the server gave the first `TIMESTAMP
+  NOT NULL` column without a default `DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP`,
+  without a warning, and after an exchange the live table changed that column on every
+  update. The import switches it on for its own session. A server that does not let the
+  session do so, MariaDB 10.6.8 for every account and MySQL 5.7.37 for an account without
+  SUPER, keeps its implicit defaults for the import, as an import by hand there would: the
+  rehearsal goes on, and its log and report say so (`implicit_timestamp_defaults`), as does
+  the review of a database apply; nothing is refused for it.
 - The review of a database apply says when the server gives every table that it creates
   without a primary key an invisible one (`sql_generate_invisible_primary_key`,
   `invisible_primary_key`), which the site's account cannot switch off: a table of the

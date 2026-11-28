@@ -497,19 +497,44 @@ dump's, still refuses.
   cannot be made to count (`database_restore_notes`): a server that reports neither variable,
   a value other than `ON` or `OFF`, or `sql_notes` that does not read back as on. A `Session`
   without one, for cleanup, the review, the exchange, its undo or expiry, does not refuse for
-  notes; it still switches them on where it can. The first version of this, in the same pull
+  notes; it still switches them on where it can. A failure of the server or of the connection
+  while `Session` sets the notes keeps its own code in every `Session` (a lost connection,
+  2006 or 2013, reads as `database_restore_busy`): only the three cases above are a refusal
+  for notes. The first version of this, in the same pull
   request, refused `sql_notes` off on MariaDB in every `Session` (below, "A condition that
   lasts").
 - `sql_safe_updates` is set to 0. With 1 the copy of the protected options, which selects by a
   part of their names that no key serves, was refused with error 1175 under the write locks.
-- `explicit_defaults_for_timestamp` is switched on for an import where it is off, the
-  default of MariaDB before 10.10 and a setting that configuration files from MySQL 5.7 can
-  still make. Off, the first `TIMESTAMP NOT NULL` column without a default that a CREATE
-  names got `DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP`, which the dump's
-  definition has not, without a warning, and after an exchange the live table changed that
-  column on every UPDATE. Setting it off warns that it is deprecated (1287, MySQL 8.4 and
-  MariaDB 11.4), which `close()` accepts once the value reads back. A `Session` without the
-  dump's manifest leaves it alone.
+- `explicit_defaults_for_timestamp` is switched on for an import where it is off and the
+  server lets the session do so. Off, the first `TIMESTAMP` column of a CREATE that is not
+  declared NULL and has no default got `DEFAULT CURRENT_TIMESTAMP ON UPDATE
+  CURRENT_TIMESTAMP`, and later ones a zero default, which the dump's definition has not,
+  without a warning, and after an exchange the live table changed that column on every
+  UPDATE. Setting it off warns that it is deprecated (1287, MySQL 8.4.11 and MariaDB 11.4.13),
+  which `close()` accepts once the value reads back. MariaDB 10.6.8, 10.6.23 and MySQL 5.7.37
+  have it off by default. MariaDB 10.6.8 refuses the switch for every account (1238, read
+  only), MySQL 5.7.37 for an account without SUPER (1227); MariaDB 10.6.23 lets an ordinary
+  account make it, and so does MySQL 8.4.11 with the global value off. Where the server
+  refuses the statement with one of these two errors, the import goes on with the server's
+  implicit defaults, as without this setting and as an import by hand with the command-line
+  client on that server would create the tables, and `Session` records nothing to give back
+  for it; any other failure still refuses, with its code. The first version of this, in round
+  three of the pull request, refused every import there. `Session::implicit_timestamps()` says
+  so: the rehearsal's job log has a warning and its report the finding
+  `implicit_timestamp_defaults`, which holds up no exchange. The tables are not named: the
+  import reads each definition once, in the tick that creates its table, and keeps nothing of
+  it beyond the ledger, so naming them would mean reading every definition again for the
+  report or a new column in the ledger.
+
+  The exchange needs MySQL 8.0.22 or later. By MySQL's manual (read, not run), "as of MySQL
+  8.0.18, setting the session value of this system variable is no longer a restricted
+  operation" ([8.0](https://dev.mysql.com/doc/refman/8.0/en/server-system-variables.html#sysvar_explicit_defaults_for_timestamp));
+  the 8.4 manual names no restriction, and the pages of 8.1 to 8.3 lead to it. So no server
+  that can exchange is expected to refuse the switch. So that one that does is seen, the
+  review of an apply asks its `Session` (which tries the switch once and gives the value back)
+  and answers `implicit_timestamp_defaults` as it answers `invisible_primary_key` below: the
+  page shows it, the review's digest binds it, and it blocks nothing. A `Session` without the
+  dump's manifest leaves the variable alone unless it is asked.
 
 `sql_generate_invisible_primary_key` (MySQL 8.0.30 and later) gives every table that the server
 creates without a primary key an invisible one, a column `my_row_id`. Only an account with
@@ -590,9 +615,18 @@ need. Each refusal of `Session`'s constructor, on MySQL 8.4.11 and MariaDB 11.4.
   and 11.8), `explicit_defaults_for_timestamp` set off and WordPress's legacy SQL modes warn,
   and those warnings are accepted once the value reads back. Notes that cannot be made to
   count refuse only a `Session` with the dump's manifest, and only such a `Session` sets
-  `explicit_defaults_for_timestamp`. The `Session` before the binding meets anything else
-  first. Before this pull request, only the SQL mode that `close()` gives back warned, and
-  `close()` accepted that warning as it does now.
+  `explicit_defaults_for_timestamp`; a server that does not let it (1238, 1227) refuses
+  nothing. The `Session` before the binding meets anything else first. Before this pull
+  request, only the SQL mode that `close()` gives back warned, and `close()` accepted that
+  warning as it does now.
+
+Every statement that `Session` sends was run as an ordinary account, with `ALL` on its databases
+only, on MariaDB 10.6.8 and MySQL 5.7.37 with their default settings: each of them runs there,
+but the switch of `explicit_defaults_for_timestamp` above and `note_verbosity`, which neither
+server has and which `Session` therefore does not set. MySQL 5.7.37 answers the statement that
+sets the SQL mode with warning 3090, a change of the deprecated mode `NO_AUTO_CREATE_USER`, which
+its default SQL mode has and WordPress keeps: the port refuses it, so no import runs on that
+server with its default settings, also before this pull request.
 
 ### Several generations
 
