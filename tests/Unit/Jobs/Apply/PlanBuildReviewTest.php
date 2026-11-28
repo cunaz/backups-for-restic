@@ -403,6 +403,21 @@ final class PlanBuildReviewTest extends TestCase {
 		self::assertTrue( PlanBuild::children_removable( $disk, $folder, INF, $cursor ) );
 	}
 
+	public function test_a_reading_resumed_from_a_checkpoint_without_a_boundary_reads_the_names_before_its_offset_again(): void {
+		[ $disk, $folder ] = $this->created_folder( 'first', 'second' );
+		// A name that no row of the review removes, before the position of the checkpoint.
+		touch( $folder . '/unclaimed' );
+		clearstatcache();
+		$cursor = [
+			'offset'   => self::position_after( $folder, 'unclaimed' ),
+			'identity' => ApplyManifest::identity( $folder ),
+			'stable'   => true,
+		];
+		// Before, the only reading resumed from such a checkpoint found reviewed removals before
+		// its offset, and a reading that skipped those names found that as well.
+		self::assertSame( 'new_children', PlanBuild::children_removable( $disk, $folder, INF, $cursor ) );
+	}
+
 	public function test_a_reading_that_has_used_its_budget_reads_one_name_per_call(): void {
 		[ $disk, $folder ] = $this->created_folder( 'first', 'second', 'third' );
 		// A reading that begins after the second of the folder's last change does not wait.
