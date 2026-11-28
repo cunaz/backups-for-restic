@@ -24,10 +24,12 @@ defined( 'ABSPATH' ) || exit;
 final readonly class RehearsalReport {
 
 	/**
-	 * Findings that describe the backup's rows and do not hold up an exchange, so that the
-	 * preflight's blockers leave them out.
+	 * Findings that do not hold up an exchange, so that the preflight's blockers leave them out:
+	 * what the backup's rows may hold, and how the server created the rehearsal's tables. The
+	 * review of an apply asks the server again about the tables that the apply creates
+	 * (SwapCatalog::review()).
 	 */
-	private const array NOTES = [ 'read_by_position' ];
+	private const array NOTES = [ 'read_by_position', 'implicit_timestamp_defaults' ];
 
 	/**
 	 * Opens the metadata service on the same SQL connection as the import.
@@ -50,7 +52,7 @@ final readonly class RehearsalReport {
 	public function read( Manifest $manifest, OwnedTables $owned ): array {
 		return $owned->locked(
 			$manifest,
-			function () use ( $manifest, $owned ): array {
+			function ( Session $session ) use ( $manifest, $owned ): array {
 				if ( ! $owned->exists( $owned->progress() ) ) {
 					throw new DatabaseFailed( 'The completed database rehearsal lost its import ledger.' );
 				}
@@ -89,6 +91,17 @@ final readonly class RehearsalReport {
 				}
 				$count    = 0;
 				$findings = [];
+				// The server did not let the import's sessions switch explicit_defaults_for_timestamp
+				// on: a TIMESTAMP column of the dump that is NOT NULL without a default was created
+				// with an implicit one, as an import by hand on this server would create it. The
+				// tables are not named: the import reads each definition once, in the tick that
+				// creates its table, and records nothing of it beyond the ledger.
+				if ( $session->implicit_timestamps() ) {
+					$findings[] = [
+						'code'  => 'implicit_timestamp_defaults',
+						'table' => '',
+					];
+				}
 				if ( null === $manifest->trigger_tables ) {
 					$findings[] = [
 						'code'  => 'snapshot_triggers_unknown',

@@ -36,6 +36,7 @@ use BackupsForRestic\Tests\Support\FrozenClock;
 use BackupsForRestic\Tests\Support\InMemoryOptions;
 use BackupsForRestic\Tests\Support\InMemoryRestServer;
 use BackupsForRestic\Tests\Support\MysqliConnection;
+use BackupsForRestic\Tests\Support\RefusesTimestampSwitch;
 use BackupsForRestic\Tests\Support\StagedDump;
 use BackupsForRestic\Tests\Support\TempDir;
 
@@ -94,7 +95,12 @@ final class RestoreRehearsalCancelTest extends TestCase {
 		TempDir::remove( $this->directory );
 	}
 
-	private function services(): RestoreServices {
+	/**
+	 * The services of a restore on the test's connection.
+	 *
+	 * @param bool $refusing Whether the site's connection refuses the switch of explicit_defaults_for_timestamp, as an older server does.
+	 */
+	private function services( bool $refusing = false ): RestoreServices {
 		$private = new PrivateDirectory( $this->directory . '/private' );
 		$secrets = new EncryptedOptionStore( $this->options, new Secret( 'salts' ), new SystemRandom() );
 		$access  = new RepositoryAccess( ( new SettingsStore( $this->options ) )->load(), $secrets, new InMemoryRestServer(), new SystemRandom(), 'backups-for-restic-tests' );
@@ -111,7 +117,7 @@ final class RestoreRehearsalCancelTest extends TestCase {
 				new Identity( 'example.com', 'www-data' ),
 				static fn ( Job $job ): BackupPlan => new BackupPlan( [] )
 			),
-			static fn (): DatabasePreview => new DatabasePreview( new RestoreConnection( $mysqli ), 'wp_' )
+			static fn (): DatabasePreview => new DatabasePreview( $refusing ? new RefusesTimestampSwitch( new RestoreConnection( $mysqli ) ) : new RestoreConnection( $mysqli ), 'wp_' )
 		);
 	}
 
@@ -213,10 +219,15 @@ final class RestoreRehearsalCancelTest extends TestCase {
 		return $job;
 	}
 
-	/** Ticks the runner until the job ends. */
-	private function drive( Job $job ): Job {
+	/**
+	 * Ticks the runner until the job ends.
+	 *
+	 * @param Job  $job      The restore.
+	 * @param bool $refusing As for services().
+	 */
+	private function drive( Job $job, bool $refusing = false ): Job {
 		for ( $tick = 0; $tick < 40; ++$tick ) {
-			$this->runner( $this->services() )->tick( 5.0 );
+			$this->runner( $this->services( $refusing ) )->tick( 5.0 );
 			$done = $this->jobs->get( $job->id );
 			if ( null === $done || $done->state->is_terminal() ) {
 				break;
@@ -367,6 +378,45 @@ final class RestoreRehearsalCancelTest extends TestCase {
 			$cleaned = $preview->clean( $done, microtime( true ) + 5.0 );
 			$this->jobs->save( $done );
 		} while ( ! $cleaned && ++$tick < 20 );
+		$this->assert_nothing_left( $done );
+	}
+
+	/**
+	 * A server that does not let the session switch explicit_defaults_for_timestamp on, as MariaDB
+	 * 10.6.8 (read only, 1238) and MySQL 5.7.37 (1227) answer with their default settings, here
+	 * the site's connection that refuses it as they do: the rehearsal goes on with the server's
+	 * implicit TIMESTAMP defaults, as an import by hand there would, and its log and its report say
+	 * so; the report holds up no exchange for it. Before, its first step refused every import.
+	 */
+	public function test_a_rehearsal_on_a_server_that_refuses_the_timestamp_switch_goes_on_and_says_so(): void {
+		$before = $this->db->rows( "SHOW SESSION VARIABLES LIKE 'explicit_defaults_for_timestamp'" )[0]['Value'] ?? null;
+		if ( 'ON' === $before && true !== $this->db->mysqli->query( 'SET SESSION explicit_defaults_for_timestamp = 0' ) ) {
+			self::markTestSkipped( 'The server does not let this account switch explicit_defaults_for_timestamp off for its session (' . $this->db->mysqli->errno . ').' );
+		}
+		try {
+			$services = $this->services( true );
+			$job      = $this->bound( $services );
+			$done     = $this->drive( $job, true );
+			$after    = $this->db->rows( "SHOW SESSION VARIABLES LIKE 'explicit_defaults_for_timestamp'" )[0]['Value'] ?? null;
+		} finally {
+			if ( 'ON' === $before ) {
+				$this->db->execute( 'SET SESSION explicit_defaults_for_timestamp = 1' );
+			}
+		}
+		self::assertSame( JobState::Succeeded, $done->state, (string) $done->error?->message );
+		self::assertSame( 20, $done->result['database_tables'] ?? null, 'Every table was imported and reported.' );
+		self::assertSame( 'OFF', $after, 'Nothing was given back that the server refused.' );
+		$said = array_filter( $this->jobs->log( $done )->read( 200 ), static fn ( array $entry ): bool => 'implicit_timestamp_defaults' === ( $entry['context']['finding'] ?? null ) );
+		self::assertCount( 1, $said, 'The log says so, once.' );
+		$report = json_decode( (string) file_get_contents( $this->directory . '/private/' . ( $done->result['database_report'] ?? '' ) ), true, flags: JSON_THROW_ON_ERROR );
+		self::assertContains(
+			[
+				'code'  => 'implicit_timestamp_defaults',
+				'table' => '',
+			],
+			$report['findings']
+		);
+		self::assertNotContains( 'implicit_timestamp_defaults', $report['swap_preflight']['blockers'] );
 		$this->assert_nothing_left( $done );
 	}
 }

@@ -195,8 +195,8 @@ final readonly class OwnedTables {
 	 * Serializes import and cleanup on one normalized, non-reconnecting SQL session.
 	 *
 	 * @template T
-	 * @param Manifest|null $manifest Validated inventory, or null when only dropping tables.
-	 * @param \Closure(): T $work Protected operations.
+	 * @param Manifest|null        $manifest Validated inventory, or null when only dropping tables.
+	 * @param \Closure(Session): T $work Protected operations, given the Session that they run in.
 	 * @return T Result.
 	 * @throws \Throwable If the work or session cleanup fails.
 	 */
@@ -211,7 +211,7 @@ final readonly class OwnedTables {
 				JobConflict::raise( 'Another request is working on this staged database.', [ 'code' => 'database_restore_busy' ] );
 			}
 			$locked = true;
-			return $work();
+			return $work( $session );
 		} catch ( \Throwable $failure ) {
 			$failed = true;
 			throw $failure;

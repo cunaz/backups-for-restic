@@ -248,6 +248,93 @@ final class SessionTest extends TestCase {
 		self::assertDoesNotMatchRegularExpression( '/explicit_defaults_for_timestamp/', implode( "\n", $cleanup->writes ), 'A Session that imports nothing creates no table.' );
 	}
 
+	/** @return iterable<string, array{int}> */
+	public static function switch_refusals(): iterable {
+		yield 'read only (1238), as MariaDB 10.6.8 answers' => [ 1238 ];
+		yield 'a privilege that the account lacks (1227), as MySQL 5.7.37 answers' => [ 1227 ];
+	}
+
+	/**
+	 * A server that does not let a session switch explicit_defaults_for_timestamp on keeps its
+	 * implicit TIMESTAMP defaults for the import, as without the switch and as an import by hand
+	 * on it would: the import goes on, the Session says so, and close() sends no statement for the
+	 * variable, which the server would refuse again. Before, the import was refused.
+	 *
+	 * @param int $code The server's error.
+	 */
+	#[DataProvider( 'switch_refusals' )]
+	public function test_an_import_goes_on_with_the_implicit_timestamp_defaults_of_a_server_that_refuses_the_switch( int $code ): void {
+		$db          = $this->connection();
+		$db->notes[] = [
+			'Variable_name' => 'explicit_defaults_for_timestamp',
+			'Value'         => 'OFF',
+		];
+		$db->errors  = [ 'SET SESSION explicit_defaults_for_timestamp = 1' => $code ];
+		$session     = new Session( $db, StagedDump::write( $this->directory ) );
+		self::assertSame( 'SET SESSION explicit_defaults_for_timestamp = 1', $db->writes[6] );
+		self::assertTrue( $session->implicit_timestamps() );
+		$db->writes = [];
+		$session->close();
+		self::assertDoesNotMatchRegularExpression( '/explicit_defaults_for_timestamp/', implode( "\n", $db->writes ) );
+		self::assertCount( 14, $db->writes, 'The ROLLBACK, sql_notes and the twelve settings.' );
+	}
+
+	/** @return iterable<string, array{int}> */
+	public static function other_switch_failures(): iterable {
+		yield 'a value that the server does not take (1231)' => [ 1231 ];
+		yield 'a lost connection (2006)' => [ 2006 ];
+	}
+
+	/**
+	 * A failure of the switch other than the server's refusal to let a session make it still
+	 * refuses the import, with its own code, and close() gives nothing back for the variable.
+	 *
+	 * @param int $code The error.
+	 */
+	#[DataProvider( 'other_switch_failures' )]
+	public function test_another_failure_of_the_switch_still_refuses_the_import( int $code ): void {
+		$db          = $this->connection();
+		$db->notes[] = [
+			'Variable_name' => 'explicit_defaults_for_timestamp',
+			'Value'         => 'OFF',
+		];
+		$db->errors  = [ 'SET SESSION explicit_defaults_for_timestamp = 1' => $code ];
+		try {
+			new Session( $db, StagedDump::write( $this->directory ) );
+			self::fail( 'An import went on after the switch failed.' );
+		} catch ( DatabaseFailed $refused ) {
+			self::assertSame( $code, $refused->context()['code'] ?? null );
+		}
+		self::assertContains( 'SET SESSION sql_select_limit = 1', $db->writes, 'The session got its settings back.' );
+		self::assertSame( [ 'SET SESSION explicit_defaults_for_timestamp = 1' ], array_values( preg_grep( '/explicit_defaults_for_timestamp/', $db->writes ) ) );
+	}
+
+	/**
+	 * A Session that imports nothing leaves the variable alone until it is asked, as the review of
+	 * an apply asks about the import that the apply runs later: it then tries the switch once, as
+	 * an import would, and gives the value back in close(), or keeps the server's where the server
+	 * refuses it.
+	 */
+	public function test_a_session_that_imports_nothing_tries_the_switch_once_when_asked_and_gives_it_back(): void {
+		foreach ( [ 0, 1238 ] as $code ) {
+			$db          = $this->connection();
+			$db->notes[] = [
+				'Variable_name' => 'explicit_defaults_for_timestamp',
+				'Value'         => 'OFF',
+			];
+			$db->warn    = [ 'SET SESSION explicit_defaults_for_timestamp = 0' ];
+			$db->errors  = 0 === $code ? [] : [ 'SET SESSION explicit_defaults_for_timestamp = 1' => $code ];
+			$session     = new Session( $db, null );
+			self::assertDoesNotMatchRegularExpression( '/explicit_defaults_for_timestamp/', implode( "\n", $db->writes ) );
+			self::assertSame( 0 !== $code, $session->implicit_timestamps() );
+			self::assertSame( 0 !== $code, $session->implicit_timestamps() );
+			self::assertCount( 1, preg_grep( '/explicit_defaults_for_timestamp/', $db->writes ), 'Asked again, it does not try again.' );
+			$db->writes = [];
+			$session->close();
+			self::assertSame( 0 === $code ? [ 'SET SESSION explicit_defaults_for_timestamp = 0' ] : [], array_values( preg_grep( '/explicit_defaults_for_timestamp/', $db->writes ) ) );
+		}
+	}
+
 	/** @return iterable<string, array{string, int}> */
 	public static function failures_while_the_notes_are_set(): iterable {
 		yield 'the connection lost at the statement that sets note_verbosity' => [ 'verbosity', 2006 ];

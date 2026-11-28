@@ -35,6 +35,11 @@ defined( 'ABSPATH' ) || exit;
  * the review or expiry, never refuses for what only an import needs, so that a condition of
  * the server that lasts cannot keep a rehearsal's tables, and with them the binding that holds
  * every later job.
+ *
+ * A server that does not let a session switch explicit_defaults_for_timestamp on (SWITCH_REFUSED)
+ * leaves an import with the server's implicit TIMESTAMP defaults, as on a version before this
+ * setting and as an import by hand on that server: the import goes on, and the Session says so
+ * (implicit_timestamps()), for the rehearsal's report and the review of an apply to name.
  */
 final class Session {
 
@@ -56,6 +61,14 @@ final class Session {
 	 * MariaDB 10.11 gives no warning for sql_notes.
 	 */
 	private const array ACCEPTED = [ 'sql_mode', 'sql_notes', 'explicit_defaults_for_timestamp' ];
+
+	/**
+	 * The errors with which a server refuses the statement that switches
+	 * explicit_defaults_for_timestamp on for a session: read only (1238, MariaDB 10.6.8 with its
+	 * default settings) and a privilege that the account lacks (1227, MySQL 5.7.37). Any other
+	 * failure, of the server or of the connection, still refuses.
+	 */
+	private const array SWITCH_REFUSED = [ 1227, 1238 ];
 
 	/** The notes that MariaDB gave before note_verbosity; the others are about unused keys. */
 	private const string VERBOSITY = 'basic';
@@ -84,6 +97,22 @@ final class Session {
 	private array $detected = [];
 
 	/**
+	 * The session's explicit_defaults_for_timestamp as detect() found it: ON, OFF, or null on a
+	 * server without the variable.
+	 *
+	 * @var string|null
+	 */
+	private ?string $timestamps = null;
+
+	/**
+	 * Whether an import in this session creates TIMESTAMP columns with the server's implicit
+	 * defaults (implicit_timestamps()), or null while that is not known.
+	 *
+	 * @var bool|null
+	 */
+	private ?bool $implicit = null;
+
+	/**
 	 * Whether close already restored the session.
 	 *
 	 * @var bool
@@ -97,7 +126,7 @@ final class Session {
 	 * @param Manifest|null $manifest Validated dump of an import, or null for a Session that imports nothing.
 	 * @throws DatabaseFailed If settings cannot be read, a foreign transaction is active, an import
 	 *                        cannot make notes count as warnings (code database_restore_notes), or
-	 *                        setup fails.
+	 *                        setup fails, with the code of the server or of the connection.
 	 */
 	public function __construct( private readonly Connection $connection, ?Manifest $manifest ) {
 		$fields = array_map( static fn ( string $name ): string => '@@SESSION.' . $name . ' AS ' . $name, self::VARIABLES );
@@ -186,9 +215,8 @@ final class Session {
 	 * @param bool $import Whether the Session imports rows: only then does a note change what it
 	 *                     does, and only then does it create tables.
 	 * @throws DatabaseFailed If an import cannot make notes count as warnings (code
-	 *                        database_restore_notes) or cannot create TIMESTAMP columns without
-	 *                        implicit defaults, or if a statement fails, with the code of the
-	 *                        server or of the connection.
+	 *                        database_restore_notes), or if a statement fails otherwise than
+	 *                        SWITCH_REFUSED, with the code of the server or of the connection.
 	 */
 	private function detect( bool $import ): void {
 		$found = [];
@@ -205,11 +233,9 @@ final class Session {
 				throw $refused;
 			}
 		}
-		if ( $import && 'OFF' === ( $found['explicit_defaults_for_timestamp'] ?? null ) ) {
-			// Off, the first TIMESTAMP NOT NULL column without a default that a CREATE names gets
-			// DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, which the dump's has not.
-			$this->detected['explicit_defaults_for_timestamp'] = '0';
-			$this->set( 'explicit_defaults_for_timestamp', '1', '1' );
+		$this->timestamps = $found['explicit_defaults_for_timestamp'] ?? null;
+		if ( $import ) {
+			$this->implicit = $this->switch_timestamps();
 		}
 	}
 
@@ -250,6 +276,49 @@ final class Session {
 				DatabaseFailed::raise( 'The database session does not record notes (sql_notes is off), and the server did not let the restore switch them on, so it could not see a value that the server changes with a note.', [ 'code' => 'database_restore_notes' ], $refused );
 			}
 		}
+	}
+
+	/**
+	 * Whether an import in this session creates TIMESTAMP columns with the server's implicit
+	 * defaults: explicit_defaults_for_timestamp is off, and the server refused the statement
+	 * that switches it on (SWITCH_REFUSED). Off, the first TIMESTAMP column of a CREATE that is
+	 * not declared NULL and has no DEFAULT gets DEFAULT CURRENT_TIMESTAMP ON UPDATE
+	 * CURRENT_TIMESTAMP, and later ones a zero default, which the dump's definition has not.
+	 *
+	 * An import's Session knows it from its own switch (detect()). Any other tries the switch
+	 * the first time it is asked, as an import would, and gives the value back in close(): the
+	 * review of an apply asks it about the import that the apply runs later.
+	 *
+	 * @return bool Whether the session keeps the server's implicit defaults.
+	 * @throws DatabaseFailed If the switch fails otherwise than SWITCH_REFUSED.
+	 */
+	public function implicit_timestamps(): bool {
+		$this->implicit ??= $this->switch_timestamps();
+		return $this->implicit;
+	}
+
+	/**
+	 * Switches explicit_defaults_for_timestamp on where it is off and records its value for
+	 * close(). A server that refuses the statement (SWITCH_REFUSED) keeps its own setting, and
+	 * nothing is recorded, so that close() does not send the statement that it refused.
+	 *
+	 * @return bool Whether the session keeps the server's implicit defaults.
+	 * @throws DatabaseFailed If the switch fails otherwise than SWITCH_REFUSED.
+	 */
+	private function switch_timestamps(): bool {
+		if ( 'OFF' !== $this->timestamps ) {
+			return false;
+		}
+		try {
+			$this->set( 'explicit_defaults_for_timestamp', '1', '1' );
+		} catch ( DatabaseFailed $refused ) {
+			if ( ! in_array( $refused->context()['code'] ?? null, self::SWITCH_REFUSED, true ) ) {
+				throw $refused;
+			}
+			return true;
+		}
+		$this->detected['explicit_defaults_for_timestamp'] = '0';
+		return false;
 	}
 
 	/**

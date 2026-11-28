@@ -43,7 +43,9 @@ final readonly class DatabasePreview {
 	 * Records the source, ownership and bounded cleanup range before any SQL work. A condition of
 	 * the site's session that refuses an import (Session) ends the rehearsal here, before it
 	 * records the binding that its cleanup would have to remove: a binding that stays holds every
-	 * later job (database_exchange_cleanup), and a condition that lasts would keep it.
+	 * later job (database_exchange_cleanup), and a condition that lasts would keep it. A server
+	 * that does not let the session switch its implicit TIMESTAMP defaults off refuses nothing:
+	 * the job's log says so here, and the report at the end (RehearsalReport).
 	 *
 	 * @param RestoreServices $services Job paths and randomness.
 	 * @param Job             $job Restore job.
@@ -68,7 +70,9 @@ final readonly class DatabasePreview {
 			}
 		}
 		try {
-			( new Session( $this->connection, $manifest ) )->close();
+			$probe    = new Session( $this->connection, $manifest );
+			$implicit = $probe->implicit_timestamps();
+			$probe->close();
 		} catch ( DatabaseFailed $refused ) {
 			$failure = self::classified( $refused );
 			throw $failure;
@@ -84,6 +88,10 @@ final readonly class DatabasePreview {
 			'count'       => count( $manifest->tables ),
 			'token'       => bin2hex( $services->common->random->bytes( 16 ) ),
 		];
+		if ( $implicit ) {
+			// The rehearsal goes on, as an import by hand on this server would; its report says so too.
+			$services->common->jobs->log( $job )->write( 'warning', 'The database server creates TIMESTAMP columns with implicit defaults (explicit_defaults_for_timestamp is off) and did not let the plugin switch that off for its session: a TIMESTAMP column of the backup that is NOT NULL without a default gets DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, or a zero default, in the rehearsal\'s tables.', [ 'finding' => 'implicit_timestamp_defaults' ] );
+		}
 	}
 
 	/**

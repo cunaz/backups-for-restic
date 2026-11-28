@@ -1991,6 +1991,7 @@
 			snapshot_view: __( 'The snapshot includes a view.', 'backups-for-restic' ),
 			snapshot_engine: __( 'The source storage engine requires review.', 'backups-for-restic' ),
 			read_by_position: __( 'The backup read this table by position at more than one moment, because it has no key to order its rows: rows that were added or removed while it was read can be missing from it or be in it twice. The backup job warned about it when it ran.', 'backups-for-restic' ),
+			implicit_timestamp_defaults: __( 'The database server creates TIMESTAMP columns with implicit defaults (explicit_defaults_for_timestamp is off) and did not let the plugin switch that off for its session. A TIMESTAMP column of the backup that is NOT NULL without a default has DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, or a zero default, in the rehearsal’s tables, as an import by hand on this server would give it.', 'backups-for-restic' ),
 			live_object_type: __( 'The live object has a different type.', 'backups-for-restic' ),
 			live_engine: __( 'The live storage engine requires review.', 'backups-for-restic' ),
 			database_exchange_foreign: __( 'An earlier database restore keeps private tables on another database server or in another database. Before another database restore, discard its binding under “Private tables on another database server” on this tab, or run "wp backups-for-restic database-discard" with the ID of that restore job: both list the tables and forget them without dropping anything.', 'backups-for-restic' ),

@@ -526,8 +526,12 @@ final class DatabaseImportTest extends TestCase {
 		$this->db->execute( "INSERT INTO wp_events VALUES (1, '2026-01-01 00:00:00')" );
 		$manifest = $this->stage_dump();
 		$importer = $this->importer( $manifest );
-		// Setting it off warns that it is deprecated, on MySQL 8.4 and on MariaDB 11.4.
-		$this->db->execute( 'SET SESSION explicit_defaults_for_timestamp = 0' );
+		// Setting it off warns that it is deprecated, on MySQL 8.4 and on MariaDB 11.4. A server
+		// that does not let the account switch it keeps its implicit defaults for the import
+		// (RestoreRehearsalCancelTest), so this test is for the servers that do.
+		if ( true !== $this->db->mysqli->query( 'SET SESSION explicit_defaults_for_timestamp = 0' ) ) {
+			self::markTestSkipped( 'The server does not let this account switch explicit_defaults_for_timestamp for its session (' . $this->db->mysqli->errno . ').' );
+		}
 		try {
 			$this->finish( $importer );
 			$implicit = $this->db->rows( 'SELECT @@SESSION.explicit_defaults_for_timestamp AS v' )[0]['v'];
