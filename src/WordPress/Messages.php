@@ -873,6 +873,7 @@ final class Messages {
 		return match ( DatabaseChanges::exchange( $job ) ) {
 			'waiting'     => __( 'Waiting for the Restores tab, open in the browser that confirmed the database change, or for "wp backups-for-restic tick" at a terminal to run the database exchange; the site stays up meanwhile', 'backups-for-restic' ),
 			'maintenance' => __( 'Switching the live database tables in a request that WordPress starts in maintenance', 'backups-for-restic' ),
+			'exchanging'  => __( 'Switching the live database tables in a request that WordPress started in maintenance, once earlier requests have ended', 'backups-for-restic' ),
 			default       => self::step( $job->step, $job->type->value ),
 		};
 	}

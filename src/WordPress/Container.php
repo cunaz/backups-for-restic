@@ -456,7 +456,8 @@ final class Container {
 				static fn ( string $plugin ): bool => 0 === validate_file( $plugin ) && str_ends_with( $plugin, '.php' ) && file_exists( WP_PLUGIN_DIR . '/' . $plugin ),
 				$this->copy_of_this_plugin( ... ),
 				static fn ( string $job ): bool => FileMaintenanceGate::admitted_for() === $job,
-				$this->exchange_driver( ... )
+				$this->exchange_driver( ... ),
+				$this->chain_exchange( ... )
 			)
 		);
 	}
@@ -467,8 +468,9 @@ final class Container {
 	 * the job's tick from the admin page, with the control token that the confirming browser
 	 * holds, whose next tick the page sends at once (page); or this plugin's WP-CLI command at a
 	 * terminal, whose operator it tells to run it again (command); or the site requests itself,
-	 * and the tick chains the next one (loopback). Otherwise none: a cron service's request to a site that does
-	 * not request itself does not take the site into maintenance.
+	 * and the entry sends the next request (loopback, chain_exchange()). Otherwise none: a cron
+	 * service's request to a site that does not request itself does not take the site into
+	 * maintenance.
 	 *
 	 * @param Job $job Database apply or undo.
 	 * @return string|null Driver, or null.
@@ -483,6 +485,22 @@ final class Container {
 			return 'command';
 		}
 		return Cron::requests_itself( $this ) ? 'loopback' : null;
+	}
+
+	/**
+	 * Sends the request that the site sends to itself for the tick after the one that put the
+	 * site into maintenance for a job's exchange (ExchangeSite::$chain), where the site requests
+	 * itself, as far as that is known now; for the loopback driver, exchange_driver() has just
+	 * asked. WordPress starts it in that maintenance, and the gate admits it as a WP-Cron request.
+	 *
+	 * @return bool Whether it sent one.
+	 */
+	private function chain_exchange(): bool {
+		if ( ! Cron::requests_itself( $this, false ) ) {
+			return false;
+		}
+		Cron::chain( $this );
+		return true;
 	}
 
 	/**

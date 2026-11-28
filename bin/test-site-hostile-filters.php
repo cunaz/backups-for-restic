@@ -12,6 +12,14 @@
  * every HTTP request of the site, in the three ways that snippets found on the web do it. The
  * tests use it to show that the plugin's repository requests verify certificates all the same.
  *
+ * While wp-content/bfr-loopback-log exists, every request that the site sends to its own
+ * wp-cron.php without waiting for the answer (the plugin's chain, WordPress's spawn) is written
+ * to wp-content/bfr-loopback.log, a line each with the time, whether the site was in maintenance
+ * when it was sent, and the address. While
+ * wp-content/bfr-drop-background-loopback exists, such requests are dropped as well, as on hosts
+ * that answer the site's own requests only where they wait for the answer; requests that wait,
+ * as the plugin's probe does, still go through.
+ *
  * @package BackupsForRestic
  */
 
@@ -24,6 +32,23 @@ if ( is_file( WP_CONTENT_DIR . '/bfr-no-loopback' ) ) {
 		'pre_http_request',
 		static function ( $response, $arguments, $url ) {
 			return is_string( $url ) && str_starts_with( $url, home_url() ) ? new WP_Error( 'http_request_failed', 'Requests to the site itself are blocked by a test.' ) : $response;
+		},
+		10,
+		3
+	);
+}
+
+if ( is_file( WP_CONTENT_DIR . '/bfr-loopback-log' ) || is_file( WP_CONTENT_DIR . '/bfr-drop-background-loopback' ) ) {
+	add_filter(
+		'pre_http_request',
+		static function ( $response, $arguments, $url ) {
+			if ( ! is_string( $url ) || ! str_starts_with( $url, site_url( 'wp-cron.php' ) ) || false !== ( $arguments['blocking'] ?? true ) ) {
+				return $response;
+			}
+			$drop = is_file( WP_CONTENT_DIR . '/bfr-drop-background-loopback' );
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents -- Development tooling of the test site.
+			file_put_contents( WP_CONTENT_DIR . '/bfr-loopback.log', sprintf( "%.6F %s %s %s\n", microtime( true ), $drop ? 'dropped' : 'sent', is_file( ABSPATH . '.maintenance' ) ? 'maintenance' : 'up', $url ), FILE_APPEND | LOCK_EX );
+			return $drop ? new WP_Error( 'http_request_failed', 'Requests of the site to itself that do not wait are dropped by a test.' ) : $response;
 		},
 		10,
 		3

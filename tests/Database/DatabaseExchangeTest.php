@@ -494,7 +494,7 @@ final class DatabaseExchangeTest extends TestCase {
 	 *
 	 * @return array{changes:DatabaseChanges,runner:Runner,jobs:JobStore,staging:Staging,clock:FrozenClock,source:Job,files:string,site:string}
 	 */
-	private function services( ?SessionDrain $drain = null, ?\Closure $refresh = null, ?\Closure $connection = null, ?\Closure $capabilities = null, ?\Closure $admitted = null, ?\Closure $copy = null, ?\Closure $installed = null, ?\Closure $policy = null, ?\Closure $driver = null ): array {
+	private function services( ?SessionDrain $drain = null, ?\Closure $refresh = null, ?\Closure $connection = null, ?\Closure $capabilities = null, ?\Closure $admitted = null, ?\Closure $copy = null, ?\Closure $installed = null, ?\Closure $policy = null, ?\Closure $driver = null, ?\Closure $chain = null ): array {
 		$clock   = new FrozenClock();
 		$random  = new SystemRandom();
 		$jobs    = new JobStore( $this->directory . '/jobs', new Redactor(), $random );
@@ -537,8 +537,9 @@ final class DatabaseExchangeTest extends TestCase {
 			$refresh ?? static function (): void {},
 			// Every tick after the one that entered maintenance stands for a request that
 			// WordPress booted in it and that the maintenance gate admitted, and every tick that
-			// may enter it for one whose driver the plugin starts at once, unless a test says.
-			new ExchangeSite( self::OWN, $capabilities ?? static fn (): array => [ 'manage_options', ...WordPressRoles::DATABASE ], $installed ?? static fn ( string $plugin ): bool => self::LATER_PLUGIN === $plugin, $copy ?? static fn ( string $path ): bool => false, $admitted ?? static fn ( string $job ): bool => true, $driver ?? static fn ( Job $job ): ?string => 'loopback' ),
+			// may enter it for one whose driver the plugin starts at once, on a site that requests
+			// itself, unless a test says.
+			new ExchangeSite( self::OWN, $capabilities ?? static fn (): array => [ 'manage_options', ...WordPressRoles::DATABASE ], $installed ?? static fn ( string $plugin ): bool => self::LATER_PLUGIN === $plugin, $copy ?? static fn ( string $path ): bool => false, $admitted ?? static fn ( string $job ): bool => true, $driver ?? static fn ( Job $job ): ?string => 'loopback', $chain ?? static fn ( Job $job ): bool => true ),
 			$drain ?? new SessionDrain( 0.05, 10.0, 5.0, 0.02, 0.1 )
 		);
 		return [
@@ -3298,7 +3299,13 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertFileExists( $services['site'] . '/.maintenance' );
 		self::assertArrayNotHasKey( 'database_waiting_since', $job->data );
 		$entered = array_values( array_filter( $services['jobs']->log( $job )->read( 50 ), static fn ( array $entry ): bool => str_starts_with( $entry['message'], 'The site is in maintenance' ) ) );
-		self::assertSame( [ 'driver' => 'page' ], $entered[0]['context'] ?? null );
+		self::assertSame(
+			[
+				'driver'  => 'page',
+				'chained' => true,
+			],
+			$entered[0]['context'] ?? null
+		);
 		$applied = self::advance( $services['runner'], $job );
 		self::assertSame( JobState::Succeeded, $applied->state, $applied->error?->message ?? '' );
 		self::assertNull( DatabaseChanges::exchange( $applied ) );
@@ -3544,5 +3551,115 @@ final class DatabaseExchangeTest extends TestCase {
 				$refused->context()
 			);
 		}
+	}
+
+	/** @return array<string, array{0:string}> The requests that the plugin starts at once in the maintenance of an exchange. */
+	public static function drivers(): array {
+		return [
+			'the page with the token'    => [ 'page' ],
+			'the command at a terminal'  => [ 'command' ],
+			'the site requesting itself' => [ 'loopback' ],
+		];
+	}
+
+	#[DataProvider( 'drivers' )]
+	public function test_each_entry_into_maintenance_sends_one_request_that_the_site_sends_to_itself_whatever_its_driver( string $driver ): void {
+		$this->mysql_only();
+		// Where the site requests itself, the request that it sends to itself is on its way also
+		// when the page is closed in that second or the command is not run again. Before, only a
+		// tick whose caller chained sent it: none of the page's, none of the command's.
+		$admitted      = new \ArrayObject( [ 'job' => null ] );
+		$store         = new \ArrayObject();
+		$sent          = new \ArrayObject();
+		$services      = $this->services(
+			admitted: static fn ( string $job ): bool => $admitted['job'] === $job,
+			driver: static fn ( Job $job ): ?string => $driver,
+			chain: static function ( Job $job ) use ( $store, $sent ): bool {
+				// The request reads the job when it arrives: the entry is saved before it is sent.
+				$sent[] = $store['jobs']->get( $job->id )?->data['database_maintenance'] ?? null;
+				return true;
+			}
+		);
+		$store['jobs'] = $services['jobs'];
+		$job           = self::advance( $services['runner'], self::before_swap( $services ), static fn ( Job $job ): bool => isset( $job->data['database_maintenance'] ) );
+		self::assertCount( 1, $sent );
+		for ( $tick = 0; $tick < 2; ++$tick ) {
+			// Ticks of requests that hold the plugins of the live generation send none.
+			$job = $services['runner']->tick( 0.08 )->job;
+			self::assertNotNull( $job );
+			self::assertSame( 'maintenance', DatabaseChanges::exchange( $job ) );
+		}
+		self::assertCount( 1, $sent );
+		self::assertIsFloat( $sent[0], 'The entry was saved when its request was sent.' );
+		self::assertSame( $job->data['database_maintenance'] ?? null, $sent[0] );
+		self::assertTrue( $job->data['database_chained'] ?? null );
+		$admitted['job'] = $job->id;
+		$applied         = self::advance( $services['runner'], $job );
+		self::assertSame( JobState::Succeeded, $applied->state, $applied->error?->message ?? '' );
+		self::assertCount( 1, $sent, 'The admitted request sent none.' );
+		self::assertArrayNotHasKey( 'database_chained', $applied->data );
+		$entries = array_values( array_filter( $services['jobs']->log( $applied )->read( 50 ), static fn ( array $entry ): bool => str_starts_with( $entry['message'], 'The site is in maintenance' ) ) );
+		self::assertSame(
+			[
+				[
+					'driver'  => $driver,
+					'chained' => true,
+				],
+			],
+			array_column( $entries, 'context' )
+		);
+	}
+
+	public function test_an_entry_on_a_site_that_does_not_request_itself_says_that_it_sent_no_request(): void {
+		$this->mysql_only();
+		$services = $this->services( driver: static fn ( Job $job ): ?string => 'page', chain: static fn ( Job $job ): bool => false );
+		$job      = self::in_maintenance( $services );
+		self::assertFalse( $job->data['database_chained'] ?? null );
+		$entries = array_values( array_filter( $services['jobs']->log( $job )->read( 50 ), static fn ( array $entry ): bool => str_starts_with( $entry['message'], 'The site is in maintenance' ) ) );
+		self::assertSame(
+			[
+				'driver'  => 'page',
+				'chained' => false,
+			],
+			$entries[0]['context'] ?? null
+		);
+	}
+
+	public function test_the_admitted_request_saves_that_it_began_the_attempt_before_it_waits(): void {
+		$this->mysql_only();
+		// Another request that the maintenance admits, and that finds the runner busy, asks again
+		// while no attempt has begun and ends once one has (Cron::run()).
+		$seen          = new \ArrayObject();
+		$store         = new \ArrayObject();
+		$drain         = new SessionDrain(
+			0.05,
+			10.0,
+			5.0,
+			0.02,
+			0.1,
+			sleep: static function ( float $seconds ) use ( $seen, $store ): void {
+				usleep( (int) ( $seconds * 1e6 ) );
+				if ( ! isset( $seen['waiting'] ) ) {
+					$stored          = $store['jobs']->get( $store['id'] );
+					$seen['waiting'] = [ null === $stored ? null : DatabaseChanges::exchange( $stored ), DatabaseChanges::awaits_attempt( $stored ) ];
+				}
+			}
+		);
+		$admitted      = new \ArrayObject( [ 'job' => null ] );
+		$services      = $this->services( $drain, admitted: static fn ( string $job ): bool => $admitted['job'] === $job );
+		$store['jobs'] = $services['jobs'];
+		$preview       = $services['changes']->preview( $services['source']->id, 1 );
+		$job           = self::advance( $services['runner'], $services['changes']->start_apply( $services['source']->id, 1, $preview['digest'] ), static fn ( Job $job ): bool => 'swapping_database' === $job->step || isset( $job->data['database_maintenance'] ) );
+		$store['id']   = $job->id;
+		self::assertTrue( DatabaseChanges::awaits_attempt( $job ), 'At the exchange, also before the entry was saved, a request that is admitted waits for the runner.' );
+		$job = self::advance( $services['runner'], $job, static fn ( Job $job ): bool => isset( $job->data['database_maintenance'] ) );
+		self::assertSame( 'maintenance', DatabaseChanges::exchange( $job ) );
+		self::assertTrue( DatabaseChanges::awaits_attempt( $job ) );
+		$admitted['job'] = $job->id;
+		$applied         = self::advance( $services['runner'], $job );
+		self::assertSame( JobState::Succeeded, $applied->state, $applied->error?->message ?? '' );
+		self::assertSame( [ 'exchanging', false ], $seen['waiting'] ?? null, 'While the attempt waits, the stored job says that it began.' );
+		self::assertFalse( DatabaseChanges::awaits_attempt( $applied ) );
+		self::assertArrayNotHasKey( 'database_admitted', $applied->data );
 	}
 }

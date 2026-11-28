@@ -6,6 +6,8 @@ namespace BackupsForRestic\Tests\Integration;
 use PHPUnit\Framework\Attributes\Depends;
 use PHPUnit\Framework\Attributes\DependsExternal;
 use PHPUnit\Framework\TestCase;
+use BackupsForRestic\Jobs\Apply\DatabaseChanges;
+use BackupsForRestic\Jobs\Job;
 use BackupsForRestic\Tests\Support\MysqliConnection;
 use BackupsForRestic\Tests\Support\TempDir;
 use BackupsForRestic\Tests\Support\TestSite;
@@ -247,6 +249,93 @@ final class DatabaseExchangeRequestTest extends TestCase {
 	/** Messages of a job's log. */
 	private static function messages( string $id ): string {
 		return TestSite::job_log( $id );
+	}
+
+	/** Moves the plugin's heartbeat an hour ahead: only the requests of a test tick the job. */
+	private static function heartbeat_away(): void {
+		TestSite::php( 'wp_clear_scheduled_hook( "backups_for_restic_heartbeat" ); wp_clear_scheduled_hook( "backups_for_restic_tick" ); wp_schedule_event( time() + 3600, "backups_for_restic_five_minutes", "backups_for_restic_heartbeat" );' );
+	}
+
+	/** A session of the site's own account in the site's database, as a request from before maintenance holds one. */
+	private static function site_session(): \mysqli {
+		[ $host, $port ] = array_pad( explode( ':', MysqliConnection::environment( 'BFR_DB_HOST', '127.0.0.1' ) ), 2, '3306' );
+		$session         = new \mysqli( $host, MysqliConnection::environment( 'BFR_DB_USER', 'bfr_site' ), MysqliConnection::environment( 'BFR_DB_PASSWORD', 'bfr-site-test-only' ), MysqliConnection::environment( 'BFR_DB_NAME', 'bfr_site' ), (int) $port );
+		self::assertSame( 0, $session->connect_errno );
+		return $session;
+	}
+
+	/**
+	 * Starts this plugin's WP-CLI command without a terminal and without waiting for it, as a
+	 * second run of the operator's: WordPress boots it in the maintenance that holds the site.
+	 *
+	 * @param list<string> $arguments Arguments after the command's name.
+	 * @return array{0:resource,1:resource,2:int} Process, its output, its PID.
+	 */
+	private static function background( array $arguments ): array {
+		$command = [ 'php', '-d', 'opcache.jit=disable', '-d', 'memory_limit=512M', TestSite::tools_dir() . '/bin/wp', '--no-color', '--path=' . TestSite::root(), 'backups-for-restic', ...$arguments ];
+		$process = proc_open(
+			$command,
+			[
+				0 => [ 'pipe', 'r' ],
+				1 => [ 'pipe', 'w' ],
+				2 => [ 'redirect', 1 ],
+			],
+			$pipes
+		);
+		self::assertIsResource( $process );
+		fclose( $pipes[0] );
+		return [ $process, $pipes[1], (int) proc_get_status( $process )['pid'] ];
+	}
+
+	/**
+	 * Waits for a process of background() to end.
+	 *
+	 * @param resource $process Process.
+	 * @param resource $output Its output.
+	 * @return array{0:int,1:string,2:float} Exit status, what it printed, seconds it ran from now.
+	 */
+	private static function finish( $process, $output, int $timeout = 120 ): array {
+		$start    = microtime( true );
+		$deadline = $start + $timeout;
+		do {
+			$status = proc_get_status( $process );
+			if ( ! $status['running'] ) {
+				break;
+			}
+			usleep( 100000 );
+		} while ( microtime( true ) < $deadline );
+		if ( $status['running'] ) {
+			proc_terminate( $process, 9 );
+		}
+		$printed = (string) stream_get_contents( $output );
+		fclose( $output );
+		proc_close( $process );
+		return [ $status['running'] ? -1 : (int) $status['exitcode'], $printed, microtime( true ) - $start ];
+	}
+
+	/** Waits until the marker of a test that ended early is gone, and the site answers visitors again. */
+	private static function marker_gone(): void {
+		$deadline = time() + 150;
+		while ( is_file( TestSite::root() . '/.maintenance' ) && time() < $deadline ) {
+			sleep( 2 );
+		}
+	}
+
+	/**
+	 * Confirms the apply of the rehearsal on a site whose requests to itself are switched off,
+	 * and puts the site into maintenance for its exchange with the plugin's command at a terminal.
+	 *
+	 * @return string The apply.
+	 */
+	private static function entered_by_terminal( string $restore ): string {
+		self::settings( 'off' );
+		self::heartbeat_away();
+		[ $apply ]          = self::confirm( '/restores/' . $restore . '/database/apply', '/restores/' . $restore . '/database/plan' );
+		[ $exit, $printed ] = TestSite::wp_terminal( [ 'backups-for-restic', 'tick', '--until-idle' ], '' );
+		self::assertSame( 0, $exit, $printed );
+		self::assertFileExists( TestSite::root() . '/.maintenance', $printed );
+		self::assertSame( 'maintenance', DatabaseChanges::exchange( Job::from_array( TestSite::job_document( $apply ) ) ), $printed );
+		return $apply;
 	}
 
 	/**
@@ -544,5 +633,95 @@ final class DatabaseExchangeRequestTest extends TestCase {
 		self::assertSame( 'failed', $document['state'] );
 		self::assertSame( 'database_exchange_unadmitted', $document['error']['code'] ?? null );
 		self::assertStringNotContainsString( 'The site is in maintenance', self::messages( $apply ) );
+	}
+
+	/**
+	 * A tab without the job's control token, on a site that requests itself: another browser's
+	 * Restores tab, a second administrator, or an API client without the header. Its tick takes
+	 * the site into maintenance for the exchange, and the entry sends the request that runs it:
+	 * the one request that the site sent to itself while it was in maintenance. Before, the tick
+	 * of the job's route sent none, and the site stayed in maintenance for a minute before the
+	 * job ended.
+	 *
+	 * @param array{snapshot:string,restore:string} $setup Backup and rehearsal.
+	 */
+	#[Depends( 'test_a_backup_and_its_rehearsal_without_the_plugin_of_the_earlier_site' )]
+	#[Depends( 'test_a_cron_service_alone_never_takes_the_site_into_maintenance_for_an_exchange' )]
+	public function test_a_tab_without_the_jobs_token_on_a_site_that_requests_itself_gets_the_exchange_within_seconds( array $setup ): void {
+		self::settings( 'auto' );
+		self::heartbeat_away();
+		TestSite::record_background_loopback( true );
+		try {
+			// The request that the confirmation sends finds the runner busy, as where a tick of a
+			// tab holds it in that moment, and ends: the tab's polls drive the job from then on.
+			$lock = fopen( TestSite::private_dir() . '/runner.lock', 'c' );
+			self::assertIsResource( $lock );
+			self::assertTrue( flock( $lock, LOCK_EX ) );
+			try {
+				[ $apply ] = self::confirm( '/restores/' . $setup['restore'] . '/database/apply', '/restores/' . $setup['restore'] . '/database/plan' );
+				sleep( 3 );
+			} finally {
+				flock( $lock, LOCK_UN );
+				fclose( $lock );
+			}
+			$deadline = time() + 600;
+			do {
+				// The page's poll; during maintenance it gets the maintenance page.
+				$status = self::poll( $apply, null );
+				self::assertContains( $status, [ 200, 503 ] );
+				$document = TestSite::job_document( $apply );
+				sleep( 2 );
+			} while ( ! in_array( $document['state'] ?? null, [ 'succeeded', 'failed', 'cancelled' ], true ) && time() < $deadline );
+			$sent = TestSite::background_loopback();
+		} finally {
+			TestSite::record_background_loopback( false );
+			self::settings( self::$chaining );
+			self::marker_gone();
+		}
+		self::assertSame( 'succeeded', $document['state'], (string) json_encode( $document['error'] ?? null ) );
+		$log = self::messages( $apply );
+		self::assertStringContainsString( '"driver":"loopback","chained":true', $log );
+		self::assertSame( 1, preg_match( '/The database exchange ran in a request that WordPress started in maintenance\.".*"seconds":([0-9.]+)/', $log, $ran ), $log );
+		self::assertLessThan( 10.0, (float) $ran[1], 'The site was in maintenance for seconds, not a minute.' );
+		self::assertCount( 1, array_filter( $sent, static fn ( array $request ): bool => 'maintenance' === $request[2] ), 'One request to itself while the site was in maintenance: the one that the entry sent. ' . json_encode( $sent ) );
+	}
+
+	/**
+	 * A request that the maintenance admitted, which finds another tick holding the runner, as
+	 * the tick that entered maintenance does until it ends, waits for it while no attempt of the
+	 * exchange has begun, and runs the exchange. Before, it found the runner busy and ended, and
+	 * nothing else came.
+	 *
+	 * @param array{snapshot:string,restore:string} $setup Backup and rehearsal.
+	 */
+	#[Depends( 'test_a_backup_and_its_rehearsal_without_the_plugin_of_the_earlier_site' )]
+	#[Depends( 'test_a_tab_without_the_jobs_token_on_a_site_that_requests_itself_gets_the_exchange_within_seconds' )]
+	public function test_a_request_that_the_maintenance_admitted_waits_for_a_tick_that_holds_the_runner( array $setup ): void {
+		try {
+			$apply = self::entered_by_terminal( $setup['restore'] );
+			$lock  = fopen( TestSite::private_dir() . '/runner.lock', 'c' );
+			self::assertIsResource( $lock );
+			self::assertTrue( flock( $lock, LOCK_EX ) );
+			try {
+				[ $process, $output ] = self::background( [ 'tick' ] );
+				usleep( 1500000 );
+			} finally {
+				flock( $lock, LOCK_UN );
+				fclose( $lock );
+			}
+			[ $exit, $printed ] = self::finish( $process, $output );
+			self::assertSame( 0, $exit, $printed );
+			self::assertStringNotContainsString( 'busy', $printed );
+			$document = TestSite::job_document( $apply );
+			self::assertStringContainsString( 'The database exchange ran in a request that WordPress started in maintenance.', self::messages( $apply ), $printed . json_encode( $document ) );
+			if ( 'running' === $document['state'] ) {
+				[ $exit, $printed ] = TestSite::wp( [ 'backups-for-restic', 'tick', '--until-idle' ] );
+				$document           = TestSite::job_document( $apply );
+			}
+			self::assertSame( 'succeeded', $document['state'], $printed );
+		} finally {
+			self::settings( self::$chaining );
+			self::marker_gone();
+		}
 	}
 }

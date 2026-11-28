@@ -310,7 +310,7 @@ final class CliCommand {
 		}
 		\WP_CLI::line( $report->status . ( null === $report->job ? '' : ' ' . $report->job->id . ' ' . $report->job->state->value . ' ' . $report->job->step ) );
 		if ( null !== $report->job && $this->container->database_changes()->awaits_admission( $report->job ) ) {
-			$this->exchange_elsewhere();
+			$this->exchange_elsewhere( $report->job );
 		}
 	}
 
@@ -320,10 +320,23 @@ final class CliCommand {
 	 * (FileMaintenanceGate::own_command()). This process loaded the site's plugins before
 	 * maintenance and ends, so that neither its open session holds up the exchange nor its own
 	 * end, whose hooks can save options, comes after it. The plugin starts no process itself; the
-	 * operator runs the command again, and WP-Cron can start the next tick where the site
-	 * requests itself.
+	 * operator runs the command again, and where the site requests itself, the entry into
+	 * maintenance has sent the request that the site sends to itself (DatabaseChanges::swap()):
+	 * this process sends no second one.
+	 *
+	 * @param Job $job The job, as its tick left it.
 	 */
-	private function exchange_elsewhere(): void {
+	private function exchange_elsewhere( Job $job ): void {
+		if ( true === ( $job->data['database_chained'] ?? null ) ) {
+			\WP_CLI::line(
+				sprintf(
+					/* translators: %d: seconds after which the site leaves maintenance without the exchange. */
+					__( 'The site is in maintenance for the database exchange. It runs only in a process that WordPress starts in maintenance and that loads only Backups for restic, which this one is not, since it loaded the other plugins before: the request that the site has sent to itself, or "wp backups-for-restic tick" run now. Without either the site leaves maintenance %d seconds after it entered it, and the job ends before it changes a table.', 'backups-for-restic' ),
+					DatabaseChanges::WINDOW
+				)
+			);
+			return;
+		}
 		\WP_CLI::line(
 			sprintf(
 				/* translators: %d: seconds after which the site leaves maintenance without the exchange. */
@@ -331,7 +344,6 @@ final class CliCommand {
 				DatabaseChanges::WINDOW
 			)
 		);
-		Cron::chain( $this->container );
 	}
 
 	/**
@@ -1048,7 +1060,7 @@ final class CliCommand {
 				\WP_CLI::line( $report->job->state->value . ' ' . Messages::job_step( $report->job ) );
 				if ( $this->container->database_changes()->awaits_admission( $report->job ) ) {
 					// Its session would keep the exchange waiting: the process says what runs it and ends.
-					$this->exchange_elsewhere();
+					$this->exchange_elsewhere( $report->job );
 					return;
 				}
 				if ( 'waiting' === DatabaseChanges::exchange( $report->job ) ) {

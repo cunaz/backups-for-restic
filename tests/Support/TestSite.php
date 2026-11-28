@@ -374,6 +374,51 @@ final class TestSite {
 	}
 
 	/**
+	 * Records every request that the site sends to its own wp-cron.php without waiting for the
+	 * answer (bin/test-site-hostile-filters.php), from an empty record on, or stops doing so.
+	 */
+	public static function record_background_loopback( bool $active ): void {
+		$flag = self::root() . '/wp-content/bfr-loopback-log';
+		if ( $active ) {
+			@unlink( self::root() . '/wp-content/bfr-loopback.log' );
+			file_put_contents( $flag, '' );
+		} elseif ( is_file( $flag ) ) {
+			unlink( $flag );
+		}
+	}
+
+	/**
+	 * Drops every request that the site sends to its own wp-cron.php without waiting for the
+	 * answer, as hosts do that answer the site's own requests only where they wait, and records
+	 * it; requests that wait go through. Or stops doing so.
+	 */
+	public static function drop_background_loopback( bool $active ): void {
+		$flag = self::root() . '/wp-content/bfr-drop-background-loopback';
+		if ( $active ) {
+			file_put_contents( $flag, '' );
+		} elseif ( is_file( $flag ) ) {
+			unlink( $flag );
+		}
+	}
+
+	/**
+	 * The requests that the site sent to its own wp-cron.php without waiting since the record
+	 * began: the time of each, whether it was sent or dropped, and whether the site was in
+	 * maintenance then.
+	 *
+	 * @return list<array{0:float,1:string,2:string}> Time, sent or dropped, and maintenance or up.
+	 */
+	public static function background_loopback(): array {
+		$lines = @file( self::root() . '/wp-content/bfr-loopback.log', FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES );
+		$seen  = [];
+		foreach ( false === $lines ? [] : $lines as $line ) {
+			[ $at, $what, $site ] = explode( ' ', $line, 4 );
+			$seen[]               = [ (float) $at, $what, $site ];
+		}
+		return $seen;
+	}
+
+	/**
 	 * Requests a URL of the site as a visitor's browser does: without credentials.
 	 *
 	 * @return array{int, string} Status and body.

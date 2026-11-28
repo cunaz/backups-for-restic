@@ -14,6 +14,7 @@ use BackupsForRestic\Backend\AppendOnlyStatus;
 use BackupsForRestic\Exception\JobConflict;
 use BackupsForRestic\Exception\PluginException;
 use BackupsForRestic\Exception\StorageFailed;
+use BackupsForRestic\Jobs\Apply\DatabaseChanges;
 use BackupsForRestic\Jobs\JobType;
 use BackupsForRestic\Jobs\TickReport;
 use BackupsForRestic\Scheduling\SchedulePolicy;
@@ -37,6 +38,13 @@ final class Cron {
 
 	/** Seconds a heartbeat may spend on deleting restore staging that is due (ADR 0040). */
 	private const float STAGING_SECONDS = 5.0;
+
+	/**
+	 * Seconds for which a request that the maintenance of a database exchange admitted asks for
+	 * the runner again while another tick holds it and no attempt of the exchange has begun
+	 * (run()).
+	 */
+	public const float PATIENCE = 5.0;
 
 	/**
 	 * Registers the hooks.
@@ -114,7 +122,9 @@ final class Cron {
 	}
 
 	/**
-	 * Runs one tick and chains the next one while work remains.
+	 * Runs one tick and chains the next one while work remains. While the site is in maintenance
+	 * for a database exchange, no tick chains: the tick that entered it sent the one request that
+	 * WordPress starts in it for the exchange (DatabaseChanges::swap()), whatever this caller asks.
 	 *
 	 * @param Container  $container Services.
 	 * @param float|null $budget    Shorter budget, for example for admin polling.
@@ -127,11 +137,40 @@ final class Cron {
 		$budget = $container->tick_budget( $budget );
 		if ( function_exists( 'set_time_limit' ) ) {
 			// phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged -- A worker needs a bounded grace period to checkpoint and release its lock after the tick budget expires.
-			set_time_limit( (int) ceil( $budget ) + 30 );
+			set_time_limit( (int) ceil( $budget + self::PATIENCE ) + 30 );
 		}
-		$report = $container->runner()->tick( $budget );
-		if ( $chain && $report->should_chain() ) {
+		$report = self::run( $container, $budget );
+		if ( $chain && $report->should_chain() && ! in_array( null === $report->job ? null : DatabaseChanges::exchange( $report->job ), [ 'maintenance', 'exchanging' ], true ) ) {
 			self::chain( $container );
+		}
+		return $report;
+	}
+
+	/**
+	 * Runs one tick of the runner. A request that the maintenance of a job's database exchange
+	 * admitted (FileMaintenanceGate::admitted_for()) is there to run its attempt, and it may be
+	 * the only one that comes: where another tick holds the runner, as the tick that entered
+	 * maintenance does until it ends, or a tick of a request from before maintenance, it asks
+	 * again every 50 milliseconds for up to PATIENCE seconds, as long as no admitted request has
+	 * begun the attempt (DatabaseChanges::awaits_attempt()). No attempt runs while it waits, so
+	 * its session holds nothing up; once one has begun, it ends at once, and its session does not
+	 * keep that attempt's wait for earlier requests going.
+	 *
+	 * @param Container $container Services.
+	 * @param float     $budget    Seconds of the tick.
+	 * @return TickReport What happened.
+	 */
+	public static function run( Container $container, float $budget ): TickReport {
+		$runner   = $container->runner();
+		$report   = $runner->tick( $budget );
+		$admitted = FileMaintenanceGate::admitted_for();
+		if ( null === $admitted ) {
+			return $report;
+		}
+		$until = microtime( true ) + self::PATIENCE;
+		while ( 'busy' === $report->status && microtime( true ) < $until && DatabaseChanges::awaits_attempt( $container->jobs()->get( $admitted ) ) ) {
+			usleep( 50000 );
+			$report = $runner->tick( $budget );
 		}
 		return $report;
 	}

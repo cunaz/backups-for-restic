@@ -91,7 +91,9 @@ final readonly class DatabaseChanges implements StepProvider {
 	 * The requests that the plugin starts at once in the maintenance of an exchange, which run
 	 * it there (ExchangeSite::$driver): the next tick of the admin page with the job's control
 	 * token, the plugin's WP-CLI command run again at a terminal, and the WP-Cron request that the
-	 * tick chains where the site requests itself.
+	 * site sends to itself where it requests itself. The entry sends that request whatever its
+	 * driver (ExchangeSite::$chain), so that one is on its way also when the page is closed in
+	 * that second or the command is not run again.
 	 */
 	public const array DRIVERS = [ 'page', 'command', 'loopback' ];
 
@@ -1059,11 +1061,12 @@ final readonly class DatabaseChanges implements StepProvider {
 	 * maintenance and ends the tick, but only where the plugin starts at once a request that
 	 * runs the exchange there (ExchangeSite::$driver): the next tick of the admin page that
 	 * carries the job's control token, the plugin's WP-CLI command run again at a terminal, or
-	 * the WP-Cron request that the tick chains where the site requests itself. Without one the job
-	 * waits with the site up (wait_for_driver()). The exchange runs only in a request that
-	 * WordPress booted in that maintenance and that the maintenance gate admitted: it loads only
-	 * this plugin and releases only its events, so nothing of the other generation's plugins runs
-	 * after the exchange in it. It waits for the requests from before maintenance, the one that
+	 * the WP-Cron request that the site sends to itself where it requests itself, which the entry
+	 * sends whatever the driver (ExchangeSite::$chain). Without one the job waits with the site up
+	 * (wait_for_driver()). The exchange runs only in a request that WordPress booted in that
+	 * maintenance and that the maintenance gate admitted: it loads only this plugin and releases
+	 * only its events, so nothing of the other generation's plugins runs after the exchange in
+	 * it. It waits for the requests from before maintenance, the one that
 	 * entered maintenance among them, checks the administrator again and performs the one live
 	 * RENAME. Where no such request begins the exchange while the marker holds the site, WINDOW
 	 * seconds after its last renewal, the next tick leaves maintenance and ends the job. Retry a
@@ -1095,7 +1098,7 @@ final readonly class DatabaseChanges implements StepProvider {
 				$this->jobs->save( $owner );
 				( $this->refresh )();
 			} finally {
-				unset( $job->data['database_maintenance'] );
+				self::leave( $job );
 				$this->maintenance->release( $job->id, $directory );
 			}
 			return true;
@@ -1113,7 +1116,22 @@ final readonly class DatabaseChanges implements StepProvider {
 			$this->maintenance->enter( $job->id, $directory, self::grant( $job ), self::WINDOW );
 			unset( $job->data['database_waiting_since'] );
 			$job->data['database_maintenance'] = microtime( true );
-			$this->jobs->log( $job )->write( 'info', 'The site is in maintenance; the database exchange waits for a request that WordPress starts in it, which loads only this plugin.', [ 'driver' => $driver ] );
+			// The request that the site sends to itself reads the job when it arrives.
+			$this->jobs->save( $job );
+			// Whatever the driver: where the site requests itself, a request that WordPress starts
+			// in this maintenance is on its way also when the page is closed in this second or the
+			// command is not run again. No other tick sends one while the site is in maintenance
+			// (Cron::tick()), and the request that finds the runner busy waits for it (Cron::run()).
+			$chained                       = ( $this->site->chain )( $job );
+			$job->data['database_chained'] = $chained;
+			$this->jobs->log( $job )->write(
+				'info',
+				'The site is in maintenance; the database exchange waits for a request that WordPress starts in it, which loads only this plugin.',
+				[
+					'driver'  => $driver,
+					'chained' => $chained,
+				]
+			);
 			return false;
 		}
 		$admitted = ( $this->site->admitted )( $job->id );
@@ -1121,7 +1139,7 @@ final readonly class DatabaseChanges implements StepProvider {
 			// The marker no longer holds the site, nor admits a request. An admitted request that
 			// finds so booted under it, but ordinary requests may have booted with every plugin
 			// since it stopped: the marker is not renewed for them.
-			unset( $job->data['database_maintenance'] );
+			self::leave( $job );
 			$this->maintenance->release( $job->id, $directory );
 			JobConflict::raise( $admitted ? 'The request that was to run the database exchange came when the maintenance for it had ended.' : 'No request that WordPress started in maintenance came to run the database exchange in time.', [ 'code' => 'database_exchange_unadmitted' ] );
 		}
@@ -1135,6 +1153,9 @@ final readonly class DatabaseChanges implements StepProvider {
 		try {
 			$this->permitted( $plan, $user );
 			$job->data['database_swapping_at'] = $this->clock->now()[0];
+			// The attempt of this maintenance has begun: another request that the maintenance
+			// admitted ends instead of waiting for the runner (Cron::run()).
+			$job->data['database_admitted'] = $entered;
 			$this->jobs->save( $job );
 			if ( $undo ) {
 				// The heartbeat can then recognise a committed undo after a lost reply, and
@@ -1178,10 +1199,34 @@ final readonly class DatabaseChanges implements StepProvider {
 				// that is live now.
 				self::forget( $this->refresh );
 			}
-			unset( $job->data['database_maintenance'] );
+			self::leave( $job );
 			$this->maintenance->release( $job->id, $directory );
 		}
 		return true;
+	}
+
+	/**
+	 * Forgets the maintenance of the job's exchange, as it ends: its entry, whether an admitted
+	 * request began its attempt, and whether the entry sent the request that the site sends to
+	 * itself.
+	 *
+	 * @param Job $job Database apply or undo.
+	 */
+	private static function leave( Job $job ): void {
+		unset( $job->data['database_maintenance'], $job->data['database_admitted'], $job->data['database_chained'] );
+	}
+
+	/**
+	 * Whether a request that the maintenance admitted began the attempt of the maintenance that
+	 * holds the site now: before its wait it saved that maintenance's entry as its own.
+	 *
+	 * @param Job $job Database apply or undo.
+	 * @return bool Whether the attempt began.
+	 */
+	private static function begun( Job $job ): bool {
+		$entered = $job->data['database_maintenance'] ?? null;
+		$begun   = $job->data['database_admitted'] ?? null;
+		return ( is_float( $entered ) || is_int( $entered ) ) && ( is_float( $begun ) || is_int( $begun ) ) && (float) $begun === (float) $entered;
 	}
 
 	/**
@@ -1211,20 +1256,36 @@ final readonly class DatabaseChanges implements StepProvider {
 
 	/**
 	 * Where a database apply or undo stands with its exchange, for the page and the command:
-	 * waiting, with the site up, for a request that can start the one that runs it, or in
-	 * maintenance while the request that runs it is on its way.
+	 * waiting, with the site up, for a request that can start the one that runs it; in
+	 * maintenance while the request that runs it is on its way; or exchanging, once such a
+	 * request began the attempt, which waits for the requests from before maintenance and runs
+	 * the exchange.
 	 *
 	 * @param Job $job Any job.
-	 * @return 'waiting'|'maintenance'|null The state, or null for every other job and step.
+	 * @return 'waiting'|'maintenance'|'exchanging'|null The state, or null for every other job and step.
 	 */
 	public static function exchange( Job $job ): ?string {
 		if ( ! in_array( $job->type, [ JobType::DatabaseApply, JobType::DatabaseUndo ], true ) || $job->state->is_terminal() || 'swapping_database' !== $job->step ) {
 			return null;
 		}
 		if ( isset( $job->data['database_maintenance'] ) ) {
-			return 'maintenance';
+			return self::begun( $job ) ? 'exchanging' : 'maintenance';
 		}
 		return isset( $job->data['database_waiting_since'] ) ? 'waiting' : null;
+	}
+
+	/**
+	 * Whether a request that the maintenance of the job's exchange admitted is to run its
+	 * attempt, which none has begun: the job is a database apply or undo at its exchange, also
+	 * in the moment before the tick that put the site into maintenance saved it. A request that
+	 * finds the runner busy then asks again (Cron::run()); once an attempt has begun, or the job
+	 * went on, it ends.
+	 *
+	 * @param Job|null $job The job of the maintenance, as stored now, or null if it is gone.
+	 * @return bool Whether the job waits for an attempt.
+	 */
+	public static function awaits_attempt( ?Job $job ): bool {
+		return null !== $job && in_array( $job->type, [ JobType::DatabaseApply, JobType::DatabaseUndo ], true ) && ! $job->state->is_terminal() && 'swapping_database' === $job->step && ! self::begun( $job );
 	}
 
 	/**

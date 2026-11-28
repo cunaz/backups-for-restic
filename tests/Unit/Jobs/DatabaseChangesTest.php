@@ -163,6 +163,31 @@ final class DatabaseChangesTest extends TestCase {
 		self::assertNull( DatabaseChanges::exchange( $job( JobType::DatabaseUndo, $waiting, JobState::Running, 'recording' ) ) );
 	}
 
+	public function test_a_database_job_whose_admitted_request_began_the_attempt_of_its_maintenance_is_exchanging(): void {
+		$job         = static function ( JobType $type, array $data, JobState $state = JobState::Running, string $step = 'swapping_database' ): Job {
+			$job        = new Job( '20260101T000000Z-' . substr( hash( 'sha256', $type->value . $state->value . $step . json_encode( $data ) ), 0, 6 ), $type, 'manual', 1 );
+			$job->state = $state;
+			$job->step  = $step;
+			$job->data  = $data;
+			return $job;
+		};
+		$maintenance = [ 'database_maintenance' => 1767225600.5 ];
+		$begun       = $maintenance + [ 'database_admitted' => 1767225600.5 ];
+		self::assertSame( 'exchanging', DatabaseChanges::exchange( $job( JobType::DatabaseApply, $begun ) ) );
+		self::assertSame( 'exchanging', DatabaseChanges::exchange( $job( JobType::DatabaseUndo, $begun ) ) );
+		self::assertSame( 'maintenance', DatabaseChanges::exchange( $job( JobType::DatabaseApply, $maintenance + [ 'database_admitted' => 1767225540.25 ] ) ), 'An attempt of an earlier maintenance is not this one\'s.' );
+		self::assertSame( 'maintenance', DatabaseChanges::exchange( $job( JobType::DatabaseApply, $maintenance + [ 'database_admitted' => '1767225600.5' ] ) ) );
+		// A request that is admitted waits for the runner while no attempt began, also before the
+		// entry was saved, and ends once one began or the job went on.
+		self::assertTrue( DatabaseChanges::awaits_attempt( $job( JobType::DatabaseApply, $maintenance ) ) );
+		self::assertTrue( DatabaseChanges::awaits_attempt( $job( JobType::DatabaseUndo, [] ) ) );
+		self::assertFalse( DatabaseChanges::awaits_attempt( $job( JobType::DatabaseApply, $begun ) ) );
+		self::assertFalse( DatabaseChanges::awaits_attempt( $job( JobType::DatabaseApply, [], JobState::Running, 'recording' ) ) );
+		self::assertFalse( DatabaseChanges::awaits_attempt( $job( JobType::DatabaseApply, $maintenance, JobState::Failed ) ) );
+		self::assertFalse( DatabaseChanges::awaits_attempt( $job( JobType::Apply, $maintenance ) ), 'A file apply has its own maintenance.' );
+		self::assertFalse( DatabaseChanges::awaits_attempt( null ), 'A job that is gone.' );
+	}
+
 	public function test_a_stuck_generation_does_not_keep_older_ones_from_their_cleanup(): void {
 		$older = $this->owner(
 			'20260101T000001Z-aaaaaa',
@@ -477,7 +502,7 @@ final class DatabaseChangesTest extends TestCase {
 			static fn ( int $user ): array => [],
 			new FileMaintenance( $site ),
 			static function (): void {},
-			new ExchangeSite( 'backups-for-restic/backups-for-restic.php', static fn (): array => [ 'manage_options' ], static fn ( string $plugin ): bool => true, static fn ( string $path ): bool => false, $admitted ?? static fn ( string $job ): bool => true, static fn ( Job $job ): ?string => 'loopback' )
+			new ExchangeSite( 'backups-for-restic/backups-for-restic.php', static fn (): array => [ 'manage_options' ], static fn ( string $plugin ): bool => true, static fn ( string $path ): bool => false, $admitted ?? static fn ( string $job ): bool => true, static fn ( Job $job ): ?string => 'loopback', static fn ( Job $job ): bool => true )
 		);
 	}
 
