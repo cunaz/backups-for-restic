@@ -141,9 +141,12 @@ final class MutationJobScopeTest extends TestCase {
 			array_push( $paths, ...$named[1] );
 		}
 		// A shell script that the job runs reads what it names in turn, as bin/database-servers.sh
-		// runs bin/check-database-servers.php.
+		// runs bin/check-database-servers.php: a path of the repository also where the script
+		// names it below the directory that a variable holds, as in "$root/bin/...". Before, only
+		// a path without that was found, and so the checker only through the comments that name
+		// it, not through the commands that run it.
 		foreach ( array_filter( $paths, static fn ( string $path ): bool => 1 === preg_match( '#^bin/[\w.-]+\.sh$#', $path ) ) as $script ) {
-			preg_match_all( '#(?<![\w/])(bin/[\w.-]+)#', (string) file_get_contents( $root . '/' . $script ), $named );
+			preg_match_all( '#(?:(?<![\w/])|\$\{?\w+\}?"?/)(bin/[\w.-]+)#', (string) file_get_contents( $root . '/' . $script ), $named );
 			array_push( $paths, ...$named[1] );
 		}
 		foreach ( MutationProcess::DIRECTORIES as $directory ) {

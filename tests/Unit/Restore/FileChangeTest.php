@@ -1340,8 +1340,10 @@ final class FileChangeTest extends TestCase {
 		file_put_contents( $this->path, 'old' );
 		file_put_contents( $this->staging . $this->path, 'new' );
 		self::assertTrue( $this->change->apply( $this->path, 'replace', hash( 'sha256', 'new' ), hash( 'sha256', 'old' ), INF ) );
-		$mtime = (int) filemtime( $this->path );
-		$edits = [
+		clearstatcache();
+		$installed = fileinode( $this->path );
+		$mtime     = (int) filemtime( $this->path );
+		$edits     = [
 			// Another process writes into the file while the undo prepares its rename.
 			fn () => file_put_contents( $this->path, 'edit' ),
 			// Or puts another copy of the same bytes there: not the inode that was verified.
@@ -1359,10 +1361,17 @@ final class FileChangeTest extends TestCase {
 			self::assertSame( 'old', file_get_contents( $this->journal . '/original' ) );
 			file_put_contents( $this->path, 'new' );
 			touch( $this->path, $mtime );
-			// Restore the installed content for the next case; only the inode is new.
+			// Restore the installed content for the next case; only the inode is new. The file
+			// that the case leaves keeps a name of its own until the test ends: a file system that
+			// gives a new file the number of one just freed, as ext4 does, could otherwise give
+			// a later file the number of the installed inode, which the undo then rightly takes
+			// for that inode (undo_journal). Before, 2 to 4 of 100 runs on ext4 failed so.
+			link( $this->path, $this->root . '/left-by-case-' . $number );
 			$this->rewrite_as_copy( $this->path, 0600 );
 			chmod( $this->path, fileperms( $this->journal . '/original' ) & 0777 );
 		}
+		clearstatcache();
+		self::assertNotSame( $installed, fileinode( $this->path ) );
 		self::assertSame( self::outcome( 'restored', 'installed_content' ), $this->change->undo( $this->path, 'replace', INF, 'restore' ) );
 		self::assertSame( 'old', file_get_contents( $this->path ) );
 	}
