@@ -1040,10 +1040,6 @@ test( 'a binding to private tables on another database server is reviewed and di
 	const jobs = path.join( siteRoot(), 'wp-content/backups-for-restic/jobs' );
 	const stored = ( id ) => JSON.parse( fs.readFileSync( path.join( jobs, id, 'job.json' ), 'utf8' ) );
 	const create = 'global $wpdb; $container = new BackupsForRestic\\WordPress\\Container( WP_PLUGIN_DIR . "/backups-for-restic/backups-for-restic.php" ); $apply = new BackupsForRestic\\Jobs\\Job( $argv[2], BackupsForRestic\\Jobs\\JobType::DatabaseApply, "manual", time() - 120 ); $apply->state = BackupsForRestic\\Jobs\\JobState::Succeeded; $apply->finished_at = time() - 60; $apply->data = [ "restore" => "20261126T130000Z-0d16ff", "user" => 1, "digest" => str_repeat( "d", 64 ), "database_owner" => [ "version" => 1, "prefix" => $wpdb->prefix, "fingerprint" => str_repeat( "f", 64 ), "count" => 2, "token" => str_repeat( $argv[4], 32 ), "database" => $argv[3], "uuid" => "7c4dd2a2-d1b4-11f1-9b6f-0242ac120002" ] ] + ( "c" === $argv[4] ? [ "database_generation" => "applied", "retained_until" => time() + 3600 ] : [] ); $container->jobs()->save( $apply );';
-	wordpress( siteRoot(), create, [ job, 'bfr_‮site', 'c' ] );
-	wordpress( siteRoot(), create, [ other, 'bfr_moved', 'e' ] );
-	// Request interception stays on for the whole test (see the test of live apply and undo).
-	await page.route( '**/*', ( route ) => route.fallback() );
 	const url = new URL( page.url() ).origin;
 	const undo = card( page, job ).filter( { has: page.getByRole( 'button', { name: 'Preview database undo' } ) } );
 	const foreign = ( id ) => card( page, id ).filter( { has: page.getByRole( 'button', { name: 'Review the discard of this binding' } ) } ).filter( { hasNot: page.getByRole( 'button', { name: 'Preview database undo' } ) } );
@@ -1060,6 +1056,12 @@ test( 'a binding to private tables on another database server is reviewed and di
 	// What the answers say on a site that allows no changes to its files, as under DISALLOW_FILE_MODS.
 	const refused = { write_allowed: false, write_lacking: [ 'update_core' ], file_mods_disallowed: true };
 	try {
+		// The fixtures are written inside the try, so that the cleanup below also removes the first
+		// when the second cannot be written. Before, a failure between them left one on the site.
+		wordpress( siteRoot(), create, [ job, 'bfr_‮site', 'c' ] );
+		wordpress( siteRoot(), create, [ other, 'bfr_moved', 'e' ] );
+		// Request interception stays on for the whole test (see the test of live apply and undo).
+		await page.route( '**/*', ( route ) => route.fallback() );
 		await openBackups( page, 'restores' );
 		await expect( page.getByRole( 'heading', { name: 'Private tables on another database server', exact: true } ) ).toBeVisible();
 		// The undo of the exchange cannot be reviewed while its tables are elsewhere; its card offers the discard.
