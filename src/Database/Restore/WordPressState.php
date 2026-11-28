@@ -36,6 +36,13 @@ final readonly class WordPressState {
 	/** Prefixes of this plugin's own options and transients, which the other generation receives. */
 	public const array PLUGIN_OPTIONS = [ 'backups_for_restic_', '_transient_backups_for_restic_', '_transient_timeout_backups_for_restic_' ];
 
+	/**
+	 * MariaDB's warning for a character that a character set lacks, which it gives where it
+	 * converts a value into that set (ER_CANNOT_CONVERT_CHARACTER); MySQL gives the question mark
+	 * without one.
+	 */
+	private const int LOSSY = 1977;
+
 	private const array COLUMNS = [
 		'options'  => [ 'option_id', 'option_name', 'option_value', 'autoload' ],
 		'users'    => [ 'ID', 'user_login', 'user_pass', 'user_nicename', 'user_email', 'user_url', 'user_registered', 'user_activation_key', 'user_status', 'display_name' ],
@@ -58,24 +65,40 @@ final readonly class WordPressState {
 	 * The character set in which WordPress receives the results of its own connection, which
 	 * wpdb sets from DB_CHARSET. A Session reads in utf8mb4: on a site in latin1 the server would
 	 * turn each byte above 0x7F of a stored value into two, and the lengths that serialize()
-	 * wrote would no longer match. Call it on the site's connection outside a Session. The
-	 * server's utf8mb3, which only takes characters that utf8mb4 encodes the same way and is
-	 * deprecated by name, is read as utf8mb4; results that the server does not convert as the
-	 * stored bytes.
+	 * wrote would no longer match. Call it on the site's connection outside a Session. Results
+	 * that the server does not convert are the stored bytes (binary). The server's utf8 and
+	 * utf8mb3 are named utf8mb3: they are read through utf8mb4, which encodes every character of
+	 * utf8mb3 alike and whose name raises no deprecation warning, and a value with a character
+	 * of four bytes, which the server sends such a connection as a question mark, is one that
+	 * WordPress does not read as stored (option()). The one row is asked for with a limit of its
+	 * own, which a row limit left on the session does not cut.
 	 *
 	 * @param Connection $connection The site's connection, outside a Session.
-	 * @return string A character set name, or binary for the stored bytes.
-	 * @throws DatabaseFailed If the server reports a name that is not one.
+	 * @return string A character set name, utf8mb3 for both of its names, or binary for the stored bytes.
+	 * @throws DatabaseFailed If the server reports no row, or a name that is not one.
 	 */
 	public static function charset( Connection $connection ): string {
-		$name = $connection->rows( 'SELECT @@SESSION.character_set_results AS results' )[0]['results'] ?? null;
+		$rows = $connection->rows( 'SELECT @@SESSION.character_set_results AS results LIMIT 1' );
+		if ( ! isset( $rows[0] ) || ! array_key_exists( 'results', $rows[0] ) ) {
+			throw new DatabaseFailed( 'The database connection of the site did not say in which character set it receives results.' );
+		}
+		$name = $rows[0]['results'];
 		if ( null === $name ) {
 			return 'binary';
 		}
-		if ( 1 !== preg_match( '/\A[a-z0-9_]{1,32}\z/', $name ) ) {
+		if ( ! is_string( $name ) || 1 !== preg_match( '/\A[a-z0-9_]{1,32}\z/', $name ) ) {
 			throw new DatabaseFailed( 'The database connection of the site uses a character set that the restore cannot name.' );
 		}
-		return in_array( $name, [ 'utf8', 'utf8mb3' ], true ) ? 'utf8mb4' : $name;
+		return 'utf8' === $name ? 'utf8mb3' : $name;
+	}
+
+	/**
+	 * The character set in which the server converts a value for this site: utf8mb4 for utf8mb3.
+	 *
+	 * @return string Character set name.
+	 */
+	private function converted(): string {
+		return 'utf8mb3' === $this->charset ? 'utf8mb4' : (string) $this->charset;
 	}
 
 	/**
@@ -86,7 +109,7 @@ final readonly class WordPressState {
 	 * @return string SQL expression.
 	 */
 	private function read( string $column ): string {
-		return null === $this->charset ? $column : 'CAST(CONVERT(' . $column . ' USING ' . $this->charset . ') AS BINARY)';
+		return null === $this->charset ? $column : 'CAST(CONVERT(' . $column . ' USING ' . $this->converted() . ') AS BINARY)';
 	}
 
 	/**
@@ -97,7 +120,32 @@ final readonly class WordPressState {
 	 * @return string SQL expression.
 	 */
 	private function written( string $value ): string {
-		return null === $this->charset ? Session::literal( $value ) : 'CONVERT(' . Session::literal( $value ) . ' USING ' . $this->charset . ')';
+		return null === $this->charset ? Session::literal( $value ) : 'CONVERT(' . Session::literal( $value ) . ' USING ' . $this->converted() . ')';
+	}
+
+	/**
+	 * One stored value, as bounded() gives it, in the bytes that WordPress receives on this site.
+	 * A value that this site's connection cannot receive as stored is given as an empty one,
+	 * which no reader accepts, so that it is refused with the code of the value: WordPress
+	 * receives it with a question mark for each character that the character set lacks, its
+	 * lengths no longer match, and it cannot read it either. Such a value holds a character of
+	 * four bytes for a connection in utf8mb3, or one that MariaDB does not convert into the
+	 * site's character set and warns about.
+	 *
+	 * @param string $sql Query of stored_bytes and stored_value.
+	 * @return string|int|null Value, its length if too long, or null.
+	 * @throws DatabaseFailed If the query fails otherwise.
+	 */
+	private function received( string $sql ): string|int|null {
+		try {
+			$value = self::bounded( $this->connection->rows( $sql ) );
+		} catch ( DatabaseFailed $refused ) {
+			if ( null !== $this->charset && self::LOSSY === ( $refused->context()['warning'] ?? null ) ) {
+				return '';
+			}
+			throw $refused;
+		}
+		return 'utf8mb3' === $this->charset && is_string( $value ) && 1 === preg_match( '/[\xF0-\xF7]/', $value ) ? '' : $value;
 	}
 
 	/**
@@ -241,7 +289,7 @@ final readonly class WordPressState {
 	 */
 	public function option( string $table, string $name, int $limit ): string|int|null {
 		$value = $this->read( 'option_value' );
-		return self::bounded( $this->connection->rows( 'SELECT LENGTH(' . $value . ') AS stored_bytes,IF(LENGTH(' . $value . ')<=' . $limit . ',' . $value . ',NULL) AS stored_value FROM ' . SqlFormatter::identifier( $table ) . ' WHERE option_name=' . Session::literal( $name ) . ' LIMIT 2' ) );
+		return $this->received( 'SELECT LENGTH(' . $value . ') AS stored_bytes,IF(LENGTH(' . $value . ')<=' . $limit . ',' . $value . ',NULL) AS stored_value FROM ' . SqlFormatter::identifier( $table ) . ' WHERE option_name=' . Session::literal( $name ) . ' LIMIT 2' );
 	}
 
 	/**
@@ -254,7 +302,7 @@ final readonly class WordPressState {
 	 */
 	public function capabilities( string $prefix, int $admin ): string|int|null {
 		$value = $this->read( 'meta_value' );
-		return self::bounded( $this->connection->rows( 'SELECT LENGTH(' . $value . ') AS stored_bytes,IF(LENGTH(' . $value . ')<=' . RoleMap::MAX_OWN_BYTES . ',' . $value . ',NULL) AS stored_value FROM ' . SqlFormatter::identifier( $prefix . 'usermeta' ) . ' WHERE user_id=' . $admin . ' AND meta_key=' . Session::literal( $prefix . 'capabilities' ) . ' LIMIT 2' ) );
+		return $this->received( 'SELECT LENGTH(' . $value . ') AS stored_bytes,IF(LENGTH(' . $value . ')<=' . RoleMap::MAX_OWN_BYTES . ',' . $value . ',NULL) AS stored_value FROM ' . SqlFormatter::identifier( $prefix . 'usermeta' ) . ' WHERE user_id=' . $admin . ' AND meta_key=' . Session::literal( $prefix . 'capabilities' ) . ' LIMIT 2' );
 	}
 
 	/**

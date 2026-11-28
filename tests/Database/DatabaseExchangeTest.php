@@ -3132,4 +3132,53 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertTrue( $seen['held'] ?? false, 'The wait renewed the marker.' );
 		self::assertSame( 'snapshot-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
 	}
+
+	public function test_the_review_of_a_site_in_latin1_reads_the_backups_roles_and_plugins_as_wordpress_does_on_either_server(): void {
+		// The rehearsal and the review, which MariaDB runs too, read the values in latin1, as the
+		// site's connection receives them: a role and a capability whose names are not ASCII,
+		// and a plugin path that is not either.
+		$backup              = WordPressRoles::defaults();
+		$backup['redacteur'] = [
+			'name'         => 'Rédacteur',
+			'capabilities' => [
+				'read'                => true,
+				'éditer_les_articles' => true,
+			],
+		];
+		$this->build(
+			'latin1',
+			[
+				'wp_user_roles'  => serialize( $backup ),
+				'active_plugins' => serialize( [ 'plügin/plügin.php' ] ),
+			]
+		);
+		$earlier                              = $backup;
+		$earlier['redacteur']['capabilities'] = [ 'read' => true ];
+		$this->option( 'wp_user_roles', serialize( $earlier ) );
+		$services = $this->services();
+		$review   = $services['changes']->preview( $services['source']->id, 1 );
+		self::assertSame( [], array_intersect( [ 'database_roles_invalid', 'database_plugins_invalid', 'database_admin_capabilities_unreadable' ], $review['blockers'] ), implode( ',', $review['blockers'] ) );
+		$roles = array_column( $review['roles']['entries'], null, 'role' );
+		self::assertSame( [ 'redacteur' ], array_keys( $roles ) );
+		self::assertSame( [ 'éditer_les_articles' ], $roles['redacteur']['added']['entries'] );
+		self::assertSame( [ 'plügin/plügin.php' ], array_column( $review['plugins']['activated']['entries'], 'plugin' ) );
+	}
+
+	public function test_a_role_that_the_sites_connection_cannot_receive_is_refused_with_the_code_of_the_role_map_on_either_server(): void {
+		// Tables in utf8mb4 and a connection in latin1, and a role whose name another client
+		// wrote in letters that latin1 lacks: WordPress reads them as question marks, and the
+		// lengths of the role map no longer match. MariaDB warns about the conversion, MySQL does
+		// not. Before, the warning ended MariaDB's rehearsal without a code.
+		$backup             = WordPressRoles::defaults();
+		$backup['redaktor'] = [
+			'name'         => 'Редактор',
+			'capabilities' => [ 'read' => true ],
+		];
+		$this->build( 'utf8mb4', [ 'wp_user_roles' => serialize( $backup ) ] );
+		self::assertTrue( $this->db->mysqli->set_charset( 'latin1' ) );
+		$services = $this->services();
+		$review   = $services['changes']->preview( $services['source']->id, 1 );
+		self::assertFalse( $review['applicable'] );
+		self::assertContains( 'database_roles_invalid', $review['blockers'] );
+	}
 }
