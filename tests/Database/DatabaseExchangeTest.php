@@ -350,6 +350,42 @@ final class DatabaseExchangeTest extends TestCase {
 		};
 	}
 
+	/**
+	 * Follows what the worker of the kill test says, a line at a time, until it says that it
+	 * reached its boundary, or ends. The wait follows the worker: it has no deadline of a fixed
+	 * length for the worker's whole run, but gives up when the worker says nothing for a minute
+	 * while it runs, or after four minutes in all; on a quiet machine the worker reaches its
+	 * boundary in a fraction of a second. Before, the test gave the worker 30 seconds in all,
+	 * which one process of a database gate on a loaded machine did not get through.
+	 *
+	 * @param resource $output The worker's output, its errors included.
+	 * @return array{0: string, 1: string} What the worker said, and the boundary that it reached or ''.
+	 */
+	private static function follow( $output, float $quiet = 60.0, float $bound = 240.0 ): array {
+		$said  = '';
+		$until = microtime( true ) + $bound;
+		while ( true ) {
+			$left = min( $quiet, $until - microtime( true ) );
+			if ( $left <= 0 ) {
+				return [ $said . 'The worker did not reach its boundary within ' . $bound . " seconds.\n", '' ];
+			}
+			$read   = [ $output ];
+			$write  = null;
+			$except = null;
+			if ( 1 !== stream_select( $read, $write, $except, (int) $left, (int) ( fmod( $left, 1.0 ) * 1000000 ) ) ) {
+				return [ $said . 'The worker said nothing for ' . round( $left, 1 ) . " seconds.\n", '' ];
+			}
+			$line = fgets( $output );
+			if ( false === $line ) {
+				return [ $said, '' ];
+			}
+			$said .= $line;
+			if ( 1 === preg_match( '/\Areached (before|after)\n\z/', $line, $reached ) ) {
+				return [ $said, $reached[1] ];
+			}
+		}
+	}
+
 	public function test_killing_the_worker_on_either_side_of_rename_resumes_from_the_physical_witness(): void {
 		$this->mysql_only();
 		$plan                      = $this->prepared();
@@ -370,20 +406,25 @@ final class DatabaseExchangeTest extends TestCase {
 		foreach ( [ 'apply', 'undo' ] as $phase ) {
 			$undo = 'undo' === $phase;
 			foreach ( [ 'before', 'after' ] as $point ) {
-				$process = proc_open( [ PHP_BINARY, dirname( __DIR__ ) . '/Fixtures/Database/exchange-kill.php', $this->database, $this->directory, $phase, $point ], [ [ 'pipe', 'r' ], [ 'pipe', 'w' ], [ 'pipe', 'w' ] ], $pipes );
+				$process = proc_open(
+					[ PHP_BINARY, dirname( __DIR__ ) . '/Fixtures/Database/exchange-kill.php', $this->database, $this->directory, $phase, $point ],
+					[
+						0 => [ 'pipe', 'r' ],
+						1 => [ 'pipe', 'w' ],
+						2 => [ 'redirect', 1 ],
+					],
+					$pipes
+				);
 				self::assertIsResource( $process );
-				fclose( $pipes[0] );
-				$deadline = microtime( true ) + 30;
-				while ( ! is_file( $marker ) && proc_get_status( $process )['running'] && microtime( true ) < $deadline ) {
-					usleep( 10000 );
-				}
-				$reached = is_file( $marker ) ? file_get_contents( $marker ) : '';
+				// The worker waits at the boundary until it is killed, while its input stays open.
+				[ $said, $reached ] = self::follow( $pipes[1] );
 				proc_terminate( $process, 9 );
-				$output = stream_get_contents( $pipes[1] ) . stream_get_contents( $pipes[2] );
+				$said .= stream_get_contents( $pipes[1] );
+				fclose( $pipes[0] );
 				fclose( $pipes[1] );
-				fclose( $pipes[2] );
 				proc_close( $process );
-				self::assertSame( $point, $reached, $output );
+				self::assertSame( $point, $reached, $said );
+				self::assertSame( $point, is_file( $marker ) ? file_get_contents( $marker ) : '', $said );
 				unlink( $marker );
 				self::assertSame( 'after' === $point ? ( $undo ? 'undone' : 'applied' ) : ( $undo ? 'applied' : 'prepared' ), $worker->status( $plan ) );
 			}

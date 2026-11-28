@@ -355,6 +355,28 @@ final class DatabaseServersTest extends TestCase {
 		self::assertStringStartsWith( 'The database server a.example.com:3306 has run for 3610 seconds, but the gate started 3611 seconds ago:', $restarted[0] );
 	}
 
+	public function test_a_server_without_a_time_of_its_own_is_held_to_the_start_of_the_gate_after_one_with_a_time(): void {
+		// The first server answered 3,611 seconds after the gate's start and has run for 3,610: it
+		// restarted. The second has no time of its own, so it is held to the start of the gate,
+		// 3,620 seconds ago, which its uptime of 3,615 seconds does not reach: it restarted too.
+		// Before, the check of the first put that server's time in place of the gate's for the
+		// servers after it, and the second counted as one that ran through the gate.
+		$answers  = array_slice(
+			self::answers(
+				[
+					'a.example.com:3306' => [ 'Uptime' => '3610' ],
+					'b.example.com:3306' => [ 'Uptime' => '3615' ],
+				]
+			),
+			0,
+			2
+		);
+		$problems = DatabaseServers::after( array_keys( $answers ), $answers, 3620, [ 'a.example.com:3306' => 3611 ] );
+		self::assertCount( 2, $problems );
+		self::assertStringStartsWith( 'The database server a.example.com:3306 has run for 3610 seconds, but the gate started 3611 seconds ago:', $problems[0] );
+		self::assertStringStartsWith( 'The database server b.example.com:3306 has run for 3615 seconds, but the gate started 3620 seconds ago:', $problems[1] );
+	}
+
 	public function test_a_server_is_held_to_the_time_at_which_its_question_began(): void {
 		// The gate started at 1,000 and has run for an hour. Each server booted ten seconds before
 		// it; its uptime is read first, and its other answers then take 30 seconds.

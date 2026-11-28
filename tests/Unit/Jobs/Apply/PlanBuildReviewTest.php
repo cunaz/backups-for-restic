@@ -253,8 +253,15 @@ final class PlanBuildReviewTest extends TestCase {
 			$saved = $this->site->saved( $queued );
 		} while ( ! isset( $saved->data['plan_cursor']['pending']['signature'] ) && ! $saved->state->is_terminal() && microtime( true ) < $until );
 		self::assertArrayHasKey( 'signature', $saved->data['plan_cursor']['pending'] ?? [], 'The review did not yield within the digest of the large file.' );
-		// The live file of the row changes between two ticks of its digest.
-		chmod( $this->site->live . '/a-existing', 0640 );
+		// The live file of the row changes between two ticks of its digest: it gets a mode that it
+		// does not have, whatever the umask gave it. Before, the test set 0640, the mode that a
+		// umask of 027 gives the file, so that nothing changed and the review succeeded.
+		$file = $this->site->live . '/a-existing';
+		clearstatcache();
+		$mode = fileperms( $file ) & 0777;
+		chmod( $file, 0640 === $mode ? 0600 : 0640 );
+		clearstatcache();
+		self::assertNotSame( $mode, fileperms( $file ) & 0777 );
 		$failed = $this->ticked( $queued, 0.0 );
 		self::assertSame( [ JobState::Failed, 'A file changed while its background preview was being prepared.' ], [ $failed->state, $failed->error?->message ] );
 	}
@@ -271,6 +278,23 @@ final class PlanBuildReviewTest extends TestCase {
 	public function test_an_undo_review_counts_as_settled_only_kept_rows_with_nothing_left_to_revert(): void {
 		$review = $this->site->run_job( $this->undo_review() );
 		self::assertSame( [ 1, 2, 0, 0 ], [ $review->result['restore'], $review->result['remove'], $review->result['keep'], $review->result['settled'] ] );
+		// Kept rows of both kinds in one review of the same apply: the file that it created is
+		// gone, which leaves nothing to revert, and the file that it replaced was written again,
+		// which keeps a change. Only the first counts as settled. Before, the test had no kept
+		// row, and a review that counted every kept row as settled passed.
+		unlink( $this->site->live . '/b-new/new.txt' );
+		file_put_contents( $this->site->live . '/a-existing', 'written after the apply' );
+		$again = $this->site->changes->request_preview( $review->data['subject'], true, false );
+		self::assertInstanceOf( Job::class, $again );
+		$again = $this->site->run_job( $again );
+		self::assertSame( [ 0, 1, 2, 1 ], [ $again->result['restore'], $again->result['remove'], $again->result['keep'], $again->result['settled'] ] );
+		$page = $this->site->changes->request_preview( $review->data['subject'], true, false, $again->id );
+		self::assertIsArray( $page );
+		// By path: the order of the rows follows the order in which the file system lists names.
+		$rows = array_map( static fn ( array $entry ): string => $entry['path'] . ': ' . $entry['action'] . ', ' . $entry['reason'], $page['entries'] );
+		sort( $rows, SORT_STRING );
+		$live = $this->site->live;
+		self::assertSame( [ $live . '/a-existing: keep, changed_since_apply', $live . '/b-new/new.txt: keep, removed_since_apply', $live . '/b-new: remove, undo_journal' ], $rows );
 	}
 
 	public function test_an_undo_review_reviews_one_row_per_tick_that_has_used_its_budget_and_all_rows_in_one_with_time(): void {
@@ -377,6 +401,21 @@ final class PlanBuildReviewTest extends TestCase {
 			'stable'   => true,
 		];
 		self::assertTrue( PlanBuild::children_removable( $disk, $folder, INF, $cursor ) );
+	}
+
+	public function test_a_reading_resumed_from_a_checkpoint_without_a_boundary_reads_the_names_before_its_offset_again(): void {
+		[ $disk, $folder ] = $this->created_folder( 'first', 'second' );
+		// A name that no row of the review removes, before the position of the checkpoint.
+		touch( $folder . '/unclaimed' );
+		clearstatcache();
+		$cursor = [
+			'offset'   => self::position_after( $folder, 'unclaimed' ),
+			'identity' => ApplyManifest::identity( $folder ),
+			'stable'   => true,
+		];
+		// Before, the only reading resumed from such a checkpoint found reviewed removals before
+		// its offset, and a reading that skipped those names found that as well.
+		self::assertSame( 'new_children', PlanBuild::children_removable( $disk, $folder, INF, $cursor ) );
 	}
 
 	public function test_a_reading_that_has_used_its_budget_reads_one_name_per_call(): void {

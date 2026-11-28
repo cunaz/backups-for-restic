@@ -798,15 +798,23 @@ final class TestSite {
 	}
 
 	/**
-	 * Runs a WP-CLI command as wp_input() does, but on a terminal of its own: script(1) gives it
-	 * a pseudo-terminal, which forwards what an administrator types and ends with the input.
-	 * The output has the terminal's line ends and the echo of the input.
+	 * Runs a WP-CLI command as wp_input() does, but on a terminal of its own: script(1) of
+	 * util-linux gives it a pseudo-terminal, which forwards what an administrator types and
+	 * ends with the input. The output has the terminal's line ends and the echo of the input.
+	 * Where no script is on the PATH, or another one whose options differ, such as BSD's, the
+	 * test is skipped with a text that says so: the integration suite fails a run in which a
+	 * test skips (failOnSkipped, and CI's check against tests/Skips/integration.txt), so no run
+	 * passes without it. Before, such a run failed with an error that did not name it.
 	 *
 	 * @param list<string> $arguments Command and arguments.
 	 * @param string       $input     What is typed.
 	 * @return array{int, string} Exit status and everything the command printed, with "\n" line ends.
 	 */
 	public static function wp_terminal( array $arguments, string $input ): array {
+		$missing = self::no_terminal();
+		if ( null !== $missing ) {
+			Assert::markTestSkipped( $missing );
+		}
 		$command = 'php -d opcache.jit=disable -d memory_limit=512M ' . escapeshellarg( self::wp_cli() ) . ' --no-color --path=' . escapeshellarg( self::root() );
 		foreach ( $arguments as $argument ) {
 			$command .= ' ' . escapeshellarg( $argument );
@@ -829,12 +837,55 @@ final class TestSite {
 	}
 
 	/**
+	 * What keeps wp_terminal() from running here, or null: the script(1) that the PATH names
+	 * first, as proc_open() finds it, must be the one of util-linux, whose options it uses.
+	 */
+	private static function no_terminal(): ?string {
+		$program = null;
+		foreach ( explode( PATH_SEPARATOR, (string) getenv( 'PATH' ) ) as $directory ) {
+			if ( '' !== $directory && is_file( $directory . '/script' ) && is_executable( $directory . '/script' ) ) {
+				$program = $directory . '/script';
+				break;
+			}
+		}
+		if ( null === $program ) {
+			return 'This test needs script(1) of util-linux for a terminal of its own, and the PATH names no program script.';
+		}
+		$process = proc_open(
+			[ $program, '--version' ],
+			[
+				0 => [ 'pipe', 'r' ],
+				1 => [ 'pipe', 'w' ],
+				2 => [ 'redirect', 1 ],
+			],
+			$pipes
+		);
+		Assert::assertIsResource( $process );
+		fclose( $pipes[0] );
+		$version = trim( (string) stream_get_contents( $pipes[1] ) );
+		fclose( $pipes[1] );
+		proc_close( $process );
+		if ( str_contains( $version, 'util-linux' ) ) {
+			return null;
+		}
+		return 'This test needs script(1) of util-linux for a terminal of its own, and ' . $program . ' is another one, whose options differ: it answers --version with "' . strtok( $version . "\n", "\n" ) . '".';
+	}
+
+	/**
 	 * Runs work while a database whose name has a letter that is not ASCII exists beside the
 	 * site's own, as the review found it: a connection in latin1 to it reports the name as bytes
 	 * that are not UTF-8. Its WordPress tables are views of the site's own, so that WordPress
 	 * keeps working there, and the site's account may read and write them. The work gets the
-	 * name in UTF-8; the database is dropped afterwards. Needs BFR_TEST_MYSQL_* for an account
-	 * that may create databases and grant.
+	 * name in UTF-8. Needs BFR_TEST_MYSQL_* for an account that may create databases and grant.
+	 *
+	 * The database has a name of its own and is created without IF NOT EXISTS, so that a schema
+	 * that was there before is never used, and afterwards exactly what was created goes: the
+	 * grants, then the database with its views. The account gets its privileges on each view, not
+	 * on the database: in a grant on name.* each _ of the name is a wildcard, on MariaDB and on
+	 * MySQL, so that such a grant reaches other schemas as well, while a grant on a table names
+	 * that table and nothing else. Before, the fixture used a schema of its name that was there
+	 * before and dropped it, and its grant on name.* let the account read a schema whose name has
+	 * another character in place of an _.
 	 *
 	 * @template T
 	 * @param \Closure(string): T $work Work.
@@ -845,21 +896,25 @@ final class TestSite {
 		Assert::assertNotNull( $admin, 'This test needs BFR_TEST_MYSQL_* for an account that may create databases.' );
 		$account = MysqliConnection::environment( 'BFR_DB_USER', 'bfr_site' );
 		$site    = MysqliConnection::environment( 'BFR_DB_NAME', 'bfr_site' );
-		$name    = $site . '_möbel';
-		$admin->execute( 'CREATE DATABASE IF NOT EXISTS `' . $name . '`' );
+		$name    = $site . '_möbel_' . bin2hex( random_bytes( 4 ) );
+		$admin->execute( 'CREATE DATABASE `' . $name . '`' );
+		$granted = [];
 		try {
 			foreach ( $admin->rows( "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = '" . $admin->mysqli->real_escape_string( $site ) . "' AND TABLE_TYPE = 'BASE TABLE' AND TABLE_NAME LIKE 'wp\\_%'" ) as $row ) {
-				$admin->execute( 'CREATE VIEW `' . $name . '`.`' . $row['TABLE_NAME'] . '` AS SELECT * FROM `' . $site . '`.`' . $row['TABLE_NAME'] . '`' );
-			}
-			foreach ( [ 'localhost', '%' ] as $host ) {
-				$admin->execute( 'GRANT SELECT, INSERT, UPDATE, DELETE ON `' . $name . "`.* TO '" . $account . "'@'" . $host . "'" );
+				$view = '`' . $name . '`.`' . $row['TABLE_NAME'] . '`';
+				$admin->execute( 'CREATE VIEW ' . $view . ' AS SELECT * FROM `' . $site . '`.`' . $row['TABLE_NAME'] . '`' );
+				foreach ( [ 'localhost', '%' ] as $host ) {
+					$grantee = "'" . $account . "'@'" . $host . "'";
+					$admin->execute( 'GRANT SELECT, INSERT, UPDATE, DELETE ON ' . $view . ' TO ' . $grantee );
+					$granted[] = $view . ' FROM ' . $grantee;
+				}
 			}
 			return $work( $name );
 		} finally {
-			foreach ( [ 'localhost', '%' ] as $host ) {
-				$admin->mysqli->query( 'REVOKE ALL PRIVILEGES ON `' . $name . "`.* FROM '" . $account . "'@'" . $host . "'" );
+			foreach ( $granted as $grant ) {
+				$admin->execute( 'REVOKE SELECT, INSERT, UPDATE, DELETE ON ' . $grant );
 			}
-			$admin->execute( 'DROP DATABASE IF EXISTS `' . $name . '`' );
+			$admin->execute( 'DROP DATABASE `' . $name . '`' );
 		}
 	}
 }

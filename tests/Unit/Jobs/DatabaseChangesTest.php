@@ -80,26 +80,12 @@ final class DatabaseChangesTest extends TestCase {
 	}
 
 	/**
-	 * Job-level database operations against the given server.
+	 * The service on one connection.
 	 *
 	 * @param \Closure(string):bool|null $admitted Whether the maintenance of a job admitted this request; by default it did.
 	 */
 	private function changes( Connection $server, ?\Closure $admitted = null ): DatabaseChanges {
-		$site = realpath( $this->directory . '/site' );
-		self::assertIsString( $site );
-		return new DatabaseChanges(
-			$this->jobs,
-			new Staging( $this->directory . '/restores', $this->jobs, $this->clock ),
-			$this->clock,
-			new FixedRandom(),
-			24,
-			'wp_',
-			static fn (): Connection => $server,
-			static fn ( int $user ): array => [],
-			new FileMaintenance( $site ),
-			static function (): void {},
-			new ExchangeSite( 'backups-for-restic/backups-for-restic.php', static fn (): array => [ 'manage_options' ], static fn ( string $plugin ): bool => true, static fn ( string $path ): bool => false, $admitted ?? static fn ( string $job ): bool => true )
-		);
+		return $this->changes_through( static fn (): Connection => $server, $admitted );
 	}
 
 	/**
@@ -441,9 +427,10 @@ final class DatabaseChangesTest extends TestCase {
 	/**
 	 * The service on a connection that a closure gives, as WordPress gives it.
 	 *
-	 * @param \Closure():Connection $connection Connection.
+	 * @param \Closure():Connection      $connection Connection.
+	 * @param \Closure(string):bool|null $admitted Whether the maintenance of a job admitted this request; by default it did.
 	 */
-	private function changes_through( \Closure $connection ): DatabaseChanges {
+	private function changes_through( \Closure $connection, ?\Closure $admitted = null ): DatabaseChanges {
 		$site = realpath( $this->directory . '/site' );
 		self::assertIsString( $site );
 		return new DatabaseChanges(
@@ -457,7 +444,7 @@ final class DatabaseChangesTest extends TestCase {
 			static fn ( int $user ): array => [],
 			new FileMaintenance( $site ),
 			static function (): void {},
-			new ExchangeSite( 'backups-for-restic/backups-for-restic.php', static fn (): array => [ 'manage_options' ], static fn ( string $plugin ): bool => true, static fn ( string $path ): bool => false, static fn ( string $job ): bool => true )
+			new ExchangeSite( 'backups-for-restic/backups-for-restic.php', static fn (): array => [ 'manage_options' ], static fn ( string $plugin ): bool => true, static fn ( string $path ): bool => false, $admitted ?? static fn ( string $job ): bool => true )
 		);
 	}
 
