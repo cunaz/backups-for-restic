@@ -112,7 +112,19 @@ final class FileChangesApplyTest extends TestCase {
 		$apply = $this->preflighted();
 		// Something removes the marker between two ticks.
 		unlink( $this->site->live . '/.maintenance' );
+		// What the site is when the worker asks for the space of the first entry, after its last
+		// check of the entry and before the entry's first record and its first change. Before,
+		// the test looked only after the tick, which a worker that changed the file first and set
+		// the marker after it passed as well.
+		$live                    = $this->site->live;
+		$seen                    = [];
+		$this->site->space_asked = static function () use ( $live, &$seen ): void {
+			$seen[] = [ is_file( $live . '/.maintenance' ), file_get_contents( $live . '/a-existing' ) ];
+		};
 		$this->site->runner->tick( 0.0 ); // The first entry.
+		$this->site->space_asked = null;
+		self::assertSame( [ [ true, 'original' ] ], $seen );
+		self::assertSame( 'replacement', file_get_contents( $live . '/a-existing' ) );
 		self::assertFileExists( $this->site->live . '/.maintenance' );
 		self::assertSame( 1, $this->site->saved( $apply )->progress['done'] );
 		$this->site->run_job( $apply );
