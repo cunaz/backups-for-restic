@@ -278,6 +278,23 @@ final class PlanBuildReviewTest extends TestCase {
 	public function test_an_undo_review_counts_as_settled_only_kept_rows_with_nothing_left_to_revert(): void {
 		$review = $this->site->run_job( $this->undo_review() );
 		self::assertSame( [ 1, 2, 0, 0 ], [ $review->result['restore'], $review->result['remove'], $review->result['keep'], $review->result['settled'] ] );
+		// Kept rows of both kinds in one review of the same apply: the file that it created is
+		// gone, which leaves nothing to revert, and the file that it replaced was written again,
+		// which keeps a change. Only the first counts as settled. Before, the test had no kept
+		// row, and a review that counted every kept row as settled passed.
+		unlink( $this->site->live . '/b-new/new.txt' );
+		file_put_contents( $this->site->live . '/a-existing', 'written after the apply' );
+		$again = $this->site->changes->request_preview( $review->data['subject'], true, false );
+		self::assertInstanceOf( Job::class, $again );
+		$again = $this->site->run_job( $again );
+		self::assertSame( [ 0, 1, 2, 1 ], [ $again->result['restore'], $again->result['remove'], $again->result['keep'], $again->result['settled'] ] );
+		$page = $this->site->changes->request_preview( $review->data['subject'], true, false, $again->id );
+		self::assertIsArray( $page );
+		// By path: the order of the rows follows the order in which the file system lists names.
+		$rows = array_map( static fn ( array $entry ): string => $entry['path'] . ': ' . $entry['action'] . ', ' . $entry['reason'], $page['entries'] );
+		sort( $rows, SORT_STRING );
+		$live = $this->site->live;
+		self::assertSame( [ $live . '/a-existing: keep, changed_since_apply', $live . '/b-new/new.txt: keep, removed_since_apply', $live . '/b-new: remove, undo_journal' ], $rows );
 	}
 
 	public function test_an_undo_review_reviews_one_row_per_tick_that_has_used_its_budget_and_all_rows_in_one_with_time(): void {
