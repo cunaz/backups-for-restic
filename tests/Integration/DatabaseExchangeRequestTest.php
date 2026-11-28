@@ -15,9 +15,12 @@ use BackupsForRestic\Tests\Support\TestSite;
  * the generation that is live writes an option and schedules an event of its own after every
  * tick of this plugin and writes an option at the end of every request: whatever of it reaches
  * the generation that an exchange brings live came from a request that held the other
- * generation's plugins after the exchange. Each kind of request that may run the exchange is
- * shown: WP-Cron, a tick of the admin page with the job's control token, and the plugin's
- * WP-CLI command; and that another copy of this plugin which a list names stays inactive.
+ * generation's plugins after the exchange. Each request that the plugin brings to run the
+ * exchange is shown: the WP-Cron request that a tick chains where the site requests itself, the
+ * next tick of the admin page with the job's control token, and the plugin's WP-CLI command run
+ * again after one at a terminal; that a cron service alone, on a site that does not request
+ * itself, never takes the site into maintenance for it; and that another copy of this plugin
+ * which a list names stays inactive.
  */
 final class DatabaseExchangeRequestTest extends TestCase {
 
@@ -320,6 +323,7 @@ final class DatabaseExchangeRequestTest extends TestCase {
 		self::assertTrue( $earlier['event'] );
 		$log = self::messages( $apply );
 		self::assertStringContainsString( 'The site is in maintenance; the database exchange waits for a request that WordPress starts in it, which loads only this plugin.', $log );
+		self::assertStringContainsString( '"driver":"loopback"', $log, 'The site requests itself, and the tick chained the request that ran the exchange.' );
 		self::assertMatchesRegularExpression( '/The database exchange ran in a request that WordPress started in maintenance\.".*"seconds":[0-9.]+/', $log );
 		return [
 			'restore' => $restore,
@@ -342,7 +346,8 @@ final class DatabaseExchangeRequestTest extends TestCase {
 		// Only the requests of this test tick the undo: no loopback, and no heartbeat that is due.
 		self::settings( 'off' );
 		TestSite::php( 'wp_clear_scheduled_hook( "backups_for_restic_heartbeat" ); wp_schedule_event( time() + 3600, "backups_for_restic_five_minutes", "backups_for_restic_heartbeat" );' );
-		[ $undo, $control ] = self::confirm( '/database-changes/' . $applied['apply'] . '/undo', '/database-changes/' . $applied['apply'] . '/undo-plan' );
+		[ $undo, $control, $plan ] = self::confirm( '/database-changes/' . $applied['apply'] . '/undo', '/database-changes/' . $applied['apply'] . '/undo-plan' );
+		self::assertFalse( $plan['requests_itself'] ?? null, 'The review says that this site does not request itself.' );
 		// The page gets the job's control token, as for a file change, which maintenance admits.
 		self::assertMatchesRegularExpression( '/\A[0-9a-f]{64}\z/', $control );
 		$deadline = time() + 300;
@@ -368,6 +373,7 @@ final class DatabaseExchangeRequestTest extends TestCase {
 		} while ( ! in_array( $document['state'] ?? null, [ 'succeeded', 'failed', 'cancelled' ], true ) && time() < $deadline );
 		self::assertSame( 'succeeded', $document['state'], (string) json_encode( $document['error'] ?? null ) );
 		self::assertFileDoesNotExist( TestSite::root() . '/.maintenance' );
+		self::assertStringContainsString( '"driver":"page"', self::messages( $undo ), 'The tick of the page put the site into maintenance.' );
 		self::assertSame(
 			[
 				'options' => [],
@@ -380,30 +386,42 @@ final class DatabaseExchangeRequestTest extends TestCase {
 	}
 
 	/**
-	 * The plugin's WP-CLI command. A run that started before maintenance puts the site into it,
-	 * says why it cannot go on and ends; a run that starts in maintenance runs the exchange.
+	 * The plugin's WP-CLI command. A run without a terminal, as a cron job starts it, on a site
+	 * that does not request itself leaves the site up: the job waits for the Restores tab or the
+	 * command at a terminal. At a terminal the command puts the site into maintenance and says to
+	 * run it again; the run that WordPress starts in maintenance runs the exchange. Before, the
+	 * first run put the site into maintenance and waited for someone to run the command.
 	 *
 	 * @param array{snapshot:string,restore:string} $setup Backup and rehearsal.
 	 * @return string The second apply.
 	 */
 	#[Depends( 'test_a_backup_and_its_rehearsal_without_the_plugin_of_the_earlier_site' )]
 	#[Depends( 'test_an_undo_runs_its_exchange_in_a_tick_of_the_page_with_its_control_token' )]
-	public function test_a_wp_cli_run_that_started_before_maintenance_leaves_the_exchange_to_one_that_starts_in_it( array $setup ): string {
+	public function test_a_wp_cli_run_at_a_terminal_puts_the_site_into_maintenance_and_the_run_that_follows_exchanges( array $setup ): string {
 		self::settings( 'off' );
+		$marker = TestSite::root() . '/.maintenance';
 		try {
 			[ $apply ]          = self::confirm( '/restores/' . $setup['restore'] . '/database/apply', '/restores/' . $setup['restore'] . '/database/plan' );
 			[ $exit, $printed ] = TestSite::wp( [ 'backups-for-restic', 'tick', '--until-idle' ] );
 			self::assertSame( 0, $exit, $printed );
-			self::assertStringContainsString( 'This process started before maintenance and loaded the other plugins, so it does not run the exchange.', $printed );
+			self::assertStringContainsString( 'Waiting for the Restores tab', $printed );
 			$waiting = TestSite::job_document( $apply );
 			self::assertSame( 'running', $waiting['state'], $printed );
 			self::assertSame( 'swapping_database', $waiting['step'] );
-			self::assertFileExists( TestSite::root() . '/.maintenance' );
+			self::assertArrayHasKey( 'database_waiting_since', $waiting['data'] );
+			self::assertFileDoesNotExist( $marker, 'A run without a terminal did not take the site into maintenance.' );
+			[ $exit, $printed ] = TestSite::wp_terminal( [ 'backups-for-restic', 'tick', '--until-idle' ], '' );
+			self::assertSame( 0, $exit, $printed );
+			self::assertStringContainsString( 'Run "wp backups-for-restic tick" now', $printed );
+			self::assertFileExists( $marker );
+			self::assertSame( 'swapping_database', TestSite::job_document( $apply )['step'] );
 			[ $exit, $printed ] = TestSite::wp( [ 'backups-for-restic', 'tick', '--until-idle' ] );
 			self::assertSame( 0, $exit, $printed );
-			self::assertStringNotContainsString( 'does not run the exchange', $printed );
+			self::assertStringNotContainsString( 'Run "wp backups-for-restic tick" now', $printed );
 			$job = TestSite::job_document( $apply );
 			self::assertSame( 'succeeded', $job['state'], $printed );
+			self::assertFileDoesNotExist( $marker );
+			self::assertStringContainsString( '"driver":"command"', self::messages( $apply ) );
 		} finally {
 			self::settings( self::$chaining );
 		}
@@ -425,7 +443,7 @@ final class DatabaseExchangeRequestTest extends TestCase {
 	 *
 	 * @param string $apply The second apply, whose undo brings the earlier list back.
 	 */
-	#[Depends( 'test_a_wp_cli_run_that_started_before_maintenance_leaves_the_exchange_to_one_that_starts_in_it' )]
+	#[Depends( 'test_a_wp_cli_run_at_a_terminal_puts_the_site_into_maintenance_and_the_run_that_follows_exchanges' )]
 	public function test_an_undo_leaves_other_copies_of_this_plugin_that_the_earlier_list_names_inactive( string $apply ): void {
 		$plugins = TestSite::root() . '/wp-content/plugins';
 		$copy    = TempDir::create( 'plugin-copy' );
@@ -480,5 +498,51 @@ final class DatabaseExchangeRequestTest extends TestCase {
 		self::assertSame( realpath( $plugins . '/backups-for-restic/src/Plugin.php' ), realpath( (string) $file ), 'The running copy gives the classes.' );
 		self::assertSame( 1, $ticks );
 		TestSite::php( 'require_once ABSPATH . "wp-admin/includes/plugin.php"; deactivate_plugins( "hello.php", true );' );
+	}
+
+	/**
+	 * A cron service alone, on a site that does not request itself, with the page closed: no
+	 * request that can run the exchange comes, so the site is never in maintenance for it. The job
+	 * waits, says what for, and ends after its bound before it changed a table. Before, the cron
+	 * service's request put the site into maintenance for two minutes, and the job failed.
+	 *
+	 * @param array{snapshot:string,restore:string} $setup Backup and rehearsal.
+	 */
+	#[Depends( 'test_a_backup_and_its_rehearsal_without_the_plugin_of_the_earlier_site' )]
+	#[Depends( 'test_an_undo_leaves_other_copies_of_this_plugin_that_the_earlier_list_names_inactive' )]
+	public function test_a_cron_service_alone_never_takes_the_site_into_maintenance_for_an_exchange( array $setup ): void {
+		self::settings( 'off' );
+		$marker = TestSite::root() . '/.maintenance';
+		try {
+			[ $apply ] = self::confirm( '/restores/' . $setup['restore'] . '/database/apply', '/restores/' . $setup['restore'] . '/database/plan' );
+			$deadline  = time() + 900;
+			do {
+				// The cron service's request, which runs the plugin's heartbeat.
+				TestSite::heartbeat();
+				self::assertFileDoesNotExist( $marker );
+				$document = TestSite::job_document( $apply );
+			} while ( ! isset( $document['data']['database_waiting_since'] ) && 'running' === ( $document['state'] ?? 'running' ) && time() < $deadline );
+			self::assertSame( 'running', $document['state'], (string) json_encode( $document['error'] ?? null ) );
+			self::assertSame( 'swapping_database', $document['step'] );
+			self::assertStringContainsString( 'The database exchange waits for the Restores tab', self::messages( $apply ) );
+			[ $status, $listed, $raw ] = TestSite::api( 'GET', '/jobs/' . $apply );
+			self::assertSame( 200, $status, $raw );
+			self::assertSame( 'waiting', $listed['job']['exchange'] ?? null, $raw );
+			self::assertStringStartsWith( 'Waiting for the Restores tab', (string) ( $listed['job']['step_label'] ?? '' ) );
+			self::assertFalse( $listed['job']['requests_itself'] ?? null );
+			self::assertFileDoesNotExist( $marker );
+			// The wait ends.
+			TestSite::php( '$container = new BackupsForRestic\WordPress\Container( WP_PLUGIN_DIR . "/" . $arguments[0] ); $jobs = $container->jobs(); $job = $jobs->get( $arguments[1] ); $job->data["database_waiting_since"] = time() - BackupsForRestic\Jobs\Apply\DatabaseChanges::WAIT; $jobs->save( $job );', [ TestSite::PLUGIN, $apply ] );
+			do {
+				TestSite::heartbeat();
+				self::assertFileDoesNotExist( $marker );
+				$document = TestSite::job_document( $apply );
+			} while ( 'running' === ( $document['state'] ?? 'running' ) && time() < $deadline );
+		} finally {
+			self::settings( self::$chaining );
+		}
+		self::assertSame( 'failed', $document['state'] );
+		self::assertSame( 'database_exchange_unadmitted', $document['error']['code'] ?? null );
+		self::assertStringNotContainsString( 'The site is in maintenance', self::messages( $apply ) );
 	}
 }
