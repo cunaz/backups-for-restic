@@ -832,7 +832,7 @@ final class CheckRun {
 				$open = isset( $entries[ $next ] ) && $entries[ $next ]->offset === $offset && self::opened( $statuses, $skipped, $next );
 				if ( $open && null !== $memory && $single->with( $entries[ $next ], $room ) > $room ) {
 					// Only now: giving back what PHP keeps costs time in a heap of many small strings.
-					$room  = $given ? $room : $memory->measure( true );
+					$room  = $memory->measure( true );
 					$given = true;
 					if ( $single->with( $entries[ $next ], $room ) > $room ) {
 						$skipped[ $next ] = true;
