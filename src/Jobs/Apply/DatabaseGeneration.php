@@ -216,7 +216,7 @@ final readonly class DatabaseGeneration {
 	 *
 	 * @param Connection $connection Any SQL session; only the names are derived.
 	 * @param Job        $job Owning apply.
-	 * @return array{job:string,database:string,server:string,tables:list<string>,prefix:string,fingerprint:string} Where the tables are, their names, and the binding's saved prefix and fingerprint.
+	 * @return array{database:string,server:string,tables:list<string>,prefix:string,fingerprint:string} Where the tables are, their names, and the binding's saved prefix and fingerprint.
 	 * @throws FormatException If the filesystem document is corrupted.
 	 */
 	public static function names( Connection $connection, Job $job ): array {
@@ -228,7 +228,6 @@ final readonly class DatabaseGeneration {
 			$tables[] = $owned->retained( $number );
 		}
 		return [
-			'job'         => $job->id,
 			'database'    => is_string( $data['database'] ?? null ) ? $data['database'] : '',
 			'server'      => is_string( $data['uuid'] ?? null ) ? $data['uuid'] : '',
 			'tables'      => $tables,
