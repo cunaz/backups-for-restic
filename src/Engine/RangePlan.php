@@ -40,7 +40,7 @@ defined( 'ABSPATH' ) || exit;
  *   blob decides that part; decoding a compressed blob holds its frame, which shares the range's
  *   block or not by the pages it takes, and what the decoder requires, which grows with the
  *   content: for each number of pages of a frame, the blob with the most content decides. The
- *   frames are part of the range, so their numbers of pages are no more than 32.
+ *   frames are part of the range, so they take no more than 32 different numbers of pages.
  *
  * The blobs before the last are counted at the most that their opening can take: PHP is not
  * asked whether the free pages of its blocks would take their copies (MemoryBudget::placed()),
