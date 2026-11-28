@@ -109,10 +109,11 @@ ends the same way.
   budget refuses it ([ADR 0019](0019-repository-format-and-chunker.md) has the
   measurements).
 - Restore and check read stored blobs beside the index within the same budget
-  (2026-11-26, ADR 0036): `MemoryBudget::range()` says what reading a range of blobs takes,
-  from three copies of the response while it arrives and what opening each blob takes, and
-  `MemoryBudget::measure()` what the limit leaves beside the reserved memory. Each copy
-  counts as what PHP reserves for it and no more (2026-11-27): memory of its own in whole
+  (2026-11-26, ADR 0036): `RangePlan` says what reading a range of blobs takes, from three
+  copies of the response while it arrives and what opening each blob takes, every blob
+  before the last beside the whole range (2026-11-28), and `MemoryBudget::measure()` what the
+  limit leaves beside the reserved memory and one block that a read keeps free (2026-11-28).
+  Each copy counts as what PHP reserves for it (2026-11-27): memory of its own in whole
   pages of the system for a string larger than a block, a share of a new block for a smaller
   one, or none where PHP finds free pages for it in the blocks it holds. A range ends before
   a blob that would not fit; a restore whose next blob does not fit by itself is refused with

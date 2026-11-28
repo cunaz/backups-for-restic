@@ -881,14 +881,17 @@ free. Counted as PHP reserves memory, a full part that is not compressed takes 2
 a full part of 8 MiB that restic stored compressed in 2.5 MiB takes 20.5 MiB, most of it for
 the decoded size. PHP takes memory for smaller strings in blocks of 2 MiB, so even a part of
 a few kilobytes can need 2 MiB, or 4 MiB when it is compressed, unless PHP has room in the
-blocks it already holds. With little memory left the restore reads the parts one at a time.
-Under 128 MiB, with every response held as WordPress holds it, a file of full chunks is
-restored while up to 102 MiB are in use when the restore starts reading, a file of chunks
-that compress up to 106 MiB, and a file of small blobs up to 122 MiB; every restore that the
-version before completed in these measurements still completes, and above these figures the
-restore stops with `restore_blob_memory`, where that version ended with PHP's fatal error or
-refused with `decompression_limit` ([ADR 0036](adr/0036-selected-file-staging.md) has the
-measurements).
+blocks it already holds. Beside what it counts, the restore keeps one block of 2 MiB free,
+for what PHP and other code take meanwhile. With little memory left the restore reads the
+parts one at a time. Under 128 MiB, with every response held as WordPress holds it, a file
+of full chunks is restored while up to 100 MiB are in use when the restore starts reading
+(98 MiB in a compressed repository), a file of chunks that compress up to 104 MiB, and a file
+of small blobs up to 120 or 122 MiB; above these figures the restore stops with
+`restore_blob_memory`, where the version before ended with PHP's fatal error or refused with
+`decompression_limit`. In the last 2 MiB below what that version completed, which the
+restore keeps free, it stops with `restore_blob_memory` where that version completed: a file
+of full chunks at 102 MiB, and the small files of a repository that restic wrote at 124 MiB
+([ADR 0036](adr/0036-selected-file-staging.md) has the measurements).
 
 `restore_blob_memory` means that not even one part fits into what PHP has left; the restore
 stops before that part is downloaded and keeps no files. The same code can come once a part
@@ -904,18 +907,22 @@ same guidance applies: raise the memory limit for WordPress (`WP_MAX_MEMORY_LIMI
 PHP's `memory_limit`, deactivate plugins that hold much memory, or restore the snapshot
 with restic and the recovery kit on another computer (Scenario B, steps 1 to 3).
 
-A check downloads every sampled pack completely, in pieces that fit into the memory left,
-down to 64 KiB, and compares its content with its name and its header with the index
-whatever memory is left; damage is reported as errors, as before. Memory keeps the check
-only from opening a blob. When blobs of a pack whose name and header are right could not
-be opened, the check reports the warning `pack_memory`: those blobs were not verified, and
-they may still be damaged. When not even the smallest piece fits, the read of the pack ends
-there and the check reports the warning `pack_unread`, beside any damage it found before;
-the pack was not verified. `restic check --read-data` on another computer verifies such a
-pack ([ADR 0036](adr/0036-selected-file-staging.md)). An index file, a snapshot or a tree
-that the check cannot decode in the memory left stops the check with
-`decompression_limit`, since it cannot go on without them; the same guidance applies: raise
-the memory limit, or check the repository with restic on another computer.
+A check downloads every sampled pack completely, in pieces that fit into the memory left, down
+to 512 KiB, and compares its content with its name and its header with the index, the content
+length of every compressed blob included, whatever memory is left; damage is reported as
+errors, as before. Memory keeps the check only from opening a blob. When blobs of a pack whose
+name and header are right could not be opened, the check reports the warning `pack_memory`:
+those blobs were not verified, and they may still be damaged. When not even the smallest piece
+fits, the read of the pack ends there and the check reports the warning `pack_unread`, beside
+any damage it found before; the pack was not verified. Raise the memory limit for WordPress or
+PHP's `memory_limit` and check again; or verify such a pack with `restic check --read-data` on
+another computer ([ADR 0036](adr/0036-selected-file-staging.md)). PHP can keep a block of
+memory that it has emptied in a cache of its own, which counts against its limit; with only a
+few MiB left, a check can then end a sound pack as `pack_unread` where more room would have
+read it. An index file, a snapshot or a tree that the check cannot decode in the memory left
+stops the check with `decompression_limit`, since it cannot go on without them; the same
+guidance applies: raise the memory limit, or check the repository with restic on another
+computer.
 
 ## Scenario J — the plugin is inactive after a downgrade
 

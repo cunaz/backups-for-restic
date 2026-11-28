@@ -173,6 +173,24 @@ Final-head CI remains the merge gate.
     the frame is decoded (`MemoryBudget::opening()`);
   - the last blob alone: it takes the group with it (`MemoryBudget::slice()`).
 
+  Every blob before the last counts beside the whole group, the first one among them
+  (`RangePlan`, since 2026-11-28). Until then only the blob whose opening by itself takes the
+  most was counted beside the group, but a blob's cost beside a group is not ordered like
+  its cost alone: a group smaller than a block shares its block with the blob's copies, so
+  another blob can take a block more. Read at the budget's own plan, a check of a piece of
+  50, 500 and 50 KB, and a restore and a check of a compressed blob of 1.1 MB of content
+  beside raw ones of 1.1 MB and 270 KB, ran into PHP's limit in `Cipher::open()`, in a heap
+  without a free run of the larger blob's size and in an ordinary one, and a group of four
+  compressed blobs was refused after its download. `RangePlan` keeps the few blobs that decide
+  the most of those openings, so that a piece of thousands of small blobs costs no more to
+  plan: beside a group too large for a block, the blob whose opening takes the most by
+  itself; beside a smaller one, the longest blob for decrypting, since its copies never take
+  less for a longer blob, and for each number of pages of a frame the decoded blob with the
+  most content (`RangePlanTest` compares it with every blob counted). The blobs before the
+  last are counted at the most their opening can take, without asking PHP about its free
+  pages; that can end a group a blob earlier, never refuse one, since the first blob of a
+  group has none before it.
+
   Each copy counts as what PHP reserves for it, and no more (`MemoryBudget::reserves()`,
   since 2026-11-27; the margins of the day before refused restores that fit, see below). A
   string of more than 2 MiB less 4 KiB gets memory of its own: its length and header,
@@ -192,39 +210,49 @@ Final-head CI remains the merge gate.
   (`MemoryBudget::decoding()`). The raw copy of a response counts one page for the status
   line and headers (`MemoryBudget::RESPONSE_HEAD`), what a head of up to 4 KiB adds at most.
 
-  Nothing else is counted: no reserve beside the read, no block per step, and no pages for
-  the small allocations of a step, such as the headers of a response or the nonce and tag of
-  a blob. Each counted term has a memory test that fails without it, at the boundary of the
-  budget (`ReadMemoryTest`, `tests/Fixtures/memory/boundary.php`): with two copies of a
-  response instead of three, a group of exactly 16 MiB read through WordPress' copies, from
-  a pack with bytes after it, runs into PHP's limit, and so does, without the page for the
-  head, a group whose raw copy takes a page more than its body; with the smaller strings
+  Beside what it counts, a read keeps one block free (`MemoryBudget::MARGIN`, since
+  2026-11-28, as the index budget and `Compression::RESERVE` keep 2 MiB): `measure()` leaves
+  it out of the room. What a read counts is off by a block in some heaps, always towards more
+  need: the engine's own code compiled while it reads with opcache off, the slices of a blob
+  that `Poly1305` takes, the headers and objects of the HTTP layer, other code. Without the
+  block, anything that needs one block more at the boundary ends the request with PHP's fatal
+  error and no message; the job is retried, and a check reports the pack as unverified with no
+  cause. The price is the last block below the limit: every threshold of the windows below is
+  2 MiB lower than with nothing kept, and a read that 198645a completed in that block is
+  refused, with a text that says what to do. Nothing else is counted: no block per step, and
+  no pages for the small allocations of a step, such as the headers of a response or the nonce
+  and tag of a blob. Each counted term has a memory test that fails without it, at the
+  boundary of the budget, where PHP's own limit leaves exactly what the budget counts and not
+  the block it keeps (`ReadMemoryTest`, `tests/Fixtures/memory/boundary.php`): with two copies
+  of a response instead of three, a group of exactly 16 MiB read through WordPress' copies,
+  from a pack with bytes after it, runs into PHP's limit, and so does, without the page for
+  the head, a group whose raw copy takes a page more than its body; with the smaller strings
   counted by their length, a blob of 1.1 MiB in blocks cut up by strings of 1 MiB is refused
   once it has arrived; without the decoder's 2 MiB, the decoder refuses what the budget let
   through. No memory test needs pages for the small allocations of a step: with none kept
   free, every boundary case that reads with 16 pages kept free in each new block reads as
-  well, in every state of the allocator that the tests produce (quiet, small strings made
-  and let go while the response arrives, blocks cut up), so none are counted. So counted, a
-  full chunk stored uncompressed takes 24.0 MiB, two copies of 2,049 pages and the raw copy
-  of 2,050, and a full chunk that restic stored compressed in 2.5 MiB takes 20.5 MiB, most
-  of it for twice its content (`MemoryBudgetTest`).
+  well, in every state of the allocator that the tests produced on 2026-11-27 (quiet, small
+  strings made and let go while the response arrives, blocks cut up), so none are counted. So counted, a full
+  chunk stored uncompressed takes 24.0 MiB, two copies of 2,049 pages and the raw copy of
+  2,050, and a full chunk that restic stored compressed in 2.5 MiB takes 20.5 MiB, most of it
+  for twice its content (`MemoryBudgetTest`).
 
-  The plaintext of a blob is handed to the writer, which keeps no reference to it, and is
-  let go before the next blob is opened. Until 2026-11 a generator yielded it, and its value
-  and the caller's loop variable kept it while the next blob was decoded: one more chunk of
-  up to 8 MiB at the peak. Before each download the run measures what the limit leaves
-  beside the reserved memory (`MemoryBudget::measure()`). The group ends before a blob that
-  would not fit (`MemoryBudget::range()`), down to one blob; a first blob that does not fit
-  by itself is refused before any of it is downloaded, with `IndexTooLarge` and the code
+  The plaintext of a blob is handed to the writer, which keeps no reference to it, and is let
+  go before the next blob is opened. Until 2026-11 a generator yielded it, and its value and
+  the caller's loop variable kept it while the next blob was decoded: one more chunk of up to
+  8 MiB at the peak. Before each download the run measures what the limit leaves beside the
+  reserved memory and the block it keeps (`MemoryBudget::measure()`). The group ends before a
+  blob that would not fit (`RangePlan`), down to one blob; a first blob that does not fit by
+  itself is refused before any of it is downloaded, with `IndexTooLarge` and the code
   `restore_blob_memory`. Only when a group would be cut or refused does PHP first give back
-  the pages that freed strings keep for reuse (`gc_mem_caches()`), as it does itself before
-  it refuses an allocation: that call walks every free slot of the heap and took up to 5 ms
-  in a heap that many small strings had cut up; on 2026-11-26 it ran for every compressed
-  blob and every group. `PackReader::open_blob()` asks for it only when the decoder would
-  otherwise find too little memory free. In a heap of 64 MiB that 88,000 freed small strings
-  had cut up, a restore of small files took 1.06 to 1.52 ms per blob and a check 0.13 to
-  0.67 ms, as with 198645a (1.06 to 1.58 and 0.13 to 0.67 ms; on 2026-11-26: 4.72 to 7.67
-  and 1.26 to 3.85 ms), with the review's benchmark (`bench_read.php`) on a quiet machine.
+  the pages that freed strings keep for reuse (`gc_mem_caches()`), as it does itself before it
+  refuses an allocation: that call walks every free slot of the heap and took up to 5 ms in a
+  heap that many small strings had cut up; on 2026-11-26 it ran for every compressed blob and
+  every group. `PackReader::open_blob()` asks for it only when the decoder would otherwise
+  find too little memory free. In a heap of 64 MiB that 88,000 freed small strings had cut up,
+  a restore of small files took 1.06 to 1.52 ms per blob and a check 0.13 to 0.67 ms, as with
+  198645a (1.06 to 1.58 and 0.13 to 0.67 ms; on 2026-11-26: 4.72 to 7.67 and 1.26 to 3.85 ms),
+  with the review's benchmark (`bench_read.php`) on a quiet machine.
 
   Once the group has arrived, the run looks whether other code kept memory while the
   response arrived, as a plugin that keeps the HTTP API's answers would. When PHP has
@@ -247,8 +275,22 @@ Final-head CI remains the merge gate.
   requests it sent before: beside WordPress and an index of 500,000 blobs every group is as
   large as before (`ReadMemoryTest`). The staged files are the same byte for byte.
 
-  In the review's windows no restore that 198645a completed under 128 MiB is refused now.
-  The windows (`read_window.py` with `tests/Fixtures/memory/read.php`, and
+  A known limit, in the safe direction: PHP keeps a block that was emptied in a cache of its
+  own once a block was freed four times at the same number of blocks, counts it as reserved,
+  and does not release it when it is asked to give back what it keeps (`gc_mem_caches()`); it
+  takes a new block from that cache before its limit is checked. Under PHP-FPM a request also
+  starts with the blocks that earlier requests left cached. The budget then sees up to those
+  blocks less room than PHP has. That errs on the safe side: it costs refusals and unread
+  packs, and lets no read take more than PHP has: with 2.1 or 3 MiB left, a check of a sound
+  pack of 40 blobs of 400 KiB read five or six of them and ended the pack as `pack_unread`;
+  from 6 MiB left every blob was verified (the second review's damage matrix). The index
+  budget of ADR 0031 sees the same.
+
+  In the windows, measured again on 2026-11-28 with the block that a read keeps free, a
+  restore that 198645a completed is refused only in that block: a file of full chunks in
+  format 1 at 102 MiB, and the small files of restic's repository at 124 MiB, with
+  `restore_blob_memory`. Everywhere else a restore completes wherever 198645a completed, and
+  most of them further. The windows (`read_window.py` with `tests/Fixtures/memory/read.php`, and
   `restic_window.php` on a repository that restic 0.20.0 wrote in format 2) fill the memory
   to a given reserved figure once the restore has planned, in steps of 2 MiB from 88 to 126
   MiB, and read with every response held as WordPress holds it; each cell is the largest
@@ -258,14 +300,14 @@ Final-head CI remains the merge gate.
 
   | File, 128 MiB, every response held three times | 198645a | Now |
   | --- | --- | --- |
-  | Format 1, full chunks | up to 102 MiB; fatal error from 104 | up to 102 MiB; `restore_blob_memory` from 104 |
-  | Format 1, two chunks just under 8 MiB, one group of 16 MiB | fatal error from 88 | up to 102 MiB; `restore_blob_memory` from 104 |
-  | Format 1, many small blobs | up to 112 MiB; fatal error from 114 | up to 122 MiB; `restore_blob_memory` from 124 |
-  | Format 2, full chunks that do not compress | up to 92 MiB; `decompression_limit` from 94, fatal error from 104 | up to 100 MiB; `restore_blob_memory` from 102 |
-  | Format 2, full chunks that compress three times | 88 MiB; `decompression_limit` from 90, fatal error from 106 | up to 106 MiB; `restore_blob_memory` from 108 |
+  | Format 1, full chunks | up to 102 MiB; fatal error from 104 | up to 100 MiB; `restore_blob_memory` from 102 |
+  | Format 1, two chunks just under 8 MiB, one group of 16 MiB | fatal error from 88 | up to 100 MiB; `restore_blob_memory` from 102 |
+  | Format 1, many small blobs | up to 112 MiB; fatal error from 114 | up to 120 MiB; `restore_blob_memory` from 122 |
+  | Format 2, full chunks that do not compress | up to 92 MiB; `decompression_limit` from 94, fatal error from 104 | up to 98 MiB; `restore_blob_memory` from 100 |
+  | Format 2, full chunks that compress three times | 88 MiB; `decompression_limit` from 90, fatal error from 106 | up to 104 MiB; `restore_blob_memory` from 106 |
   | Format 2, many small blobs | up to 120 MiB; fatal error from 122 | up to 122 MiB; `restore_blob_memory` from 124 |
-  | restic 0.20.0, 250 small files | up to 124 MiB; `decompression_limit` at 126 | the same |
-  | restic 0.20.0, files of 24 MiB, 30 MiB of text and 8 MiB | up to 110 MiB; `decompression_limit` from 112, fatal error from 120, `decompression_limit` at 126 | up to 114 MiB; `restore_blob_memory` from 116, `decompression_limit` at 126 |
+  | restic 0.20.0, 250 small files | up to 124 MiB; `decompression_limit` at 126 | up to 122 MiB; `restore_blob_memory` at 124, `decompression_limit` at 126 |
+  | restic 0.20.0, files of 24 MiB, 30 MiB of text and 8 MiB | up to 110 MiB; `decompression_limit` from 112, fatal error from 120, `decompression_limit` at 126 | up to 112 MiB; `restore_blob_memory` from 114, `decompression_limit` at 126 |
   | Check, format 1 | up to 94 MiB; `index_too_large` from 96 | the same |
   | Check, format 2 | up to 92 MiB; fatal error at 94, `index_too_large` from 96 | up to 94 MiB; `index_too_large` from 96 |
 
@@ -287,16 +329,19 @@ Final-head CI remains the merge gate.
   64.5 MiB were reserved beside 500,000 blobs, and 92.5 MiB (before) or 94.5 MiB (now)
   beside 1,000,000 blobs. An index of 2,000,000 blobs does not fit under 128 MiB and is
   refused with `index_too_large` before a blob is read, before and now. Measured again on
-  2026-11-27, with the count of each copy as PHP reserves it: the same figures.
+  2026-11-27, with the count of each copy as PHP reserves it: the same figures. Not measured
+  again on 2026-11-28: the block that a read keeps free and the blobs before the last that it
+  counts beside the group can only make a group smaller, so no peak is higher.
 
-- What the budget lets through is decoded without a refusal for memory (2026-11-26). Until
-  then the budget counted lengths. The decoder, which measures the memory left once more
-  before it decodes (ADR 0019), could then find less than the budget had left for it: PHP
-  had reserved more for the copies than their lengths, kept the pages of small strings that
-  the request had let go, or put a string of about 1 MiB into a block of its own. A blob
-  read with exactly what the budget says it takes left beside the memory in use
-  (`ReadMemoryTest`, `tests/Fixtures/memory/boundary.php`) ended a restore after its
-  download, and a check reported it as damage:
+- What the budget lets through is decoded without a refusal for memory (2026-11-26), unless
+  other code took memory while it arrived, or a frame needs more than its size says, as below.
+  Until then the budget counted lengths. The decoder, which measures the memory left once more
+  before it decodes (ADR 0019), could then find less than the budget had left for it: PHP had
+  reserved more for the copies than their lengths, kept the pages of small strings that the
+  request had let go, or put a string of about 1 MiB into a block of its own. A blob read with
+  exactly what the budget says it takes left beside the memory in use (`ReadMemoryTest`,
+  `tests/Fixtures/memory/boundary.php`) ended a restore after its download, and a check
+  reported it as damage:
 
   | Blob read at the boundary of the budget | Restore before | Check before | Both now |
   | --- | --- | --- | --- |
@@ -332,7 +377,10 @@ Final-head CI remains the merge gate.
   review of 2026-11-27, `damaged_pack.php`). A warning raises no notice (ADR 0022). Now the
   length of the header and the header are read first, as before, and then every byte of the
   pack, in pieces of up to 8 MiB that are halved while three copies of a piece do not fit,
-  down to 64 KiB (`CheckRun::SMALLEST_PIECE`), measured before each piece. A blob is opened
+  down to 512 KiB (`CheckRun::SMALLEST_PIECE`), measured before each piece: three copies of
+  that piece take one block, as those of any smaller piece do, so a smaller piece fits
+  nowhere that it does not, and a pack of 16 MiB takes at most 32 requests (until 2026-11-28
+  the halving went on to 64 KiB, which was never chosen). A blob is opened
   when it fits; one that does not fit by itself, or no longer fits once its piece has
   arrived, or that the decoder cannot decode in the memory left, is read with the bytes
   around it and hashed, but not opened. The findings are the ones of before, in their
@@ -340,8 +388,17 @@ Final-head CI remains the merge gate.
   that cannot be read, then what the header and the blobs show, each blob that failed as
   `blob_corrupt`. Only a pack whose name and header are right reports the blobs it did not
   open, as the warning `pack_memory` ("1 of the 21 blobs of the pack could not be opened in
-  the memory that PHP has left and were not verified"); those blobs may still be damaged.
-  When not even a piece of 64 KiB fits, the read ends there: the pack is the warning
+  the memory that PHP has left and was not verified"); those blobs may still be damaged.
+  Its header is compared with the index entry by entry, the content length of a compressed
+  blob included, as restic compares them (since 2026-11-28; a header and an index that gave a
+  blob different content lengths passed the check with memory enough and, with memory short,
+  became `pack_memory`, which says that the header matches the index): such an entry is
+  `pack_header` whatever memory is left, and its blob is not opened. PHP is asked to give
+  back what it keeps at most once for each piece (until 2026-11-28 once for each pack, and a
+  later piece that other code had left short of room ended the pack as `pack_unread`). The
+  texts of `pack_memory` and `pack_unread` name raising PHP's memory limit and checking
+  again first, and restic on another computer second.
+  When not even a piece of 512 KiB fits, the read ends there: the pack is the warning
   `pack_unread`, with a text of its own for a pack of which nothing beyond the header was
   read, beside the damage that its header and the blobs read before showed.
 
