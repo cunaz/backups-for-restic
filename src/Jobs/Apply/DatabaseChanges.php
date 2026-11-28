@@ -1200,6 +1200,18 @@ final readonly class DatabaseChanges implements StepProvider {
 							}
 							$this->jobs->save( $job );
 						} while ( ! $done && microtime( true ) < $deadline );
+						if ( $uninstall && $done && isset( $job->data['database_owner'] ) ) {
+							// The cleanup has ended and keeps the binding of the tables that it left and
+							// named (DatabaseGeneration::clean()): deleting the plugin would leave them
+							// with no record that names them.
+							$failure ??= new JobConflict(
+								'Private tables of a database restore are still on the database server after its cleanup.',
+								[
+									'job'  => $job->id,
+									'code' => 'database_tables_left',
+								]
+							);
+						}
 					} catch ( DatabaseFailed $error ) {
 						$code = $error->context()['code'] ?? null;
 						if ( 'database_binding_unreadable' === $code ) {

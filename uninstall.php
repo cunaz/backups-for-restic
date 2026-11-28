@@ -76,6 +76,11 @@ if ( ! $backups_for_restic_clean ) {
 		/* translators: %s: job ID, which is also the name of the job's folder. */
 		wp_die( esc_html( sprintf( __( 'Backups for restic cannot be deleted yet: the record of the private tables of the database restore %s cannot be read, so the plugin cannot remove those tables, and once it is deleted no record would name them. The warnings of that job say how to find them: a database administrator can drop by hand those of them that are this restore\'s copies. Then move the job\'s folder, which has its ID as its name, out of jobs/ in the private working directory, keep that copy, and retry deletion.', 'backups-for-restic' ), $backups_for_restic_job ) ) );
 	}
+	// Private tables that the cleanup left and named: deleting the plugin would leave them unnamed.
+	if ( '' !== $backups_for_restic_job && 'database_tables_left' === $backups_for_restic_why ) {
+		/* translators: %s: job ID, which is also the name of the job's folder. */
+		wp_die( esc_html( sprintf( __( 'Backups for restic cannot be deleted yet: private tables of the database restore %s are still in the database after its cleanup. They carry the token of its private tables, or are tables that its saved exchange plan names, but the plugin cannot prove them to be its copies and does not drop them, and once it is deleted no record would name them. The warnings of that job name them: drop them by hand, then retry deletion.', 'backups-for-restic' ), $backups_for_restic_job ) ) );
+	}
 	wp_die( esc_html__( 'Restore cleanup could not finish. Check the job history, database connection and DROP permission. Reactivate the plugin to finish an interrupted job, then retry deletion.', 'backups-for-restic' ) );
 }
 foreach ( [ 'backups_for_restic_settings', 'backups_for_restic_secrets', 'backups_for_restic_state', 'backups_for_restic_notifications', 'backups_for_restic_schema_version' ] as $backups_for_restic_option ) {

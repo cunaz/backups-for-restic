@@ -202,9 +202,9 @@ final class Job {
 	 * left to do by hand: private tables to check and drop. It is added after MAX_WARNINGS as
 	 * well and takes the place of no other warning, so that one such list never replaces
 	 * another, and warn() does not count it, so that it takes no place of a later warning
-	 * either. A job gets few of them: each table is named once, in the discard of its binding
-	 * or when its expiry keeps rebuilt tables, or once when the record of the binding or of its
-	 * cleanup cannot be read.
+	 * either. A job gets few of them: each table is named once, in the discard of its binding,
+	 * when its expiry keeps rebuilt tables or leaves tables that it cannot prove to be the
+	 * binding's, or once when the record of the binding or of its cleanup cannot be read.
 	 *
 	 * @param string $warning Text without secrets.
 	 */

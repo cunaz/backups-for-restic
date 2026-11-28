@@ -765,6 +765,28 @@ final class JobStore {
 	}
 
 	/**
+	 * The ownership tokens of the stored records that hold private database tables: the bindings
+	 * of database applies (`database_owner`) and those of database rehearsals (a restore's
+	 * `database_binding`), each of which its own cleanup removes. The cleanup of one binding
+	 * names the tables that it leaves on the server, and leaves out those of another record
+	 * (DatabaseGeneration::clean()).
+	 *
+	 * @return array<string, true> Tokens.
+	 */
+	public function private_table_tokens(): array {
+		$tokens = [];
+		foreach ( $this->ids() as $id ) {
+			$job = $this->get( $id );
+			foreach ( [ $job?->data['database_owner'] ?? null, $job?->data['database_binding'] ?? null ] as $binding ) {
+				if ( is_array( $binding ) && is_string( $binding['token'] ?? null ) ) {
+					$tokens[ $binding['token'] ] = true;
+				}
+			}
+		}
+		return $tokens;
+	}
+
+	/**
 	 * Finds private database tables still awaiting deletion after a failed cleanup.
 	 *
 	 * @param bool $uninstall Also finish cleanup for interrupted, deactivated jobs.

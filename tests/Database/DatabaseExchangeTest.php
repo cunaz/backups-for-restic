@@ -2768,4 +2768,95 @@ final class DatabaseExchangeTest extends TestCase {
 		$services['jobs']->save( $document );
 		self::assertTrue( DatabaseGeneration::readable( $document ) );
 	}
+
+	/**
+	 * Records whose cleanup reaches its end and drops nothing, or less than the binding's tables
+	 * that are there: their tables carry the binding's token in their names, or are the
+	 * physical tables of its plan, but not the proof that the cleanup requires.
+	 *
+	 * @return iterable<string,array{\Closure(self,array<string,mixed>):array{Job,string}}>
+	 */
+	public static function unproven_tables(): iterable {
+		yield 'an import whose fingerprint was changed' => [
+			static function ( self $test, array $services ): array {
+				$job = $test->import_binding( $services, [ 'fingerprint' => str_repeat( 'c', 64 ) ] );
+				return [ $job, $job->data['database_owner']['token'] ];
+			},
+		];
+		yield 'an import whose cursor skipped its tables' => [
+			static function ( self $test, array $services ): array {
+				$job = $test->import_binding( $services, [], [ 'database_cleanup' => count( $test->manifest->tables ) ] );
+				return [ $job, $job->data['database_owner']['token'] ];
+			},
+		];
+		yield 'an exchange whose token was changed after its cleanup began' => [
+			static function ( self $test, array $services ): array {
+				$applied = self::applied( $services );
+				$changed = $services['jobs']->get( $applied->id );
+				self::assertNotNull( $changed );
+				$token                                        = $changed->data['database_owner']['token'];
+				$changed->data['retained_until']              = $services['clock']->seconds - 1;
+				$changed->data['database_cleanup_generation'] = 'applied';
+				$changed->data['database_cleanup']            = 1;
+				$changed->data['database_owner']['token']     = str_repeat( 'e', 32 );
+				$services['jobs']->save( $changed );
+				return [ $changed, $token ];
+			},
+		];
+	}
+
+	/**
+	 * @param \Closure(self,array<string,mixed>):array{Job,string} $record The record and the token of the tables that are there.
+	 */
+	#[DataProvider( 'unproven_tables' )]
+	public function test_an_expiry_names_the_tables_that_carry_its_binding_and_that_it_could_not_prove( \Closure $record ): void {
+		$this->mysql_only();
+		$services        = $this->services();
+		[ $job, $token ] = $record( $this, $services );
+		$own             = array_values( array_filter( $this->private_tables(), static fn ( string $table ): bool => str_starts_with( $table, '_bfr_r_' . $token . '_' ) ) );
+		self::assertNotSame( [], $own );
+		self::assertTrue( $services['changes']->expire( false, microtime( true ) + 30 ) );
+		$saved = $services['jobs']->get( $job->id );
+		self::assertNotNull( $saved );
+		$left = array_values( array_intersect( $own, $this->private_tables() ) );
+		self::assertNotSame( [], $left, 'The cleanup cannot prove these tables to be the binding\'s and leaves them.' );
+		// Before, the binding was forgotten and the tables stayed on the server named nowhere.
+		self::assertArrayNotHasKey( 'database_owner', $saved->data );
+		self::assertSame( $left, $saved->data['database_left'] ?? null );
+		self::assertSame( 1, $saved->warnings_kept );
+		self::assertStringContainsString( implode( ', ', $left ), $saved->warnings[ count( $saved->warnings ) - 1 ] );
+		self::assertContains( 'database_tables_left', array_column( array_column( $services['jobs']->log( $saved )->read(), 'context' ), 'code' ) );
+		// The suite's own import, of the same backup, is not the binding's and is not named.
+		self::assertSame( [], array_values( array_filter( $saved->data['database_left'], fn ( string $table ): bool => str_starts_with( $table, substr( $this->importer->tables->progress(), 0, -1 ) ) && $token !== substr( $table, 7, 32 ) ) ) );
+	}
+
+	public function test_uninstall_keeps_the_binding_of_tables_that_its_cleanup_left_and_says_why(): void {
+		$this->mysql_only();
+		$services = $this->services();
+		$job      = $this->import_binding( $services, [ 'fingerprint' => str_repeat( 'c', 64 ) ] );
+		$private  = $this->private_tables();
+		try {
+			$services['changes']->expire( true, microtime( true ) + 30 );
+			self::fail( 'Uninstall forgot a binding whose tables it left.' );
+		} catch ( JobConflict $refused ) {
+			self::assertSame(
+				[
+					'job'  => $job->id,
+					'code' => 'database_tables_left',
+				],
+				$refused->context()
+			);
+		}
+		// Before, uninstall forgot the binding and deleted the job, and the tables stayed named nowhere.
+		$saved = $services['jobs']->get( $job->id );
+		self::assertArrayHasKey( 'database_owner', $saved?->data ?? [] );
+		self::assertSame( $private, $this->private_tables() );
+		self::assertNotSame( [], $saved?->data['database_left'] ?? [] );
+		// Once an administrator has dropped them, uninstall goes on and forgets the binding.
+		foreach ( $saved?->data['database_left'] ?? [] as $table ) {
+			$this->db->execute( 'DROP TABLE `' . $table . '`' );
+		}
+		self::assertTrue( $services['changes']->expire( true, microtime( true ) + 30 ) );
+		self::assertArrayNotHasKey( 'database_owner', $services['jobs']->get( $job->id )?->data ?? [ 'database_owner' => true ] );
+	}
 }

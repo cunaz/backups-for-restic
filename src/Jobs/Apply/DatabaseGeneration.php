@@ -435,12 +435,101 @@ final readonly class DatabaseGeneration {
 				self::kept( $jobs, $job, $exchange->rebuilt( $plan, $phase ) );
 			}
 		}
-		$job->data['database_cleanup'] = $next;
 		if ( $next <= $binding->count ) {
+			$job->data['database_cleanup'] = $next;
 			return false;
+		}
+		$left = self::left( $connection, $jobs, $job, $binding );
+		self::named( $jobs, $job, $left );
+		if ( $uninstall && [] !== $left ) {
+			// Uninstall refuses while they are there (DatabaseChanges::expire()): once the plugin
+			// is deleted, nothing would name them. The cursor stays where it was, so that the
+			// cleanup runs to its end again and looks again once they are dropped.
+			return true;
 		}
 		self::forget( $job );
 		return true;
+	}
+
+	/**
+	 * The private tables that are still in the connected database when the cleanup of a binding
+	 * has reached its end: every table of the plugin's names whose name carries the binding's
+	 * token, or whose ownership comment (`backups-for-restic-restore/1:<token>:<fingerprint>`)
+	 * names that token, and, for a binding with a saved exchange plan, every table of the
+	 * plugin's names that is one of the physical tables that the plan names, as its token may
+	 * have changed since; the tokens of the other records that hold private tables are left out,
+	 * since their own cleanups remove those. The cleanup drops only what it can prove to be the
+	 * binding's: the tables of a binding whose fingerprint was changed, those that a cursor
+	 * beyond them skipped, and those of a plan whose token was changed after its cleanup began
+	 * are left, and until 2026-11-28 the binding was then forgotten with nothing that named them.
+	 * A table found here is only named, never dropped: it carries the plugin's name and the
+	 * binding's token or physical table, but not the proof that the cleanup requires. The
+	 * fingerprint alone does not count: a rehearsal of the same backup, or a second apply of it,
+	 * carries it too.
+	 *
+	 * @param Connection $connection Current, verified server.
+	 * @param JobStore   $jobs Directory-local store.
+	 * @param Job        $job Owning apply, whose binding readable() accepts.
+	 * @param self       $binding Its binding, with its plan where it has one.
+	 * @return list<string> Names of the tables left, sorted.
+	 * @throws DatabaseFailed If the server cannot list its tables or their identities.
+	 * @throws FormatException If an identity lookup exceeds its limits.
+	 */
+	private static function left( Connection $connection, JobStore $jobs, Job $job, self $binding ): array {
+		$data    = self::binding( $job );
+		$private = [];
+		$left    = [];
+		$rows    = $connection->rows( "SELECT TABLE_NAME, TABLE_COMMENT FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND ( LEFT( TABLE_NAME, 7 ) = '_bfr_r_' OR LEFT( TABLE_NAME, 6 ) = 'bfr_r_' )" );
+		foreach ( $rows as $row ) {
+			$name = $row['TABLE_NAME'] ?? null;
+			if ( ! is_string( $name ) || 1 !== preg_match( '/\A_?bfr_r_([0-9a-f]{32})_(?:[pau]|[tb][0-9]{1,5})\z/', $name, $named ) ) {
+				continue;
+			}
+			$private[ $name ] = $named[1];
+			$comment          = $row['TABLE_COMMENT'] ?? null;
+			if ( $named[1] === $data['token'] || ( is_string( $comment ) && str_starts_with( $comment, 'backups-for-restic-restore/1:' . $data['token'] . ':' ) ) ) {
+				$left[ $name ] = true;
+			}
+		}
+		if ( null !== $binding->plan && [] !== $private ) {
+			$plan    = $binding->plan->document;
+			$known   = array_fill_keys( array_filter( [ $plan['witness'], ...array_column( $plan['pairs'], 'before' ), ...array_column( $plan['pairs'], 'after' ) ], 'is_string' ), true );
+			$catalog = new SwapCatalog( $connection );
+			$facts   = $catalog->facts();
+			foreach ( array_chunk( array_keys( $private ), 3 * SwapCatalog::MAX_TABLES + 3 ) as $names ) {
+				foreach ( $catalog->identities( $facts, $names ) as $name => $id ) {
+					if ( isset( $known[ $id ] ) ) {
+						$left[ $name ] = true;
+					}
+				}
+			}
+		}
+		$others = $jobs->private_table_tokens();
+		unset( $others[ $data['token'] ] );
+		$names = array_values( array_filter( array_keys( $left ), static fn ( string $name ): bool => ! isset( $others[ $private[ $name ] ] ) ) );
+		sort( $names, SORT_STRING );
+		return $names;
+	}
+
+	/**
+	 * Names the tables that left() found on the job, each name once, as kept() does for rebuilt
+	 * tables: in its record (`database_left`) and in a warning that the limit of a job's
+	 * warnings keeps. A rebuilt table that kept() named already is not named again.
+	 *
+	 * @param JobStore     $jobs Directory-local store.
+	 * @param Job          $job Owning apply; the caller saves it.
+	 * @param list<string> $left Tables left.
+	 */
+	private static function named( JobStore $jobs, Job $job, array $left ): void {
+		$known = is_array( $job->data['database_left'] ?? null ) ? array_values( array_filter( $job->data['database_left'], 'is_string' ) ) : [];
+		$built = is_array( $job->data['database_rebuilt'] ?? null ) ? array_values( array_filter( $job->data['database_rebuilt'], 'is_string' ) ) : [];
+		$new   = array_values( array_diff( $left, $known, $built ) );
+		if ( [] === $new ) {
+			return;
+		}
+		$job->data['database_left'] = [ ...$known, ...$new ];
+		$job->warn_kept( sprintf( '%1$d private tables of this database restore are still in the database after its cleanup. Each carries the token of its private tables in its name or ownership comment, or is one of the tables that its saved exchange plan names, but not the proof that the cleanup requires, for example because the job document or the table\'s comment was changed outside the plugin. They are kept; check them and drop them by hand: %2$s', count( $new ), implode( ', ', $new ) ) );
+		$jobs->log( $job )->write( 'warning', 'Private tables that the cleanup could not prove to be the restore\'s were kept.', [ 'code' => 'database_tables_left' ] );
 	}
 
 	/**

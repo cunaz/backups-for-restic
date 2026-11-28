@@ -411,6 +411,10 @@ final class Messages {
 				'message' => __( 'The record of how far the cleanup of the private tables of this database restore got cannot be read, so the plugin can neither remove those tables nor discard their binding.', 'backups-for-restic' ),
 				'hint'    => __( 'Nothing was changed. The document of that database restore job in the private working directory was changed outside the plugin. Once the heartbeat has found this, backups and other jobs go on, but no other database restore can start and the plugin cannot be deleted while that job is there. The warnings of the job name its private tables: a database administrator can drop by hand those of them that exist and are this restore\'s copies. Then move the job\'s folder, which has its ID as its name, out of jobs/ in the private working directory and keep that copy.', 'backups-for-restic' ),
 			],
+			'database_tables_left' => [
+				'message' => __( 'Private tables of a database restore are still in the database after its cleanup, and the plugin cannot prove them to be its copies.', 'backups-for-restic' ),
+				'hint'    => __( 'They carry the token of its private tables, or are tables that its saved exchange plan names, and the plugin does not drop them. The warnings of the job of that database restore name them: check them and drop them by hand.', 'backups-for-restic' ),
+			],
 			'database_binding_unasked' => [
 				'message' => __( 'The plugin could not ask the database server whether it holds the private tables of an earlier database restore, so no database restore can start now.', 'backups-for-restic' ),
 				'hint'    => __( 'Nothing was changed. Those tables may be on this server, so the plugin starts no database restore until it can ask. Review the restore again once the database server answers.', 'backups-for-restic' ),
