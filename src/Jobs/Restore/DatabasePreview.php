@@ -12,6 +12,7 @@ namespace BackupsForRestic\Jobs\Restore;
 use BackupsForRestic\Database\Restore\Connection;
 use BackupsForRestic\Database\Restore\OwnedTables;
 use BackupsForRestic\Database\Restore\RehearsalReport;
+use BackupsForRestic\Database\Restore\Session;
 use BackupsForRestic\Database\Restore\TableImporter;
 use BackupsForRestic\Exception\DatabaseFailed;
 use BackupsForRestic\Exception\FormatException;
@@ -39,22 +40,42 @@ final readonly class DatabasePreview {
 	}
 
 	/**
-	 * Records the source, ownership and bounded cleanup range before any SQL work.
+	 * Records the source, ownership and bounded cleanup range before any SQL work. A condition of
+	 * the site's session that refuses an import (Session) ends the rehearsal here, before it
+	 * records the binding that its cleanup would have to remove: a binding that stays holds every
+	 * later job (database_exchange_cleanup), and a condition that lasts would keep it. A server
+	 * that does not let the session switch its implicit TIMESTAMP defaults off refuses nothing:
+	 * the job's log says so here, and the report at the end (RehearsalReport).
 	 *
 	 * @param RestoreServices $services Job paths and randomness.
 	 * @param Job             $job Restore job.
 	 * @param string          $path Absolute snapshot path of the site manifest.
 	 * @param string          $site Original site address.
 	 * @param mixed           $versions Original WordPress, plugin and PHP versions.
+	 * @throws FormatException If the staged database or its manifest is refused.
+	 * @throws DatabaseFailed If the session refuses an import, with the code of classified().
 	 */
 	public function bind( RestoreServices $services, Job $job, string $path, string $site, mixed $versions ): void {
-		$subdir          = rtrim( dirname( $path ), '/' ) . '/database';
-		$manifest        = $this->source( $services, $job, $subdir )->manifest;
+		$subdir = rtrim( dirname( $path ), '/' ) . '/database';
+		try {
+			$manifest = $this->source( $services, $job, $subdir )->manifest;
+		} catch ( FormatException $refused ) {
+			self::refused( $job, $refused );
+			throw $refused;
+		}
 		$source_versions = [];
 		foreach ( [ 'wordpress', 'plugin', 'php' ] as $key ) {
 			if ( is_array( $versions ) && is_string( $versions[ $key ] ?? null ) ) {
 				$source_versions[ $key ] = substr( $versions[ $key ], 0, 128 );
 			}
+		}
+		try {
+			$probe    = new Session( $this->connection, $manifest );
+			$implicit = $probe->implicit_timestamps();
+			$probe->close();
+		} catch ( DatabaseFailed $refused ) {
+			$failure = self::classified( $refused );
+			throw $failure;
 		}
 		$destination                    = $this->destination();
 		$job->data['database_versions'] = $source_versions;
@@ -67,6 +88,10 @@ final readonly class DatabasePreview {
 			'count'       => count( $manifest->tables ),
 			'token'       => bin2hex( $services->common->random->bytes( 16 ) ),
 		];
+		if ( $implicit ) {
+			// The rehearsal goes on, as an import by hand on this server would; its report says so too.
+			$services->common->jobs->log( $job )->write( 'warning', 'The database server creates TIMESTAMP columns with implicit defaults (explicit_defaults_for_timestamp is off) and did not let the plugin switch that off for its session: a TIMESTAMP column of the backup that is NOT NULL without a default gets DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, or a zero default, in the rehearsal\'s tables.', [ 'finding' => 'implicit_timestamp_defaults' ] );
+		}
 	}
 
 	/**
@@ -120,7 +145,9 @@ final readonly class DatabasePreview {
 	/**
 	 * Gives a failed rehearsal statement the code the administrator can act on. A batch
 	 * beyond the server's packet limit is refused before it is sent; a server that closes
-	 * the session for one anyway reports 1153.
+	 * the session for one anyway reports 1153. The importer's own refusals keep their codes:
+	 * a statement of the dump that the import cannot read or the server cannot take, found
+	 * before the first one is sent, and a duplicate key.
 	 *
 	 * @param DatabaseFailed $error Failure of the import.
 	 * @return DatabaseFailed Failure with a job error code.
@@ -128,7 +155,7 @@ final readonly class DatabasePreview {
 	public static function classified( DatabaseFailed $error ): DatabaseFailed {
 		$code = $error->context()['code'] ?? null;
 		return match ( true ) {
-			'database_restore_packet' === $code => $error,
+			in_array( $code, [ 'database_restore_packet', 'database_restore_packet_limit', 'database_restore_too_large', 'database_restore_duplicate', 'database_restore_notes' ], true ) => $error,
 			1153 === $code => new DatabaseFailed( 'A statement of the snapshot is larger than the database server\'s max_allowed_packet.', [ 'code' => 'database_restore_packet' ] ),
 			in_array( $code, [ 1205, 1213, 2006, 2013, 2055 ], true ) => new DatabaseFailed( 'The database rehearsal is waiting for a lock or a fresh connection.', [ 'code' => 'database_restore_busy' ] ),
 			in_array( $code, [ 1115, 1253, 1273 ], true ) => new DatabaseFailed( 'The destination database cannot use a character set or collation required by the snapshot.', [ 'code' => 'database_restore_collation' ] ),
@@ -154,6 +181,20 @@ final readonly class DatabasePreview {
 		}
 		unset( $job->data['database_binding'], $job->data['database_cleanup'] );
 		return true;
+	}
+
+	/**
+	 * Keeps the name of a table that the manifest's check refused for the texts of the job,
+	 * which name it (database_restore_name): escaped, as the check gives it.
+	 *
+	 * @param Job             $job Restore job.
+	 * @param FormatException $refused Refusal of the manifest.
+	 */
+	private static function refused( Job $job, FormatException $refused ): void {
+		$name = $refused->context()['table'] ?? null;
+		if ( 'database_restore_name' === ( $refused->context()['code'] ?? null ) && is_string( $name ) ) {
+			$job->data['database_refused_name'] = $name;
+		}
 	}
 
 	/**
@@ -202,15 +243,30 @@ final readonly class DatabasePreview {
 	 * MariaDB server UID when available. An empty destination cannot discard evidence
 	 * belonging to a renamed database or a different server.
 	 *
+	 * In a Session of its own: a row limit left on the site's session cuts SHOW as well, and every
+	 * tick and every cleanup reads this, the heartbeat's included.
+	 *
 	 * @return array{schema:string,server:string} Durable server and database identity.
 	 * @throws DatabaseFailed If the current schema is unavailable.
 	 */
 	private function destination(): array {
-		$schema = $this->connection->rows( 'SELECT DATABASE() AS db' )[0]['db'] ?? '';
+		$session = new Session( $this->connection, null );
+		try {
+			$schema = $this->connection->rows( 'SELECT DATABASE() AS db' )[0]['db'] ?? '';
+			$server = $this->connection->rows( "SHOW VARIABLES WHERE Variable_name IN ('server_uid','server_uuid')" )[0]['Value'] ?? '';
+		} catch ( \Throwable $failure ) {
+			try {
+				$session->close();
+			} catch ( \Throwable ) {
+				// The read's own failure is the one to report.
+				throw $failure;
+			}
+			throw $failure;
+		}
+		$session->close();
 		if ( '' === $schema ) {
 			throw new DatabaseFailed( 'The current database could not be identified for the restore rehearsal.' );
 		}
-		$server = $this->connection->rows( "SHOW VARIABLES WHERE Variable_name IN ('server_uid','server_uuid')" )[0]['Value'] ?? '';
 		return [
 			'schema' => $schema,
 			'server' => $server,
