@@ -195,9 +195,10 @@ final class RestRoutes {
 	public function status(): \WP_REST_Response {
 		$settings = $this->container->settings();
 		$state    = $this->container->state();
-		$jobs     = $this->container->jobs()->overview();
-		$active   = $jobs['active'];
-		$zone     = wp_timezone();
+		// The active job, the recent ones and those that cannot be read, from one reading.
+		$jobs   = $this->container->jobs()->overview( 5 );
+		$active = $jobs['active'];
+		$zone   = wp_timezone();
 		return $this->respond(
 			[
 				'setup_completed' => $settings->bool( 'setup.completed' ),
@@ -214,7 +215,7 @@ final class RestRoutes {
 				'last_backup'     => $state->get( 'last_backup' ),
 				'active_job'      => null === $active ? null : $this->job_summary( $active ),
 				'next_backup'     => SchedulePolicy::next_backup_slot( $settings, $zone, time() ),
-				'recent_jobs'     => array_map( $this->job_summary( ... ), $this->container->jobs()->latest( 5 ) ),
+				'recent_jobs'     => array_map( $this->job_summary( ... ), $jobs['latest'] ),
 				...$this->unreadable_jobs( $jobs['unreadable'] ),
 				'retention'       => [
 					'mode'           => $settings->string( 'retention.mode' ),
@@ -350,15 +351,19 @@ final class RestRoutes {
 	}
 
 	/**
-	 * Recent jobs.
+	 * Recent jobs, and the stored jobs that cannot be read, from one reading of the documents
+	 * (JobStore::overview()): a document that turns readable or unreadable meanwhile is in one
+	 * of the two lists. Until 2026-11-28 the route read them twice, and a job whose document
+	 * could not be read in the first reading and could be read in the second was in neither.
 	 *
 	 * @return \WP_REST_Response Response.
 	 */
 	public function jobs(): \WP_REST_Response {
+		$jobs = $this->container->jobs()->overview( 30 );
 		return $this->respond(
 			[
-				'jobs' => array_map( $this->job_summary( ... ), $this->container->jobs()->latest( 30 ) ),
-				...$this->unreadable_jobs( $this->container->jobs()->unreadable_ids() ),
+				'jobs' => array_map( $this->job_summary( ... ), $jobs['latest'] ),
+				...$this->unreadable_jobs( $jobs['unreadable'] ),
 			]
 		);
 	}

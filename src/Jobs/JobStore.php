@@ -210,18 +210,22 @@ final class JobStore {
 	}
 
 	/**
-	 * The job that is queued or running, as active() finds it, and the stored jobs that get()
-	 * does not load although has_document() counts their document, newest first, as
-	 * unreadable_ids() finds them: from one reading of the documents, for the dashboard and
-	 * WP-CLI's status, which show both. Before, they read every document twice when no job was
-	 * active, and a document that turned readable between the two readings was shown as
-	 * neither.
+	 * The job that is queued or running, as active() finds it, the latest jobs, as latest() finds
+	 * them, and the stored jobs that get() does not load although has_document() counts their
+	 * document, newest first, as unreadable_ids() finds them: from one reading of the documents,
+	 * for the dashboard, the job list and WP-CLI's status, which show them side by side. Before,
+	 * they read every document twice when no job was active, and a document that turned readable
+	 * between the two readings was shown as neither; until 2026-11-28 the job list and the
+	 * dashboard read the latest jobs in a reading of their own, so that such a document was in
+	 * neither of the job list's lists and in both of the dashboard's.
 	 *
-	 * @return array{active: Job|null, unreadable: list<string>} The active job, or null, and the IDs of the jobs that cannot be read.
+	 * @param int $latest How many of the latest jobs to give, as latest() does; none by default.
+	 * @return array{active: Job|null, latest: list<Job>, unreadable: list<string>} The active job, or null, the latest jobs, newest first, and the IDs of the jobs that cannot be read.
 	 * @throws StorageFailed If the jobs directory cannot be listed safely.
 	 */
-	public function overview(): array {
+	public function overview( int $latest = 0 ): array {
 		$active     = null;
+		$recent     = [];
 		$unreadable = [];
 		foreach ( $this->ids() as $id ) {
 			$job = $this->get( $id );
@@ -229,12 +233,18 @@ final class JobStore {
 				if ( $this->has_document( $id ) ) {
 					$unreadable[] = $id;
 				}
-			} elseif ( null === $active && ! $job->state->is_terminal() ) {
+				continue;
+			}
+			if ( count( $recent ) < $latest ) {
+				$recent[] = $job;
+			}
+			if ( null === $active && ! $job->state->is_terminal() ) {
 				$active = $job;
 			}
 		}
 		return [
 			'active'     => $active,
+			'latest'     => $recent,
 			'unreadable' => $unreadable,
 		];
 	}

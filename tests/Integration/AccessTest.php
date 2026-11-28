@@ -1011,6 +1011,73 @@ final class AccessTest extends TestCase {
 		}
 	}
 
+	public function test_a_job_whose_document_turns_readable_while_a_list_of_jobs_is_answered_is_in_one_of_its_lists(): void {
+		// The newest job, so that both lists would hold it.
+		$id = '20261231T235959Z-0c7001';
+		try {
+			$output  = TestSite::php(
+				'
+				wp_set_current_user( 1 );
+				$container        = new BackupsForRestic\WordPress\Container( WP_PLUGIN_DIR . "/backups-for-restic/backups-for-restic.php" );
+				$job              = new BackupsForRestic\Jobs\Job( $arguments[0], BackupsForRestic\Jobs\JobType::Backup, "cli", time() - 120 );
+				$job->state       = BackupsForRestic\Jobs\JobState::Succeeded;
+				$job->finished_at = time() - 60;
+				$container->jobs()->save( $job );
+				$document = $container->private_dir()->subdirectory( "jobs" ) . "/" . $arguments[0] . "/job.json";
+				$readable = (string) file_get_contents( $document );
+				$answers  = [];
+				foreach ( [ "/jobs" => "jobs", "/status" => "recent_jobs" ] as $route => $list ) {
+					// A document that this version cannot read and that turns readable while the route
+					// answers, as when another request rewrites it: at the first translation or time
+					// zone that the route asks for, which lay between its two readings of the jobs.
+					file_put_contents( $document, "{" );
+					$started = false;
+					$turned  = false;
+					$start   = static function ( mixed $result ) use ( &$started ): mixed {
+						$started = true;
+						return $result;
+					};
+					$turn    = static function ( mixed $value ) use ( &$started, &$turned, $document, $readable ): mixed {
+						if ( $started && ! $turned ) {
+							$turned = true;
+							file_put_contents( $document, $readable );
+						}
+						return $value;
+					};
+					add_filter( "rest_dispatch_request", $start );
+					add_filter( "gettext", $turn );
+					add_filter( "option_timezone_string", $turn );
+					$data = rest_do_request( new WP_REST_Request( "GET", "/backups-for-restic/v1" . $route ) )->get_data();
+					remove_filter( "rest_dispatch_request", $start );
+					remove_filter( "gettext", $turn );
+					remove_filter( "option_timezone_string", $turn );
+					$answers[ $route ] = [ $turned, in_array( $arguments[0], array_column( (array) ( $data[ $list ] ?? [] ), "id" ), true ), in_array( $arguments[0], array_column( (array) ( $data["unreadable_jobs"] ?? [] ), "id" ), true ) ];
+				}
+				echo "\n", wp_json_encode( $answers );
+				',
+				[ $id ]
+			);
+			$answers = json_decode( TestSite::last_line( $output ), true );
+			self::assertIsArray( $answers, $output );
+			// Before, each route read the jobs twice: GET /jobs had the job in neither list, as one
+			// that could not be read when the latest jobs were read and could be read afterwards,
+			// and GET /status in both. Now each answers from one reading, made before it turned.
+			foreach ( [ '/jobs', '/status' ] as $route ) {
+				self::assertSame(
+					[
+						'turned'     => true,
+						'listed'     => false,
+						'unreadable' => true,
+					],
+					array_combine( [ 'turned', 'listed', 'unreadable' ], $answers[ $route ] ?? [] ),
+					$route . ': ' . TestSite::last_line( $output )
+				);
+			}
+		} finally {
+			TempDir::remove( TestSite::private_dir() . '/jobs/' . $id );
+		}
+	}
+
 	public function test_the_command_line_undoes_only_a_review_that_someone_confirmed(): void {
 		$restore = '20261127T120000Z-0c8011';
 		$file    = TestSite::root() . '/bfr-undo-digest.txt';

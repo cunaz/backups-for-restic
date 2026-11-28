@@ -473,7 +473,10 @@ All notable changes are documented here. The format follows
   what waits meanwhile: new jobs and scheduled backups, the removal of staged files, on request
   and at their expiry, and the pruning of the job history. The page and `status` name the
   newest five and say how many more there are; `GET /status` and `GET /jobs` return the newest
-  hundred as `unreadable_jobs`, with their number as `unreadable_total`. The texts of
+  hundred as `unreadable_jobs`, with their number as `unreadable_total`, from the same reading
+  of the job documents as their lists of recent jobs, so that a document that turns readable
+  meanwhile is in one of the two lists (until 2026-11-28 the job list read them twice and had
+  such a job in neither, and the dashboard in both). The texts of
   `job_unreadable` name the job as well. Before,
   only the refusal of a new job named one, no list of jobs showed it, and a scheduled backup
   that it kept from starting was reported only by the stale notice once no backup had

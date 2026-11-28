@@ -216,6 +216,7 @@ final class JobDocumentTest extends TestCase {
 		self::assertSame(
 			[
 				'active'     => null,
+				'latest'     => [],
 				'unreadable' => [ '20260103T000000Z-0a0002', '20260102T000000Z-0a0001' ],
 			],
 			$store->overview()
@@ -237,6 +238,16 @@ final class JobDocumentTest extends TestCase {
 		self::assertSame( [ $active->id, [ '20260102T000000Z-0a0001', '20251231T000000Z-0a0002' ] ], [ $overview['active']?->id, $overview['unreadable'] ] );
 		self::assertSame( $store->active()?->id, $overview['active']?->id );
 		self::assertSame( $store->unreadable_ids(), $overview['unreadable'] );
+		self::assertSame( [], $overview['latest'], 'None of the latest jobs unless they are asked for.' );
+		// The latest jobs from the same reading, as latest() gives them: the job list and the
+		// dashboard show them beside those that cannot be read.
+		$ids = static fn ( array $jobs ): array => array_map( static fn ( Job $job ): string => $job->id, $jobs );
+		foreach ( [ 1, 2, 30 ] as $limit ) {
+			$latest = $store->overview( $limit );
+			self::assertSame( $ids( $store->latest( $limit ) ), $ids( $latest['latest'] ), (string) $limit );
+			self::assertSame( [ $active->id, $overview['unreadable'] ], [ $latest['active']?->id, $latest['unreadable'] ], (string) $limit );
+		}
+		self::assertSame( [ $active->id, $ended->id ], $ids( $store->overview( 30 )['latest'] ) );
 	}
 
 	public function test_no_job_is_pruned_while_a_stored_job_cannot_be_read(): void {
