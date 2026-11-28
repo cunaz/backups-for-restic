@@ -20,8 +20,9 @@
  * - full: right before the read, strings of as many pages as the ciphertext of the longest blob
  *   takes fill PHP's blocks, so that none has a free run of that many pages left and every copy
  *   of a blob that size needs room in a new block;
- * - taken: once a range has arrived, other code keeps 4 MiB, which the budget could not count
- *   before the download (the reader measures again before it opens a blob);
+ * - taken: once a range has arrived, other code keeps 4 MiB, or the MiB that the request names
+ *   (taken), which the budget could not count before the download (the reader measures again
+ *   before it opens a blob); with taken_at, the range that starts at that offset;
  * - short (a check only): when the pack is read, the limit leaves less than a new block, which
  *   three copies of the smallest piece may take.
  *
@@ -77,8 +78,8 @@ use BackupsForRestic\Tests\Support\ResticFrame;
 use BackupsForRestic\Tests\Support\WordPressResponses;
 
 /**
- * Passes every request on; once the first range of the given pack that holds a blob has
- * arrived, other code keeps memory of the given size, as a plugin that keeps the HTTP API's
+ * Passes every request on; once the range of the given pack that starts at the given offset
+ * has arrived, other code keeps memory of the given size, as a plugin that keeps the HTTP API's
  * answers would.
  */
 final class Taking implements Backend {
@@ -86,7 +87,7 @@ final class Taking implements Backend {
 	/** @var list<string> */
 	public static array $kept = [];
 
-	public function __construct( private readonly Backend $inner, private readonly string $pack, private readonly int $bytes ) {
+	public function __construct( private readonly Backend $inner, private readonly string $pack, private readonly int $bytes, private readonly int $at ) {
 	}
 
 	public function create(): void {
@@ -99,7 +100,7 @@ final class Taking implements Backend {
 
 	public function load( ObjectType $type, string $name, int $offset = 0, ?int $length = null ): string {
 		$bytes = $this->inner->load( $type, $name, $offset, $length );
-		if ( [] === self::$kept && ObjectType::Data === $type && $this->pack === $name && 0 === $offset ) {
+		if ( [] === self::$kept && ObjectType::Data === $type && $this->pack === $name && $this->at === $offset ) {
 			self::$kept[] = str_repeat( 'k', $this->bytes );
 		}
 		return $bytes;
@@ -196,7 +197,7 @@ unset( $body, $header, $trees );
 
 $churn = 'churn' === $request['state'];
 $read  = new HookedBackend(
-	new Taking( $request['wordpress'] ? new WordPressResponses( $backend ) : $backend, 'taken' === $request['state'] ? $pack->hex() : '', 4194304 ),
+	new Taking( $request['wordpress'] ? new WordPressResponses( $backend ) : $backend, 'taken' === $request['state'] ? $pack->hex() : '', (int) ( $request['taken'] ?? 4 ) * 1048576, (int) ( $request['taken_at'] ?? 0 ) ),
 	static function ( string $method, ?ObjectType $type, string $name = '', int $offset = 0, ?int $length = null ) use ( $churn, $pack, $entries ): void {
 		// After the hook the backend answers; the small strings go before it does, as a
 		// request's own do before its answer is handed on.
@@ -223,17 +224,19 @@ if ( 'fragmented' === $request['state'] ) {
 /**
  * The most that the budget says that reading takes beside the memory in use (it asks PHP only
  * when that does not fit): for a restore the whole group as BlobBatch plans it, for a check
- * each blob by itself, since the check reads the rest of the pack in pieces that fit.
+ * each blob by itself, since the check reads the rest of the pack in pieces that fit, or with
+ * piece, what a piece of that many first blobs takes.
  */
 $need = static function () use ( $request, $entries ): int {
-	if ( 'check' === $request['job'] ) {
+	if ( 'check' === $request['job'] && ! isset( $request['piece'] ) ) {
 		return max( array_map( static fn ( PackEntry $entry ): int => ( new RangePlan() )->with( $entry ), $entries ) );
 	}
-	$plan = new RangePlan();
-	foreach ( array_slice( $entries, 0, -1 ) as $entry ) {
+	$group = 'check' === $request['job'] ? array_slice( $entries, 0, (int) $request['piece'] ) : $entries;
+	$plan  = new RangePlan();
+	foreach ( array_slice( $group, 0, -1 ) as $entry ) {
 		$plan->add( $entry );
 	}
-	return $plan->with( $entries[ count( $entries ) - 1 ] );
+	return $plan->with( $group[ count( $group ) - 1 ] );
 };
 
 /**

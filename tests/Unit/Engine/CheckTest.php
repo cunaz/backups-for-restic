@@ -1827,26 +1827,58 @@ final class CheckTest extends TestCase {
 	}
 
 	/**
-	 * Memory that other code keeps while a piece arrives, as a plugin that keeps the HTTP API's
-	 * answers would, is noticed before the blob is opened: the blob is left unverified instead
-	 * of running into PHP's limit, and the pack is still read for its hash and its header. The
-	 * blob of 3 MiB and the 4 MiB kept have memory of their own, so what is left is exact.
+	 * Packs, how many of their first blobs a piece can take, the MiB that other code keeps while
+	 * a piece arrives, the offset of that piece, and what the warning pack_memory says.
+	 *
+	 * @return iterable<string, array{list<int>, int, int, int, string}>
 	 */
-	public function test_memory_that_other_code_keeps_while_a_piece_arrives_leaves_its_blob_unverified(): void {
-		$name       = $this->add_pack( [ 3 * 1048576 ] );
-		$need       = ( new RangePlan() )->with( new PackEntry( BlobType::Data, Id::of( 'blob' ), 0, 3 * 1048576 + 32 ) );
+	public static function kept_while_a_piece_arrives(): iterable {
+		$mib = 1048576;
+		yield 'one blob' => [ [ 3 * $mib ], 1, 4, 0, '1 of the 1 blobs' ];
+		yield 'two blobs' => [ [ 3 * $mib, 3 * $mib ], 2, 4, 0, '1 of the 2 blobs' ];
+		// Of 2.5 MiB, so that three fit into a piece of 8 MiB.
+		yield 'three blobs' => [ [ 2621440, 2621440, 2621440 ], 3, 10, 0, '2 of the 3 blobs' ];
+		yield 'the last blob of a second piece' => [ [ 3 * $mib, 3 * $mib, 40000, 3 * $mib ], 2, 10, 2 * ( 3 * $mib + 32 ), '1 of the 4 blobs' ];
+	}
+
+	/**
+	 * Memory that other code keeps while a piece arrives, as a plugin that keeps the HTTP API's
+	 * answers would, is noticed before a blob is opened: the blob is left unverified instead of
+	 * running into PHP's limit, and the pack is still read for its hash and its header. The
+	 * large blobs and the memory kept have memory of their own, so what is left is exact. Every
+	 * blob of a piece but the last is opened beside the whole piece, which the last one lets go:
+	 * of three, the first two no longer fit and the last does, where counted otherwise the first
+	 * two would and the last would not. A second piece starts beside the first one's bytes, and
+	 * its last blob gives back no more than its own piece.
+	 *
+	 * @param list<int> $sizes Blob sizes.
+	 */
+	#[DataProvider( 'kept_while_a_piece_arrives' )]
+	public function test_memory_that_other_code_keeps_while_a_piece_arrives_leaves_its_blob_unverified( array $sizes, int $piece, int $mib, int $at, string $message ): void {
+		$name    = $this->add_pack( $sizes );
+		$plan    = new RangePlan();
+		$entries = [];
+		$offset  = 0;
+		foreach ( $sizes as $number => $size ) {
+			$entries[] = new PackEntry( BlobType::Data, Id::of( 'blob ' . $number ), $offset, $size + 32 );
+			$offset   += $size + 32;
+		}
+		foreach ( array_slice( $entries, 0, $piece - 1 ) as $entry ) {
+			$plan->add( $entry );
+		}
+		$need       = $plan->with( $entries[ $piece - 1 ] );
 		$kept       = [];
 		$repository = null;
 		$backend    = new HookedBackend(
 			$this->backend,
-			static function ( string $method, ?ObjectType $type, string $requested = '', int $offset = 0 ) use ( $name, $need, &$kept, &$repository ): void {
+			static function ( string $method, ?ObjectType $type, string $requested = '', int $offset = 0 ) use ( $name, $need, $mib, $at, &$kept, &$repository ): void {
 				if ( ObjectType::Data !== $type || $name !== $requested ) {
 					return;
 				}
 				if ( 'size' === $method ) {
 					$repository?->limit_memory( self::leaving( $need ) );
-				} elseif ( 'load' === $method && 0 === $offset && [] === $kept ) {
-					$kept[] = str_repeat( 'k', 4 * 1048576 );
+				} elseif ( 'load' === $method && $at === $offset && [] === $kept ) {
+					$kept[] = str_repeat( 'k', $mib * 1048576 );
 				}
 			}
 		);
@@ -1858,7 +1890,7 @@ final class CheckTest extends TestCase {
 			}
 			$found = array_values( array_filter( $run->result()['findings'], static fn ( array $finding ): bool => $name === $finding['object'] ) );
 			self::assertSame( [ 'warning:pack_memory' ], array_map( static fn ( array $finding ): string => $finding['severity'] . ':' . $finding['code'], $found ) );
-			self::assertStringStartsWith( '1 of the 1 blobs of the pack could not be opened', $found[0]['message'] );
+			self::assertStringStartsWith( $message . ' of the pack could not be opened', $found[0]['message'] );
 			self::assertCount( 1, $kept );
 		} finally {
 			$kept = [];

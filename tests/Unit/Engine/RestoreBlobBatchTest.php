@@ -29,6 +29,7 @@ use BackupsForRestic\Tests\Support\CountingBackend;
 use BackupsForRestic\Tests\Support\GiveBacks;
 use BackupsForRestic\Tests\Support\HookedBackend;
 use BackupsForRestic\Tests\Support\InMemoryBackend;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use PHPUnit\Framework\TestCase;
 
@@ -454,23 +455,36 @@ final class RestoreBlobBatchTest extends TestCase {
 	}
 
 	/**
+	 * Groups of blobs of 3 MiB, and the MiB that other code keeps while the group arrives.
+	 *
+	 * @return iterable<string, array{int, int}>
+	 */
+	public static function kept_while_a_group_arrives(): iterable {
+		yield 'one blob' => [ 1, 4 ];
+		yield 'two blobs' => [ 2, 4 ];
+		yield 'three blobs' => [ 3, 10 ];
+	}
+
+	/**
 	 * Memory that other code keeps while a group arrives, as a plugin that keeps the HTTP API's
 	 * answers would, is noticed before a blob is opened: the restore refuses the blob instead of
-	 * running into PHP's limit. The blob of 3 MiB and the 4 MiB kept have memory of their own, so
-	 * what is left is counted exactly.
+	 * running into PHP's limit. The blobs and the memory kept have memory of their own, so what
+	 * is left is counted exactly. In a group of more than one, every blob but the last is opened
+	 * beside the whole range, which only the last one lets go: the first blob no longer fits,
+	 * where it would if it were counted as the last.
 	 */
-	public function test_memory_that_other_code_keeps_while_a_group_arrives_is_refused_before_a_blob_is_opened(): void {
-		$values     = [ random_bytes( 3 * self::MIB ) ];
+	#[DataProvider( 'kept_while_a_group_arrives' )]
+	public function test_memory_that_other_code_keeps_while_a_group_arrives_is_refused_before_a_blob_is_opened( int $blobs, int $mib ): void {
+		$values     = array_map( static fn (): string => random_bytes( 3 * self::MIB ), range( 1, $blobs ) );
 		$ids        = $this->pack( $values );
-		$entries    = $this->entries( $ids );
-		$alone      = self::plan( $entries[0] );
+		$need       = self::plan( ...$this->entries( $ids ) );
 		$kept       = [];
 		$repository = Repository::open(
 			new HookedBackend(
 				$this->backend,
-				static function ( string $method, ?ObjectType $type ) use ( &$kept ): void {
+				static function ( string $method, ?ObjectType $type ) use ( &$kept, $mib ): void {
 					if ( 'load' === $method && ObjectType::Data === $type ) {
-						$kept[] = str_repeat( 'k', 4 * self::MIB );
+						$kept[] = str_repeat( 'k', $mib * self::MIB );
 					}
 				}
 			),
@@ -478,7 +492,7 @@ final class RestoreBlobBatchTest extends TestCase {
 			new SystemRandom()
 		);
 		gc_mem_caches();
-		$repository->limit_memory( new MemoryBudget( memory_get_usage( true ) + $alone + MemoryBudget::MARGIN ) );
+		$repository->limit_memory( new MemoryBudget( memory_get_usage( true ) + $need + MemoryBudget::MARGIN ) );
 		$written = [];
 		try {
 			BlobBatch::read(
@@ -490,13 +504,13 @@ final class RestoreBlobBatchTest extends TestCase {
 					$written[] = $number;
 				}
 			);
-			self::fail( 'Opening the blob no longer fits beside what other code kept.' );
+			self::fail( 'Opening the first blob no longer fits beside what other code kept.' );
 		} catch ( IndexTooLarge $error ) {
 			self::assertSame( 'restore_blob_memory', $error->context()['code'] );
 			self::assertSame( [ 'memory_limit', 'available', 'blob_bytes', 'code' ], array_keys( $error->context() ) );
 		}
-		self::assertSame( [], $written );
-		self::assertCount( 1, $kept, 'The group was downloaded.' );
+		self::assertSame( [], $written, 'No blob was opened.' );
+		self::assertCount( 1, $kept, 'The group was downloaded in one range.' );
 	}
 
 	/**
@@ -533,6 +547,55 @@ final class RestoreBlobBatchTest extends TestCase {
 			ini_set( 'memory_limit', $limit );
 		}
 		self::assertSame( 1, $this->counted->loads['data'], 'The decoder measures once the blob is downloaded.' );
+	}
+
+	/**
+	 * The decoder refuses the last blob of a group of two, a frame as in the test above, after
+	 * the raw blob of 3 MiB before it: the refusal says what opening the last blob takes once the
+	 * group, which has memory of its own, is let go as the blob is taken out of it.
+	 */
+	public function test_the_decoders_refusal_of_the_last_blob_of_a_group_counts_it_without_the_group(): void {
+		if ( ! Compression::available() ) {
+			self::markTestSkipped( 'Needs the zstd extension.' );
+		}
+		$raw     = random_bytes( 3 * self::MIB );
+		$content = random_bytes( 1000 );
+		$sealed  = [ $this->repository->cipher()->seal( $raw ), $this->repository->cipher()->seal( "\x28\xb5\x2f\xfd\x00\x80" . substr( pack( 'V', strlen( $content ) << 3 | 1 ), 0, 3 ) . $content ) ];
+		$entries = [
+			new PackEntry( BlobType::Data, Id::of( $raw ), 0, strlen( $sealed[0] ) ),
+			new PackEntry( BlobType::Data, Id::of( $content ), strlen( $sealed[0] ), strlen( $sealed[1] ), strlen( $content ) ),
+		];
+		$pack    = Id::of( $sealed[0] . $sealed[1] );
+		$this->backend->save( ObjectType::Data, $pack->hex(), $sealed[0] . $sealed[1] );
+		$this->index->add_pack( $pack, $entries );
+		$group = strlen( $sealed[0] . $sealed[1] );
+		self::assertNotSame( MemoryBudget::rest( $entries[1], $group, false ), MemoryBudget::rest( $entries[1], $group, true ), 'Letting the group go gives back its memory.' );
+		$limit   = (string) ini_get( 'memory_limit' );
+		$written = [];
+		try {
+			// phpcs:ignore WordPress.PHP.IniSet.memory_limit_Disallowed -- The decoder reads PHP's own limit; this test without WordPress sets it as a host would.
+			self::assertNotFalse( ini_set( 'memory_limit', (string) ( memory_get_usage( true ) + 64 * self::MIB ) ) );
+			$this->leave( 16 * self::MIB );
+			BlobBatch::read(
+				$this->repository,
+				$this->index,
+				[ $entries[0]->id, $entries[1]->id ],
+				0,
+				static function ( int $number ) use ( &$written ): void {
+					$written[] = $number;
+				}
+			);
+			self::fail( 'The decoder refuses the frame.' );
+		} catch ( IndexTooLarge $error ) {
+			self::assertSame( 'restore_blob_memory', $error->context()['code'] );
+			self::assertSame( MemoryBudget::rest( $entries[1], $group, true ), $error->context()['blob_bytes'] );
+			self::assertInstanceOf( InsufficientDecodingMemory::class, $error->getPrevious() );
+		} finally {
+			// phpcs:ignore WordPress.PHP.IniSet.memory_limit_Disallowed -- Restores the limit of the test run.
+			ini_set( 'memory_limit', $limit );
+		}
+		self::assertSame( [ 0 ], $written, 'The blob before was written.' );
+		self::assertSame( 1, $this->counted->loads['data'], 'Both were one group.' );
 	}
 
 	public function test_without_zstd_a_compressed_blob_is_refused_as_such_before_its_decoding_is_counted(): void {

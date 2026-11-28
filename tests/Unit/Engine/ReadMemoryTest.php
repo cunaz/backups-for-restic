@@ -260,9 +260,10 @@ final class ReadMemoryTest extends TestCase {
 	 * @param list<string> $blobs     The blobs, as kind:bytes.
 	 * @param string       $state     The state of PHP's allocator.
 	 * @param bool         $wordpress Whether every response is held three times, as WordPress holds it.
+	 * @param array<string, int> $more  What else the fixture is told: taken, taken_at, piece.
 	 * @return array{outcome: string, findings?: list<string>, verified?: int}
 	 */
-	private static function boundary( string $job, array $blobs, string $state, bool $wordpress ): array {
+	private static function boundary( string $job, array $blobs, string $state, bool $wordpress, array $more = [] ): array {
 		$directory = TempDir::create( 'read-memory-boundary' );
 		try {
 			$file = $directory . '/request.json';
@@ -276,7 +277,7 @@ final class ReadMemoryTest extends TestCase {
 						'state'     => $state,
 						'wordpress' => $wordpress,
 						'work'      => $directory . '/work',
-					],
+					] + $more,
 					JSON_THROW_ON_ERROR
 				)
 			);
@@ -358,18 +359,61 @@ final class ReadMemoryTest extends TestCase {
 	}
 
 	/**
+	 * Groups and pieces of large blobs, the MiB that other code keeps once a range has arrived,
+	 * and for a check how many first blobs a piece takes, the offset of the range at which other
+	 * code keeps its memory, and how many blobs are not verified.
+	 *
+	 * @return iterable<string, array{string, list<string>, array<string, int>, int}>
+	 */
+	public static function taken(): iterable {
+		yield 'restore: one full chunk' => [ 'restore', [ 'raw:8388608' ], [], 0 ];
+		yield 'restore: two blobs of 3 MiB' => [ 'restore', [ 'raw:3145728', 'raw:3145728' ], [], 0 ];
+		yield 'restore: three blobs of 3 MiB' => [ 'restore', [ 'raw:3145728', 'raw:3145728', 'raw:3145728' ], [ 'taken' => 10 ], 0 ];
+		yield 'check: one full chunk' => [ 'check', [ 'raw:8388608' ], [], 1 ];
+		yield 'check: a piece of two blobs of 3 MiB' => [ 'check', [ 'raw:3145728', 'raw:3145728' ], [ 'piece' => 2 ], 1 ];
+		yield 'check: a piece of three blobs of 2.5 MiB' => [
+			'check',
+			[ 'raw:2621440', 'raw:2621440', 'raw:2621440' ],
+			[
+				'piece' => 3,
+				'taken' => 10,
+			],
+			2,
+		];
+		yield 'check: a second piece of a blob of 40 KB and one of 3 MiB' => [
+			'check',
+			[ 'raw:3145728', 'raw:3145728', 'raw:40000', 'raw:3145728' ],
+			[
+				'piece'    => 2,
+				'taken'    => 10,
+				'taken_at' => 2 * 3145760,
+			],
+			1,
+		];
+	}
+
+	/**
 	 * Memory that other code keeps once a range has arrived, which the budget could not count
 	 * before the download: the reader measures again before it opens a blob. A restore refuses
-	 * the blob, a check verifies the pack's hash and header and reports the blob as not
-	 * verified, where each ran into PHP's limit before.
+	 * the blob, a check verifies the pack's hash and header and reports the blobs that no longer
+	 * fit as not verified, where each ran into PHP's limit before. In a group or piece of more
+	 * than one, every blob but the last is opened beside the whole range: counted as the last,
+	 * which lets the range go, the first one runs into PHP's limit. A second piece gives back
+	 * no more than its own bytes.
+	 *
+	 * @param list<string>       $blobs The blobs, as kind:bytes.
+	 * @param array<string, int> $more  What else the fixture is told.
 	 */
-	public function test_memory_that_other_code_takes_once_a_range_has_arrived_is_refused_and_not_run_into(): void {
-		$restore = self::boundary( 'restore', [ 'raw:8388608' ], 'taken', true );
-		self::assertSame( 'restore_blob_memory: The next blob of the restore does not fit beside the memory already in use.', $restore['outcome'] );
-		$check = self::boundary( 'check', [ 'raw:8388608' ], 'taken', true );
-		self::assertSame( 'read', $check['outcome'], (string) json_encode( $check ) );
-		self::assertSame( [ 'warning:pack_memory: 1 of the 1 blobs of the pack could not be opened in the memory that PHP has left and were not verified; the pack matches its name and its header the index. Run restic check --read-data from another computer to verify them.' ], $check['findings'] ?? null );
-		self::assertSame( 1, $check['verified'] ?? null, 'Only the tree.' );
+	#[DataProvider( 'taken' )]
+	public function test_memory_that_other_code_takes_once_a_range_has_arrived_is_refused_and_not_run_into( string $job, array $blobs, array $more, int $unverified ): void {
+		$result = self::boundary( $job, $blobs, 'taken', true, $more );
+		if ( 'restore' === $job ) {
+			self::assertSame( 'restore_blob_memory: The next blob of the restore does not fit beside the memory already in use.', $result['outcome'] );
+			return;
+		}
+		self::assertSame( 'read', $result['outcome'], (string) json_encode( $result ) );
+		self::assertSame( [ 'warning:pack_memory: ' . sprintf( '%d of the %d blobs', $unverified, count( $blobs ) ) ], array_map( static fn ( string $finding ): string => (string) preg_replace( '/ blobs .*/', ' blobs', $finding ), $result['findings'] ?? [] ) );
+		self::assertSame( 1 + count( $blobs ) - $unverified, $result['verified'] ?? null, 'The tree and the blobs that fitted.' );
 	}
 
 	public function test_a_check_with_less_than_a_block_left_says_that_it_could_not_read_the_pack(): void {
