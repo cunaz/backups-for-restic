@@ -915,7 +915,7 @@ final class CheckRun {
 		foreach ( $entries as $position => $entry ) {
 			if ( 'misplaced' === $statuses[ $position ] ) {
 				$header_right = false;
-				$this->find( 'error', 'pack_header', $pack, 'A blob in the pack header is not indexed at this place: ' . $entry->id->hex() );
+				$this->find( 'error', 'pack_header', $pack, 'A blob in the pack header is not indexed as the header lists it: ' . $entry->id->hex() );
 			} elseif ( 'oversized' === $statuses[ $position ] ) {
 				$this->find( 'error', 'blob_corrupt', $entry->id->hex(), 'The pack header gives the data blob a length that restic never writes.' );
 			} elseif ( 'compressed' === $statuses[ $position ] ) {
@@ -1036,9 +1036,11 @@ final class CheckRun {
 	}
 
 	/**
-	 * Decides what reading a header entry can tell: misplaced (the index does not lead to it),
-	 * oversized (a data blob whose stored or content length restic never writes: damage, not a
-	 * blob too large for the memory left), compressed (zstd is missing), or verify.
+	 * Decides what reading a header entry can tell: misplaced (the index does not lead to it, or
+	 * lists it in this pack at another place or with another stored or content length, as restic
+	 * compares the whole entry), oversized (a data blob whose stored or content length restic
+	 * never writes: damage, not a blob too large for the memory left), compressed (zstd is
+	 * missing), or verify.
 	 *
 	 * @param IndexSet  $index Index.
 	 * @param string    $pack  Pack ID (hex).
@@ -1047,7 +1049,7 @@ final class CheckRun {
 	 */
 	private function entry_status( IndexSet $index, string $pack, PackEntry $entry ): string {
 		$location = $index->find( $entry->id, $entry->type );
-		if ( null === $location || ( $location->pack->hex() === $pack && ( $location->entry->offset !== $entry->offset || $location->entry->length !== $entry->length ) ) ) {
+		if ( null === $location || ( $location->pack->hex() === $pack && ( $location->entry->offset !== $entry->offset || $location->entry->length !== $entry->length || $location->entry->uncompressed_length !== $entry->uncompressed_length ) ) ) {
 			return 'misplaced';
 		}
 		if ( BlobType::Data === $entry->type && ( $entry->uncompressed_length > RabinChunker::MAX_SIZE || $entry->length > BlobBatch::max_length( $entry ) ) ) {

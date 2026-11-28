@@ -1334,11 +1334,12 @@ final class CheckTest extends TestCase {
 	/**
 	 * Stores a pack whose blobs the index lists, and gives its name. The blobs are random bytes
 	 * of the given sizes, or, with $text, words that zstd compresses, stored compressed. Blobs
-	 * after the first $indexed ones are in the pack's header but not in the index.
+	 * after the first $indexed ones are in the pack's header but not in the index. The header and
+	 * the index can give the content of a compressed blob a length that is longer by some bytes.
 	 *
 	 * @param list<int> $sizes Blob sizes.
 	 */
-	private function add_pack( array $sizes, bool $text = false, ?int $indexed = null ): string {
+	private function add_pack( array $sizes, bool $text = false, ?int $indexed = null, int $header_more = 0, int $index_more = 0 ): string {
 		$cipher  = $this->repository->cipher();
 		$body    = '';
 		$header  = '';
@@ -1347,8 +1348,8 @@ final class CheckTest extends TestCase {
 			$content = $text ? substr( str_repeat( 'blob ' . $number . ' of a text that compresses well ', intdiv( $size, 20 ) + 1 ), 0, $size ) : random_bytes( $size );
 			$id      = Id::of( $content );
 			$sealed  = $cipher->seal( $text ? (string) zstd_compress( $content, 3 ) : $content );
-			$header .= $text ? chr( 2 ) . pack( 'VV', strlen( $sealed ), $size ) . $id->bytes() : chr( 0 ) . pack( 'V', strlen( $sealed ) ) . $id->bytes();
-			$entry   = new PackEntry( BlobType::Data, $id, strlen( $body ), strlen( $sealed ), $text ? $size : 0 );
+			$header .= $text ? chr( 2 ) . pack( 'VV', strlen( $sealed ), $size + $header_more ) . $id->bytes() : chr( 0 ) . pack( 'V', strlen( $sealed ) ) . $id->bytes();
+			$entry   = new PackEntry( BlobType::Data, $id, strlen( $body ), strlen( $sealed ), $text ? $size + $index_more : 0 );
 			if ( null === $indexed || $number < $indexed ) {
 				$entries[] = $entry;
 			}
@@ -1568,6 +1569,39 @@ final class CheckTest extends TestCase {
 			[ $findings, $ranges ] = $this->read_one_pack( $name, static fn (): MemoryBudget => self::leaving( $three - 1 ) );
 			self::assertSame( [], $findings );
 			self::assertSame( 2 + 2 + 1, $ranges, 'One byte less, and the piece ends before the third blob.' );
+		} finally {
+			unset( $this->backend->objects['data'][ $name ] );
+		}
+	}
+
+	/**
+	 * @return iterable<string, array{string, int}>
+	 */
+	public static function content_lengths(): iterable {
+		foreach ( [ 'index', 'header' ] as $wrong ) {
+			yield 'the ' . $wrong . ' wrong, memory enough' => [ $wrong, 64 ];
+			yield 'the ' . $wrong . ' wrong, memory short' => [ $wrong, 6 ];
+		}
+	}
+
+	/**
+	 * A pack whose header gives a compressed blob of 3 MiB another content length than the index,
+	 * both authenticated, as a writer that records wrong lengths makes them; its name matches its
+	 * content. restic compares the whole entry. The check compared offset and stored length only:
+	 * it found nothing when the index was wrong, a damaged blob when the header was, and with
+	 * memory short the warning pack_memory, which says that the header matches the index. The
+	 * pack's header is the error now, whatever memory is left, and the blob is not opened.
+	 */
+	#[DataProvider( 'content_lengths' )]
+	public function test_a_content_length_that_differs_in_header_and_index_is_a_header_error_whatever_memory_is_left( string $wrong, int $room ): void {
+		if ( ! Compression::available() ) {
+			self::markTestSkipped( 'Needs the zstd extension.' );
+		}
+		$name = $this->add_pack( [ 3 * 1048576 ], true, null, 'header' === $wrong ? 1 : 0, 'index' === $wrong ? 1 : 0 );
+		try {
+			[ $result ] = $this->check_with_budget( static fn (): MemoryBudget => self::leaving( $room * 1048576 ) );
+			self::assertSame( [ 'error:pack_header:' . $name ], array_map( static fn ( array $finding ): string => $finding['severity'] . ':' . $finding['code'] . ':' . $finding['object'], $result['findings'] ), 'Nothing else is found, about the blob neither.' );
+			self::assertStringStartsWith( 'A blob in the pack header is not indexed as the header lists it: ', $result['findings'][0]['message'] );
 		} finally {
 			unset( $this->backend->objects['data'][ $name ] );
 		}
