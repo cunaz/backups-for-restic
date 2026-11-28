@@ -97,18 +97,48 @@ final class TableFileTest extends TestCase {
 	}
 
 	/**
-	 * A header line is read with the bound of a definition, CreateStatement::MAX_BYTES, not with
-	 * the 16 MiB of a row's statement: a definition one byte longer is refused as it is read.
+	 * The header and the definition are read with the bound of a definition,
+	 * CreateStatement::MAX_BYTES, not with the 16 MiB of a row's statement. A line of exactly that
+	 * many bytes is read to its end, as the first line of the header shows, which then differs from
+	 * the header; one byte more is refused as it is read, a header line as a definition, and not by
+	 * the parser, which would refuse such a definition too. The test holds one such line at a time
+	 * and parses none: the unit suite runs under its memory limit, and a test that leaves PHP with
+	 * more memory taken can make a later one refuse.
 	 */
 	public function test_a_definition_line_is_read_with_the_bound_of_a_definition(): void {
-		$sql      = (string) preg_replace( '/^CREATE TABLE .*$/m', 'CREATE TABLE `wp_rows` (`a` int COMMENT \'' . str_repeat( 'x', CreateStatement::MAX_BYTES ) . '\') ENGINE=InnoDB;', StagedDump::table() );
-		$manifest = StagedDump::write( $this->directory, $sql );
+		$this->assert_refused( 'The staged database table header differs from the dump format.', self::with_line( 0, CreateStatement::MAX_BYTES ) );
+		$this->assert_refused( 'A staged database statement is missing, too large or unfinished.', self::with_line( 0, CreateStatement::MAX_BYTES + 1 ) );
+		$this->assert_refused( 'A staged database statement is missing, too large or unfinished.', self::with_line( 7, CreateStatement::MAX_BYTES + 1 ) );
+	}
+
+	/**
+	 * Expects the table file of a dump to be refused when it is opened.
+	 *
+	 * @param string $message The text of the refusal.
+	 * @param string $sql     Dump of one table.
+	 */
+	private function assert_refused( string $message, string $sql ): void {
 		try {
-			new TableFile( $this->directory, $manifest, 0, 'shadow', 'owner' );
-			self::fail( 'A definition beyond its bound was read.' );
+			new TableFile( $this->directory, StagedDump::write( $this->directory, $sql ), 0, 'shadow', 'owner' );
+			self::fail( 'The table file was opened.' );
 		} catch ( FormatException $refused ) {
-			self::assertSame( 'A staged database statement is missing, too large or unfinished.', $refused->getMessage() );
+			self::assertSame( $message, $refused->getMessage() );
 		}
+	}
+
+	/**
+	 * The dump of StagedDump::table() with one line, by its number from 0, padded to the given
+	 * length without its line feed: 0 is the first line of the header, 7 the definition.
+	 *
+	 * @param int $index  Number of the line.
+	 * @param int $bytes  Length of the line.
+	 * @return string Dump of one table.
+	 */
+	private static function with_line( int $index, int $bytes ): string {
+		$lines           = explode( "\n", StagedDump::table() );
+		$lines[ $index ] = str_pad( substr( $lines[ $index ], 0, 16 ), $bytes, 'x' );
+		self::assertSame( $bytes, strlen( $lines[ $index ] ) );
+		return implode( "\n", $lines );
 	}
 
 	/** A row's statement keeps the bound of the importer, 16 MiB, beyond that of a definition. */
