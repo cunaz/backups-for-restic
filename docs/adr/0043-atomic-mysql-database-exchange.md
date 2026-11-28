@@ -805,9 +805,16 @@ this plugin in the backup's list, with and without its file, in the earlier list
 and one that appears after the review; a site whose tables and connection use latin1, with a
 role, a capability and a plugin path that are not ASCII, through review, apply, undo review and
 undo, and one whose utf8mb4 connection converts into latin1 tables; and the review of an undo
-that the policy blocks while another session holds the private tables. Unit tests cover the
-gate's record of the job that admitted a request and the marker that expires after two
-minutes. On a real WordPress the integration suite shows an apply driven by WP-Cron, an undo
+that the policy blocks while another session holds the private tables. Since 2026-11-28 they
+also cover a policy that refuses the administrator after the preflight, before the site goes
+into maintenance, and one that refuses only when the admitted request comes, which then changes
+no table; another updater's marker in place of the job's, which stops the exchange in the
+admitted request and stays; an exchange that committed in a request that ended before recording
+it, which the next tick records and ends maintenance for, also where its refresh fails; and a
+copy of this plugin written back into the private list, which the write barrier refuses. Unit
+tests cover the gate's record of the job that admitted a request, the marker that expires after
+two minutes, which jobs wait for an admitted request, and the name of the site's character set.
+On a real WordPress the integration suite shows an apply driven by WP-Cron, an undo
 driven by the page's ticks with the control token, during which a request without it and a
 WP-CLI command that loads the site's plugins do not run the exchange, an apply driven by two
 WP-CLI runs, and an undo whose earlier list names three copies of this plugin; before the
