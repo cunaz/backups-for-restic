@@ -1506,6 +1506,31 @@ final class DatabaseChangesTest extends TestCase {
 		self::assertSame( [ $long->id ], array_column( $this->changes( $this->server() )->foreign_bindings()['jobs'], 'job' ) );
 	}
 
+	public function test_a_binding_record_of_another_kind_cannot_be_read_and_one_at_its_bounds_can(): void {
+		$number = 2;
+		foreach ( [
+			'a job of another type'      => [ JobType::DatabaseUndo, [] ],
+			'a prefix of another form'   => [ JobType::DatabaseApply, [ 'prefix' => 'wp-' ] ],
+			'a fingerprint not a string' => [ JobType::DatabaseApply, [ 'fingerprint' => 5 ] ],
+			'a token not a string'       => [ JobType::DatabaseApply, [ 'token' => 5 ] ],
+			'a count not an integer'     => [ JobType::DatabaseApply, [ 'count' => '2' ] ],
+			'no table'                   => [ JobType::DatabaseApply, [ 'count' => 0 ] ],
+			'more tables than an import' => [ JobType::DatabaseApply, [ 'count' => SwapCatalog::MAX_TABLES + 1 ] ],
+			'as many as an import takes' => [ JobType::DatabaseApply, [ 'count' => SwapCatalog::MAX_TABLES ] ],
+		] as $case => [ $type, $change ] ) {
+			$job        = new Job( sprintf( '20260101T00000%dZ-aaaaaa', $number++ ), $type, 'manual', $this->clock->seconds );
+			$job->state = JobState::Failed;
+			$job->data  = [ 'database_owner' => $change + self::binding( str_repeat( 'c', 32 ), self::OTHER ) ];
+			$readable   = 'as many as an import takes' === $case;
+			self::assertSame( $readable, DatabaseGeneration::readable( $job ), $case );
+			if ( $readable ) {
+				// It names its tables, of every ordinal, as any other record of another server.
+				self::assertSame( 'foreign', DatabaseGeneration::place( ( new SwapCatalog( $this->server() ) )->facts(), $job ) );
+				self::assertCount( 3 + 2 * SwapCatalog::MAX_TABLES, DatabaseGeneration::names( $this->server(), $job )['tables'] );
+			}
+		}
+	}
+
 	public function test_a_binding_whose_fingerprint_or_prefix_changed_after_the_review_of_its_discard_is_not_discarded(): void {
 		$job    = $this->moved( '20260101T000001Z-aaaaaa' );
 		$review = $this->changes( $this->server() )->discard_review( $job->id, 7 );
