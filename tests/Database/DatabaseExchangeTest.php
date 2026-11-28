@@ -3018,4 +3018,22 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertFileDoesNotExist( $services['site'] . '/.maintenance' );
 		self::assertSame( 'live-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
 	}
+
+	public function test_an_admitted_request_that_comes_when_the_maintenance_ended_neither_renews_it_nor_exchanges(): void {
+		$this->mysql_only();
+		$services = $this->services();
+		$job      = self::in_maintenance( $services );
+		// WordPress booted the request under the marker in the last moment of the window, and the
+		// request reaches the exchange after the marker stopped holding the site: ordinary
+		// requests may have booted with every plugin since. Before, it renewed the marker over
+		// them and exchanged.
+		$marker = $services['site'] . '/.maintenance';
+		self::assertTrue( touch( $marker, time() - DatabaseChanges::WINDOW ) );
+		$stopped = self::advance( $services['runner'], $job );
+		self::assertSame( JobState::Failed, $stopped->state );
+		self::assertSame( 'database_exchange_unadmitted', $stopped->error?->code );
+		self::assertFileDoesNotExist( $marker );
+		self::assertSame( 'live-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
+		self::assertNotContains( 'The database exchange ran in a request that WordPress started in maintenance.', array_column( $services['jobs']->log( $stopped )->read( 50 ), 'message' ) );
+	}
 }

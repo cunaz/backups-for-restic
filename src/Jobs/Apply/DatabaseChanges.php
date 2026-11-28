@@ -1087,14 +1087,18 @@ final readonly class DatabaseChanges implements StepProvider {
 			$this->jobs->log( $job )->write( 'info', 'The site is in maintenance; the database exchange waits for a request that WordPress starts in it, which loads only this plugin.' );
 			return false;
 		}
-		if ( ! ( $this->site->admitted )( $job->id ) ) {
-			if ( microtime( true ) - $entered < self::WINDOW ) {
-				// This request holds the plugins of the generation that is live now.
-				return false;
-			}
+		$admitted = ( $this->site->admitted )( $job->id );
+		if ( ! $this->maintenance->holds( $job->id, $directory, self::WINDOW ) ) {
+			// The marker no longer holds the site, nor admits a request. An admitted request that
+			// finds so booted under it, but ordinary requests may have booted with every plugin
+			// since it stopped: the marker is not renewed for them.
 			unset( $job->data['database_maintenance'] );
 			$this->maintenance->release( $job->id, $directory );
-			JobConflict::raise( 'No request that WordPress started in maintenance came to run the database exchange in time.', [ 'code' => 'database_exchange_unadmitted' ] );
+			JobConflict::raise( $admitted ? 'The request that was to run the database exchange came when the maintenance for it had ended.' : 'No request that WordPress started in maintenance came to run the database exchange in time.', [ 'code' => 'database_exchange_unadmitted' ] );
+		}
+		if ( ! $admitted ) {
+			// This request holds the plugins of the generation that is live now.
+			return false;
 		}
 		$this->maintenance->enter( $job->id, $directory, self::grant( $job ), self::WINDOW );
 		$attempted = false;

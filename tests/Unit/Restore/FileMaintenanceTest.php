@@ -308,6 +308,39 @@ final class FileMaintenanceTest extends TestCase {
 		}
 	}
 
+	public function test_a_marker_holds_the_site_until_it_expires_and_another_in_its_place_is_refused(): void {
+		$root = TempDir::create( 'maintenance' );
+		try {
+			$dir     = $this->enter( $root, '', 60 );
+			$marker  = $root . '/.maintenance';
+			$service = new FileMaintenance( $root );
+			self::assertTrue( $service->holds( self::ID, $dir, 60 ) );
+			// As the gate finds it for a request that boots now: shortly before the expiry it still
+			// holds, at the expiry it holds no more.
+			self::assertTrue( touch( $marker, time() - 55 ) );
+			self::assertTrue( $service->holds( self::ID, $dir, 60 ) );
+			self::assertSame( 0.0, self::boot( $root, [ 'doing_cron' => true ] )['upgrading'] );
+			self::assertTrue( touch( $marker, time() - 60 ) );
+			self::assertFalse( $service->holds( self::ID, $dir, 60 ) );
+			self::assertNull( self::boot( $root, [ 'doing_cron' => true ] )['admitted'] );
+			// Another marker in its place is not this job's maintenance, and not an expired one.
+			self::assertTrue( unlink( $marker ) );
+			self::assertFalse( $service->holds( self::ID, $dir, 60 ), 'Without a marker the site is not in maintenance.' );
+			self::assertNotFalse( file_put_contents( $marker, '<?php $upgrading = ' . time() . ';' ) );
+			try {
+				$service->holds( self::ID, $dir, 60 );
+				self::fail( 'Another updater\'s marker was taken for this job\'s.' );
+			} catch ( StorageFailed $refused ) {
+				self::assertSame( 'maintenance_failed', $refused->context()['code'] ?? null );
+			}
+			self::assertTrue( unlink( $marker ) );
+			$service->release( self::ID, $dir );
+			self::assertFalse( $service->holds( self::ID, $dir, 60 ), 'A released marker holds nothing.' );
+		} finally {
+			TempDir::remove( $root );
+		}
+	}
+
 	public function test_marker_remains_the_same_inode_between_ticks_and_expires_after_interruption(): void {
 		$root = TempDir::create( 'maintenance' );
 		try {

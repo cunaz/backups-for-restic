@@ -102,6 +102,36 @@ final readonly class FileMaintenance {
 	}
 
 	/**
+	 * Whether this job's marker holds the site in maintenance now, as the maintenance gate finds
+	 * it for a request that boots now (FileMaintenanceGate::stamp()): the active marker is this
+	 * job's own, and its last renewal is less than the expiry ago. A renewal only moves that time
+	 * on, so a request that the marker admitted when WordPress booted it, and that finds it
+	 * holding now, booted in a maintenance that has held the site ever since: no request has
+	 * booted without it meanwhile.
+	 *
+	 * @param string $id Job ID.
+	 * @param string $directory Private job directory.
+	 * @param int    $expiry Seconds after a renewal at which the marker stops holding the site, as rendered into it.
+	 * @return bool Whether the marker holds the site; false once it expired or was removed.
+	 * @throws StorageFailed If the job identity or root is invalid, or, with the code maintenance_failed, another marker took the place of this job's.
+	 */
+	public function holds( string $id, string $directory, int $expiry ): bool {
+		$this->require_directory( $id, $directory );
+		$temp   = $directory . '/maintenance.php';
+		$marker = $this->root . '/.maintenance';
+		clearstatcache( true );
+		$ours = is_file( $temp ) && ! is_link( $temp ) ? lstat( $temp ) : false;
+		if ( false === $ours || ( ! file_exists( $marker ) && ! is_link( $marker ) ) ) {
+			return false;
+		}
+		$active = is_file( $marker ) && ! is_link( $marker ) ? lstat( $marker ) : false;
+		if ( false === $active || $ours['dev'] !== $active['dev'] || $ours['ino'] !== $active['ino'] ) {
+			StorageFailed::raise( 'The active WordPress maintenance marker has changed.', [ 'code' => 'maintenance_failed' ] );
+		}
+		return time() - $active['mtime'] < max( 1, min( FileMaintenanceGate::CORE_EXPIRY, $expiry ) );
+	}
+
+	/**
 	 * Clears only the inode hard-linked to this job's private marker. A killed worker
 	 * leaves its private name intact for a later tick, including cancellation cleanup.
 	 *
