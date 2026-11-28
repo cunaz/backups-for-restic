@@ -119,13 +119,13 @@ final class RestoreBlobBatchTest extends TestCase {
 
 	/**
 	 * Gives the repository a budget that leaves exactly the given bytes for reading blobs:
-	 * MemoryBudget::measure() sees the memory reserved now.
+	 * MemoryBudget::measure() sees the memory reserved now, and keeps its margin beside them.
 	 */
 	private function leave( int $bytes ): void {
 		do {
 			gc_mem_caches();
 			$reserved = memory_get_usage( true );
-			$this->repository->limit_memory( new MemoryBudget( $reserved + $bytes ) );
+			$this->repository->limit_memory( new MemoryBudget( $reserved + $bytes + MemoryBudget::MARGIN ) );
 			gc_mem_caches();
 		} while ( memory_get_usage( true ) !== $reserved );
 	}
@@ -464,7 +464,7 @@ final class RestoreBlobBatchTest extends TestCase {
 			new SystemRandom()
 		);
 		gc_mem_caches();
-		$repository->limit_memory( new MemoryBudget( memory_get_usage( true ) + $alone ) );
+		$repository->limit_memory( new MemoryBudget( memory_get_usage( true ) + $alone + MemoryBudget::MARGIN ) );
 		$written = [];
 		try {
 			BlobBatch::read(
@@ -556,7 +556,7 @@ final class RestoreBlobBatchTest extends TestCase {
 		// Small strings made and let go: PHP keeps their blocks until it gives them back.
 		$churn();
 		$kept = memory_get_usage( true );
-		$this->repository->limit_memory( new MemoryBudget( $kept + $two ) );
+		$this->repository->limit_memory( new MemoryBudget( $kept + $two + MemoryBudget::MARGIN ) );
 		self::assertSame( self::digests( $values ), $this->read_digests( $ids, 0 ) );
 		self::assertSame( $kept, memory_get_usage( true ), 'The group fitted beside what PHP kept: nothing was given back.' );
 		// The blocks that giving back frees, as the budget measures it.
@@ -565,7 +565,7 @@ final class RestoreBlobBatchTest extends TestCase {
 		self::assertGreaterThanOrEqual( 4 * MemoryBudget::BLOCK, $freed, 'The strings took blocks of their own.' );
 		$churn();
 		$kept = memory_get_usage( true );
-		$this->repository->limit_memory( new MemoryBudget( $kept + $two - intdiv( $freed, 2 ) ) );
+		$this->repository->limit_memory( new MemoryBudget( $kept + $two + MemoryBudget::MARGIN - intdiv( $freed, 2 ) ) );
 		self::assertSame( self::digests( $values ), $this->read_digests( $ids, 0 ), 'Without what PHP kept, the group fits whole.' );
 		self::assertSame( 2, $this->counted->loads['data'] );
 	}

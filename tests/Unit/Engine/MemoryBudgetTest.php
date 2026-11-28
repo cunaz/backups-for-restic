@@ -711,11 +711,14 @@ final class MemoryBudgetTest extends TestCase {
 		unset( $range, $kept );
 	}
 
-	public function test_the_room_for_blobs_is_what_the_limit_leaves_beside_the_reserved_memory(): void {
+	public function test_the_room_for_blobs_is_what_the_limit_leaves_beside_the_reserved_memory_and_a_block(): void {
 		$reserved = self::reserved();
 		$budget   = new MemoryBudget( $reserved + 30 * self::MIB );
 		$room     = $budget->measure();
-		self::assertSame( 30 * self::MIB, $room );
+		self::assertSame( 30 * self::MIB - self::BLOCK, $room, 'A read keeps one block free beyond what it counts.' );
+		self::assertSame( self::BLOCK, MemoryBudget::MARGIN );
+		self::assertSame( 1, ( new MemoryBudget( $reserved + self::BLOCK + 1 ) )->measure() );
+		self::assertSame( 0, ( new MemoryBudget( $reserved + self::BLOCK ) )->measure(), 'The block alone leaves nothing.' );
 		self::assertSame( 0, ( new MemoryBudget( $reserved - self::BLOCK ) )->measure(), 'Never less than nothing.' );
 		try {
 			MemoryBudget::refuse_blob(
@@ -730,8 +733,8 @@ final class MemoryBudgetTest extends TestCase {
 			self::assertSame(
 				[
 					'memory_limit' => $reserved + 30 * self::MIB,
-					'available'    => 30 * self::MIB,
-					'blob_bytes'   => 30 * self::MIB + 1,
+					'available'    => 30 * self::MIB - self::BLOCK,
+					'blob_bytes'   => 30 * self::MIB - self::BLOCK + 1,
 					'code'         => 'restore_blob_memory',
 				],
 				$error->context()

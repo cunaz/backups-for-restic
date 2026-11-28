@@ -240,7 +240,7 @@ final class Messages {
 			],
 			'restore_blob_memory'            => [
 				'message' => __( 'PHP has too little memory left to restore the next part of a file.', 'backups-for-restic' ),
-				'hint'    => __( 'A file is restored in parts of up to 8 MiB. Reading a part takes about three times its size while it arrives, and a compressed part also twice its decoded size and 2 MiB that the decompressor keeps free. PHP takes memory in blocks of 2 MiB, so even a part of a few kilobytes can need up to 4 MiB. WordPress, the other plugins and the repository index share PHP\'s memory limit. Raise the memory limit for WordPress (WP_MAX_MEMORY_LIMIT) or ask your host to increase memory_limit, then start the restore again. You can also restore the snapshot with restic on another computer.', 'backups-for-restic' ),
+				'hint'    => __( 'A file is restored in parts of up to 8 MiB. Reading a part takes about three times its size while it arrives, and a compressed part also twice its decoded size and 2 MiB that the decompressor keeps free. PHP takes memory in blocks of 2 MiB, so even a part of a few kilobytes can need up to 4 MiB, and the restore keeps one more block free for what PHP and other code take meanwhile. WordPress, the other plugins and the repository index share PHP\'s memory limit. Raise the memory limit for WordPress (WP_MAX_MEMORY_LIMIT) or ask your host to increase memory_limit, then start the restore again. You can also restore the snapshot with restic on another computer.', 'backups-for-restic' ),
 			],
 			'decompression_limit'            => [
 				'message' => __( 'A repository object is too large for PHP to decompress safely.', 'backups-for-restic' ),

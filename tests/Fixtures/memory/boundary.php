@@ -2,8 +2,10 @@
 /**
  * Reads a group of blobs at the exact boundary of the job's memory budget, for
  * ReadMemoryTest: PHP's memory limit leaves, beside the memory reserved before the read,
- * exactly what the budget says that reading the group takes (MemoryBudget::range()). The
- * budget lets the group through by zero bytes; what happens then is printed.
+ * exactly what the budget says that reading the group takes (RangePlan), and the budget keeps
+ * its block beyond that (MemoryBudget::MARGIN) above PHP's limit. The budget lets the group
+ * through by zero bytes, and the read has no more room than it counted; what happens then is
+ * printed.
  *
  * The request names the job (a restore through BlobBatch, or a check that verifies the
  * group's pack), the blobs, whether every response is held three times as WordPress holds it
@@ -266,7 +268,9 @@ $tighten = static function ( Repository $repository ) use ( $need, $request, $fi
 	}
 	// phpcs:ignore WordPress.PHP.IniSet.memory_limit_Disallowed -- The budget reads PHP's own limit; this process sets it as a host would.
 	ini_set( 'memory_limit', (string) $limit );
-	$repository->limit_memory( MemoryBudget::from_ini( (string) ini_get( 'memory_limit' ) ) );
+	// The budget keeps a block free beyond what it counts (MemoryBudget::MARGIN). Here PHP's own
+	// limit leaves only what it counts: the read must fit into that.
+	$repository->limit_memory( new MemoryBudget( $limit + MemoryBudget::MARGIN ) );
 };
 
 try {

@@ -1214,11 +1214,11 @@ final class CheckTest extends TestCase {
 
 	/**
 	 * A budget that leaves the given bytes for reading packs: MemoryBudget::measure() sees the
-	 * memory reserved now.
+	 * memory reserved now, and keeps its margin beside them.
 	 */
 	private static function leaving( int $bytes ): MemoryBudget {
 		gc_mem_caches();
-		return new MemoryBudget( memory_get_usage( true ) + $bytes );
+		return new MemoryBudget( memory_get_usage( true ) + $bytes + MemoryBudget::MARGIN );
 	}
 
 	public function test_with_memory_enough_the_packs_are_read_in_the_pieces_they_were_read_in_before(): void {
@@ -1886,7 +1886,7 @@ final class CheckTest extends TestCase {
 			static function () use ( $churn, $need, $freed ): MemoryBudget {
 				// Small strings made and let go: PHP keeps their blocks until it gives them back.
 				$churn();
-				return new MemoryBudget( memory_get_usage( true ) + $need - intdiv( $freed, 2 ) );
+				return new MemoryBudget( memory_get_usage( true ) + $need + MemoryBudget::MARGIN - intdiv( $freed, 2 ) );
 			}
 		);
 		self::assertSame( [], $findings, 'Once PHP gave back what it kept, the blob fitted and was verified.' );
@@ -1901,7 +1901,7 @@ final class CheckTest extends TestCase {
 			$name,
 			static function () use ( $churn ): MemoryBudget {
 				$churn();
-				return new MemoryBudget( memory_get_usage( true ) + MemoryBudget::BLOCK - 1 );
+				return new MemoryBudget( memory_get_usage( true ) + MemoryBudget::BLOCK - 1 + MemoryBudget::MARGIN );
 			}
 		);
 		self::assertSame( [ 'error:pack_hash' ], $findings, 'Once PHP gave back what it kept, the pack was read whole.' );

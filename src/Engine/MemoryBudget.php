@@ -50,11 +50,12 @@ defined( 'ABSPATH' ) || exit;
  * PHP reports (the gap between the memory reserved and the memory in use is mostly free slots
  * of small allocations), so when the new blocks would not fit, PHP is asked (placed()). A
  * compressed blob is decoded only when the decoder finds what it requires free beside the
- * memory in use (decoding()). Nothing else is counted: no reserve beside the read, no block
- * per step, and no pages for the small allocations of a step, such as the headers of a
- * response or the nonce and tag of a blob, for which PHP found room in the blocks it holds in
- * every state of its allocator that the memory tests produce (ReadMemoryTest). The memory
- * that other code takes while a response arrives cannot be counted beforehand. A reader looks
+ * memory in use (decoding()). Nothing else is counted: no block per step, and no pages for the
+ * small allocations of a step, such as the headers of a response or the nonce and tag of a
+ * blob, for which PHP found room in the blocks it holds in every state of its allocator that
+ * the memory tests produce (ReadMemoryTest). Beside what it counts, a read keeps one block
+ * free (MARGIN), since the count is off by a block in some heaps. The memory that other code
+ * takes while a response arrives cannot be counted beforehand. A reader looks
  * once the range has arrived: when it arrived alone (arrived_alone()), the plan holds;
  * otherwise it measures again before each blob (rest()) and refuses one that no longer fits
  * instead of running into PHP's limit (ADR 0036).
@@ -99,6 +100,18 @@ final class MemoryBudget {
 
 	/** The largest allocation that PHP puts into a block; a larger one gets memory of its own. */
 	private const int LARGEST_IN_BLOCK = self::BLOCK - self::BLOCK_PAGE;
+
+	/**
+	 * What a read keeps free beyond what it counts (measure()): one block, as the index budget
+	 * and Compression::RESERVE keep 2 MiB. What a read counts is off by a block in some heaps,
+	 * always towards more: the engine's own code compiled while it reads with opcache off, the
+	 * slices of a blob that Poly1305 takes, the headers and objects of the HTTP layer, and other
+	 * code. At the boundary without the block, any of them ends the request with PHP's fatal
+	 * error, without a message; the job is retried, and a check reports the pack as unverified
+	 * with no cause. With it, a read that would have fitted into the last block is refused, or
+	 * its pack not verified, with a text that says what to do (ADR 0036).
+	 */
+	public const int MARGIN = self::BLOCK;
 
 	/**
 	 * The page that PHP rounds memory of its own up to, once it is known (page()); 0 before.
@@ -409,10 +422,10 @@ final class MemoryBudget {
 
 	/**
 	 * The bytes that reading blobs may take now: what the limit leaves beside the reserved
-	 * memory. With $give_back PHP first gives back the pages that freed strings keep for reuse
-	 * and the blocks that are free altogether, as it does itself before it refuses an
-	 * allocation; that costs time in a heap of many small strings, so a reader asks for it only
-	 * when what it reads would not fit otherwise.
+	 * memory and the block that a read keeps free (MARGIN). With $give_back PHP first gives back
+	 * the pages that freed strings keep for reuse and the blocks that are free altogether, as it
+	 * does itself before it refuses an allocation; that costs time in a heap of many small
+	 * strings, so a reader asks for it only when what it reads would not fit otherwise.
 	 *
 	 * @param bool $give_back Whether PHP gives back what it keeps first.
 	 * @return int Bytes, at least 0.
@@ -421,7 +434,7 @@ final class MemoryBudget {
 		if ( $give_back ) {
 			gc_mem_caches();
 		}
-		return max( 0, $this->limit - memory_get_usage( true ) );
+		return max( 0, $this->limit - memory_get_usage( true ) - self::MARGIN );
 	}
 
 	/**
