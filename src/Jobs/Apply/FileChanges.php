@@ -594,8 +594,10 @@ final readonly class FileChanges implements StepProvider {
 		if ( ! is_int( $cursor ) || $cursor < 0 || $cursor > $head['entries'] ) {
 			throw new JobConflict( 'The sealed file preview verification cursor is invalid.' );
 		}
-		// A pre-upgrade job may have verified rows without accounting for their payloads.
-		if ( ! isset( $job->data['verified_bytes'] ) ) {
+		// A pre-upgrade job may have verified rows without accounting for their payloads, and a
+		// document that lost its cursor checks again from the first row: a check that begins
+		// there begins with nothing counted, so that no row's space counts twice.
+		if ( 0 === $cursor || ! isset( $job->data['verified_bytes'] ) ) {
 			$cursor                      = 0;
 			$job->progress['verified']   = 0;
 			$job->data['verified_bytes'] = 0;

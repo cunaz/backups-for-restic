@@ -314,11 +314,12 @@ final class DatabaseServers {
 				continue;
 			}
 			$uptime = $answer['Uptime'] ?? '';
+			// Each server's own time, or the gate's where none was noted: never one of another server.
+			$since = $asked[ $host ] ?? $seconds;
 			if ( 1 !== preg_match( '/\A[0-9]{1,18}\z/', $uptime ) ) {
 				$problems[] = "The database server {$host} reports no readable Uptime, so it is unknown whether it ran through the gate: the database scores cannot be trusted.";
-			} elseif ( (int) $uptime < ( $asked[ $host ] ?? $seconds ) ) {
-				$seconds    = $asked[ $host ] ?? $seconds;
-				$problems[] = "The database server {$host} has run for {$uptime} seconds, but the gate started {$seconds} seconds ago: the server restarted during the gate, the tests that ran on it then failed or skipped whatever the mutation, and the database scores cannot be trusted.";
+			} elseif ( (int) $uptime < $since ) {
+				$problems[] = "The database server {$host} has run for {$uptime} seconds, but the gate started {$since} seconds ago: the server restarted during the gate, the tests that ran on it then failed or skipped whatever the mutation, and the database scores cannot be trusted.";
 			}
 			foreach ( PerformanceSchemaCheck::problems( array_intersect_key( $answer, array_flip( [ 'performance_schema', ...PerformanceSchemaCheck::COUNTERS ] ) ) ) as $problem ) {
 				$problems[] = $host . ': ' . $problem;

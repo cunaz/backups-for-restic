@@ -333,6 +333,16 @@ final class FileChangesReviewTest extends TestCase {
 		$review = $this->site->service( new SteppingClock( $this->site->clock->seconds - 3.75, 1.25 ) )->preview_undo( $apply->id );
 		self::assertArrayNotHasKey( 'undone', $review );
 		self::assertFalse( $this->undone( $apply ) );
+		// Readings three quarters of a second apart: the budget begins three quarters of a second
+		// after a whole second and ends two seconds later, and the check ends half a second before
+		// that. Both cases above begin their budget on a whole second, which a clock read without
+		// the fractions of its seconds passed as well; that one would have ended this budget at
+		// the whole second before the check ended.
+		$apply = $this->applied( [ $this->site->live . '/c3.txt' => 'three' ], false );
+		unlink( $this->site->live . '/c3.txt' );
+		$review = $this->site->service( new SteppingClock( $this->site->clock->seconds - 1.5, 0.75 ) )->preview_undo( $apply->id );
+		self::assertTrue( $review['undone'] ?? null );
+		self::assertTrue( $this->undone( $apply ) );
 	}
 
 	public function test_a_background_review_does_not_retire_an_apply_whose_sealed_plan_cannot_be_read_any_more(): void {

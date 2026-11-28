@@ -50,8 +50,18 @@ final class CliTest extends TestCase {
 	 * @return array{int, string} Exit status and output of the first run that the lock did not refuse, or of the last one.
 	 */
 	private static function unless_busy( array $arguments ): array {
+		return self::again_while_busy( static fn (): array => self::command( $arguments ) );
+	}
+
+	/**
+	 * Runs a command as unless_busy() does, however it is run: on a terminal of its own too.
+	 *
+	 * @param \Closure(): array{int, string} $run Runs the command once.
+	 * @return array{int, string} Exit status and output of the first run that the lock did not refuse, or of the last one.
+	 */
+	private static function again_while_busy( \Closure $run ): array {
 		for ( $attempt = 1; ; ++$attempt ) {
-			$answer = self::command( $arguments );
+			$answer = $run();
 			if ( ! str_contains( $answer[1], 'Error: Another request is working on the jobs of the plugin right now' ) || $attempt >= 40 ) {
 				return $answer;
 			}
@@ -755,8 +765,10 @@ final class CliTest extends TestCase {
 				self::assertStringNotContainsString( 'Success', $output );
 				$kept( $jobs[0] );
 			}
-			// Typed on a terminal, by the shell operator without a WordPress user.
-			[ $status, $output ] = $terminal( $jobs[0], TestSite::url() . "\n" );
+			// Typed on a terminal, by the shell operator without a WordPress user, and typed again
+			// while a heartbeat holds the runner lock, as the scripted confirmations below are sent
+			// again. Before, that refusal failed the test.
+			[ $status, $output ] = self::again_while_busy( static fn (): array => $terminal( $jobs[0], TestSite::url() . "\n" ) );
 			self::assertSame( 0, $status, $output );
 			self::assertStringContainsString( 'Success: The binding was discarded and nothing was dropped. Remove those of the 7 tables listed above that exist in the database ', $output );
 			$recorded = TestSite::job_document( $jobs[0] )['data']['database_discarded'] ?? [];

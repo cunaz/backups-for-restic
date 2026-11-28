@@ -65,6 +65,7 @@ export default [
 				process: 'readonly',
 				require: 'readonly',
 				setTimeout: 'readonly',
+				clearTimeout: 'readonly',
 			},
 		},
 		rules: {

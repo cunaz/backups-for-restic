@@ -80,22 +80,9 @@ final class DatabaseChangesTest extends TestCase {
 		};
 	}
 
+	/** The service on one connection. */
 	private function changes( Connection $server ): DatabaseChanges {
-		$site = realpath( $this->directory . '/site' );
-		self::assertIsString( $site );
-		return new DatabaseChanges(
-			$this->jobs,
-			new Staging( $this->directory . '/restores', $this->jobs, $this->clock ),
-			$this->clock,
-			new FixedRandom(),
-			24,
-			'wp_',
-			static fn (): Connection => $server,
-			static fn ( int $user ): array => [],
-			new FileMaintenance( $site ),
-			static function (): void {},
-			new ExchangeSite( 'backups-for-restic/backups-for-restic.php', static fn (): array => [ 'manage_options' ], static fn ( string $plugin ): bool => true )
-		);
+		return $this->changes_through( static fn (): Connection => $server );
 	}
 
 	/**

@@ -54,6 +54,15 @@ final class ApplySite {
 	public ?int $free = PHP_INT_MAX;
 
 	/**
+	 * Runs each time the job service asks the private volume for its free space, before it gets
+	 * the answer: an apply asks once for each entry, after its last check of the entry and
+	 * before the entry's first record and its first change to the live site.
+	 *
+	 * @var (\Closure(): void)|null
+	 */
+	public ?\Closure $space_asked = null;
+
+	/**
 	 * Users who may still write live files.
 	 *
 	 * @var list<int>
@@ -115,8 +124,9 @@ final class ApplySite {
 	 */
 	public function remove(): void {
 		TempDir::remove( $this->directory );
-		$this->plans      = [];
-		$this->job_writes = null;
+		$this->plans       = [];
+		$this->job_writes  = null;
+		$this->space_asked = null;
 		unset( $this->runner, $this->changes, $this->staging, $this->jobs );
 	}
 
@@ -153,7 +163,15 @@ final class ApplySite {
 
 	/** The private volume, with the free space the site reports. */
 	public function space(): FileSpace {
-		return new FileSpace( $this->jobs->storage_directory(), fn ( string $path ): ?int => $this->free );
+		return new FileSpace(
+			$this->jobs->storage_directory(),
+			function ( string $path ): ?int {
+				if ( null !== $this->space_asked ) {
+					( $this->space_asked )();
+				}
+				return $this->free;
+			}
+		);
 	}
 
 	/** The background reviews of the site, as the job service builds them. */
