@@ -269,17 +269,20 @@ final class FileChangesBackgroundTest extends TestCase {
 
 	public function test_a_background_preflight_checks_the_host_policy_and_the_free_space_before_maintenance(): void {
 		$plan                = $this->plan();
-		$apply               = $this->apply( $plan );
+		$refused             = $this->apply( $plan );
 		$this->site->allowed = false;
-		$failed              = $this->site->run_job( $apply, JobState::Failed );
+		$failed              = $this->site->run_job( $refused, JobState::Failed );
 		self::assertSame( [ 'file_writes_refused', 'preflight' ], [ $failed->error?->code, $this->site->failed_step( $failed ) ] );
 		$this->site->allowed = true;
 		$apply               = $this->apply( $plan );
 		$this->site->free    = 0;
 		$failed              = $this->site->run_job( $apply, JobState::Failed );
 		self::assertSame( [ 'file_space', 'preflight' ], [ $failed->error?->code, $this->site->failed_step( $failed ) ] );
-		// Neither entered maintenance.
-		self::assertFileDoesNotExist( $this->site->jobs->directory( $apply ) . '/maintenance.sha256' );
+		// Neither entered maintenance: the proof of a marker stays with the job that wrote one.
+		// Before, the test looked only at the second.
+		foreach ( [ $refused, $apply ] as $job ) {
+			self::assertFileDoesNotExist( $this->site->jobs->directory( $job ) . '/maintenance.sha256', $job->id );
+		}
 		$this->assert_unchanged();
 	}
 
