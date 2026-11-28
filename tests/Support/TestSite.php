@@ -798,15 +798,23 @@ final class TestSite {
 	}
 
 	/**
-	 * Runs a WP-CLI command as wp_input() does, but on a terminal of its own: script(1) gives it
-	 * a pseudo-terminal, which forwards what an administrator types and ends with the input.
-	 * The output has the terminal's line ends and the echo of the input.
+	 * Runs a WP-CLI command as wp_input() does, but on a terminal of its own: script(1) of
+	 * util-linux gives it a pseudo-terminal, which forwards what an administrator types and
+	 * ends with the input. The output has the terminal's line ends and the echo of the input.
+	 * Where no script is on the PATH, or another one whose options differ, such as BSD's, the
+	 * test is skipped with a text that says so: the integration suite fails a run in which a
+	 * test skips (failOnSkipped, and CI's check against tests/Skips/integration.txt), so no run
+	 * passes without it. Before, such a run failed with an error that did not name it.
 	 *
 	 * @param list<string> $arguments Command and arguments.
 	 * @param string       $input     What is typed.
 	 * @return array{int, string} Exit status and everything the command printed, with "\n" line ends.
 	 */
 	public static function wp_terminal( array $arguments, string $input ): array {
+		$missing = self::no_terminal();
+		if ( null !== $missing ) {
+			Assert::markTestSkipped( $missing );
+		}
 		$command = 'php -d opcache.jit=disable -d memory_limit=512M ' . escapeshellarg( self::wp_cli() ) . ' --no-color --path=' . escapeshellarg( self::root() );
 		foreach ( $arguments as $argument ) {
 			$command .= ' ' . escapeshellarg( $argument );
@@ -826,6 +834,41 @@ final class TestSite {
 		$output = (string) stream_get_contents( $pipes[1] );
 		fclose( $pipes[1] );
 		return [ proc_close( $process ), rtrim( str_replace( "\r\n", "\n", $output ), "\n" ) ];
+	}
+
+	/**
+	 * What keeps wp_terminal() from running here, or null: the script(1) that the PATH names
+	 * first, as proc_open() finds it, must be the one of util-linux, whose options it uses.
+	 */
+	private static function no_terminal(): ?string {
+		$program = null;
+		foreach ( explode( PATH_SEPARATOR, (string) getenv( 'PATH' ) ) as $directory ) {
+			if ( '' !== $directory && is_file( $directory . '/script' ) && is_executable( $directory . '/script' ) ) {
+				$program = $directory . '/script';
+				break;
+			}
+		}
+		if ( null === $program ) {
+			return 'This test needs script(1) of util-linux for a terminal of its own, and the PATH names no program script.';
+		}
+		$process = proc_open(
+			[ $program, '--version' ],
+			[
+				0 => [ 'pipe', 'r' ],
+				1 => [ 'pipe', 'w' ],
+				2 => [ 'redirect', 1 ],
+			],
+			$pipes
+		);
+		Assert::assertIsResource( $process );
+		fclose( $pipes[0] );
+		$version = trim( (string) stream_get_contents( $pipes[1] ) );
+		fclose( $pipes[1] );
+		proc_close( $process );
+		if ( str_contains( $version, 'util-linux' ) ) {
+			return null;
+		}
+		return 'This test needs script(1) of util-linux for a terminal of its own, and ' . $program . ' is another one, whose options differ: it answers --version with "' . strtok( $version . "\n", "\n" ) . '".';
 	}
 
 	/**

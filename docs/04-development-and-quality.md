@@ -362,7 +362,8 @@ warning or deprecation reaches neither a response nor a test, only these logs. T
   `database-discard`, which prints its review and digest, refuses `--yes`, a missing or wrong
   site address, a digest of another review, `--site-url` without `--digest`, a `--digest`
   without a value or an empty one, and a prompt without a terminal, and discards once the
-  address is typed on a terminal (`TestSite::wp_terminal()`, through script(1)) or passed with
+  address is typed on a terminal (`TestSite::wp_terminal()`, through the script(1) of
+  util-linux, without which the test skips and so fails the suite) or passed with
   `--site-url` and the digest of an earlier run; `database-discarded`, which lists the tables
   of a discarded binding and ends that listing with `--done`.
 - **`MultisiteTest`**: on a second WordPress that is a multisite network
