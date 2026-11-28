@@ -368,6 +368,11 @@ All notable changes are documented here. The format follows
   (`database_discard_unexpected`). While a stored job cannot be read, no binding is reviewed or
   discarded: that job may be a queued undo of the binding (`job_unreadable` or
   `job_inaccessible`, with its ID).
+- The review and the discard of a database binding ask the server who it is once. Before, they
+  asked once for the answer and the check of the binding asked again, so a connection that
+  answered the first time and failed the second ended the review with `database_discard_failed`,
+  and one whose second answer named no database with `database_binding_unreadable`, as if the
+  record of the binding were damaged.
 - After the site's original database was connected again, a new database restore stayed
   blocked with the advice to discard a binding that the Restores tab did not list and whose
   review said that the connected database holds its tables, until a heartbeat had cleaned it

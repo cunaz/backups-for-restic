@@ -293,7 +293,10 @@ database could not get rid of the binding. Since then:
   window, which the site could review again once it uses the database that holds the tables),
   and what stays (`kept`: the database that the site uses, whose tables the discard does not
   touch; the private tables wherever they are; the job and its log). Nothing is asked of the
-  database beyond its identity. The digest is built as the exchange's
+  database beyond its identity, and that once: the answer and `DatabaseGeneration::load()` take
+  the same reading. Until 2026-11-28 they read it one after the other, so a connection that
+  answered the first reading and failed the second ended the review as a database failure, or as
+  a record that cannot be read where the second answer named no database. The digest is built as the exchange's
   (`DatabaseReview::digest()`, whose version 2 the exchange and its undo keep): version 2 of
   this review, the kind `discard`, the confirming user, everything that the review shows, and
   the binding's saved table prefix and fingerprint, which it does not show in full: the

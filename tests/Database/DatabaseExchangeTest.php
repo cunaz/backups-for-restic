@@ -2437,6 +2437,47 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertSame( [], array_intersect( $own, $this->private_tables() ) );
 	}
 
+	public function test_the_review_and_the_discard_of_a_binding_ask_the_server_who_it_is_once(): void {
+		$this->mysql_only();
+		$server        = new \stdClass();
+		$server->armed = false;
+		$server->asked = 0;
+		$direct        = $this->direct;
+		// The suite's server, which once armed answers the first question of who it is and then
+		// loses the connection, as a server that goes away between two statements does.
+		$services = $this->services(
+			connection: static fn (): Connection => new class( $direct, $server ) implements Connection {
+				public function __construct( private Connection $direct, private \stdClass $server ) {}
+
+				public function rows( string $sql ): array {
+					if ( $this->server->armed && str_starts_with( $sql, 'SELECT DATABASE() AS db' ) && ++$this->server->asked > 1 ) {
+						throw new DatabaseFailed( 'Lost connection to the server.', [ 'code' => 2013 ] );
+					}
+					return $this->direct->rows( $sql );
+				}
+
+				public function execute( string $sql ): int {
+					return $this->direct->execute( $sql );
+				}
+			}
+		);
+		$applied  = self::applied( $services );
+		$moved    = self::failover( $services['jobs'], $applied );
+		$private  = $this->private_tables();
+		$expected = $services['changes']->discard_review( $moved->id, 1 );
+		// Before, the review read the identity for its answer and the generation read it again:
+		// the second reading lost the connection and the review ended with database_discard_failed.
+		$server->armed = true;
+		$review        = $services['changes']->discard_review( $moved->id, 1 );
+		self::assertSame( $expected, $review );
+		self::assertSame( 1, $server->asked );
+		$server->asked = 0;
+		$discarded     = $services['changes']->discard( $moved->id, 1, 'rest', $review['digest'] );
+		self::assertSame( [ $review['tables'], 1 ], [ $discarded['tables'], $server->asked ] );
+		self::assertArrayNotHasKey( 'database_owner', $services['jobs']->get( $moved->id )?->data ?? [ 'database_owner' => true ] );
+		self::assertSame( $private, $this->private_tables(), 'Nothing is dropped.' );
+	}
+
 	public function test_the_block_of_a_new_apply_the_list_and_the_review_follow_what_the_server_says_now(): void {
 		$this->mysql_only();
 		$server          = new \stdClass();

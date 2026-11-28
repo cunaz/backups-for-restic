@@ -64,21 +64,26 @@ final readonly class DatabaseGeneration {
 	 * asked: nothing can tell where its tables are (readable()). Before, the plan was compared
 	 * with the connected server, and only for a binding of that server: one whose owner named
 	 * another database than its plan counted as another database's where the plan's was
-	 * connected, and its discard would have forgotten both.
+	 * connected, and its discard would have forgotten both. A caller that has read the identity of
+	 * the server for its own answer passes it, so that one reading decides both: the review of a
+	 * discard read it twice until 2026-11-28, and a connection that answered the first reading and
+	 * failed the second ended that review as a database failure, or as a record that cannot be read
+	 * where the second answer named no database.
 	 *
 	 * @param Connection $connection Current SQL connection.
 	 * @param Job        $job Owning apply.
+	 * @param Facts|null $facts Identity of the connected server that the caller read (SwapCatalog::facts()), or null to ask it here.
 	 * @return self Validated ownership binding.
 	 * @throws FormatException If the filesystem document is corrupted.
 	 * @throws DatabaseFailed If this is a different server or database, or the record contradicts itself.
 	 */
-	public static function load( Connection $connection, Job $job ): self {
+	public static function load( Connection $connection, Job $job, ?array $facts = null ): self {
 		$data = self::binding( $job );
 		if ( ! self::readable( $job ) ) {
-			DatabaseFailed::raise( 'The record of the database restore does not say where its private tables are: the identity of their server and database or their names are lost, or its saved exchange plan names another database, server or number of tables.', [ 'code' => 'database_binding_unreadable' ] );
+			DatabaseFailed::raise( 'The record of the database restore does not say where its private tables are: the identity of their server and database or their names are lost, or its saved exchange plan names another database, server, table prefix or number of tables.', [ 'code' => 'database_binding_unreadable' ] );
 		}
-		$facts = ( new SwapCatalog( $connection ) )->facts();
-		$place = self::place( $facts, $job );
+		$facts ??= ( new SwapCatalog( $connection ) )->facts();
+		$place   = self::place( $facts, $job );
 		if ( 'here' !== $place ) {
 			DatabaseFailed::raise( 'The database restore belongs to another server or database. Reconnect its original database to recover its private tables.', 'foreign' === $place ? [ 'code' => 'database_exchange_foreign' ] : [] );
 		}

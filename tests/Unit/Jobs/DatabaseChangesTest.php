@@ -798,14 +798,16 @@ final class DatabaseChangesTest extends TestCase {
 
 	public function test_a_database_failure_is_written_to_the_log_of_the_job_that_holds_the_binding(): void {
 		$job = $this->stranded();
-		// The server does not answer at all, and one that answers who it is once and then fails.
+		// The server does not answer at all, and one that fails while it says who it is: it names
+		// its database and then refuses the statement that asks for its UUID. One that answers who
+		// it is is asked nothing more (test_the_review_and_the_discard_ask_the_server_who_it_is_once).
 		$once     = new class( self::UUID ) implements Connection {
 			private int $asked = 0;
 
 			public function __construct( private string $uuid ) {}
 
 			public function rows( string $sql ): array {
-				if ( ++$this->asked > 2 ) {
+				if ( ++$this->asked > 1 ) {
 					throw new DatabaseFailed( 'The database refused a restore statement.', [ 'code' => 1142 ] );
 				}
 				return str_starts_with( $sql, 'SELECT DATABASE() AS db' ) ? [
@@ -1537,5 +1539,49 @@ final class DatabaseChangesTest extends TestCase {
 		}
 		$this->jobs->save( $job );
 		self::assertSame( $review['digest'], $this->changes( $this->server() )->discard_review( $job->id, 7 )['digest'] );
+	}
+
+	public function test_the_review_and_the_discard_ask_the_server_who_it_is_once(): void {
+		$job      = $this->stranded();
+		$expected = $this->changes( $this->server() )->discard_review( $job->id, 7 );
+		// A connection that answers who it is once, then refuses a statement or names no database.
+		foreach ( [
+			'a refused statement' => static fn ( string $sql ): array => throw new DatabaseFailed( 'The database refused a restore statement.', [ 'code' => 1142 ] ),
+			'no current database' => static fn ( string $sql ): array => str_starts_with( $sql, 'SELECT DATABASE() AS db' ) ? [
+				[
+					'db'        => '',
+					'version'   => '8.4.11',
+					'read_only' => '0',
+					'name_case' => '0',
+				],
+			] : [ [ 'Value' => self::UUID ] ],
+		] as $case => $then ) {
+			$server = new class( $this->server(), $then ) implements Connection {
+				public int $asked = 0;
+
+				public function __construct( private Connection $inner, private \Closure $then ) {}
+
+				public function rows( string $sql ): array {
+					return ++$this->asked > 2 ? ( $this->then )( $sql ) : $this->inner->rows( $sql );
+				}
+
+				public function execute( string $sql ): int {
+					return $this->inner->execute( $sql );
+				}
+			};
+			// Before, the review read the identity for itself and the generation read it again: the
+			// refused statement ended the review with database_discard_failed, and a second answer
+			// without a database with database_binding_unreadable, as if the record were damaged.
+			$review = $this->changes( $server )->discard_review( $job->id, 7 );
+			self::assertSame( $expected, $review, $case );
+			self::assertSame( 2, $server->asked, $case . ': one reading of the identity, two statements.' );
+			$server->asked = 0;
+			$discarded     = $this->changes( $server )->discard( $job->id, 7, 'rest', $review['digest'] );
+			self::assertSame( $review['tables'], $discarded['tables'], $case );
+			self::assertSame( 2, $server->asked, $case );
+			self::assertSame( [ 'warning' ], array_column( $this->jobs->log( $job )->read(), 'level' ), $case . ': nothing failed.' );
+			TempDir::remove( $this->jobs->directory( $job ) );
+			$job = $this->stranded();
+		}
 	}
 }

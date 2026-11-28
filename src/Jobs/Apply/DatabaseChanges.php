@@ -618,7 +618,8 @@ final readonly class DatabaseChanges implements StepProvider {
 			$this->discard_failed( $owner, $error );
 		}
 		try {
-			DatabaseGeneration::load( $connection, $owner );
+			// From the identity read above: a second reading could fail where the first answered.
+			DatabaseGeneration::load( $connection, $owner, $facts );
 		} catch ( DatabaseFailed $error ) {
 			$code = $error->context()['code'] ?? null;
 			if ( 'database_exchange_foreign' === $code ) {
@@ -631,12 +632,9 @@ final readonly class DatabaseChanges implements StepProvider {
 			if ( null !== $code ) {
 				$this->discard_failed( $owner, $error );
 			}
-			if ( ! $facts['mariadb'] && 1 !== preg_match( DatabaseGeneration::UUID, $facts['uuid'] ) ) {
-				// Without a server UUID the connected server cannot be told apart from the original one.
-				JobConflict::raise( 'The connected database server does not report a server UUID.', [ 'code' => 'database_binding_unverified' ] );
-			}
-			// The recorded server answers, and the saved exchange plan contradicts the binding.
-			JobConflict::raise( 'The record of the private tables of this database restore cannot be read.', [ 'code' => 'database_binding_unreadable' ] );
+			// A refusal without a code is that of a server that does not say which one it is
+			// (DatabaseGeneration::place()): it cannot be told apart from the original one.
+			JobConflict::raise( 'The connected database server does not report a server UUID.', [ 'code' => 'database_binding_unverified' ] );
 		} catch ( FormatException ) {
 			JobConflict::raise( 'The record of the private tables of this database restore cannot be read.', [ 'code' => 'database_binding_unreadable' ] );
 		}
