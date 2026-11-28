@@ -224,7 +224,12 @@ All notable changes are documented here. The format follows
   the database and server of the private tables and those that the site uses now, the table
   names, and whether the undo ends with it. Its digest and review token have to be confirmed
   with the typed site address and the WordPress password, and a binding that changed after the
-  review is not discarded. `wp backups-for-restic database-discard` prints the same review and
+  review is not discarded. The digest also covers the binding's saved table prefix and
+  fingerprint, which the review does not show in full: before, a fingerprint changed to another
+  valid one after the review left the digest as it was, and the discard of that review was
+  accepted. A review of a discard made before this update, open on a page or printed for a
+  script, is refused as one of a binding that changed: open it again, or let the script read the
+  new digest. `wp backups-for-restic database-discard` prints the same review and
   asks for the site address on a terminal; a script passes both `--site-url` and the `--digest`
   of a review that an earlier run printed, and one without the other, or a digest without a
   value, is refused. `--yes` is refused, so a script of the earlier form stops with an error and

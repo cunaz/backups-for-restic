@@ -204,11 +204,14 @@ final readonly class DatabaseGeneration {
 	/**
 	 * Names every private table the binding can own, for a database administrator who has
 	 * to remove them by hand on the server that holds them. Nothing is asked of the
-	 * connected database; none of these names starts with the site's table prefix.
+	 * connected database; none of these names starts with the site's table prefix. The saved
+	 * table prefix and fingerprint come with them: the names show of the prefix only whether it
+	 * begins with an underscore, and nothing of the fingerprint, which is in the comment that
+	 * proves a table to be the restore's copy (OwnedTables), so that a review can cover both.
 	 *
 	 * @param Connection $connection Any SQL session; only the names are derived.
 	 * @param Job        $job Owning apply.
-	 * @return array{job:string,database:string,server:string,tables:list<string>} Where the tables are and their names.
+	 * @return array{job:string,database:string,server:string,tables:list<string>,prefix:string,fingerprint:string} Where the tables are, their names, and the binding's saved prefix and fingerprint.
 	 * @throws FormatException If the filesystem document is corrupted.
 	 */
 	public static function names( Connection $connection, Job $job ): array {
@@ -220,10 +223,12 @@ final readonly class DatabaseGeneration {
 			$tables[] = $owned->retained( $number );
 		}
 		return [
-			'job'      => $job->id,
-			'database' => is_string( $data['database'] ?? null ) ? $data['database'] : '',
-			'server'   => is_string( $data['uuid'] ?? null ) ? $data['uuid'] : '',
-			'tables'   => $tables,
+			'job'         => $job->id,
+			'database'    => is_string( $data['database'] ?? null ) ? $data['database'] : '',
+			'server'      => is_string( $data['uuid'] ?? null ) ? $data['uuid'] : '',
+			'tables'      => $tables,
+			'prefix'      => $data['prefix'],
+			'fingerprint' => $data['fingerprint'],
 		];
 	}
 

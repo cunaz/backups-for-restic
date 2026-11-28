@@ -485,8 +485,23 @@ final class DatabaseChangesTest extends TestCase {
 		);
 		self::assertSame( [ 'live_database', 'private_tables', 'job_record' ], DatabaseChanges::DISCARD_KEPT );
 		self::assertTrue( $review['applicable'] );
-		// Versioned and keyed to the confirming user as the review of an exchange is, by the same function.
-		self::assertSame( DatabaseReview::digest( 1, [ 'discard', 7, self::shown( $review ) ] ), $review['digest'] );
+		// Versioned and keyed to the confirming user as the review of an exchange is, by the same
+		// function, and to the saved prefix and fingerprint of the binding, which it does not show.
+		self::assertSame(
+			DatabaseReview::digest(
+				2,
+				[
+					'discard',
+					7,
+					self::shown( $review ),
+					[
+						'prefix'      => 'wp_',
+						'fingerprint' => str_repeat( 'f', 64 ),
+					],
+				]
+			),
+			$review['digest']
+		);
 		self::assertSame( $applied->data, $this->jobs->get( $applied->id )?->data, 'A review changes nothing.' );
 		self::assertSame( [], $this->jobs->log( $applied )->read(), 'A review writes nothing to the log.' );
 		// An undo whose window has ended, or whose expiry has begun, no longer ends with the discard.
@@ -537,25 +552,33 @@ final class DatabaseChangesTest extends TestCase {
 			'connected server'   => $digest( 7, $this->server( self::THIRD ) ),
 		];
 		$changes = [
-			'database'   => static function ( Job $changed ): void {
+			'database'    => static function ( Job $changed ): void {
 				$changed->data['database_owner']['database'] = 'elsewhere';
 			},
-			'server'     => static function ( Job $changed ): void {
+			'server'      => static function ( Job $changed ): void {
 				$changed->data['database_owner']['uuid'] = self::THIRD;
 			},
-			'tables'     => static function ( Job $changed ): void {
+			'tables'      => static function ( Job $changed ): void {
 				$changed->data['database_owner']['count'] = 3;
 			},
-			'names'      => static function ( Job $changed ): void {
+			'names'       => static function ( Job $changed ): void {
 				$changed->data['database_owner']['token'] = str_repeat( 'e', 32 );
 			},
-			'restore'    => static function ( Job $changed ): void {
+			// Neither changes a name: the fingerprint is in the comment that proves a table to be
+			// the restore's, and a prefix of the same first character gives the same names.
+			'fingerprint' => static function ( Job $changed ): void {
+				$changed->data['database_owner']['fingerprint'] = str_repeat( 'e', 64 );
+			},
+			'prefix'      => static function ( Job $changed ): void {
+				$changed->data['database_owner']['prefix'] = 'xy_';
+			},
+			'restore'     => static function ( Job $changed ): void {
 				$changed->data['restore'] = '20251231T000000Z-111111';
 			},
-			'generation' => static function ( Job $changed ): void {
+			'generation'  => static function ( Job $changed ): void {
 				$changed->data['database_generation'] = 'undone';
 			},
-			'window'     => static function ( Job $changed ) use ( $until ): void {
+			'window'      => static function ( Job $changed ) use ( $until ): void {
 				$changed->data['retained_until'] = $until + 1;
 			},
 		];
@@ -1491,5 +1514,28 @@ final class DatabaseChangesTest extends TestCase {
 		$long = $this->owner( '20260101T000099Z-aaaaaa', [ 'database_owner' => self::binding( str_repeat( 'c', 32 ), self::UUID, str_repeat( 's', 64 ) ) ] );
 		self::assertTrue( DatabaseGeneration::readable( $long ) );
 		self::assertSame( [ $long->id ], array_column( $this->changes( $this->server() )->foreign_bindings()['jobs'], 'job' ) );
+	}
+
+	public function test_a_binding_whose_fingerprint_or_prefix_changed_after_the_review_of_its_discard_is_not_discarded(): void {
+		$job    = $this->moved( '20260101T000001Z-aaaaaa' );
+		$review = $this->changes( $this->server() )->discard_review( $job->id, 7 );
+		foreach ( [
+			'another fingerprint'                  => [ 'fingerprint' => str_repeat( 'e', 64 ) ],
+			'a prefix of the same first character' => [ 'prefix' => 'xy_' ],
+		] as $case => $change ) {
+			$changed                         = clone $job;
+			$changed->data['database_owner'] = $change + $job->data['database_owner'];
+			$this->jobs->save( $changed );
+			$again = $this->changes( $this->server() )->discard_review( $job->id, 7 );
+			// The review shows the same facts: the fingerprint names no table, and the prefix names
+			// the same ones. Before, the digest stayed the same as well, and the discard of the
+			// earlier review forgot a binding that had changed since.
+			self::assertSame( self::shown( $review ), self::shown( $again ), $case );
+			self::assertNotSame( $review['digest'], $again['digest'], $case );
+			self::refused( 'database_discard_changed', fn () => $this->changes( $this->server() )->discard( $job->id, 7, 'rest', $review['digest'] ) );
+			self::assertSame( $changed->data, $this->jobs->get( $job->id )?->data, $case . ': nothing was forgotten.' );
+		}
+		$this->jobs->save( $job );
+		self::assertSame( $review['digest'], $this->changes( $this->server() )->discard_review( $job->id, 7 )['digest'] );
 	}
 }

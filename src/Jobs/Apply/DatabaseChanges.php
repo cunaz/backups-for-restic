@@ -71,8 +71,13 @@ final readonly class DatabaseChanges implements StepProvider {
 	 */
 	public const array DISCARD_FAILURES = [ 'database_binding_unreadable', 'database_discard_failed', 'database_discard_storage' ];
 
-	/** Version of what the review of a discard shows, which its digest covers (DatabaseReview::digest()). */
-	private const int DISCARD_VERSION = 1;
+	/**
+	 * Version of what the review of a discard shows and of what its digest covers besides
+	 * (DatabaseReview::digest()). Version 2 (2026-11-28) covers the binding's saved table prefix
+	 * and fingerprint as well, which the review does not show in full; a review of version 1 is
+	 * no longer confirmed (database_discard_changed) and has to be opened again.
+	 */
+	private const int DISCARD_VERSION = 2;
 
 	/**
 	 * Errors after which a session is gone and its last statement's outcome unknown: the
@@ -639,7 +644,13 @@ final readonly class DatabaseChanges implements StepProvider {
 	}
 
 	/**
-	 * The review of a discard, with its digest.
+	 * The review of a discard, with its digest. The digest covers what the review shows, the
+	 * confirming user and the binding's saved table prefix and fingerprint, which the review does
+	 * not show in full: a fingerprint is in the comment that proves a table to be the restore's
+	 * copy and names none, and a prefix shows in the names only by whether it begins with an
+	 * underscore. Until 2026-11-28 (version 1) a fingerprint changed to another valid one after the
+	 * review left the names and the digest as they were, and the discard of that review forgot a
+	 * binding that was no longer the reviewed one.
 	 *
 	 * @param Job        $owner Owning database apply, whose binding the connected server disowns.
 	 * @param int        $user Confirming WordPress user.
@@ -672,8 +683,12 @@ final readonly class DatabaseChanges implements StepProvider {
 			'undo_until'     => $this->eligible( $owner, $this->clock->now()[0] ) ? $retained : null,
 			'kept'           => self::DISCARD_KEPT,
 		];
+		$saved = [
+			'prefix'      => $binding['prefix'],
+			'fingerprint' => $binding['fingerprint'],
+		];
 		return $review + [
-			'digest'     => DatabaseReview::digest( self::DISCARD_VERSION, [ 'discard', $user, $review ] ),
+			'digest'     => DatabaseReview::digest( self::DISCARD_VERSION, [ 'discard', $user, $review, $saved ] ),
 			'applicable' => true,
 		];
 	}

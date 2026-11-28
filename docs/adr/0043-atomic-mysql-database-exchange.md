@@ -294,8 +294,14 @@ database could not get rid of the binding. Since then:
   and what stays (`kept`: the database that the site uses, whose tables the discard does not
   touch; the private tables wherever they are; the job and its log). Nothing is asked of the
   database beyond its identity. The digest is built as the exchange's
-  (`DatabaseReview::digest()`, whose version 2 the exchange and its undo keep): version 1 of
-  this review, the kind `discard`, the confirming user and everything that the review shows.
+  (`DatabaseReview::digest()`, whose version 2 the exchange and its undo keep): version 2 of
+  this review, the kind `discard`, the confirming user, everything that the review shows, and
+  the binding's saved table prefix and fingerprint, which it does not show in full: the
+  fingerprint is in the comment that proves a table to be the restore's copy and names none, and
+  the prefix shows in the names only by whether it begins with an underscore. Version 1, until
+  2026-11-28, did not cover them, so a fingerprint changed to another valid one after the review
+  left its digest as it was and the discard of a binding that was no longer the reviewed one was
+  accepted; a review of version 1 is refused as one that changed (`database_discard_changed`).
   The answer carries a review token bound to the session, the site address, the operation
   `discard`, the job and the digest.
 - A connection in latin1 reports the name of a database such as `möbel` as bytes that are not
