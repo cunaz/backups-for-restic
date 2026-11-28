@@ -392,6 +392,28 @@ database directory from the staging ZIP there. Create an empty recovery database
 give its account access only to that database. Each table dump starts with a
 `DROP TABLE IF EXISTS` statement. Keep the current live database available for rollback.
 
+A snapshot made before 2026-11-27 of a site with a table whose name is long in another
+script, more than 40 Cyrillic or 27 Chinese letters after `wp_`, holds that table's file
+under a name of more than 255 bytes, which no filesystem takes. The plugin cannot stage the
+database directory of such a snapshot: a restore of the whole snapshot stops with "The
+repository contains data the plugin cannot read", although the repository is intact. Restore
+the site's files with a selection that leaves out the plugin's `spool` folder, and the
+database as this scenario describes. `tar -xf` writes every other file of the archive and
+stops at that one with "File name too long"; write it under a shorter name, which the import
+below takes as it takes the others:
+
+```bash
+tar -xf database.tar || true
+tar -tf database.tar | grep -E '/[^/]{256,}$' | while IFS= read -r member; do
+    short="$(dirname -- "$member")/010-long-$(printf '%s' "$member" | sha256sum | cut -c1-16).sql"
+    tar -xOf database.tar -- "$member" > "$short"
+    echo "$member -> $short"
+done
+```
+
+Later backups give such a table a file name of at most 255 bytes, which the plugin stages and
+restores ([ADR 0021](adr/0021-database-streaming.md)).
+
 In Bash, change into the directory containing `000-header.sql` and `manifest.json`.
 Check the table file names against the manifest, then import in name order using one
 database connection. Replace `recovery_user` and `recovery_database` with the account
@@ -427,6 +449,95 @@ or dump manifest, and start a private WordPress copy against the recovered datab
 the snapshot's table prefix. Confirm its home URL, administrator login and content
 before switching production. A manual SQL import restores the source accounts and
 options. Use the destination's recovery kit to reconnect backups if its salts differ.
+
+### When a rehearsal refuses the dump
+
+A rehearsal checks the dump before it imports a row, and it refuses some dumps. Its check of
+the statements' sizes needs the sizes that the dump's manifest records: a manifest without
+them, from an earlier version or of a database with very many tables, is checked batch by
+batch, and such a refusal can then come after earlier tables were imported, as can one for a
+table's definition, which is checked just before it is sent. The restore job says why, and its
+log has the details; the rehearsal's cleanup removes what it imported. Each case has a way on:
+
+- **No database in the snapshot** (`database_not_in_snapshot`): the backup ran with the
+  database switched off in its settings, or another program made the snapshot. The job stops
+  before it stages a file. The details of a snapshot on the Snapshots tab say whether it
+  includes the database. Restore its files without the rehearsal, or choose a snapshot that
+  includes the database.
+- **A table name that does not print as itself** (`database_restore_name`): a table or view
+  name with a right-to-left override, a zero-width space or another invisible character, a
+  control character, a space other than the ordinary one, a character beyond the Basic
+  Multilingual Plane, or a space at its end. Such a name can read as another one wherever it
+  is shown, so since 2026-11-27 the plugin does not import such a dump; earlier versions did.
+  A name with a dot, a slash or a backslash, which MySQL accepts as well, is refused the same
+  way; earlier versions refused it as a dump that they could not read.
+  The job's message and its log name the table in double quotes with escapes such as
+  `\u202e`. Names in other scripts, with their accents and marks, are not affected. If the
+  site needs that table, import the database by hand as above: open the snapshot again,
+  stage its database directory with the rehearsal switched off, and download the SQL files
+  or request a ZIP; the command-line client imports any name that MySQL accepts. Otherwise
+  rename the table on the site, or leave it out of backups under **Settings → Tables to leave
+  out, one per line**, so that later backups can be rehearsed and applied. To rename it, find
+  its name by its beginning, before the first escaped character, and by its bytes, then
+  rename it through a prepared statement, which needs no typing of the invisible character:
+
+  ```sql
+  SELECT TABLE_NAME, HEX(TABLE_NAME) FROM information_schema.TABLES
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME LIKE 'wp\_po%';
+  SET @old = (SELECT TABLE_NAME FROM information_schema.TABLES
+              WHERE TABLE_SCHEMA = DATABASE() AND HEX(TABLE_NAME) = '77705F706FE280AE737473');
+  SET @rename = CONCAT('RENAME TABLE `', REPLACE(@old, '`', '``'), '` TO `wp_posts_archive`');
+  PREPARE rename_table FROM @rename;
+  EXECUTE rename_table;
+  DEALLOCATE PREPARE rename_table;
+  ```
+
+  Replace the beginning, the hex value from the first query and the new name with your own.
+  A plugin that created the table under that name expects it there: rename it only when you
+  know what uses it.
+- **A statement too large for the import** (`database_restore_too_large`): the backup holds
+  a row whose statement is larger than the 16 MiB that the plugin's import reads. The log
+  names the table and the size. No setting of the server changes that limit: import the
+  database by hand with a client (step 5 of Scenario B), which takes a statement of any size
+  that the server's `max_allowed_packet` allows.
+- **A statement too large for the server** (`database_restore_packet_limit`): a row's
+  statement, or a table's definition (its CREATE), is larger than the database server's
+  `max_allowed_packet` allows. The log names the table, the size and the `max_allowed_packet`
+  that the import needs. Ask the host to raise `max_allowed_packet` and rehearse again, or
+  import by hand with a client and a server whose packet limit is at least as large (step 5
+  of Scenario B).
+- **A duplicate key** (`database_restore_duplicate`): two rows of a table have the same value
+  in a unique key. The log names the table and says whether the backup read it at more than
+  one moment; a row that was deleted and inserted again with a new key in between is then in
+  the dump twice. Import by hand and reconcile that table first, as step 5 of Scenario B
+  describes.
+- **Notes that cannot be switched on** (`database_restore_notes`): a note is how the server
+  reports a value that it changed, as a time that a date column drops, and the import refuses
+  such a value. The plugin switches notes on for its own statements, `sql_notes` and on
+  MariaDB `note_verbosity` as well, wherever the site's session has them off; it refuses only
+  when the server does not say how, or when `sql_notes` does not read back as on. A
+  rehearsal then stops before it records anything; one that stops later removes what it
+  imported, and other jobs, scheduled backups included, run meanwhile. Ask the host to let
+  the connection record notes (`sql_notes` on, in the server's configuration or its
+  `init_connect`: `SELECT @@GLOBAL.init_connect;` shows it), then start the restore again;
+  or import the database by hand as above.
+
+The rehearsal's report also marks a table that the backup read without a key at more than one
+moment (`read_by_position`): rows that were added or removed while it was read can be missing
+from it or be in it twice; the backup job warned about it when it ran. This does not stop the
+rehearsal or the exchange. Check that table after the restore.
+
+The report and the job log can also say that the database server creates TIMESTAMP columns
+with implicit defaults (`implicit_timestamp_defaults`): `explicit_defaults_for_timestamp` is off
+on the server, and the server did not let the plugin switch it on for its session, as MariaDB
+10.6.8 (read only) and MySQL 5.7.37 (for an account without SUPER) do with their default
+settings. A TIMESTAMP column of the backup that is NOT NULL without a default then has
+`DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP`, the first one of a table, or a zero
+default in the rehearsal's tables, as an import by hand with the command-line client on that
+server gives it; the backup's definition is in the CREATE line of the table's file. This stops
+nothing. Where the database change is available, its review says the same. To keep the
+definitions exactly, ask the host to start the server with `explicit_defaults_for_timestamp`
+on, or restore onto another server.
 
 ### Applying a rehearsed database on a running installation
 

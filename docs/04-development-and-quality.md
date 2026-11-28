@@ -49,7 +49,7 @@ The [release-candidate report](benchmarks/2026-11-20-release-candidate.md) recor
 | Composer 2 | Installs the development dependencies and checks for native Sodium, which the unit suite uses outside WordPress. The release package omits `vendor/`. |
 | `wp-coding-standards/wpcs` 3, PHP_CodeSniffer | WordPress Coding Standards |
 | `phpstan/phpstan` 2 + `szepeviktor/phpstan-wordpress` + strict rules | static analysis at level `max`, with three rules of the project: the WordPress-free core, the dependencies of the engine and the `reveal()` allow-list (§4) |
-| `phpunit/phpunit` 12 | unit, database, conformance and integration tests |
+| `phpunit/phpunit` 12, from 12.5.25 | unit, database, conformance and integration tests; the floor is the release from which a suite's own bootstrap is loaded in the process of a single test (§5.1) |
 | Node.js 22 with npm | runs ESLint; `node --check assets/js/admin.js` stays as a syntax check that needs no packages |
 | ESLint 10 with `@wordpress/eslint-plugin` 28 (two packages with exact versions in `package.json`; `package-lock.json` pins the about 400 packages they bring) | lints `assets/js` with the rulesets `esnext`, `custom` and `i18n` (§3); development only, nothing from npm ships |
 | Infection 0.35 (PHAR, pinned and checksum-verified by `bin/install-test-tools.sh`) with pcov | mutation testing in six gates (§5.6): `Crypto`, `Format`, `Engine\Forget` and the database import filter as the merge gate ([ADR 0024](adr/0024-governance-and-quality-assurance.md)), the file restore code, ZIP downloads and, with a database, the import and exchange |
@@ -186,16 +186,26 @@ backup roots, exclusions and the database dump. The database suite also imports 
 shadow tables. The file-plan tests exercise path policy and preconditions, and the
 WordPress integration suite verifies live application and undo (§5.2–5.3).
 
-The suite runs in one process under a memory limit of 128 MiB (`phpunit.xml.dist`), and with
-opcache off that process keeps the compiled code of every class it has loaded. The steps of a
+The suite runs in one process, and with opcache off that process keeps the compiled code of
+every class it has loaded: about 50 MiB before the first test, and more with every test class
+that is added. Until 2026-11-28 it ran under the 128 MiB of `phpunit.xml.dist`. The steps of a
 job take their memory budget from PHP's limit and from the memory that the process has
 reserved (`Engine\MemoryBudget`), so late in the suite they measured the suite, not a request:
 with 92 to 94 MiB reserved, their index had the last 2 to 4 MiB of the 96 that the budget
 allows, and one more test class before them made 25 of them refuse it as too large for the
-host, on PHP 8.3 and not on 8.4 (2026-11-27). The tests of the job steps therefore run under
-twice that limit (`tests/Support/RoomOfARequest`), the room that a request has beside its
-index. Tests about a limit set one of their own, relative to the memory in use or in a
-process of their own.
+host, on PHP 8.3 and not on 8.4 (2026-11-27); the tests of the job steps got twice that limit
+(`tests/Support/RoomOfARequest`). A day later tests that build a few dozen MiB, the state of
+ten thousand tables or an index of 200,000 blobs, ended in PHP's fatal error on PHP 8.4 in CI
+and nowhere else, in branches that had not touched them: the process itself had outgrown the
+limit. Since then the unit suite has a bootstrap of its own (`tests/bootstrap-unit.php`, the
+`bootstrap` attribute of its `<testsuite>`), which gives its process, and the process of each
+of its tests that runs by itself, 256 MiB (`Tooling\UnitSuiteRoomTest`). PHPUnit loads a
+suite's bootstrap in the process of a single test from 12.5.25 on, which is therefore the floor
+in `composer.json`. The database and the conformance suite, whose processes hold little
+besides their tests, keep 128 MiB where a suite runs by itself, which is how CI and the
+scripts of `composer.json` run them; `phpunit` with no suite chosen runs all three in one
+process, and that process has the room of the unit suite throughout. Tests about a limit set
+one of their own, relative to the memory in use or in a process of their own.
 
 ### 5.2 Conformance suite (restic CLI + rest-server)
 
@@ -264,7 +274,21 @@ checksums, including invisible columns and expression defaults, and check that l
 stay unchanged. A parent sends SIGKILL at six DDL/transaction boundaries, then resumes the
 import and verifies duplicate rows exactly once. Foreign table collisions, an active
 transaction, session restoration, truncation warnings and wrong INSERT destinations are
-also exercised ([ADR 0035](adr/0035-transactional-shadow-import.md)).
+also exercised ([ADR 0035](adr/0035-transactional-shadow-import.md)), and so are the
+settings that a server, its `init_connect` or earlier code can leave on the site's
+session: a row limit, also of 0, through rehearsal, review, exchange, undo and expiry, a
+completion type that chains or releases, notes that do not count as warnings (switched off
+with each server's own variable, `sql_notes` off on MariaDB as well, which the restore
+switches on), `explicit_defaults_for_timestamp` off, also on a connection that refuses its
+switch as MariaDB 10.6.8 does (`tests/Support/RefusesTimestampSwitch.php`), the safe-updates
+mode and a latin1 connection; a rehearsal under a condition that refuses its import ends
+before it records its binding, and its cleanup and the next backup job go through
+([ADR 0043](adr/0043-atomic-mysql-database-exchange.md), "Session settings", "A condition
+that lasts"). A test that needs to switch a variable that the server does not let its account
+switch skips there and says why. A dump whose largest statement the server cannot take is
+refused before the progress table exists, one of whose CREATE statements it cannot take at
+that table, after which a run with a larger limit imports it; and a duplicate key names its
+table.
 
 The **integration suite** (`phpunit-integration.xml.dist`) uses real WordPress installations.
 `bin/test-site.sh install` downloads a pinned, checksum-verified WordPress, creates its

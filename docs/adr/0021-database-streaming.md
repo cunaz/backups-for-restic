@@ -90,7 +90,8 @@ and makes an interrupted dump start from zero.
   old key and once from the later one with its new key. For a unique key other than the
   paging key the import then stops with a duplicate key. The manifest records for each
   table whether all its rows come from one read view (`"snapshot"`), so that an importer
-  can explain such a failure precisely. The field speaks of the rows only: a table read
+  can explain such a failure precisely; the plugin's importer names the table and says so
+  (`database_restore_duplicate`, ADR 0035). The field speaks of the rows only: a table read
   with one statement through `$wpdb` has `"snapshot": true` although no transaction held
   its definition, which the check after each page guards there (see below). The plugin's
   restore refuses a manifest larger than
@@ -125,7 +126,9 @@ and makes an interrupted dump start from zero.
   whatever its size, as long as PHP can hold it; the plugin's importer reads statements up
   to 16 MiB (ADR 0035), the command-line client as large as `max_allowed_packet` allows.
   The manifest records each table's largest statement (`"largest_statement"`, with the
-  semicolon and without LF) for an importer to compare with `max_allowed_packet`. A row
+  semicolon and without LF) for an importer to compare with `max_allowed_packet`; the
+  plugin's importer does so, and with its own 16 MiB, before it sends a statement
+  ([ADR 0035](0035-transactional-shadow-import.md)). A row
   whose statement would not fit into the PHP memory limit stops the dump with
   `database_dump_row_memory`, which names the table. A large value is written in pieces of
   about 2 MiB, so that it is never held twice. A page is held in memory whole, so the pages
@@ -206,6 +209,25 @@ The dump's own connection holds a table's metadata lock until the end of its par
 tick, at most about one tick of 20 seconds: an `ALTER TABLE` on that table, and the queries
 that queue behind it, wait that long. `mysqldump --single-transaction` holds it for the
 whole dump.
+
+## File names of at most 255 bytes (2026-11-27)
+
+A table's file is `010-`, its name with each byte outside `[A-Za-z0-9_$-]` percent-encoded,
+and `.sql` (`Table::file()`): 11 bytes and six for each Cyrillic letter after `wp_`, nine for
+each CJK one. MySQL takes 64 characters, so a name of more than 40 Cyrillic or 27 CJK letters
+gave a file name beyond the 255 bytes that filesystems take. The backup succeeded and said
+nothing, and no restore of the whole snapshot could stage its database directory afterwards:
+the staging refuses such a name as `repository_damaged`.
+
+A name whose file name fits keeps it, so the names of every dump that worked stay as they were.
+A longer one keeps as many of its characters, encoded, as fit before a tilde and the first 32
+hex digits of the SHA-256 of the whole name; for `wp_` and 61 Cyrillic letters ж:
+`010-wp_%D0%B6…%D0%B6~d851f9b4abb80bbe8891c57f13960224.sql`.
+Every other file name has the tilde encoded, so no two tables of a dump share a file; the cut
+falls between characters, and a name that is not UTF-8 is cut between its bytes. The manifest
+maps each name to its file as before, and the restore accepts for a table only the file name
+that `Table::file()` gives its name. A snapshot of an earlier version with such a name still
+cannot be staged with its database directory (docs/06).
 
 ## Alternatives considered
 - **Single dump file spooled to disk** (ADR 0005): plaintext on disk, restart from zero,

@@ -425,6 +425,11 @@ final class MemoryBudgetTest extends TestCase {
 	}
 
 	public function test_a_stale_cache_is_discarded_before_its_entries_use_the_memory_budget(): void {
+		// Building 200 index files and loading them without a budget takes about 54 MiB, more than
+		// the suite's limit leaves once the suite holds 74 MiB before this test. That part is not
+		// about a limit, so it gets one of its own, relative to the memory in use; the budget
+		// below is what the test is about.
+		self::limit_memory( self::reserved() + 128 * self::MIB );
 		$repository      = $this->repository( 200 );
 		$this->cleanup[] = $directory = TempDir::create( 'budget-cache' );
 		$cache           = new IndexCache( $directory );

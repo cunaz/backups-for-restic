@@ -31,7 +31,15 @@ final class Messages {
 	 * @return array{message: string, hint: string} Texts.
 	 */
 	public static function job_failure( Job $job ): array {
-		return self::job_error( $job->error->code ?? 'internal', self::kind( $job ) );
+		$code  = $job->error->code ?? 'internal';
+		$texts = self::job_error( $code, self::kind( $job ) );
+		$name  = $job->data['database_refused_name'] ?? null;
+		if ( 'database_restore_name' === $code && is_string( $name ) ) {
+			// The name as the manifest's check escaped it: in double quotes, every character printable.
+			/* translators: %s: name of a database table in double quotes, with what does not print escaped, such as "wp_po\u202ests". */
+			$texts['message'] = sprintf( __( 'The database dump of this backup has a table or view named %s, with a character that does not print as itself or with a dot, a slash or a backslash, so the database rehearsal did not import it.', 'backups-for-restic' ), $name );
+		}
+		return $texts;
 	}
 
 	/**
@@ -294,6 +302,10 @@ final class Messages {
 				'message' => __( 'The staged selection does not contain the complete database dump.', 'backups-for-restic' ),
 				'hint'    => __( 'Select the whole database directory or restore the whole snapshot.', 'backups-for-restic' ),
 			],
+			'database_not_in_snapshot'       => [
+				'message' => __( 'This snapshot holds no database dump, so there is no database to rehearse or restore.', 'backups-for-restic' ),
+				'hint'    => __( 'The backup that made it ran with the database switched off in its settings, or another program made the snapshot. The details of a snapshot say whether it includes the database. Restore its files without the database rehearsal, or choose a snapshot that includes the database.', 'backups-for-restic' ),
+			],
 			'database_restore_prefix'        => [
 				'message' => __( 'The database dump uses another table prefix.', 'backups-for-restic' ),
 				'hint'    => __( 'Rehearse on a site with the original table prefix. For a manual import, open the snapshot again, stage the database directory with rehearsal disabled, and download the SQL files or request a ZIP.', 'backups-for-restic' ),
@@ -317,6 +329,26 @@ final class Messages {
 			'database_restore_packet' => [
 				'message' => __( 'A row batch of the snapshot is larger than the database server accepts in one statement.', 'backups-for-restic' ),
 				'hint'    => __( 'Ask the host to raise max_allowed_packet on the database server. When the plugin refused a row batch before sending it, the job log names the limit that batch needs. For an import by hand, stage the snapshot’s database directory again with the rehearsal switched off and download the SQL files or request a ZIP; the importing client and the database server both need a packet limit large enough for the largest statement.', 'backups-for-restic' ),
+			],
+			'database_restore_too_large' => [
+				'message' => __( 'A statement in the database dump of this backup is larger than the 16 MiB that the plugin’s database import reads.', 'backups-for-restic' ),
+				'hint'    => __( 'The backup wrote a large row as a statement of its own; the job log names the table and the size. The import stopped before it sent a statement. Restore this database by hand with the command-line client, as the recovery guide describes: open the snapshot again, stage its database directory with the rehearsal switched off, download the SQL files or request a ZIP, and give the client and the database server a max_allowed_packet at least as large as that statement.', 'backups-for-restic' ),
+			],
+			'database_restore_packet_limit' => [
+				'message' => __( 'A statement of the database dump of this backup is larger than the database server takes in one statement (max_allowed_packet), so the database import stopped and did not send it.', 'backups-for-restic' ),
+				'hint'    => __( 'The job log names the table and the max_allowed_packet that the statement needs. Tables that the import created before it are private copies, which the job’s cleanup removes. Ask the host to raise max_allowed_packet on the database server to at least that value, then start the restore again. For an import by hand, stage the snapshot’s database directory again with the rehearsal switched off and download the SQL files or request a ZIP; the importing client and the database server both need a packet limit large enough for the largest statement.', 'backups-for-restic' ),
+			],
+			'database_restore_duplicate' => [
+				'message' => __( 'Two rows of a table in the database dump of this backup have the same value in a unique key, so the database import stopped.', 'backups-for-restic' ),
+				'hint'    => __( 'The job log names the table and says whether the backup read it at more than one moment. A table read that way can hold a row twice that was deleted and inserted again with a new key while the backup ran. Restore this database by hand and keep one row of each such pair, as the recovery guide describes for a duplicate key (ERROR 1062): open the snapshot again, stage its database directory with the rehearsal switched off, and download the SQL files or request a ZIP.', 'backups-for-restic' ),
+			],
+			'database_restore_name' => [
+				'message' => __( 'The database dump of this backup has a table or view whose name has a character that does not print as itself, or a dot, a slash or a backslash, so the plugin does not import it.', 'backups-for-restic' ),
+				'hint'    => __( 'Such a character, a right-to-left override, an invisible or a control character among them, can make a name read as another one wherever it is shown; a dot, a slash or a backslash, which MySQL accepts in a name, the plugin does not restore either. The job log names the table, escaped. If the site needs that table, restore the database by hand with the command-line client, as the recovery guide describes: open the snapshot again, stage its database directory with the rehearsal switched off, and download the SQL files or request a ZIP. Otherwise rename the table on the site, or leave it out of the backup in the database settings, so that later backups can be restored here.', 'backups-for-restic' ),
+			],
+			'database_restore_notes' => [
+				'message' => __( 'The database server does not record notes on this site’s connection, and it did not let the plugin switch them on, so the database import stopped before its next statement.', 'backups-for-restic' ),
+				'hint'    => __( 'A note is how the server reports a value that it changed, as a time that a date column drops, and the import refuses such a value. The plugin removes the tables that the import created, and other jobs, backups included, go on meanwhile. Ask the host to let the connection record notes (sql_notes on, in the server’s configuration or its init_connect), then start the restore again; or restore the database by hand with the command-line client, as the recovery guide describes: open the snapshot again, stage its database directory with the rehearsal switched off, and download the SQL files or request a ZIP.', 'backups-for-restic' ),
 			],
 			'database_restore_busy' => [
 				'message' => __( 'The database is busy or the restore connection was interrupted.', 'backups-for-restic' ),

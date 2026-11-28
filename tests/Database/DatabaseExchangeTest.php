@@ -41,6 +41,7 @@ use BackupsForRestic\Exception\StorageFailed;
 use BackupsForRestic\Tests\Support\MysqliConnection;
 use BackupsForRestic\Tests\Support\TempDir;
 use BackupsForRestic\Tests\Support\WordPressRoles;
+use BackupsForRestic\Tests\Support\RefusesTimestampSwitch;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
@@ -1124,15 +1125,37 @@ final class DatabaseExchangeTest extends TestCase {
 			}
 			fclose( $fp );
 		}
-		$manifest = Manifest::parse( (string) file_get_contents( $directory . '/manifest.json' ), 'wp_' );
+		$recorded = (string) file_get_contents( $directory . '/manifest.json' );
+		$manifest = Manifest::parse( $recorded, 'wp_' );
+		// A manifest of an earlier version, or one that left out how the tables were read to
+		// stay within 2 MiB, records no largest statement.
+		$data = json_decode( $recorded, true, flags: JSON_THROW_ON_ERROR );
+		foreach ( $data['tables'] as &$table ) {
+			unset( $table['key'], $table['snapshot'], $table['restarts'], $table['largest_statement'] );
+		}
+		unset( $table );
+		$earlier  = Manifest::parse( json_encode( $data, JSON_THROW_ON_ERROR ), 'wp_' );
+		$big      = array_search( 'wp_big', array_column( $manifest->tables, 'name' ), true );
 		$original = $this->admin->rows( 'SELECT @@GLOBAL.max_allowed_packet AS packet' )[0]['packet'];
+		self::assertIsInt( $big );
+		self::assertGreaterThan( 1100000, $manifest->reads[ $big ]['largest_statement'] ?? 0 );
 		self::assertMatchesRegularExpression( '/\A[0-9]+\z/', (string) $original );
 		$this->admin->execute( 'SET GLOBAL max_allowed_packet=1048576' );
 		try {
 			$small = MysqliConnection::connect( $this->database ); // The limit applies to sessions opened after the change.
 			self::assertNotNull( $small );
-			$session  = new Direct( $small->mysqli );
+			$session = new Direct( $small->mysqli );
+			// The dump recorded its largest statement: the import stops before its first one.
 			$importer = new TableImporter( $session, $manifest, $directory, bin2hex( random_bytes( 16 ) ) );
+			try {
+				$importer->tick( 16 );
+				self::fail( 'The import of a dump with a statement beyond the packet limit began.' );
+			} catch ( DatabaseFailed $refused ) {
+				self::assertSame( 'database_restore_packet_limit', $refused->context()['code'] ?? null, $refused->getMessage() );
+				self::assertSame( 'wp_big', $refused->context()['table'] ?? null );
+			}
+			self::assertSame( [], $session->rows( 'SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=' . self::text( $importer->tables->progress() ) ), 'Not even the progress table was created.' );
+			$importer = new TableImporter( $session, $earlier, $directory, bin2hex( random_bytes( 16 ) ) );
 			try {
 				for ( $i = 0; $i < 100; ++$i ) {
 					$importer->tick( 16 );
@@ -2041,6 +2064,183 @@ final class DatabaseExchangeTest extends TestCase {
 		$failed     = self::advance( $services['runner'], $undo );
 		self::assertSame( 'database_exchange_changed', $failed->error?->code );
 		self::assertSame( 'snapshot-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
+	}
+
+	public function test_a_row_limit_left_on_the_session_cuts_nothing_that_the_review_exchange_undo_and_expiry_read(): void {
+		$this->mysql_only();
+		$services = $this->services();
+		$expected = $services['changes']->preview( $services['source']->id, 1 );
+		self::assertTrue( $expected['applicable'], implode( ',', $expected['blockers'] ) );
+		// As the server's settings, its init_connect or code that ran earlier in the
+		// request can leave it. On MySQL 8 it cuts SHOW as well as SELECT, without an error.
+		$this->db->execute( 'SET SESSION sql_select_limit = 1' );
+		$preview = $services['changes']->preview( $services['source']->id, 1 );
+		$applied = self::applied( $services );
+		// One row each: the limit does not cut these reads of the test.
+		$created = $this->present( 'wp_snapshot_only' );
+		$title   = $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'];
+		$undone  = self::undo( $services, $applied );
+		$owner   = $services['jobs']->get( $applied->id );
+		self::assertNotNull( $owner );
+		$services['clock']->seconds = $owner->data['retained_until'] + 1;
+		$expired                    = self::expire_all( $services, $owner );
+		$limit                      = $this->db->rows( 'SELECT @@SESSION.sql_select_limit AS rows_limit' )[0]['rows_limit'];
+		$this->db->execute( 'SET SESSION sql_select_limit = DEFAULT' );
+		self::assertSame( '1', $limit, 'Every part of the restore gives the session its own limit back.' );
+		// The account's grants, the session's settings and the live tables were cut to one row:
+		// the review named missing privileges and InnoDB table locks that are there.
+		self::assertSame( $expected, $preview );
+		self::assertSame( JobState::Succeeded, $undone->state, $undone->error?->message ?? '' );
+		self::assertTrue( $created, 'The table that only the backup has was brought live with the others.' );
+		self::assertSame( 'snapshot-post', $title );
+		self::assertSame( 'live-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
+		self::assertArrayNotHasKey( 'database_owner', $expired->data );
+		$token = $applied->data['database_owner']['token'];
+		self::assertSame( [], array_values( array_filter( $this->private_tables(), static fn ( string $name ): bool => str_contains( $name, $token ) ) ), 'Expiry dropped every table of the generation.' );
+	}
+
+	/** On both servers: MariaDB applies the limit to SHOW as well, and its review runs as MySQL's. */
+	public function test_a_row_limit_left_on_the_session_does_not_hide_a_live_table_from_the_review(): void {
+		// A live table under the name of a table of the backup that the InnoDB dictionary does
+		// not hold: the exchange could not move it aside.
+		$this->db->execute( 'CREATE TABLE wp_snapshot_only (id INT PRIMARY KEY) ENGINE=MyISAM' );
+		$services = $this->services();
+		$expected = $services['changes']->preview( $services['source']->id, 1 );
+		$this->db->execute( 'SET SESSION sql_select_limit = 1' );
+		$preview = $services['changes']->preview( $services['source']->id, 1 );
+		$limit   = $this->db->rows( 'SELECT @@SESSION.sql_select_limit AS rows_limit' )[0]['rows_limit'];
+		$this->db->execute( 'SET SESSION sql_select_limit = DEFAULT' );
+		self::assertSame( '1', $limit, 'The review gives the session its own limit back.' );
+		self::assertSame( $expected, $preview );
+		// MariaDB refuses the exchange under WRITE locks as well (ADR 0043).
+		$mariadb = ( new SwapCatalog( $this->direct ) )->facts()['mariadb'];
+		self::assertSame( $mariadb ? [ 'live_object_identity', 'write_locked_rename' ] : [ 'live_object_identity' ], $preview['blockers'] );
+		// The rehearsal's report, read without a limit, carries what its inspection found.
+		self::assertContains( 'live_object_identity', self::report( $services )['swap_preflight']['blockers'] );
+	}
+
+	public function test_the_safe_updates_mode_of_the_session_does_not_refuse_the_exchange_or_its_undo(): void {
+		$this->mysql_only();
+		$plan   = $this->prepared();
+		$worker = new TableExchange( $this->direct );
+		// The copy of the protected options selects by a part of their names, which no key serves.
+		$this->db->execute( 'SET SESSION sql_safe_updates = 1' );
+		$worker->run( $plan, 1, false, self::continuity() );
+		$applied = $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'];
+		$worker->run( $plan, 1, true, self::continuity() );
+		$safe = $this->db->rows( 'SELECT @@SESSION.sql_safe_updates AS safe' )[0]['safe'];
+		$this->db->execute( 'SET SESSION sql_safe_updates = 0' );
+		self::assertSame( 'snapshot-post', $applied );
+		self::assertSame( 'undone', $worker->status( $plan ) );
+		self::assertSame( 'live-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
+		self::assertSame( '1', $safe, 'The exchange gives the session its own mode back.' );
+	}
+
+	public function test_the_review_names_a_live_table_in_another_script_on_a_latin1_connection(): void {
+		$this->db->execute( 'CREATE TABLE `wp_архив` (id INT PRIMARY KEY) ENGINE=InnoDB' );
+		$services = $this->services();
+		// A site whose DB_CHARSET is latin1: its connection returns results in latin1.
+		$this->db->mysqli->set_charset( 'latin1' );
+		$preview = $services['changes']->preview( $services['source']->id, 1 );
+		$this->db->mysqli->set_charset( 'utf8mb4' );
+		self::assertContains(
+			[
+				'table'  => 'wp_архив',
+				'action' => 'keep',
+			],
+			$preview['entries']
+		);
+	}
+
+	/**
+	 * A server that gives a table created without a primary key an invisible one, my_row_id: the
+	 * account of a site cannot switch that off (1227 on MySQL 8.4), so the review of an apply says
+	 * it, blocks nothing for it, and binds it in its digest. MariaDB has no such variable.
+	 */
+	public function test_the_review_says_that_the_server_adds_an_invisible_primary_key(): void {
+		$services = $this->services();
+		$without  = $services['changes']->preview( $services['source']->id, 1 );
+		self::assertFalse( $without['invisible_primary_key'] );
+		if ( ( new SwapCatalog( $this->direct ) )->facts()['mariadb'] ) {
+			return;
+		}
+		$this->db->execute( 'SET SESSION sql_generate_invisible_primary_key = ON' );
+		try {
+			$with = $services['changes']->preview( $services['source']->id, 1 );
+		} finally {
+			$this->db->execute( 'SET SESSION sql_generate_invisible_primary_key = OFF' );
+		}
+		self::assertTrue( $with['invisible_primary_key'] );
+		self::assertSame( $without['blockers'], $with['blockers'] );
+		self::assertNotSame( $without['digest'], $with['digest'] );
+	}
+
+	/**
+	 * The review of an apply says whether the apply's import creates TIMESTAMP columns with the
+	 * server's implicit defaults: on a server that does not let the session switch
+	 * explicit_defaults_for_timestamp on, as MariaDB 10.6.8 (1238) and MySQL 5.7.37 (1227) answer,
+	 * here a connection that refuses the switch as they do. By MySQL's manual, 8.0.18 and later
+	 * let every account make the switch, and the exchange needs 8.0.22. It is shown and bound by
+	 * the digest, and it blocks nothing.
+	 */
+	public function test_the_review_says_that_the_apply_creates_timestamp_columns_with_implicit_defaults(): void {
+		$refusing = false;
+		// By reference: the review asks for the connection each time, and the test switches it.
+		$connection = function () use ( &$refusing ): Connection {
+			return $refusing ? new RefusesTimestampSwitch( $this->direct ) : $this->direct;
+		};
+		$services   = $this->services( null, null, $connection );
+		// A server that lets the account switch the variable answers false, with it on or off; one that
+		// does not (MariaDB 10.6.8, read only) answers true already, which the rehearsal's test covers.
+		$before = $this->db->rows( "SHOW SESSION VARIABLES LIKE 'explicit_defaults_for_timestamp'" )[0]['Value'] ?? null;
+		if ( true !== $this->db->mysqli->query( 'SET SESSION explicit_defaults_for_timestamp = ' . ( 'OFF' === $before ? '0' : '1' ) ) ) {
+			self::markTestSkipped( 'The server does not let this account switch explicit_defaults_for_timestamp for its session (' . $this->db->mysqli->errno . ').' );
+		}
+		$without = $services['changes']->preview( $services['source']->id, 1 );
+		self::assertFalse( $without['implicit_timestamp_defaults'] );
+		self::assertTrue( $this->db->mysqli->query( 'SET SESSION explicit_defaults_for_timestamp = 0' ) );
+		try {
+			$switched = $services['changes']->preview( $services['source']->id, 1 );
+			$after    = $this->db->rows( "SHOW SESSION VARIABLES LIKE 'explicit_defaults_for_timestamp'" )[0]['Value'] ?? null;
+			$refusing = true;
+			$with     = $services['changes']->preview( $services['source']->id, 1 );
+		} finally {
+			$refusing = false;
+			$this->db->execute( 'SET SESSION explicit_defaults_for_timestamp = ' . ( 'OFF' === $before ? '0' : '1' ) );
+		}
+		self::assertFalse( $switched['implicit_timestamp_defaults'], 'A server that lets the session switch it.' );
+		self::assertSame( 'OFF', $after, 'The review gave the session its setting back.' );
+		self::assertTrue( $with['implicit_timestamp_defaults'] );
+		self::assertSame( $without['blockers'], $with['blockers'] );
+		self::assertNotSame( $without['digest'], $with['digest'] );
+	}
+
+	public function test_the_session_list_finds_an_account_named_in_another_script_on_a_latin1_connection(): void {
+		$this->mysql_only();
+		$user = 'bfr_тест_' . bin2hex( random_bytes( 4 ) );
+		$host = $this->admin->rows( "SELECT SUBSTRING_INDEX(USER(), '@', -1) AS host" )[0]['host'];
+		self::assertMatchesRegularExpression( '/\A[A-Za-z0-9.:-]+\z/', $host );
+		$account  = "'" . $user . "'@'" . $host . "'";
+		$password = bin2hex( random_bytes( 24 ) );
+		$endpoint = getenv( 'BFR_TEST_MYSQL_HOST' );
+		$endpoint = is_string( $endpoint ) && '' !== $endpoint ? $endpoint : 'localhost';
+		$this->admin->execute( 'CREATE USER ' . $account . " IDENTIFIED BY '" . $password . "'" );
+		try {
+			// With partial_revokes on, a database grant matches its name literally.
+			$wildcards = '0' === $this->admin->rows( 'SELECT @@GLOBAL.partial_revokes AS enabled' )[0]['enabled'];
+			$this->admin->execute( 'GRANT SELECT ON `' . ( $wildcards ? str_replace( '_', '\\_', $this->database ) : $this->database ) . '`.* TO ' . $account );
+			// PROCESS shows the sessions of every account, so that the list can be shown complete.
+			$this->admin->execute( 'GRANT PROCESS ON *.* TO ' . $account );
+			$own = new \mysqli( $endpoint, $user, $password, $this->database );
+			$own->set_charset( 'latin1' );
+			$peer = new \mysqli( $endpoint, $user, $password, $this->database );
+			$id   = (string) $peer->query( 'SELECT CONNECTION_ID() AS id' )->fetch_assoc()['id'];
+			self::assertSame( [ $id ], ( new SwapCatalog( new Direct( $own ) ) )->sessions( $this->database ), 'The drain would wait for no one.' );
+			$peer->close();
+			$own->close();
+		} finally {
+			$this->admin->execute( 'DROP USER ' . $account );
+		}
 	}
 
 	/**
