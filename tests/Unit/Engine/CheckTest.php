@@ -2072,8 +2072,9 @@ final class CheckTest extends TestCase {
 	 * runs once before. A pack of a chunk of 8 MiB, which does not fit into the 6 MiB left, and
 	 * eight blobs of 400 KiB, which do. PHP is asked to give back what it keeps for the chunk, and
 	 * again for a later piece that small strings, which other code made and let go while the
-	 * piece arrived, left short of room. Asked once for the pack, the check ended it as
-	 * pack_unread after its first piece.
+	 * piece before arrived, left short of room: they are made until PHP keeps three blocks more
+	 * for them, the whole room, wherever its free slots lie. Asked once for the pack, the check
+	 * ended it as pack_unread after its first piece.
 	 */
 	#[RunInSeparateProcess]
 	public function test_php_is_asked_to_give_back_for_each_piece_that_would_not_fit_otherwise(): void {
@@ -2092,9 +2093,12 @@ final class CheckTest extends TestCase {
 					gc_mem_caches();
 					$repository?->limit_memory( $gives->budget( memory_get_usage( true ) + 6 * 1048576 + MemoryBudget::MARGIN ) );
 				} elseif ( 'load' === $method && null !== $length && $length > 4096 && ++$loads > 1 ) {
-					$small = [];
-					for ( $i = 0; $i < 60000; ++$i ) {
-						$small[] = str_repeat( 's', 60 ) . $i;
+					$before = memory_get_usage( true );
+					$small  = [];
+					$made   = 0;
+					while ( memory_get_usage( true ) - $before < 3 * MemoryBudget::BLOCK && $made < 4000000 ) {
+						$small[] = str_repeat( 's', 60 ) . $made;
+						++$made;
 					}
 				}
 			}
