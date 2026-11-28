@@ -195,22 +195,57 @@ final class FileChangesBackgroundTest extends TestCase {
 		$this->assert_unchanged();
 	}
 
-	public function test_a_background_preflight_that_lost_its_checkpoint_checks_again_from_the_first_row(): void {
-		$plan  = $this->plan();
+	/**
+	 * Checkpoints of a background preflight that say that its check is at the first row,
+	 * although the document counted the space of rows after it: without the cursor, and with a
+	 * cursor of zero. Only a damaged document has either shape.
+	 *
+	 * @return array<string, array{0: int|null}>
+	 */
+	public static function lost_cursors(): array {
+		return [
+			'a document without the cursor' => [ null ],
+			'a cursor of zero'              => [ 0 ],
+		];
+	}
+
+	#[DataProvider( 'lost_cursors' )]
+	public function test_a_background_preflight_that_lost_its_checkpoint_checks_again_from_the_first_row_and_counts_the_space_once( ?int $cursor ): void {
+		$plan   = $this->plan();
+		$review = $this->site->changes->request_preview( $this->site->restore, false, false, $plan->id );
+		self::assertIsArray( $review );
+		self::assertGreaterThan( 0, $review['required_bytes'] );
 		$apply = $this->apply( $plan );
-		$this->site->runner->tick( 0.0 );
-		$this->site->runner->tick( 0.0 );
+		// One row per tick, until the check has counted the space of a row.
 		$apply = $this->site->saved( $apply );
-		self::assertSame( [ 'preflight', 2 ], [ $apply->step, $apply->progress['verified'] ] );
+		for ( $tick = 1; ( $apply->data['verified_bytes'] ?? 0 ) <= 0 && $tick <= $plan->result['entries']; ++$tick ) {
+			$this->site->runner->tick( 0.0 );
+			$apply = $this->site->saved( $apply );
+			self::assertSame( [ 'preflight', $tick ], [ $apply->step, $apply->progress['verified'] ] );
+		}
+		self::assertSame( 'preflight', $apply->step );
+		self::assertGreaterThan( 0, $apply->data['verified_bytes'] );
+		self::assertLessThan( $plan->result['entries'], $apply->progress['verified'] );
 		// The document keeps the space counted so far, but not how far the check went.
-		unset( $apply->progress['verified'] );
+		if ( null === $cursor ) {
+			unset( $apply->progress['verified'] );
+		} else {
+			$apply->progress['verified'] = $cursor;
+		}
 		$this->site->jobs->save( $apply );
+		// The volume has exactly the room that the review found needed.
+		$this->site->free = $review['required_bytes'];
 		$this->site->runner->tick( 0.0 );
 		// The check begins again with the first row instead of resuming after it.
 		$saved = $this->site->saved( $apply );
 		self::assertSame( [ 'preflight', 1 ], [ $saved->step, $saved->progress['verified'] ] );
 		self::assertFileDoesNotExist( $this->site->live . '/.maintenance' );
 		$this->assert_unchanged();
+		// It counts the space of each row once: before, it added the rows again to the total that
+		// the document kept and refused the apply for space.
+		$this->site->runner->tick( 2.0 );
+		$saved = $this->site->saved( $apply );
+		self::assertSame( [ 'applying', $plan->result['entries'], $review['required_bytes'] ], [ $saved->step, $saved->progress['verified'], $saved->data['remaining_bytes'] ?? null ], (string) $saved->error?->message );
 		$this->site->run_job( $apply );
 		self::assertSame( [ 'replacement', 'created' ], [ file_get_contents( $this->site->live . '/a-existing' ), file_get_contents( $this->site->live . '/b-new/new.txt' ) ] );
 	}
