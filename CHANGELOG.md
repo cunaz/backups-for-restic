@@ -432,7 +432,10 @@ All notable changes are documented here. The format follows
   with the text of a failed backup, "The log of the job contains the database error", a lost
   connection with that of a job that tried again, and a staged database manifest that could not
   be read with the advice to check the repository. A failure with a code and text of its own,
-  such as `database_binding_unasked`, keeps them.
+  such as `database_binding_unasked`, keeps them. A staged dump that names a table or view that
+  the plugin does not restore (`database_restore_name`) is answered with that name, escaped, and
+  with what changed since the rehearsal; before, its texts said that the job log named the
+  table, which a review does not have.
 - A time in a job document so late that a span no longer fits into an integer after it, which
   only a change outside the plugin leaves, gives no end wherever the plugin adds a span to it:
   the end of a staging, of an apply's undo window in what keeps its staging and in the list of

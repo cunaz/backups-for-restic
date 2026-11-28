@@ -382,7 +382,7 @@ final class RestoreJobTest extends TestCase {
 				$wpdb->dbh    = $handle;
 				$wpdb->ready  = true;
 			} else {
-				file_put_contents( $arguments[2], "{" );
+				file_put_contents( $arguments[2], $arguments[4] ?? "{" );
 				$broken[] = $answer( $review() );
 				$confirm  = new WP_REST_Request( "POST", $route . "/apply" );
 				$confirm->set_header( "content-type", "application/json" );
@@ -423,6 +423,26 @@ final class RestoreJobTest extends TestCase {
 			] as $case => $answer ) {
 				self::assertSame( [ 500, 'backups_for_restic_database_review_failed' ], [ $answer[0], $answer[1] ], $case . ': ' . $answer[2] );
 				self::assertStringNotContainsString( 'repository check', $answer[2], $case );
+			}
+			// The staged manifest names a view that the plugin does not restore, a name with a dot,
+			// as only a change after the rehearsal or a rehearsal of an earlier version leaves. The
+			// answer names it and says that nothing recorded it. Before, its texts were those of
+			// the rehearsal's job: "The job log names the table, escaped".
+			file_put_contents( $staged, $saved );
+			$manifest                       = json_decode( $saved, true, flags: JSON_THROW_ON_ERROR );
+			$manifest['views'][]            = $manifest['prefix'] . 'odd.view';
+			[ $first, $review, $confirmed ] = TestSite::with_process_privilege(
+				static fn (): array => $answers( TestSite::php( $script, [ $restore, 'manifest', $staged, TestSite::ADMIN_PASSWORD, (string) json_encode( $manifest ) ] ) )
+			);
+			self::assertTrue( $first[3], 'The first review is applicable and has a review token: ' . $first[4] );
+			foreach ( [
+				'review'       => $review,
+				'confirmation' => $confirmed,
+			] as $case => $answer ) {
+				self::assertSame( [ 500, 'backups_for_restic_database_restore_name' ], [ $answer[0], $answer[1] ], $case . ': ' . $answer[2] );
+				self::assertStringContainsString( 'has a table or view named "' . $manifest['prefix'] . 'odd.view", with a character', $answer[2], $case );
+				self::assertStringContainsString( 'a review has no job and no log', $answer[2], $case );
+				self::assertStringNotContainsString( 'job log', $answer[2], $case );
 			}
 			self::assertSame( $jobs, array_column( TestSite::api( 'GET', '/jobs' )[1]['jobs'] ?? [], 'id' ), 'No database restore was queued.' );
 		} finally {

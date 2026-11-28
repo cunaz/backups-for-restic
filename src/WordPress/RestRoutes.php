@@ -1263,7 +1263,9 @@ final class RestRoutes {
 	 * failures left the route as a database failure without a code, with the texts of a failed
 	 * backup, "The log of the job contains the database error", or as the code of their class,
 	 * `repository_damaged` for a staged manifest that could not be read and `environment` for the
-	 * private directory, which named a repository check or a backup.
+	 * private directory, which named a repository check or a backup. A staged dump that names a
+	 * table which the plugin does not restore (`database_restore_name`) is answered with texts of
+	 * a review (refused_name()).
 	 *
 	 * @param PluginException $failure Failure of the review or of the service under it.
 	 * @return \WP_Error Error.
@@ -1271,7 +1273,38 @@ final class RestRoutes {
 	private function database_failure( PluginException $failure ): \WP_Error {
 		$code = JobError::from_throwable( $failure )->code;
 		$own  = $code === ( $failure->context()['code'] ?? null ) && 'database_restore_busy' !== $code;
+		if ( 'database_restore_name' === $code ) {
+			return $this->refused_name( $failure->context()['table'] ?? null );
+		}
 		return $this->error( $own ? $code : 'database_review_failed', 500 );
+	}
+
+	/**
+	 * The answer of a review or confirmation of a database apply whose staged dump names a table
+	 * or view that the plugin does not restore (`database_restore_name`). The texts of that code
+	 * are those of the rehearsal's job, whose log names the table; a review has neither a job nor
+	 * a log, so this answer names the table itself, escaped as the manifest's check gives it, and
+	 * says what changed since the rehearsal, which found no such name. Until 2026-11-29 it said
+	 * that the job log named the table.
+	 *
+	 * @param mixed $table The name in double quotes with what does not print escaped, as the manifest's check gives it.
+	 * @return \WP_Error Error.
+	 */
+	private function refused_name( mixed $table ): \WP_Error {
+		if ( is_string( $table ) ) {
+			/* translators: %s: name of a database table in double quotes, with what does not print escaped, such as "wp_po\u202ests". */
+			$message = sprintf( __( 'The staged database dump of this restore has a table or view named %s, with a character that does not print as itself or with a dot, a slash or a backslash, so the plugin does not import it.', 'backups-for-restic' ), $table );
+		} else {
+			$message = __( 'The staged database dump of this restore has a table or view whose name has a character that does not print as itself, or a dot, a slash or a backslash, so the plugin does not import it.', 'backups-for-restic' );
+		}
+		return new \WP_Error(
+			'backups_for_restic_database_restore_name',
+			$message,
+			[
+				'status' => 500,
+				'hint'   => __( 'Nothing was changed, and nothing recorded this: a review has no job and no log. The rehearsal of this restore found no such name, so its staged files changed since, or this version of the plugin refuses a name that the version of the rehearsal took. Restore the snapshot to staging again and rehearse its database. If the site needs that table, restore the database by hand with the command-line client, as the recovery guide describes; otherwise rename the table on the site, or leave it out of the backup in the database settings, so that later backups can be restored here.', 'backups-for-restic' ),
+			]
+		);
 	}
 
 	/**
