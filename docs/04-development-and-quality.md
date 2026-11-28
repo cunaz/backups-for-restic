@@ -186,16 +186,22 @@ backup roots, exclusions and the database dump. The database suite also imports 
 shadow tables. The file-plan tests exercise path policy and preconditions, and the
 WordPress integration suite verifies live application and undo (§5.2–5.3).
 
-The suite runs in one process under a memory limit of 128 MiB (`phpunit.xml.dist`), and with
-opcache off that process keeps the compiled code of every class it has loaded. The steps of a
+The suite runs in one process, and with opcache off that process keeps the compiled code of
+every class it has loaded: about 50 MiB before the first test, and more with every test class
+that is added. Until 2026-11-28 it ran under the 128 MiB of `phpunit.xml.dist`. The steps of a
 job take their memory budget from PHP's limit and from the memory that the process has
 reserved (`Engine\MemoryBudget`), so late in the suite they measured the suite, not a request:
 with 92 to 94 MiB reserved, their index had the last 2 to 4 MiB of the 96 that the budget
 allows, and one more test class before them made 25 of them refuse it as too large for the
-host, on PHP 8.3 and not on 8.4 (2026-11-27). The tests of the job steps therefore run under
-twice that limit (`tests/Support/RoomOfARequest`), the room that a request has beside its
-index. Tests about a limit set one of their own, relative to the memory in use or in a
-process of their own.
+host, on PHP 8.3 and not on 8.4 (2026-11-27); the tests of the job steps got twice that limit
+(`tests/Support/RoomOfARequest`). A day later tests that build a few dozen MiB, the state of
+ten thousand tables or an index of 200,000 blobs, ended in PHP's fatal error on PHP 8.4 in CI
+and nowhere else, in branches that had not touched them: the process itself had outgrown the
+limit. Since then the unit suite has a bootstrap of its own (`tests/bootstrap-unit.php`, the
+`bootstrap` attribute of its `<testsuite>`), which gives its process, and the process of each
+of its tests that runs by itself, 256 MiB. The database and the conformance suite, whose
+processes hold little besides their tests, keep 128 MiB. Tests about a limit set one of their
+own, relative to the memory in use or in a process of their own.
 
 ### 5.2 Conformance suite (restic CLI + rest-server)
 

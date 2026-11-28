@@ -953,7 +953,10 @@ All notable changes are documented here. The format follows
   statement larger than the 16 MiB that the import reads, or than the database server's
   `max_allowed_packet` takes, is refused before the first statement
   (`database_restore_too_large`, `database_restore_packet_limit`), with the limit that the
-  largest statement needs, instead of stopping in the middle of the rehearsal. A table whose
+  largest statement needs, instead of stopping in the middle of the rehearsal. Every request
+  of the import makes that check again before its first statement, against the limit that
+  the session has then: a limit that the server lowers while an import runs stops it at the
+  next request, after the tables imported until then. A table whose
   definition (CREATE) does not fit `max_allowed_packet` is refused with the same code just
   before it is sent, instead of with the server's error 1153: the manifest records the size
   of INSERT statements only, so the tables before it are imported, and the rehearsal's

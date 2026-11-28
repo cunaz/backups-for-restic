@@ -231,7 +231,8 @@ final class IndexCacheTest extends TestCase {
 
 	#[RunInSeparateProcess]
 	public function test_a_truncated_large_piece_is_rebuilt_under_the_memory_limit(): void {
-		self::assertSame( '128M', ini_get( 'memory_limit' ) );
+		// The limit of a small host, which the unit suite's process no longer has (tests/bootstrap-unit.php).
+		self::assertNotFalse( ini_set( 'memory_limit', '128M' ) ); // phpcs:ignore WordPress.PHP.IniSet.memory_limit_Disallowed -- The test runs in a process of its own.
 		$this->index_file( 'a', 2, 10 );
 		$cache    = new IndexCache( $this->directory );
 		$expected = self::blobs( $cache->load( $this->repository ) );
@@ -262,7 +263,8 @@ final class IndexCacheTest extends TestCase {
 	#[RunInSeparateProcess]
 	#[DataProvider( 'pieces_with_a_damaged_length' )]
 	public function test_a_length_no_piece_can_have_is_damage_and_the_cache_is_rebuilt( int $damaged ): void {
-		self::assertSame( '128M', ini_get( 'memory_limit' ) );
+		// The limit of a small host, which the unit suite's process no longer has (tests/bootstrap-unit.php).
+		self::assertNotFalse( ini_set( 'memory_limit', '128M' ) ); // phpcs:ignore WordPress.PHP.IniSet.memory_limit_Disallowed -- The test runs in a process of its own.
 		$this->index_file( 'a', 2, 10 );
 		$cache    = new IndexCache( $this->directory );
 		$expected = self::blobs( $cache->load( $this->repository ) );
