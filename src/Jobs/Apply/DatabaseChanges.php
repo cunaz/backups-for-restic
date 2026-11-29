@@ -13,6 +13,7 @@ use BackupsForRestic\Crypto\RandomSource;
 use BackupsForRestic\Database\Restore\Connection;
 use BackupsForRestic\Database\Restore\Continuity;
 use BackupsForRestic\Database\Restore\ExchangePlan;
+use BackupsForRestic\Database\Restore\Session;
 use BackupsForRestic\Database\Restore\SessionDrain;
 use BackupsForRestic\Database\Restore\SwapCatalog;
 use BackupsForRestic\Database\Restore\TableExchange;
@@ -1171,12 +1172,15 @@ final readonly class DatabaseChanges implements StepProvider {
 	/**
 	 * Expires database generations under the directory-specific runner lock. Staging's
 	 * short guard serializes undo creation and the durable start of expiry. A generation
-	 * whose cleanup fails is reported on its job, and the older ones are still expired.
+	 * whose cleanup fails is reported on its job, and the older ones are still expired. Then
+	 * the tables that cleanups left and their jobs name are looked for: uninstall is refused
+	 * while one of them is in the connected database (left_refusal()), and the heartbeat lets
+	 * the names go where it sees them gone (left_gone()).
 	 *
 	 * @param bool  $uninstall Remove owned generations, including active ones.
 	 * @param float $deadline End of request.
 	 * @return bool Whether all cleanup due in this directory has completed.
-	 * @throws PluginException The first cleanup failure, after every other due generation had its turn.
+	 * @throws PluginException The first cleanup failure, after every other due generation had its turn; for uninstall, a JobConflict with the code database_tables_left while a table that a cleanup left is there.
 	 */
 	public function expire( bool $uninstall, float $deadline ): bool {
 		return $this->staging->guard(
@@ -1200,18 +1204,6 @@ final readonly class DatabaseChanges implements StepProvider {
 							}
 							$this->jobs->save( $job );
 						} while ( ! $done && microtime( true ) < $deadline );
-						if ( $uninstall && $done && isset( $job->data['database_owner'] ) ) {
-							// The cleanup has ended and keeps the binding of the tables that it left and
-							// named (DatabaseGeneration::clean()): deleting the plugin would leave them
-							// with no record that names them.
-							$failure ??= new JobConflict(
-								'Private tables of a database restore are still on the database server after its cleanup.',
-								[
-									'job'  => $job->id,
-									'code' => 'database_tables_left',
-								]
-							);
-						}
 					} catch ( DatabaseFailed $error ) {
 						$code = $error->context()['code'] ?? null;
 						if ( 'database_binding_unreadable' === $code ) {
@@ -1241,9 +1233,131 @@ final readonly class DatabaseChanges implements StepProvider {
 						return null === $failure ? false : throw $failure;
 					}
 				}
+				// After every binding had its turn, so that the names that a cleanup has just
+				// recorded count. Uninstall asks only where nothing refused it yet: it is refused
+				// either way, and the first refusal says why.
+				if ( $uninstall ) {
+					$failure ??= $this->left_refusal();
+				} else {
+					$this->left_gone();
+				}
 				return null === $failure ? true : throw $failure;
 			}
 		);
+	}
+
+	/**
+	 * The jobs that name private tables that a cleanup left (JobStore::left_tables()), newest
+	 * first, with their names.
+	 *
+	 * @return list<array{Job,list<string>}> Jobs and names.
+	 * @throws StorageFailed If the jobs cannot be listed.
+	 */
+	private function left_jobs(): array {
+		$named = [];
+		foreach ( $this->jobs->file_changes() as $job ) {
+			$tables = JobStore::left_tables( $job );
+			if ( [] !== $tables ) {
+				$named[] = [ $job, $tables ];
+			}
+		}
+		return $named;
+	}
+
+	/**
+	 * Which of the given tables are in the connected database, with one query for all of them.
+	 *
+	 * @param Connection   $connection Current SQL session.
+	 * @param list<string> $tables Names of private tables.
+	 * @return array<string,true> The names of those that are there.
+	 * @throws DatabaseFailed If the server cannot list its tables.
+	 */
+	private static function present( Connection $connection, array $tables ): array {
+		$rows    = $connection->rows( 'SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (' . implode( ', ', array_map( Session::literal( ... ), $tables ) ) . ')' );
+		$present = [];
+		foreach ( $rows as $row ) {
+			if ( is_string( $row['TABLE_NAME'] ?? null ) ) {
+				$present[ $row['TABLE_NAME'] ] = true;
+			}
+		}
+		return $present;
+	}
+
+	/**
+	 * Refuses uninstall while a private table that a cleanup left and that its job names is in
+	 * the connected database: deleting the plugin would leave it with no record that names it.
+	 * The refusal names the newest such job. Where none of them is there, uninstall goes on,
+	 * also where the site is connected to another database or server than the one that held
+	 * them, where they cannot be seen: their names are deleted with the plugin's files. Until
+	 * 2026-11-29 uninstall refused only while the binding of such tables was there, which the
+	 * heartbeat's expiry forgets in the save that names them.
+	 *
+	 * @return JobConflict|null The refusal, with the job and the code database_tables_left, or null.
+	 * @throws DatabaseFailed If the server cannot list its tables.
+	 * @throws StorageFailed If the jobs cannot be listed.
+	 */
+	private function left_refusal(): ?JobConflict {
+		$named = $this->left_jobs();
+		if ( [] === $named ) {
+			return null;
+		}
+		$present = self::present( ( $this->connection )(), array_values( array_unique( array_merge( ...array_column( $named, 1 ) ) ) ) );
+		foreach ( $named as [ $job, $tables ] ) {
+			if ( [] !== array_intersect_key( array_flip( $tables ), $present ) ) {
+				return new JobConflict(
+					'Private tables that the cleanup of a database restore left are still in the database.',
+					[
+						'job'  => $job->id,
+						'code' => 'database_tables_left',
+					]
+				);
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Lets the names of the tables that a cleanup left go once the heartbeat has seen that none
+	 * of them is in the database and on the server that held them (DatabaseGeneration::
+	 * left_place()), so that the job history can prune their job again: the job records when.
+	 * A job whose tables were in another database or on another server keeps their names, since
+	 * absence from here proves nothing, and so does every job where the server cannot be asked
+	 * now: a later heartbeat looks again.
+	 *
+	 * @throws StorageFailed If the jobs cannot be listed or a job cannot be saved.
+	 */
+	private function left_gone(): void {
+		$named = $this->left_jobs();
+		if ( [] === $named ) {
+			return;
+		}
+		try {
+			$connection = ( $this->connection )();
+			$facts      = ( new SwapCatalog( $connection ) )->facts();
+			$place      = [
+				'database' => $facts['database'],
+				'server'   => $facts['uuid'],
+			];
+			$here       = $facts['mariadb'] ? [] : array_values( array_filter( $named, static fn ( array $entry ): bool => DatabaseGeneration::left_place( $entry[0] ) === $place ) );
+			if ( [] === $here ) {
+				return;
+			}
+			$present = self::present( $connection, array_values( array_unique( array_merge( ...array_column( $here, 1 ) ) ) ) );
+		} catch ( DatabaseFailed ) {
+			return;
+		}
+		foreach ( $here as [ $job, $tables ] ) {
+			if ( [] !== array_intersect_key( array_flip( $tables ), $present ) ) {
+				continue;
+			}
+			$job->data['database_left_done'] = [
+				'at'   => $this->clock->now()[0],
+				'user' => 0,
+				'via'  => 'heartbeat',
+			];
+			$this->jobs->save( $job );
+			$this->jobs->log( $job )->write( 'info', 'The private tables that the cleanup left are no longer in the database: the job no longer names them.' );
+		}
 	}
 
 	/**

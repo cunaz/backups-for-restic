@@ -3219,7 +3219,7 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertSame( $private, $this->private_tables(), 'Nothing was dropped.' );
 	}
 
-	public function test_uninstall_keeps_the_binding_of_tables_that_its_cleanup_left_and_says_why(): void {
+	public function test_uninstall_names_the_tables_that_its_cleanup_left_and_refuses_while_they_are_there_also_after_the_heartbeat(): void {
 		$this->mysql_only();
 		$services = $this->services();
 		$job      = $this->import_binding( $services, [ 'fingerprint' => str_repeat( 'c', 64 ) ] );
@@ -3242,30 +3242,158 @@ final class DatabaseExchangeTest extends TestCase {
 				$refused->context()
 			);
 		}
-		self::assertArrayHasKey( 'database_owner', $services['jobs']->get( $job->id )?->data ?? [] );
 		TempDir::remove( $services['jobs']->directory( $newer ) );
+		self::uninstall_refused( $services, $job->id );
+		$saved = $services['jobs']->get( $job->id );
+		self::assertNotNull( $saved );
+		self::assertSame( $private, $this->private_tables() );
+		self::assertNotSame( [], $saved->data['database_left'] ?? [] );
+		// The administrator reactivates the plugin to read the warnings, and the heartbeat's
+		// expiry runs. Before, it forgot the binding in the save that named the tables, and the
+		// next deletion of the plugin went on with the tables named nowhere.
+		self::assertTrue( $services['changes']->expire( false, microtime( true ) + 30 ) );
+		self::uninstall_refused( $services, $job->id );
+		$saved = $services['jobs']->get( $job->id );
+		self::assertNotNull( $saved );
+		self::assertArrayNotHasKey( 'database_owner', $saved->data );
+		self::assertArrayNotHasKey( 'database_left_done', $saved->data, 'The tables are there: the heartbeat keeps their names.' );
+		self::assertSame( $saved->data['database_left'], JobStore::left_tables( $saved ) );
+		// Once an administrator has dropped them, uninstall goes on.
+		foreach ( $saved->data['database_left'] as $table ) {
+			$this->db->execute( 'DROP TABLE `' . $table . '`' );
+		}
+		self::assertTrue( $services['changes']->expire( true, microtime( true ) + 30 ) );
+	}
+
+	/**
+	 * Refuses uninstall with database_tables_left and the job that names the tables.
+	 *
+	 * @param array{changes:DatabaseChanges} $services Job services.
+	 */
+	private static function uninstall_refused( array $services, string $job ): void {
 		try {
 			$services['changes']->expire( true, microtime( true ) + 30 );
-			self::fail( 'Uninstall forgot a binding whose tables it left.' );
+			self::fail( 'Uninstall went on while tables that a cleanup left are there.' );
 		} catch ( JobConflict $refused ) {
 			self::assertSame(
 				[
-					'job'  => $job->id,
+					'job'  => $job,
 					'code' => 'database_tables_left',
 				],
 				$refused->context()
 			);
 		}
-		// Before, uninstall forgot the binding and deleted the job, and the tables stayed named nowhere.
-		$saved = $services['jobs']->get( $job->id );
-		self::assertArrayHasKey( 'database_owner', $saved?->data ?? [] );
-		self::assertSame( $private, $this->private_tables() );
-		self::assertNotSame( [], $saved?->data['database_left'] ?? [] );
-		// Once an administrator has dropped them, uninstall goes on and forgets the binding.
-		foreach ( $saved?->data['database_left'] ?? [] as $table ) {
+	}
+
+	/**
+	 * Finished backups after everything so far, one second apart, which the job history counts.
+	 *
+	 * @param array{jobs:JobStore,clock:FrozenClock} $services Job services.
+	 */
+	private static function later_backups( array $services, int $count ): void {
+		for ( $i = 0; $i < $count; ++$i ) {
+			++$services['clock']->seconds;
+			$backup              = $services['jobs']->create( JobType::Backup, 'schedule', $services['clock']->seconds );
+			$backup->state       = JobState::Succeeded;
+			$backup->finished_at = $services['clock']->seconds;
+			$services['jobs']->save( $backup );
+		}
+	}
+
+	/**
+	 * Bindings whose cleanup ends with tables on the server that it keeps: one that it could not
+	 * prove to be the binding's, and one rebuilt after the exchange.
+	 *
+	 * @return iterable<string,array{string,\Closure(self,array<string,mixed>):Job}>
+	 */
+	public static function kept_tables(): iterable {
+		yield 'tables that the cleanup could not prove' => [
+			'database_left',
+			static fn ( self $test, array $services ): Job => $test->import_binding( $services, [ 'fingerprint' => str_repeat( 'c', 64 ) ] ),
+		];
+		yield 'a retained table rebuilt after the exchange' => [
+			'database_rebuilt',
+			static function ( self $test, array $services ): Job {
+				$applied = self::applied( $services );
+				$test->optimize( trim( $test->holder( $applied, 'wp_posts', 'retained' ), '`' ) );
+				$services['clock']->seconds = $applied->data['retained_until'] + 1;
+				return $applied;
+			},
+		];
+	}
+
+	/**
+	 * @param \Closure(self,array<string,mixed>):Job $record The binding.
+	 */
+	#[DataProvider( 'kept_tables' )]
+	public function test_the_job_that_names_tables_that_an_expiry_kept_outlives_the_job_history_and_holds_uninstall_until_they_are_gone( string $field, \Closure $record ): void {
+		$this->mysql_only();
+		$services = $this->services();
+		$job      = $record( $this, $services );
+		// The heartbeat's expiry comes first: it names the tables and forgets the binding.
+		$expired = self::expire_all( $services, $job );
+		$kept    = $expired->data[ $field ] ?? [];
+		self::assertNotSame( [], $kept );
+		self::assertSame( $kept, array_values( array_intersect( $kept, $this->private_tables() ) ), 'The tables stay.' );
+		// Then 35 later jobs, and the job history keeps 30. Before, it deleted this job with the
+		// only record that names the tables, and uninstall then went on.
+		self::later_backups( $services, 35 );
+		self::assertGreaterThan( 0, $services['jobs']->prune( 30, $services['clock']->seconds ) );
+		self::assertNotNull( $services['jobs']->get( $job->id ), 'The job is kept while it names the tables.' );
+		self::uninstall_refused( $services, $job->id );
+		self::assertSame( $kept, JobStore::left_tables( $services['jobs']->get( $job->id ) ) );
+		$facts = ( new SwapCatalog( $this->direct ) )->facts();
+		self::assertSame(
+			[
+				'database' => $facts['database'],
+				'server'   => $facts['uuid'],
+			],
+			$expired->data['database_left_on'] ?? null
+		);
+		// Every heartbeat sees them there and keeps their names.
+		self::assertTrue( $services['changes']->expire( false, microtime( true ) + 30 ) );
+		self::assertArrayNotHasKey( 'database_left_done', $services['jobs']->get( $job->id )?->data ?? [] );
+		// An administrator drops them by hand: uninstall goes on, and the heartbeat, which sees
+		// them gone from the database and the server that held them, lets the names go, so that
+		// the job history prunes the job as any other.
+		foreach ( $kept as $table ) {
 			$this->db->execute( 'DROP TABLE `' . $table . '`' );
 		}
 		self::assertTrue( $services['changes']->expire( true, microtime( true ) + 30 ) );
-		self::assertArrayNotHasKey( 'database_owner', $services['jobs']->get( $job->id )?->data ?? [ 'database_owner' => true ] );
+		self::assertTrue( $services['changes']->expire( false, microtime( true ) + 30 ) );
+		$gone = $services['jobs']->get( $job->id );
+		self::assertNotNull( $gone );
+		self::assertSame( [ 'at', 'user', 'via' ], array_keys( $gone->data['database_left_done'] ?? [] ) );
+		self::assertSame( [ $services['clock']->seconds, 0, 'heartbeat' ], array_values( $gone->data['database_left_done'] ) );
+		self::assertSame( [], JobStore::left_tables( $gone ) );
+		self::assertContains( 'The private tables that the cleanup left are no longer in the database: the job no longer names them.', array_column( $services['jobs']->log( $gone )->read( 50 ), 'message' ) );
+		$services['jobs']->prune( 30, $services['clock']->seconds );
+		self::assertNull( $services['jobs']->get( $job->id ) );
+	}
+
+	public function test_the_names_of_kept_tables_are_not_let_go_where_the_site_uses_another_database_server(): void {
+		$this->mysql_only();
+		$services = $this->services();
+		$job      = $this->import_binding( $services, [ 'fingerprint' => str_repeat( 'c', 64 ) ] );
+		$expired  = self::expire_all( $services, $job );
+		$left     = $expired->data['database_left'] ?? [];
+		self::assertNotSame( [], $left );
+		// The site moves to another server, where none of the tables is: the names of the server
+		// that held them stay, since absence from here proves nothing.
+		$moved = $services['jobs']->get( $job->id );
+		self::assertNotNull( $moved );
+		$moved->data['database_left_on']['server'] = '7c4dd2a2-d1b4-11f1-9b6f-0242ac120002';
+		$services['jobs']->save( $moved );
+		foreach ( $left as $table ) {
+			$this->db->execute( 'DROP TABLE `' . $table . '`' );
+		}
+		self::assertTrue( $services['changes']->expire( false, microtime( true ) + 30 ) );
+		self::later_backups( $services, 3 );
+		$services['jobs']->prune( 1, $services['clock']->seconds );
+		$kept = $services['jobs']->get( $job->id );
+		self::assertNotNull( $kept, 'The job with the names is kept.' );
+		self::assertSame( $left, JobStore::left_tables( $kept ) );
+		// Uninstall cannot see them there and goes on: their names go with the plugin's files.
+		self::assertTrue( $services['changes']->expire( true, microtime( true ) + 30 ) );
 	}
 }

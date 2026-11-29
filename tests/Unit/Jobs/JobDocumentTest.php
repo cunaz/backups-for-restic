@@ -175,6 +175,53 @@ final class JobDocumentTest extends TestCase {
 		self::assertSame( 1, $store->prune( 1 ) );
 	}
 
+	public function test_a_database_apply_that_names_tables_its_cleanup_left_is_kept_until_they_are_let_go(): void {
+		$store = $this->store();
+		$left  = '_bfr_r_' . str_repeat( 'a', 32 ) . '_t0';
+		$built = 'bfr_r_' . str_repeat( 'b', 32 ) . '_b12';
+		$apply = new Job( '20260101T000000Z-0a0001', JobType::DatabaseApply, 'manual', 1767225600 );
+		// Entries that are no names of the plugin's private tables name nothing; each name counts once.
+		$apply->state       = JobState::Succeeded;
+		$apply->finished_at = 1767225660;
+		$apply->data        = [
+			'database_left'    => [ 7, '', 'wp_posts', '_bfr_r_' . str_repeat( 'a', 31 ) . '_t0', $left . ' ', $left ],
+			'database_rebuilt' => [ $built, $left, null ],
+		];
+		$store->save( $apply );
+		foreach ( [ '20260102T000000Z-0a0002', '20260103T000000Z-0a0003' ] as $id ) {
+			$newer        = new Job( $id, JobType::Backup, 'manual', 1767312000 );
+			$newer->state = JobState::Succeeded;
+			$store->save( $newer );
+		}
+		self::assertSame( 1, $store->prune( 1, 1767312000 ), 'The older backup goes, the apply stays.' );
+		self::assertNotNull( $store->get( $apply->id ) );
+		self::assertSame( [ $left, $built ], JobStore::left_tables( $apply ) );
+		// The same names on a job of another type keep nothing.
+		$backup       = new Job( $apply->id, JobType::Backup, 'manual', 1767225600 );
+		$backup->data = $apply->data;
+		self::assertSame( [], JobStore::left_tables( $backup ) );
+		// Once they are let go, the job history prunes the job as any other.
+		$apply->data['database_left_done'] = [
+			'at'   => 1767312000,
+			'user' => 0,
+			'via'  => 'heartbeat',
+		];
+		$store->save( $apply );
+		self::assertSame( [], JobStore::left_tables( $apply ) );
+		self::assertSame( 1, $store->prune( 1, 1767312000 ) );
+		self::assertNull( $store->get( $apply->id ) );
+		// A job whose entries name no such table is pruned too.
+		$other              = new Job( '20260101T000000Z-0a0004', JobType::DatabaseApply, 'manual', 1767225600 );
+		$other->state       = JobState::Failed;
+		$other->finished_at = 1767225660;
+		$other->data        = [
+			'database_left'    => 'not a list',
+			'database_rebuilt' => [ 'wp_options' ],
+		];
+		$store->save( $other );
+		self::assertSame( 1, $store->prune( 1, 1767312000 ) );
+	}
+
 	public function test_a_newer_document_is_kept_even_if_its_raw_state_looks_terminal(): void {
 		$store = $this->store();
 		$job   = $store->create( JobType::Backup, 'manual', 1767225600 );

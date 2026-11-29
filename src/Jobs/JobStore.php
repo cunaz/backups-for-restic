@@ -49,6 +49,13 @@ final class JobStore {
 	public const int DISCARD_LISTED_DAYS = 90;
 
 	/**
+	 * The names of the private tables that the plugin makes (OwnedTables): `_bfr_r_` or
+	 * `bfr_r_` by the table prefix, the token of the import, and the table's role, with its
+	 * ordinal for a shadow or a retained table. The first group is the token.
+	 */
+	public const string PRIVATE_TABLE = '/\A_?bfr_r_([0-9a-f]{32})_(?:[pau]|[tb][0-9]{1,5})\z/';
+
+	/**
 	 * Whether while_idle() holds the lock of create() in this process.
 	 *
 	 * @var bool
@@ -705,6 +712,37 @@ final class JobStore {
 	}
 
 	/**
+	 * The private tables that the cleanup of a database apply left on the server and that its
+	 * job still names: those that the cleanup could not prove to be its copies
+	 * (`database_left`) and those rebuilt after the exchange (`database_rebuilt`), each name
+	 * once, until the plugin has seen them gone from the database and the server that held them
+	 * or an administrator has marked them as taken care of (`database_left_done`). prune() keeps
+	 * the job, with its warnings and its log, while it names any, and uninstall refuses while
+	 * one of them is in the connected database (DatabaseChanges::expire()). An entry that is not
+	 * a name of the plugin's private tables (PRIVATE_TABLE) was not written by the plugin and
+	 * names nothing. Until 2026-11-29 nothing kept these names: the heartbeat's expiry named the
+	 * tables and forgot the binding in the same save, uninstall looked only at bindings, and the
+	 * job history pruned the job with the names after `keep_jobs` later jobs.
+	 *
+	 * @param Job $job Job.
+	 * @return list<string> The names, or none.
+	 */
+	public static function left_tables( Job $job ): array {
+		if ( JobType::DatabaseApply !== $job->type || isset( $job->data['database_left_done'] ) ) {
+			return [];
+		}
+		$names = [];
+		foreach ( [ 'database_left', 'database_rebuilt' ] as $key ) {
+			foreach ( is_array( $job->data[ $key ] ?? null ) ? $job->data[ $key ] : [] as $name ) {
+				if ( is_string( $name ) && 1 === preg_match( self::PRIVATE_TABLE, $name ) && ! in_array( $name, $names, true ) ) {
+					$names[] = $name;
+				}
+			}
+		}
+		return $names;
+	}
+
+	/**
 	 * The time a span after a time that a job document states, or PHP_INT_MAX, no end, where the
 	 * sum no longer fits into an integer. Only a change outside the plugin leaves a time that
 	 * late, but PHP's sum would then be a float, which no typed place takes: a staging's end, the
@@ -722,7 +760,8 @@ final class JobStore {
 	/**
 	 * Deletes the oldest finished jobs. An unreadable document is kept: this version cannot
 	 * know whether its job has finished. So is a job that something still needs, such as the
-	 * tables of a discarded database binding that it lists (discard_listed_until()). While any
+	 * tables of a discarded database binding that it lists (discard_listed_until()), or those
+	 * that the cleanup of its binding left on the server (left_tables()). While any
 	 * stored job cannot be read, no job is deleted: that job may be an apply within its recovery
 	 * window whose undo needs the document of its restore, which no pin can name. A backup that
 	 * was already running when the job became unreadable prunes at its end; before, it deleted
@@ -743,7 +782,7 @@ final class JobStore {
 		$pins    = $census['restores'];
 		foreach ( array_slice( $this->ids(), max( 1, $keep ) ) as $id ) {
 			$job = $this->get( $id );
-			if ( null !== $job && $job->state->is_terminal() && ! array_key_exists( $id, $pins ) && ! isset( $job->data['plan_retained'] ) && ! isset( $job->data['database_owner'] ) && ! isset( $job->data['database_binding'] ) && ( self::discard_listed_until( $job ) ?? 0 ) <= $now && ( JobType::Apply !== $job->type || ! is_dir( $this->directory . '/' . $id . '/undo' ) ) ) {
+			if ( null !== $job && $job->state->is_terminal() && ! array_key_exists( $id, $pins ) && ! isset( $job->data['plan_retained'] ) && ! isset( $job->data['database_owner'] ) && ! isset( $job->data['database_binding'] ) && ( self::discard_listed_until( $job ) ?? 0 ) <= $now && [] === self::left_tables( $job ) && ( JobType::Apply !== $job->type || ! is_dir( $this->directory . '/' . $id . '/undo' ) ) ) {
 				Files::remove_tree( $this->directory . '/' . $id );
 				++$deleted;
 			}

@@ -439,14 +439,9 @@ final readonly class DatabaseGeneration {
 			$job->data['database_cleanup'] = $next;
 			return false;
 		}
-		$left = self::left( $connection, $jobs, $job, $binding );
-		self::named( $jobs, $job, $left );
-		if ( $uninstall && [] !== $left ) {
-			// Uninstall refuses while they are there (DatabaseChanges::expire()): once the plugin
-			// is deleted, nothing would name them. The cursor stays where it was, so that the
-			// cleanup runs to its end again and looks again once they are dropped.
-			return true;
-		}
+		// The names outlive the binding: the job is kept, and uninstall refuses, while they are
+		// there (JobStore::left_tables(), DatabaseChanges::expire()).
+		self::named( $jobs, $job, self::left( $connection, $jobs, $job, $binding ) );
 		self::forget( $job );
 		return true;
 	}
@@ -482,7 +477,7 @@ final readonly class DatabaseGeneration {
 		$rows    = $connection->rows( "SELECT TABLE_NAME, TABLE_COMMENT FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND ( LEFT( TABLE_NAME, 7 ) = '_bfr_r_' OR LEFT( TABLE_NAME, 6 ) = 'bfr_r_' )" );
 		foreach ( $rows as $row ) {
 			$name = $row['TABLE_NAME'] ?? null;
-			if ( ! is_string( $name ) || 1 !== preg_match( '/\A_?bfr_r_([0-9a-f]{32})_(?:[pau]|[tb][0-9]{1,5})\z/', $name, $named ) ) {
+			if ( ! is_string( $name ) || 1 !== preg_match( JobStore::PRIVATE_TABLE, $name, $named ) ) {
 				continue;
 			}
 			$private[ $name ] = $named[1];
@@ -528,8 +523,57 @@ final readonly class DatabaseGeneration {
 			return;
 		}
 		$job->data['database_left'] = [ ...$known, ...$new ];
+		self::left_on( $job );
 		$job->warn_kept( sprintf( '%1$d private tables of this database restore are still in the database after its cleanup. Each carries the token of its private tables in its name or ownership comment, or is one of the tables that its saved exchange plan names, but not the proof that the cleanup requires, for example because the job document or the table\'s comment was changed outside the plugin. They are kept; check them and drop them by hand: %2$s', count( $new ), implode( ', ', $new ) ) );
 		$jobs->log( $job )->write( 'warning', 'Private tables that the cleanup could not prove to be the restore\'s were kept.', [ 'code' => 'database_tables_left' ] );
+	}
+
+	/**
+	 * Records with the names of the tables that a cleanup left where they are: the database and
+	 * the server UUID of the binding, which forget() removes, so that the plugin lets the names
+	 * go only once it has seen the tables gone from that database on that server
+	 * (DatabaseChanges::expire()); absence from another server, after a migration, proves
+	 * nothing. Names added after the earlier ones were marked as taken care of are listed again.
+	 *
+	 * @param Job $job Owning apply, whose binding load() accepted; the caller saves it.
+	 */
+	private static function left_on( Job $job ): void {
+		$saved = self::identity( self::binding( $job ) );
+		if ( null !== $saved ) {
+			$job->data['database_left_on'] = [
+				'database' => $saved['database'],
+				'server'   => $saved['uuid'],
+			];
+		}
+		unset( $job->data['database_left_done'] );
+	}
+
+	/**
+	 * Where the tables are that the cleanup of a binding left (left_on()): the database and the
+	 * server UUID recorded with their names, or, for names that an earlier version recorded
+	 * without them, those of the binding while it is there. Null where neither can be read:
+	 * then only an administrator's mark lets the names go.
+	 *
+	 * @param Job $job Database apply.
+	 * @return array{database:string,server:string}|null Database name and server UUID.
+	 */
+	public static function left_place( Job $job ): ?array {
+		$on = $job->data['database_left_on'] ?? null;
+		if ( is_array( $on ) && is_string( $on['database'] ?? null ) && 1 === preg_match( self::NAME, $on['database'] ) && is_string( $on['server'] ?? null ) && 1 === preg_match( self::UUID, $on['server'] ) ) {
+			return [
+				'database' => $on['database'],
+				'server'   => $on['server'],
+			];
+		}
+		try {
+			$saved = self::identity( self::binding( $job ) );
+		} catch ( FormatException ) {
+			return null;
+		}
+		return null === $saved ? null : [
+			'database' => $saved['database'],
+			'server'   => $saved['uuid'],
+		];
 	}
 
 	/**
@@ -546,6 +590,7 @@ final readonly class DatabaseGeneration {
 			return;
 		}
 		$job->data['database_rebuilt'] = [ ...$known, ...$new ];
+		self::left_on( $job );
 		// What is left to do by hand: the limit of a job's warnings must not drop it.
 		$job->warn_kept( sprintf( '%1$d private tables of this database restore were rebuilt after the exchange, for example by OPTIMIZE TABLE, and have new physical identities. They cannot be proven to be its copies and are kept; check them and drop them by hand: %2$s', count( $new ), implode( ', ', $new ) ) );
 		$jobs->log( $job )->write( 'warning', 'Rebuilt private tables were kept.', [ 'code' => 'database_exchange_rebuilt' ] );
