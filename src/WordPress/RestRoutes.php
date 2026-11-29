@@ -869,8 +869,9 @@ final class RestRoutes {
 		} catch ( InvalidArgument | JobConflict $refused ) {
 			return $this->plan_error( $refused );
 		}
-		// Where the site does not request itself, only the page that confirms it, kept open, or the
-		// command at a terminal brings the request that runs the exchange: the review says so.
+		// Where the site is not known to request itself, only the page that confirms it, kept
+		// open, or the command at a terminal brings the request that runs the exchange: the
+		// review says so, and whether it is known not to.
 		$plan['requests_itself'] = Cron::requests_itself( $this->container );
 		return $this->reviewed_response( $plan, $id, $undo ? 'undo' : 'apply', false, true );
 	}
@@ -1942,7 +1943,8 @@ final class RestRoutes {
 	 * @return array<string, mixed> Fields.
 	 */
 	private function job_summary( Job $job ): array {
-		$error = null;
+		$database = in_array( $job->type, [ JobType::DatabaseApply, JobType::DatabaseUndo ], true );
+		$error    = null;
 		if ( null !== $job->error ) {
 			$error = [ 'code' => $job->error->code ] + Messages::job_failure( $job );
 		}
@@ -1959,8 +1961,9 @@ final class RestRoutes {
 			// in maintenance while it is on its way, which the page's next tick is where it holds
 			// the job's control token.
 			'exchange'         => DatabaseChanges::exchange( $job ),
-			// For the page's advice on a database change, from what is known without asking again.
-			'requests_itself'  => in_array( $job->type, [ JobType::DatabaseApply, JobType::DatabaseUndo ], true ) ? Cron::requests_itself( $this->container, false ) : null,
+			// For the page's advice on a database change: whether a request that the site sent to
+			// itself arrived during the job, null where none did and none went missing.
+			'requests_itself'  => $database ? Cron::requests_itself( $this->container, (float) $job->created_at ) : null,
 			'created_at'       => $job->created_at,
 			'started_at'       => $job->started_at,
 			'finished_at'      => $job->finished_at,

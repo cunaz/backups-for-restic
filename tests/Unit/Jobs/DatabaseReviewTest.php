@@ -70,7 +70,8 @@ final class DatabaseReviewTest extends TestCase {
 				$copy ?? static fn ( string $path ): bool => false,
 				static fn ( string $job ): bool => false,
 				static fn ( Job $job ): ?string => null,
-				static fn ( Job $job ): bool => false
+				static fn ( Job $job ): bool => false,
+				static function ( float $since ): void {}
 			)
 		);
 	}

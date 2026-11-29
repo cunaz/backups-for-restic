@@ -830,4 +830,73 @@ final class DatabaseExchangeRequestTest extends TestCase {
 			self::marker_gone();
 		}
 	}
+
+	/**
+	 * A host that answers the site's request to itself that waits for the answer, the probe's, and
+	 * drops one that does not, the chain's. No request that the site sent to itself arrives during
+	 * the job, so no tick counts on one: the tick of a tab without the job's token that reaches the
+	 * exchange leaves the site up, and the job waits for the tab that confirmed it or the command.
+	 * Where it ends without either, that is remembered: the next review says that the site does not
+	 * request itself, and the tab with the token runs the next attempt. Before, the probe's answer
+	 * stood for a day, and each attempt of that day kept the site in maintenance for a minute for
+	 * a request that never came.
+	 *
+	 * @param array{snapshot:string,restore:string} $setup Backup and rehearsal.
+	 */
+	#[Depends( 'test_a_backup_and_its_rehearsal_without_the_plugin_of_the_earlier_site' )]
+	#[Depends( 'test_a_request_held_up_beyond_the_maintenance_does_not_exchange_and_the_job_tries_again' )]
+	public function test_a_host_that_drops_the_sites_requests_to_itself_that_do_not_wait_never_takes_the_site_into_maintenance_for_them( array $setup ): void {
+		self::settings( 'auto' );
+		self::heartbeat_away();
+		$marker = TestSite::root() . '/.maintenance';
+		TestSite::record_background_loopback( true );
+		TestSite::drop_background_loopback( true );
+		try {
+			self::assertSame( 'true', TestSite::last_line( TestSite::php( 'echo "\n", var_export( BackupsForRestic\WordPress\Cron::loopback_works( true ), true );' ) ), 'The probe finds that the site answers its own requests.' );
+			[ $apply ] = self::confirm( '/restores/' . $setup['restore'] . '/database/apply', '/restores/' . $setup['restore'] . '/database/plan' );
+			$deadline  = time() + 600;
+			do {
+				// Another browser's tab, without the job's token.
+				self::assertSame( 200, self::poll( $apply, null ) );
+				self::assertFileDoesNotExist( $marker, 'The site was never in maintenance for a request that did not come.' );
+				$document = TestSite::job_document( $apply );
+				sleep( 2 );
+			} while ( ! isset( $document['data']['database_waiting_since'] ) && 'running' === ( $document['state'] ?? 'running' ) && time() < $deadline );
+			self::assertSame( 'swapping_database', $document['step'], (string) json_encode( $document['error'] ?? null ) );
+			[ $status, $listed, $raw ] = TestSite::api( 'GET', '/jobs/' . $apply );
+			self::assertSame( 200, $status, $raw );
+			self::assertSame( 'waiting', $listed['job']['exchange'] ?? null, $raw );
+			self::assertArrayHasKey( 'requests_itself', $listed['job'], $raw );
+			self::assertNull( $listed['job']['requests_itself'], 'No request that the site sent to itself arrived during the job.' );
+			// The wait ends without a request that could run the exchange.
+			TestSite::php( '$container = new BackupsForRestic\WordPress\Container( WP_PLUGIN_DIR . "/" . $arguments[0] ); $jobs = $container->jobs(); $job = $jobs->get( $arguments[1] ); $job->data["database_waiting_since"] = time() - BackupsForRestic\Jobs\Apply\DatabaseChanges::WAIT; $jobs->save( $job );', [ TestSite::PLUGIN, $apply ] );
+			do {
+				sleep( 2 );
+				self::assertSame( 200, self::poll( $apply, null ) );
+				$document = TestSite::job_document( $apply );
+			} while ( 'running' === ( $document['state'] ?? 'running' ) && time() < $deadline );
+			self::assertSame( 'database_exchange_unadmitted', $document['error']['code'] ?? null );
+			self::assertStringNotContainsString( 'The site is in maintenance', self::messages( $apply ) );
+			self::assertNotSame( [], TestSite::background_loopback(), 'The host dropped the requests that the site sent to itself.' );
+			// The next review says so, and the tab that confirms the next attempt runs it.
+			[ $next, $control, $plan ] = self::confirm( '/restores/' . $setup['restore'] . '/database/apply', '/restores/' . $setup['restore'] . '/database/plan' );
+			self::assertFalse( $plan['requests_itself'] ?? null, 'The review says that the site does not request itself.' );
+			$deadline = time() + 600;
+			do {
+				self::assertContains( self::poll( $next, $control ), [ 200, 503 ] );
+				$document = TestSite::job_document( $next );
+				sleep( 1 );
+			} while ( ! in_array( $document['state'] ?? null, [ 'succeeded', 'failed', 'cancelled' ], true ) && time() < $deadline );
+			self::assertSame( 'succeeded', $document['state'], (string) json_encode( $document['error'] ?? null ) );
+			self::assertStringContainsString( '"driver":"page","chained":false', self::messages( $next ) );
+		} finally {
+			TestSite::drop_background_loopback( false );
+			TestSite::record_background_loopback( false );
+			self::settings( self::$chaining );
+			self::marker_gone();
+			// The next request that the site sends to itself would show it again; the classes after
+			// this one find the site as it was.
+			TestSite::php( 'delete_transient( "backups_for_restic_unchained" );' );
+		}
+	}
 }

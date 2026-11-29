@@ -46,6 +46,12 @@ final class Cron {
 	 */
 	public const float PATIENCE = 5.0;
 
+	/** Transient with the time at which a request that the site sent to itself last arrived (note_chain()). */
+	private const string CHAINED = 'backups_for_restic_chained';
+
+	/** Transient with the time at which a request that the site sent to itself for a database exchange last did not come (missed()). */
+	private const string MISSED = 'backups_for_restic_unchained';
+
 	/**
 	 * Registers the hooks.
 	 *
@@ -132,6 +138,7 @@ final class Cron {
 	 * @return TickReport What happened.
 	 */
 	public static function tick( Container $container, ?float $budget = null, bool $chain = true ): TickReport {
+		self::note_chain();
 		wp_raise_memory_limit( 'backups_for_restic' );
 		ignore_user_abort( true );
 		$budget = $container->tick_budget( $budget );
@@ -214,6 +221,7 @@ final class Cron {
 	 * @param Container $container Services.
 	 */
 	public static function heartbeat( Container $container ): void {
+		self::note_chain();
 		if ( $container->settings()->bool( 'setup.completed' ) ) {
 			self::exclusively( $container, static fn () => self::probe_append_only( $container, time() ) );
 			self::start_due( $container, time() );
@@ -422,29 +430,88 @@ final class Cron {
 	}
 
 	/**
-	 * Whether the tick that this request runs can count on the next one in a request that the
-	 * site sends to itself (chain()): chaining is not switched off, and either this request is
-	 * one that the site sent to itself, a request to wp-cron.php with the key that WordPress's own
-	 * spawn or chain() gave it, or the site's own wp-cron.php answered (loopback_works(), asked
-	 * now where nothing is known and the caller asks). A cron service's request to wp-cron.php
+	 * Whether the site's requests to itself carry its ticks: whether a request that the site sends
+	 * to itself without waiting for the answer (chain()) arrives. Known from such requests only,
+	 * not from the probe (loopback_works()), whose request waits for its answer and is answered
+	 * where a host drops one that does not wait. True where this request is one that the site sent
+	 * to itself, a request to wp-cron.php with the key that WordPress's own spawn or chain() gave
+	 * it, or one arrived since the given time, at most a day ago (note_chain()), and none that the
+	 * plugin sent for a database exchange went missing since (missed()). False where chaining is
+	 * switched off or the last that the plugin sent for an exchange went missing. Null where
+	 * neither is known: none arrived since the given time. A cron service's request to wp-cron.php
 	 * has no such key: one that names doing_wp_cron leaves it empty, and WordPress runs no event
 	 * for another.
 	 *
 	 * @param Container $container Services.
-	 * @param bool      $ask Whether to ask the site's wp-cron.php where nothing is known; otherwise that answers no.
-	 * @return bool Whether loopback requests carry the next tick.
+	 * @param float     $since Unix time from which on an arrival counts, as the start of a job; by default a day ago.
+	 * @return bool|null Whether requests that the site sends to itself carry the next tick, or null if that is not known.
 	 */
-	public static function requests_itself( Container $container, bool $ask = true ): bool {
+	public static function requests_itself( Container $container, float $since = 0.0 ): ?bool {
 		if ( 'off' === $container->settings()->string( 'advanced.loopback_chaining' ) ) {
 			return false;
 		}
-		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Only compared with the lock that WordPress keeps for this request.
-		$key = isset( $_GET['doing_wp_cron'] ) && is_string( $_GET['doing_wp_cron'] ) ? sanitize_text_field( wp_unslash( $_GET['doing_wp_cron'] ) ) : '';
-		if ( wp_doing_cron() && '' !== $key && get_transient( 'doing_cron' ) === $key ) {
+		if ( self::chained_here() ) {
 			return true;
 		}
-		$known = self::loopback_works();
-		return true === ( null === $known && $ask ? self::loopback_works( true ) : $known );
+		$arrived = self::moment( get_transient( self::CHAINED ) );
+		$missed  = self::moment( get_transient( self::MISSED ) );
+		if ( null !== $missed && ( null === $arrived || $missed >= $arrived ) ) {
+			return false;
+		}
+		return null !== $arrived && $arrived >= $since ? true : null;
+	}
+
+	/**
+	 * Records that a request that the plugin sent to itself for a database exchange at the given
+	 * time, or since it, did not come: the job ended without a request that could run its
+	 * exchange (DatabaseChanges, database_exchange_unadmitted). Where none arrived since then, no
+	 * tick counts on such a request until one arrives again (requests_itself()), and the next
+	 * review says so. Nothing is recorded while chaining is off: no such request was sent.
+	 *
+	 * @param Container $container Services.
+	 * @param float     $since Unix time at which the plugin sent the request, or from which on it sent them.
+	 */
+	public static function missed( Container $container, float $since ): void {
+		if ( 'off' === $container->settings()->string( 'advanced.loopback_chaining' ) ) {
+			return;
+		}
+		$arrived = self::moment( get_transient( self::CHAINED ) );
+		if ( null === $arrived || $arrived < $since ) {
+			set_transient( self::MISSED, sprintf( '%.6F', microtime( true ) ), DAY_IN_SECONDS );
+		}
+	}
+
+	/**
+	 * Whether this request is one that the site sent to itself: a request to wp-cron.php whose
+	 * key is the lock that WordPress keeps for the run that it starts, which only the site's own
+	 * spawn and chain() set.
+	 *
+	 * @return bool Whether it is.
+	 */
+	private static function chained_here(): bool {
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Only compared with the lock that WordPress keeps for this request.
+		$key = isset( $_GET['doing_wp_cron'] ) && is_string( $_GET['doing_wp_cron'] ) ? sanitize_text_field( wp_unslash( $_GET['doing_wp_cron'] ) ) : '';
+		return wp_doing_cron() && '' !== $key && get_transient( 'doing_cron' ) === $key;
+	}
+
+	/**
+	 * Records the arrival of this request where the site sent it to itself, before anything in it
+	 * sends the next one, which takes the lock that it carries the key of.
+	 */
+	private static function note_chain(): void {
+		if ( self::chained_here() ) {
+			set_transient( self::CHAINED, sprintf( '%.6F', microtime( true ) ), DAY_IN_SECONDS );
+		}
+	}
+
+	/**
+	 * A time that note_chain() or missed() stored.
+	 *
+	 * @param mixed $stored Transient value.
+	 * @return float|null Unix time, or null for none.
+	 */
+	private static function moment( mixed $stored ): ?float {
+		return is_string( $stored ) && 1 === preg_match( '/\A[0-9]{1,12}\.[0-9]{6}\z/', $stored ) ? (float) $stored : null;
 	}
 
 	/**

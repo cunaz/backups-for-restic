@@ -457,7 +457,10 @@ final class Container {
 				$this->copy_of_this_plugin( ... ),
 				static fn ( string $job ): bool => FileMaintenanceGate::admitted_for() === $job,
 				$this->exchange_driver( ... ),
-				$this->chain_exchange( ... )
+				$this->chain_exchange( ... ),
+				function ( float $since ): void {
+					Cron::missed( $this, $since );
+				}
 			)
 		);
 	}
@@ -467,10 +470,11 @@ final class Container {
 	 * for a job's database exchange, to run it there (ExchangeSite::$driver). This request is
 	 * the job's tick from the admin page, with the control token that the confirming browser
 	 * holds, whose next tick the page sends at once (page); or this plugin's WP-CLI command at a
-	 * terminal, whose operator it tells to run it again (command); or the site requests itself,
-	 * and the entry sends the next request (loopback, chain_exchange()). Otherwise none: a cron
-	 * service's request to a site that does not request itself does not take the site into
-	 * maintenance.
+	 * terminal, whose operator it tells to run it again (command); or a request that the site sent
+	 * to itself arrived since the job began, and the entry sends the next one (loopback,
+	 * chain_exchange()). Otherwise none: a cron service's request to a site that does not request
+	 * itself, or whose requests to itself have not been seen to arrive during the job, does not
+	 * take the site into maintenance.
 	 *
 	 * @param Job $job Database apply or undo.
 	 * @return string|null Driver, or null.
@@ -484,19 +488,20 @@ final class Container {
 		if ( CliCommand::drives_exchange() ) {
 			return 'command';
 		}
-		return Cron::requests_itself( $this ) ? 'loopback' : null;
+		return true === Cron::requests_itself( $this, (float) $job->created_at ) ? 'loopback' : null;
 	}
 
 	/**
 	 * Sends the request that the site sends to itself for the tick after the one that put the
-	 * site into maintenance for a job's exchange (ExchangeSite::$chain), where the site requests
-	 * itself, as far as that is known now; for the loopback driver, exchange_driver() has just
-	 * asked. WordPress starts it in that maintenance, and the gate admits it as a WP-Cron request.
+	 * site into maintenance for a job's exchange (ExchangeSite::$chain), where one that it sent
+	 * arrived since the job began (Cron::requests_itself()). WordPress starts it in that
+	 * maintenance, and the gate admits it as a WP-Cron request.
 	 *
+	 * @param Job $job Database apply or undo, whose tick has put the site into maintenance.
 	 * @return bool Whether it sent one.
 	 */
-	private function chain_exchange(): bool {
-		if ( ! Cron::requests_itself( $this, false ) ) {
+	private function chain_exchange( Job $job ): bool {
+		if ( true !== Cron::requests_itself( $this, (float) $job->created_at ) ) {
 			return false;
 		}
 		Cron::chain( $this );

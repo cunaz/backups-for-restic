@@ -413,7 +413,7 @@ final class Messages {
 			],
 			'database_exchange_unadmitted' => [
 				'message' => __( 'No request that could run the table exchange came in time, so the job stopped before it changed the live tables: none was started, and the site stayed up, or the one that was started did not come, and the site left maintenance without the exchange.', 'backups-for-restic' ),
-				'hint'    => __( 'The exchange runs only in a request that loads Backups for restic alone: the WP-Cron request that the plugin starts itself where the site can request its own address, the next tick of the Restores tab kept open in the browser that confirmed the restore, or "wp backups-for-restic tick" run again at a terminal while the site is in maintenance. Allow the site to request itself, or keep the tab open until the exchange has run, then review and confirm the database change again.', 'backups-for-restic' ),
+				'hint'    => __( 'Review and confirm the database change again, and keep the Restores tab open in the browser that confirms it until the exchange has run: the exchange runs only in a request that loads Backups for restic alone, and the next tick of that tab is one. Or run "wp backups-for-restic tick" twice at a terminal. The WP-Cron request that the site sends to itself runs it too where it arrives; where it did not, the plugin no longer counts on it until one arrives again.', 'backups-for-restic' ),
 			],
 			'performance_schema' => [
 				'message' => __( 'The database server does not list every connection, so the table exchange cannot tell whether earlier requests have ended.', 'backups-for-restic' ),

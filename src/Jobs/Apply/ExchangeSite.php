@@ -21,8 +21,8 @@ defined( 'ABSPATH' ) || exit;
  * the file of a plugin path, whether a path names another copy of this plugin, whether this
  * request is one that WordPress booted in the maintenance of a job and that the maintenance
  * gate admitted, which request comes at once to run an exchange if this one puts the site into
- * maintenance for it, and the request that the site sends to itself for it. WordPress supplies
- * all seven (Container::database_changes()).
+ * maintenance for it, the request that the site sends to itself for it, and what is known when
+ * that request did not come. WordPress supplies all eight (Container::database_changes()).
  */
 final readonly class ExchangeSite {
 
@@ -34,10 +34,11 @@ final readonly class ExchangeSite {
 	 * @param \Closure(string):bool   $installed Whether WordPress would load a path of active_plugins: valid, a PHP file, present.
 	 * @param \Closure(string):bool   $copy Whether a path of active_plugins other than this plugin's names a copy of this plugin: by the plugin header of its file on the site, or by the name of its main file where it has none.
 	 * @param \Closure(string):bool   $admitted Whether the maintenance of this job admitted this request when WordPress booted it, so that it loads only this plugin (FileMaintenanceGate::admitted_for()).
-	 * @param \Closure(Job):?string   $driver Which request the plugin starts at once, in the maintenance that this request would enter for the job's exchange, to run it there: page (this request is a tick of the admin page with the job's control token, whose next tick follows at once), command (this plugin's WP-CLI command at a terminal, whose operator runs it again), loopback (the site requests itself, and the entry sends the next request: $chain), or null for none.
-	 * @param \Closure(Job):bool      $chain Sends the request that the site sends to itself to run the next tick (Cron::chain()) where the site requests itself, and answers whether it sent one. The tick that puts the site into maintenance for the job's exchange calls it once, whatever its driver.
+	 * @param \Closure(Job):?string   $driver Which request the plugin starts at once, in the maintenance that this request would enter for the job's exchange, to run it there: page (this request is a tick of the admin page with the job's control token, whose next tick follows at once), command (this plugin's WP-CLI command at a terminal, whose operator runs it again), loopback (a request that the site sent to itself arrived since the job began, and the entry sends the next one: $chain), or null for none.
+	 * @param \Closure(Job):bool      $chain Sends the request that the site sends to itself to run the next tick (Cron::chain()), where one that it sent arrived since the job began, and answers whether it sent one. The tick that puts the site into maintenance for the job's exchange calls it once, whatever its driver.
+	 * @param \Closure(float):void    $missed Records that a request that the site sent to itself at the given time, or since it, did not come: the job ended without a request that could run its exchange (database_exchange_unadmitted). Until one arrives again, no entry counts on such a request (Cron::requests_itself()).
 	 */
-	public function __construct( public ?string $plugin, public \Closure $capabilities, public \Closure $installed, public \Closure $copy, public \Closure $admitted, public \Closure $driver, public \Closure $chain ) {
+	public function __construct( public ?string $plugin, public \Closure $capabilities, public \Closure $installed, public \Closure $copy, public \Closure $admitted, public \Closure $driver, public \Closure $chain, public \Closure $missed ) {
 	}
 
 	/**

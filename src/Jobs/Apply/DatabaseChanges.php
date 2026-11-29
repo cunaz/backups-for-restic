@@ -1146,7 +1146,8 @@ final readonly class DatabaseChanges implements StepProvider {
 			// The marker no longer holds the site, nor admits a request. An admitted request that
 			// finds so booted under it, but ordinary requests may have booted with every plugin
 			// since it stopped: the marker is not renewed for them.
-			$begun = self::begun( $job );
+			$begun   = self::begun( $job );
+			$chained = true === ( $job->data['database_chained'] ?? null );
 			self::leave( $job );
 			$this->maintenance->release( $job->id, $directory );
 			if ( $begun ) {
@@ -1155,6 +1156,11 @@ final readonly class DatabaseChanges implements StepProvider {
 				// new entry with a new wait is safe. Counted as any failed attempt.
 				self::counted( $job );
 				DatabaseFailed::raise( 'The request that began the database exchange stopped, or was held up, before it ran the exchange, and the maintenance for it ended.', [ 'code' => 'database_exchange_lapsed' ] );
+			}
+			if ( $chained ) {
+				// Where the request that the entry sent to the site itself has not arrived, no later
+				// entry counts on one until one arrives again, and the next review says so.
+				( $this->site->missed )( (float) $entered );
 			}
 			JobConflict::raise( $admitted ? 'The request that was to run the database exchange came when the maintenance for it had ended.' : 'No request that WordPress started in maintenance came to run the database exchange in time.', [ 'code' => 'database_exchange_unadmitted' ] );
 		}
@@ -1282,6 +1288,9 @@ final readonly class DatabaseChanges implements StepProvider {
 		}
 		if ( $now - $since >= self::WAIT ) {
 			unset( $job->data['database_waiting_since'] );
+			// None of the requests that the site sent to itself for the job arrived, or the last
+			// that it sent for an exchange did not: the next review says so.
+			( $this->site->missed )( (float) $job->created_at );
 			JobConflict::raise( 'No request that could run the database exchange came in time; the site was not in maintenance for it.', [ 'code' => 'database_exchange_unadmitted' ] );
 		}
 		return false;

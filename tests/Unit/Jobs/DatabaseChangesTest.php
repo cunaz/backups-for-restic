@@ -502,7 +502,7 @@ final class DatabaseChangesTest extends TestCase {
 			static fn ( int $user ): array => [],
 			new FileMaintenance( $site ),
 			static function (): void {},
-			new ExchangeSite( 'backups-for-restic/backups-for-restic.php', static fn (): array => [ 'manage_options' ], static fn ( string $plugin ): bool => true, static fn ( string $path ): bool => false, $admitted ?? static fn ( string $job ): bool => true, static fn ( Job $job ): ?string => 'loopback', static fn ( Job $job ): bool => true )
+			new ExchangeSite( 'backups-for-restic/backups-for-restic.php', static fn (): array => [ 'manage_options' ], static fn ( string $plugin ): bool => true, static fn ( string $path ): bool => false, $admitted ?? static fn ( string $job ): bool => true, static fn ( Job $job ): ?string => 'loopback', static fn ( Job $job ): bool => true, static function ( float $since ): void {} )
 		);
 	}
 

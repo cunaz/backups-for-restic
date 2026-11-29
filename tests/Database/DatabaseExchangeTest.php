@@ -494,7 +494,7 @@ final class DatabaseExchangeTest extends TestCase {
 	 *
 	 * @return array{changes:DatabaseChanges,runner:Runner,jobs:JobStore,staging:Staging,clock:FrozenClock,source:Job,files:string,site:string}
 	 */
-	private function services( ?SessionDrain $drain = null, ?\Closure $refresh = null, ?\Closure $connection = null, ?\Closure $capabilities = null, ?\Closure $admitted = null, ?\Closure $copy = null, ?\Closure $installed = null, ?\Closure $policy = null, ?\Closure $driver = null, ?\Closure $chain = null ): array {
+	private function services( ?SessionDrain $drain = null, ?\Closure $refresh = null, ?\Closure $connection = null, ?\Closure $capabilities = null, ?\Closure $admitted = null, ?\Closure $copy = null, ?\Closure $installed = null, ?\Closure $policy = null, ?\Closure $driver = null, ?\Closure $chain = null, ?\Closure $missed = null ): array {
 		$clock   = new FrozenClock();
 		$random  = new SystemRandom();
 		$jobs    = new JobStore( $this->directory . '/jobs', new Redactor(), $random );
@@ -539,7 +539,7 @@ final class DatabaseExchangeTest extends TestCase {
 			// WordPress booted in it and that the maintenance gate admitted, and every tick that
 			// may enter it for one whose driver the plugin starts at once, on a site that requests
 			// itself, unless a test says.
-			new ExchangeSite( self::OWN, $capabilities ?? static fn (): array => [ 'manage_options', ...WordPressRoles::DATABASE ], $installed ?? static fn ( string $plugin ): bool => self::LATER_PLUGIN === $plugin, $copy ?? static fn ( string $path ): bool => false, $admitted ?? static fn ( string $job ): bool => true, $driver ?? static fn ( Job $job ): ?string => 'loopback', $chain ?? static fn ( Job $job ): bool => true ),
+			new ExchangeSite( self::OWN, $capabilities ?? static fn (): array => [ 'manage_options', ...WordPressRoles::DATABASE ], $installed ?? static fn ( string $plugin ): bool => self::LATER_PLUGIN === $plugin, $copy ?? static fn ( string $path ): bool => false, $admitted ?? static fn ( string $job ): bool => true, $driver ?? static fn ( Job $job ): ?string => 'loopback', $chain ?? static fn ( Job $job ): bool => true, $missed ?? static function ( float $since ): void {} ),
 			$drain ?? new SessionDrain( 0.05, 10.0, 5.0, 0.02, 0.1 )
 		);
 		return [
@@ -3862,5 +3862,67 @@ final class DatabaseExchangeTest extends TestCase {
 		$applied                    = self::advance( $services['runner'], $after );
 		self::assertSame( JobState::Succeeded, $applied->state, $applied->error?->message ?? '' );
 		self::assertSame( 'snapshot-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
+	}
+
+	public function test_an_entry_whose_request_to_the_site_did_not_come_is_remembered(): void {
+		$this->mysql_only();
+		// The host answers the site's request to itself that waits, the probe's, and drops the
+		// one that does not, the chain's. Before, the probe's answer stood for a day, and every
+		// attempt of that day kept the site in maintenance for a minute for nothing.
+		$missed   = new \ArrayObject();
+		$services = $this->services(
+			admitted: static fn ( string $job ): bool => false,
+			missed: static function ( float $since ) use ( $missed ): void {
+				$missed[] = $since;
+			}
+		);
+		$job      = self::in_maintenance( $services );
+		$entered  = $job->data['database_maintenance'] ?? null;
+		self::assertIsFloat( $entered );
+		self::assertTrue( touch( $services['site'] . '/.maintenance', time() - DatabaseChanges::WINDOW ) );
+		$stopped = self::advance( $services['runner'], $job );
+		self::assertSame( 'database_exchange_unadmitted', $stopped->error?->code );
+		self::assertSame( [ $entered ], $missed->getArrayCopy(), 'The entry whose request did not come.' );
+	}
+
+	public function test_an_entry_that_sent_no_request_to_the_site_records_none_that_went_missing(): void {
+		$this->mysql_only();
+		$missed   = new \ArrayObject();
+		$services = $this->services(
+			admitted: static fn ( string $job ): bool => false,
+			driver: static fn ( Job $job ): ?string => 'page',
+			chain: static fn ( Job $job ): bool => false,
+			missed: static function ( float $since ) use ( $missed ): void {
+				$missed[] = $since;
+			}
+		);
+		$job      = self::in_maintenance( $services );
+		self::assertTrue( touch( $services['site'] . '/.maintenance', time() - DatabaseChanges::WINDOW ) );
+		$stopped = self::advance( $services['runner'], $job );
+		self::assertSame( 'database_exchange_unadmitted', $stopped->error?->code );
+		self::assertSame( [], $missed->getArrayCopy(), 'The page that was closed says nothing about the site\'s requests to itself.' );
+	}
+
+	public function test_a_wait_without_a_request_that_the_site_sent_to_itself_is_remembered_when_it_ends(): void {
+		$this->mysql_only();
+		// None of the requests that the site sent to itself during the job arrived, so no tick
+		// counted on one, and the job waited with the site up: the next review says so.
+		$missed   = new \ArrayObject();
+		$services = $this->services(
+			driver: static fn ( Job $job ): ?string => null,
+			missed: static function ( float $since ) use ( $missed ): void {
+				$missed[] = $since;
+			}
+		);
+		$job      = self::before_swap( $services );
+		$job      = $services['runner']->tick( 0.08 )->job;
+		$since    = $job?->data['database_waiting_since'] ?? null;
+		self::assertNotNull( $job );
+		self::assertIsInt( $since );
+		self::assertSame( [], $missed->getArrayCopy() );
+		$services['clock']->seconds = $since + DatabaseChanges::WAIT;
+		$stopped                    = self::advance( $services['runner'], $job );
+		self::assertSame( 'database_exchange_unadmitted', $stopped->error?->code );
+		self::assertSame( [ (float) $stopped->created_at ], $missed->getArrayCopy() );
 	}
 }
