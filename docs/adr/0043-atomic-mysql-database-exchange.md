@@ -371,12 +371,26 @@ seconds for an undo); and 3.14 for one that the command drove at a terminal and 
 it. With a cron service alone, chaining off and the page closed, none of 242 looks at the marker
 while the job ran and waited found it, and the job ended with `database_exchange_unadmitted`.
 The exchange of the earlier version kept the site in maintenance for 3.13 to 3.14 seconds, the
-two seconds of grace and the quiet second. During an import every tick chains the next one
-while the request before it is still finishing, so several requests to `wp-cron.php` run at
-once, each a session that the wait sees: on the local site five of them began within a second
-around the entry, and all but the one that ran the exchange ended within the grace. Where one
-of them runs another plugin's long event, the wait holds the site in maintenance for up to its
-bound, and the attempt may fail with `database_exchange_sessions`, as before.
+two seconds of grace and the quiet second. Measured again after the second reviews, these four
+took 3.14, 3.15 and 3.15 seconds and none of 34 looks, and the new cases took: a tab without the
+job's token on a site that requests itself, whose entry sent the one request that ran the
+exchange, 3.14 seconds; the page with the token there, whose next tick and the entry's request
+were both admitted, 3.15; the page closed in the second after its tick entered maintenance, 3.14
+on a site that requests itself, where the entry's request ran the exchange, and on one that does
+not 59 seconds of maintenance, after which the next tick ended the job before it changed a
+table; the admitted command held up for 75 seconds within its quiet second, 57 seconds of
+maintenance, the site up from 58, no exchange after the lapse and a counted attempt, and 3.14 at
+the next entry; the same command killed in its wait, its lease 78 seconds, 57 seconds of
+maintenance, a counted attempt at the next tick after the lease, and 3.14 at the next entry; and
+a host that drops the site's requests to itself that do not wait, where the probe still passed:
+the first job never took the site into maintenance (none of 15 looks), waited and ended before
+it changed a table, the next review said that the site does not request itself, and the tab that
+confirmed the next job ran its exchange in 3.13 seconds. During an import every tick chains the
+next one while the request before it is still finishing, so several requests to `wp-cron.php`
+run at once, each a session that the wait sees: on the local site five of them began within a
+second around the entry, and all but the one that ran the exchange ended within the grace. Where
+one of them runs another plugin's long event, the wait holds the site in maintenance for up to
+its bound, and the attempt may fail with `database_exchange_sessions`, as before.
 
 What an admitted request still writes after the exchange: the documents of the job and of
 the apply that owns the generation, the job's log and the runner lock, all files in the
