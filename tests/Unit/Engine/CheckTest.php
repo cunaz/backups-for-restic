@@ -1550,8 +1550,10 @@ final class CheckTest extends TestCase {
 	}
 
 	public function test_a_blob_is_opened_beside_none_of_its_piece(): void {
-		// A small blob, a large one, and a small one that the index does not list here.
-		$name = $this->add_pack( [ 65536, 1048576, 65536 ], false, 2 );
+		// A large blob first, opened while the other blobs of its piece are still to come, when
+		// a piece held in memory would still be held; then a small one, and one that the index
+		// does not list here.
+		$name = $this->add_pack( [ 1048576, 65536, 65536 ], false, 2 );
 		try {
 			[ $findings, , $peak ] = $this->read_one_pack( $name );
 			self::assertContains( 'error:pack_header', $findings );
