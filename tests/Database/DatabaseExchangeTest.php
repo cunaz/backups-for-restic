@@ -3098,6 +3098,10 @@ final class DatabaseExchangeTest extends TestCase {
 		// A name that begins as the plugin's do but is not of their form, with that comment too,
 		// before every other: it is not named, and the search goes on past it.
 		$this->db->execute( "CREATE TABLE `_bfr_r_000` (id INT PRIMARY KEY) ENGINE=InnoDB COMMENT='backups-for-restic-restore/1:" . $token . ':' . str_repeat( 'c', 64 ) . "'" );
+		// A comment that begins with the token and goes on with another character names another
+		// token, which no record holds: it is not named either.
+		$longer = '_bfr_r_' . str_repeat( '7', 32 ) . '_t0';
+		$this->db->execute( 'CREATE TABLE `' . $longer . "` (id INT PRIMARY KEY) ENGINE=InnoDB COMMENT='backups-for-restic-restore/1:" . $token . '0:' . str_repeat( 'c', 64 ) . "'" );
 		$other              = new Job( '20250101T000000Z-bbbbbb', JobType::DatabaseApply, 'manual', $services['clock']->seconds );
 		$other->state       = JobState::Succeeded;
 		$other->finished_at = $services['clock']->seconds;
@@ -3109,11 +3113,15 @@ final class DatabaseExchangeTest extends TestCase {
 		];
 		$services['jobs']->save( $other );
 		// The job named one of its tables before, and kept() a rebuilt one; the entries of
-		// another form are left out.
+		// another form are left out, also one that is a list, and a list of another layout, as
+		// an object in the document, gives a list.
 		$named = $services['jobs']->get( $job->id );
 		self::assertNotNull( $named );
-		$named->data['database_left']    = [ 5, $own[0] ];
-		$named->data['database_rebuilt'] = [ 7, $own[1] ];
+		$named->data['database_left']    = [
+			'first' => $own[0],
+			'other' => 5,
+		];
+		$named->data['database_rebuilt'] = [ 7, $own[1], [ 'not', 'a', 'name' ] ];
 		$services['jobs']->save( $named );
 		self::assertTrue( $services['changes']->expire( false, microtime( true ) + 30 ) );
 		$saved = $services['jobs']->get( $job->id );
@@ -3126,6 +3134,7 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertStringStartsWith( count( $new ) . ' private tables of this database restore are still in the database after its cleanup.', $warning );
 		self::assertStringEndsWith( ': ' . implode( ', ', $new ), $warning );
 		self::assertStringNotContainsString( $another, $warning );
+		self::assertStringNotContainsString( $longer, $warning );
 		self::assertStringNotContainsString( '_bfr_r_000,', $warning . ',' );
 		self::assertArrayHasKey( 'database_owner', $services['jobs']->get( $other->id )?->data ?? [] );
 	}
@@ -3440,23 +3449,33 @@ final class DatabaseExchangeTest extends TestCase {
 	}
 
 	/**
-	 * An applied exchange of this suite after its window, with the change of a record that the
-	 * plugin refuses, beside another database restore whose binding holds a table of its own.
+	 * An applied exchange of this suite after its window, or one that stopped before its swap,
+	 * with the change of a record that the plugin refuses, beside another database restore whose
+	 * binding holds a table of its own.
 	 *
 	 * @param array<string,mixed>  $services Job services.
 	 * @param \Closure(Job):void $change The change of the record.
+	 * @param bool                $prepared Whether the exchange stopped before its swap.
 	 * @return array{Job,Job,string,list<string>,list<string>} The job as changed, as saved before, its token, its tables and those of the others.
 	 */
-	private function stuck_exchange( array $services, \Closure $change ): array {
-		$applied = self::applied( $services );
+	private function stuck_exchange( array $services, \Closure $change, bool $prepared = false ): array {
+		if ( $prepared ) {
+			$stopped              = self::before_swap( $services );
+			$stopped->state       = JobState::Failed;
+			$stopped->finished_at = $services['clock']->seconds;
+			$services['jobs']->save( $stopped );
+		}
+		$applied = $prepared ? $stopped : self::applied( $services );
 		$saved   = $services['jobs']->get( $applied->id );
 		self::assertNotNull( $saved );
-		$saved->data['retained_until'] = $services['clock']->seconds - 1;
+		if ( ! $prepared ) {
+			$saved->data['retained_until'] = $services['clock']->seconds - 1;
+		}
 		$services['jobs']->save( $saved );
 		$token = $saved->data['database_owner']['token'];
 		$own   = $this->tables_of( $token );
-		self::assertContains( '_bfr_r_' . $token . '_a', $own );
-		self::assertNotSame( [], preg_grep( '/_b[0-9]+\z/', $own ), 'The exchange kept the earlier tables.' );
+		self::assertContains( '_bfr_r_' . $token . ( $prepared ? '_p' : '_a' ), $own );
+		self::assertSame( ! $prepared, [] !== preg_grep( '/_b[0-9]+\z/', $own ), 'An applied exchange kept the earlier tables.' );
 		// Another database restore within its window, whose table carries the ownership comment.
 		$other              = new Job( '20250101T000000Z-cccccc', JobType::DatabaseApply, 'manual', $services['clock']->seconds );
 		$other->state       = JobState::Succeeded;
@@ -3545,6 +3564,7 @@ final class DatabaseExchangeTest extends TestCase {
 	 * @return iterable<string,array{array<string,mixed>}>
 	 */
 	public static function fingerprints(): iterable {
+		yield 'an exchange that stopped before its swap' => [ [ 'prepared' => true ] ];
 		yield 'before its cleanup began' => [ [] ];
 		yield 'after its cleanup began' => [
 			[
@@ -3560,13 +3580,16 @@ final class DatabaseExchangeTest extends TestCase {
 	#[DataProvider( 'fingerprints' )]
 	public function test_an_exchange_whose_fingerprint_was_changed_is_a_cleanup_that_cannot_go_on_and_says_so( array $cleanup ): void {
 		$this->mysql_only();
-		$services                     = $this->services();
+		$services = $this->services();
+		$prepared = $cleanup['prepared'] ?? false;
+		unset( $cleanup['prepared'] );
 		[ $job, $copy, $token, $own ] = $this->stuck_exchange(
 			$services,
 			static function ( Job $job ) use ( $cleanup ): void {
 				$job->data                                  = $cleanup + $job->data;
 				$job->data['database_owner']['fingerprint'] = str_repeat( 'c', 64 );
-			}
+			},
+			$prepared
 		);
 		// The witness under the binding's name carries the comment of the original fingerprint.
 		// Before, every expiry was refused as a database failure ("A database restore name is
@@ -3618,9 +3641,11 @@ final class DatabaseExchangeTest extends TestCase {
 		$services = $this->services();
 		// The cursor at the ledger, the last table of an import: one bounded step drops it, and the
 		// shadows that the cursor skipped are left.
-		$count   = count( $this->manifest->tables );
-		$job     = $this->import_binding( $services, [], [ 'database_cleanup' => $count ] );
-		$token   = $job->data['database_owner']['token'];
+		$count       = count( $this->manifest->tables );
+		$job         = $this->import_binding( $services, [], [ 'database_cleanup' => $count ] );
+		$token       = $job->data['database_owner']['token'];
+		$job->result = [ 'database_cleanup_pending' => true ];
+		$services['jobs']->save( $job );
 		$shadows = array_values( preg_grep( '/_t[0-9]+\z/', $this->tables_of( $token ) ) );
 		self::assertNotSame( [], $shadows );
 		// A spent tick drops the ledger, and the search waits for the next tick. Before, it began
@@ -3632,6 +3657,7 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertArrayNotHasKey( 'database_left', $waiting->data );
 		self::assertSame( $count, $waiting->data['database_cleanup'] ?? null );
 		self::assertTrue( DatabaseGeneration::cleanable( $waiting ) );
+		self::assertTrue( $waiting->result['database_cleanup_pending'] ?? false, 'An earlier heartbeat deferred it, and it has not ended.' );
 		self::assertSame( $shadows, $this->tables_of( $token ), 'The ledger is gone.' );
 		// The next tick repeats the last ordinal, finds its table gone, and searches.
 		self::assertTrue( $services['changes']->expire( false, microtime( true ) + 30 ) );
@@ -3639,6 +3665,7 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertNotNull( $named );
 		self::assertArrayNotHasKey( 'database_owner', $named->data );
 		self::assertSame( $shadows, $named->data['database_left'] ?? null );
+		self::assertArrayNotHasKey( 'database_cleanup_pending', $named->result );
 	}
 
 	/**
@@ -3746,5 +3773,30 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertArrayNotHasKey( 'database_owner', $expired->data );
 		self::assertArrayNotHasKey( 'database_left', $expired->data, 'None of them is the binding\'s.' );
 		self::assertCount( 400, $this->tables_of( $stray ) );
+	}
+
+	public function test_a_failed_cleanup_of_an_exchange_whose_witness_is_not_under_its_names_stays_a_database_failure(): void {
+		$this->mysql_only();
+		$services                = $this->services();
+		[ $job, , $token, $own ] = $this->stuck_exchange(
+			$services,
+			static function ( Job $job ): void {
+				$job->data['database_owner']['token'] = str_repeat( 'e', 32 );
+			}
+		);
+		// No table under the binding's witness names, so none that names another owner: the
+		// failure stays what it was. Telling such a record apart would need a lookup of the plan's
+		// witness among every private table, which nothing does.
+		try {
+			$services['changes']->expire( false, microtime( true ) + 30 );
+			self::fail( 'The failure of the cleanup was not raised.' );
+		} catch ( DatabaseFailed $failed ) {
+			self::assertSame( 'The database exchange lost its versioned physical state witness.', $failed->getMessage() );
+		}
+		$saved = $services['jobs']->get( $job->id );
+		self::assertNotNull( $saved );
+		self::assertArrayNotHasKey( 'database_unreadable', $saved->data );
+		self::assertTrue( $saved->result['database_cleanup_pending'] ?? false );
+		self::assertSame( $own, $this->tables_of( $token ) );
 	}
 }

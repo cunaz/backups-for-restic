@@ -1264,6 +1264,113 @@ final class DatabaseChangesTest extends TestCase {
 		self::assertSame( 2, $this->jobs->prune( 1, $this->clock->seconds ) );
 	}
 
+	public function test_each_job_that_names_left_tables_is_let_go_or_refuses_uninstall_by_its_own_tables(): void {
+		$name = static fn ( string $character, string $suffix ): string => '_bfr_r_' . str_repeat( $character, 32 ) . '_' . $suffix;
+		$here = [
+			'database' => 'site',
+			'server'   => self::UUID,
+		];
+		// Newest first: none of the first job's tables is there; one of the second's is; the third
+		// shares a name with the second, none of its own is there; one of the fourth's is; and the
+		// fifth was left on another server, where its table is there too.
+		$jobs = [];
+		foreach ( [
+			'20260101T000005Z-eeeeee' => [ [ $name( 'a', 't0' ) ], $here ],
+			'20260101T000004Z-dddddd' => [ [ $name( 'b', 't0' ), $name( '9', 'p' ) ], $here ],
+			'20260101T000003Z-cccccc' => [ [ $name( 'c', 't0' ), $name( '9', 'p' ) ], $here ],
+			'20260101T000002Z-bbbbbb' => [ [ $name( 'e', 't0' ) ], $here ],
+			'20260101T000001Z-aaaaaa' => [
+				[ $name( 'd', 't0' ) ],
+				[
+					'database' => 'site',
+					'server'   => self::OTHER,
+				],
+			],
+		] as $id => [ $tables, $place ] ) {
+			$jobs[ $id ] = $this->owner(
+				$id,
+				[
+					'database_left'    => $tables,
+					'database_left_on' => $place,
+				]
+			);
+		}
+		$present = [ $name( 'b', 't0' ), $name( 'e', 't0' ), $name( 'd', 't0' ) ];
+		// Uninstall asks once for every name, each once, and names the newest job whose own table
+		// is there, not the newest job.
+		$asked = new \ArrayObject();
+		try {
+			$this->changes( $this->holding( $present, $asked ) )->expire( true, microtime( true ) + 5 );
+			self::fail( 'Uninstall went on while tables that a cleanup left are there.' );
+		} catch ( JobConflict $refused ) {
+			self::assertSame(
+				[
+					'job'  => '20260101T000004Z-dddddd',
+					'code' => 'database_tables_left',
+				],
+				$refused->context()
+			);
+		}
+		self::assertSame( [ $name( 'a', 't0' ), $name( 'b', 't0' ), $name( '9', 'p' ), $name( 'c', 't0' ), $name( 'e', 't0' ), $name( 'd', 't0' ) ], $asked->getArrayCopy() );
+		// The heartbeat asks once for the names of this server, each once, and lets go the names of
+		// every job none of whose tables is there, also after one whose table is.
+		$asked->exchangeArray( [] );
+		self::assertTrue( $this->changes( $this->holding( $present, $asked ) )->expire( false, microtime( true ) + 5 ) );
+		self::assertSame( [ $name( 'a', 't0' ), $name( 'b', 't0' ), $name( '9', 'p' ), $name( 'c', 't0' ), $name( 'e', 't0' ) ], $asked->getArrayCopy() );
+		$released = [];
+		foreach ( array_keys( $jobs ) as $id ) {
+			$released[ $id ] = isset( $this->jobs->get( $id )?->data['database_left_done'] );
+		}
+		self::assertSame(
+			[
+				'20260101T000005Z-eeeeee' => true,
+				'20260101T000004Z-dddddd' => false,
+				'20260101T000003Z-cccccc' => true,
+				'20260101T000002Z-bbbbbb' => false,
+				'20260101T000001Z-aaaaaa' => false,
+			],
+			$released
+		);
+	}
+
+	public function test_the_list_and_the_mark_of_left_tables_say_so_where_the_jobs_cannot_be_read_or_written(): void {
+		if ( function_exists( 'posix_geteuid' ) && 0 === posix_geteuid() ) {
+			self::markTestSkipped( 'Directory permissions do not bind root.' );
+		}
+		$job     = $this->owner( '20260101T000001Z-aaaaaa', [ 'database_left' => [ '_bfr_r_' . str_repeat( 'a', 32 ) . '_t0' ] ] );
+		$changes = $this->changes( $this->server() );
+		chmod( $this->directory . '/jobs', 0300 );
+		set_error_handler( static fn (): bool => true, E_WARNING );
+		try {
+			self::refused_storage( fn () => $changes->left_listed() );
+		} finally {
+			restore_error_handler();
+			chmod( $this->directory . '/jobs', 0700 );
+		}
+		$directory = $this->jobs->directory( $job );
+		chmod( $directory, 0500 );
+		try {
+			self::refused_storage( fn () => $changes->left_done( $job->id, 9, 'rest' ) );
+		} finally {
+			chmod( $directory, 0700 );
+		}
+		self::assertSame( [ $job->id ], array_column( $changes->left_listed(), 'job' ), 'It is still listed.' );
+	}
+
+	/**
+	 * Expects the refusal of a list or a mark whose jobs could not be read or written.
+	 *
+	 * @param \Closure():mixed $work Work.
+	 */
+	private static function refused_storage( \Closure $work ): void {
+		try {
+			$work();
+			self::fail( 'The jobs were read or written where they could not be.' );
+		} catch ( StorageFailed $failure ) {
+			self::assertSame( 'database_discard_storage', $failure->context()['code'] ?? null );
+		}
+	}
+
 	public function test_names_of_left_tables_without_a_place_are_let_go_only_by_a_mark_and_one_that_cannot_be_asked_changes_nothing(): void {
 		$table = '_bfr_r_' . str_repeat( 'a', 32 ) . '_t0';
 		// Names that an earlier version recorded without the place, whose binding is forgotten.
@@ -1284,12 +1391,14 @@ final class DatabaseChangesTest extends TestCase {
 			DatabaseGeneration::left_place( $job )
 		);
 		// A place of another form is no place.
-		$job->data['database_left_on'] = [
-			'database' => 'site/',
-			'server'   => self::UUID,
-		];
 		unset( $job->data['database_owner'] );
-		self::assertNull( DatabaseGeneration::left_place( $job ) );
+		foreach ( [ 'site/', 5 ] as $database ) {
+			$job->data['database_left_on'] = [
+				'database' => $database,
+				'server'   => self::UUID,
+			];
+			self::assertNull( DatabaseGeneration::left_place( $job ) );
+		}
 		// A server that cannot be asked changes nothing for the heartbeat, and refuses uninstall.
 		$recorded = $this->owner(
 			'20260101T000002Z-bbbbbb',
