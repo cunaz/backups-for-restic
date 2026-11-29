@@ -190,6 +190,127 @@ final class RestBackendTest extends TestCase {
 		$backend->load( ObjectType::Data, self::NAME, 4096, 100 );
 	}
 
+	/**
+	 * A private file as RangeFile makes it before a range is downloaded into it.
+	 */
+	private static function range_file( string $directory ): string {
+		$file = $directory . '/pack-range';
+		touch( $file );
+		chmod( $file, 0600 );
+		return $file;
+	}
+
+	public function test_a_range_downloaded_into_a_file_holds_exactly_the_bytes_asked_for(): void {
+		$directory = \BackupsForRestic\Tests\Support\TempDir::create( 'range-download' );
+		try {
+			$file              = self::range_file( $directory );
+			$bytes             = random_bytes( 100 );
+			[ $backend, $log ] = $this->backend( [ new HttpResponse( 206, [], $bytes ) ] );
+			$backend->load_to_file( ObjectType::Data, self::NAME, 4096, 100, $file );
+			self::assertSame( $bytes, file_get_contents( $file ) );
+			self::assertSame( 'GET', $log[0][0] );
+			self::assertSame( 'https://repo.example.com/site/data/' . self::NAME, $log[0][1] );
+			self::assertSame( 'bytes=4096-4195', $log[0][2]['Range'] );
+			self::assertSame( 100, $log[0][4], 'The client reads no more than one byte beyond the range.' );
+			// From the first byte as well.
+			[ $backend, $log ] = $this->backend( [ new HttpResponse( 206, [], 'abc' ) ] );
+			$backend->load_to_file( ObjectType::Data, self::NAME, 0, 3, $file );
+			self::assertSame( 'abc', file_get_contents( $file ) );
+			self::assertSame( 'bytes=0-2', $log[0][2]['Range'] );
+		} finally {
+			\BackupsForRestic\Tests\Support\TempDir::remove( $directory );
+		}
+	}
+
+	/**
+	 * A short answer, one byte more than the range, and the whole object of a server that ignores
+	 * the range (cut by the client after one byte more): none is accepted as the range.
+	 *
+	 * @return iterable<string, array{HttpResponse, int}>
+	 */
+	public static function wrong_ranges(): iterable {
+		yield 'short' => [ new HttpResponse( 206, [], str_repeat( 's', 99 ) ), 99 ];
+		yield 'one byte more' => [ new HttpResponse( 206, [], str_repeat( 'l', 101 ) ), 101 ];
+		yield 'the whole object, cut after one byte more' => [ new HttpResponse( 200, [], str_repeat( 'w', 101 ) ), 101 ];
+		yield 'nothing' => [ new HttpResponse( 206, [], '' ), 0 ];
+	}
+
+	#[\PHPUnit\Framework\Attributes\DataProvider( 'wrong_ranges' )]
+	public function test_an_answer_that_is_not_exactly_the_range_is_refused( HttpResponse $answer, int $received ): void {
+		$directory = \BackupsForRestic\Tests\Support\TempDir::create( 'range-download' );
+		try {
+			[ $backend ] = $this->backend( [ $answer ] );
+			try {
+				$backend->load_to_file( ObjectType::Data, self::NAME, 4096, 100, self::range_file( $directory ) );
+				self::fail( 'Only the bytes of the range are accepted.' );
+			} catch ( BackendException $error ) {
+				self::assertSame( 'The server did not return the number of bytes that were requested.', $error->getMessage() );
+				self::assertSame(
+					[
+						'expected' => 100,
+						'received' => $received,
+					],
+					$error->context()
+				);
+			}
+		} finally {
+			\BackupsForRestic\Tests\Support\TempDir::remove( $directory );
+		}
+	}
+
+	public function test_a_retried_range_download_holds_only_the_bytes_of_the_last_attempt(): void {
+		$directory = \BackupsForRestic\Tests\Support\TempDir::create( 'range-download' );
+		try {
+			$file              = self::range_file( $directory );
+			$attempts          = [];
+			[ $backend, $log ] = $this->backend(
+				[ new HttpResponse( 503, [], str_repeat( 'failed', 100 ) ), new BackendException( 'Connection reset.' ), new HttpResponse( 206, [], 'range' ) ],
+				'user',
+				static function ( string $written ) use ( &$attempts ): void {
+					$attempts[] = (string) file_get_contents( $written );
+				}
+			);
+			$backend->load_to_file( ObjectType::Data, self::NAME, 10, 5, $file );
+			self::assertSame( 'range', file_get_contents( $file ) );
+			self::assertSame( [ str_repeat( 'failed', 100 ), 'range' ], $attempts, 'Each answer was written into the emptied file.' );
+			self::assertCount( 3, $log );
+		} finally {
+			\BackupsForRestic\Tests\Support\TempDir::remove( $directory );
+		}
+	}
+
+	public function test_a_range_of_an_object_that_is_gone_or_refused_is_an_error_of_its_status(): void {
+		$directory = \BackupsForRestic\Tests\Support\TempDir::create( 'range-download' );
+		try {
+			$file        = self::range_file( $directory );
+			[ $backend ] = $this->backend( [ new HttpResponse( 404, [], 'not found' ) ] );
+			try {
+				$backend->load_to_file( ObjectType::Data, self::NAME, 0, 10, $file );
+				self::fail( 'A missing pack is not a range.' );
+			} catch ( NotFound $error ) {
+				self::assertSame( 'load', $error->context()['operation'] ?? null );
+			}
+			[ $backend ] = $this->backend( [ new HttpResponse( 401, [], '' ) ] );
+			$this->expectException( Unauthorized::class );
+			$backend->load_to_file( ObjectType::Data, self::NAME, 0, 10, $file );
+		} finally {
+			\BackupsForRestic\Tests\Support\TempDir::remove( $directory );
+		}
+	}
+
+	public function test_an_empty_range_or_one_before_the_object_is_not_asked_for(): void {
+		[ $backend, $log ] = $this->backend( [] );
+		foreach ( [ [ 0, 0 ], [ -1, 10 ] ] as [ $offset, $length ] ) {
+			try {
+				$backend->load_to_file( ObjectType::Data, self::NAME, $offset, $length, '/nonexistent' );
+				self::fail( 'An empty range is refused.' );
+			} catch ( InvalidArgument $error ) {
+				self::assertSame( 'A range to download must start in the object and hold at least one byte.', $error->getMessage() );
+			}
+		}
+		self::assertCount( 0, $log );
+	}
+
 	public function test_answers_whose_body_nothing_uses_are_cut_short_and_listings_have_a_limit_too(): void {
 		[ $backend, $log ] = $this->backend(
 			[

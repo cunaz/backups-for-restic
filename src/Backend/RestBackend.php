@@ -182,6 +182,41 @@ final class RestBackend implements Backend {
 	}
 
 	/**
+	 * Downloads a range of an object into a private file (Backend::load_to_file()). The answer
+	 * streams into the file as it arrives (HttpClient::request() with a file), so no copy of it
+	 * is held in memory; the client empties the file before each attempt. A server that sends
+	 * fewer or more bytes than the range, or the whole object for a range, is refused.
+	 *
+	 * @param ObjectType $type   Object type.
+	 * @param string     $name   Object name.
+	 * @param int        $offset First byte.
+	 * @param int        $length Number of bytes, at least one.
+	 * @param string     $file   Existing file in the private working directory.
+	 * @throws InvalidArgument If the range is empty or starts before the object.
+	 * @throws BackendException If the answer is not exactly the range.
+	 * @throws StorageFailed If the file cannot be written or read back.
+	 */
+	public function load_to_file( ObjectType $type, string $name, int $offset, int $length, string $file ): void {
+		if ( $offset < 0 || $length < 1 ) {
+			throw new InvalidArgument( 'A range to download must start in the object and hold at least one byte.' );
+		}
+		$response = $this->send( 'GET', $this->url( $type, $name ), [ 'Range' => 'bytes=' . $offset . '-' . ( $offset + $length - 1 ) ], '', true, $length, $file );
+		$this->expect_success( $response, 'load' );
+		$download = new WorkFile( $file );
+		$size     = $download->size();
+		$download->close();
+		if ( $size !== $length ) {
+			BackendException::raise(
+				'The server did not return the number of bytes that were requested.',
+				[
+					'expected' => $length,
+					'received' => $size,
+				]
+			);
+		}
+	}
+
+	/**
 	 * Stores an object.
 	 *
 	 * Uploads are retried. Names are content hashes, so an object that already exists with the

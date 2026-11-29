@@ -46,7 +46,8 @@ final class StreamedBody {
 	}
 
 	/**
-	 * Verifies all persisted bytes before any JSON entry can become deletion authority.
+	 * Verifies all persisted bytes before they are read: before a listing's entry can become
+	 * deletion authority, before a blob of a downloaded range is opened.
 	 *
 	 * @param string $path Download destination.
 	 * @throws StorageFailed If the file differs from what the transport received.
@@ -54,7 +55,7 @@ final class StreamedBody {
 	public function verify( string $path ): void {
 		$actual = hash_file( 'sha256', $path );
 		if ( false === $actual || ! hash_equals( hash_final( $this->digest ), $actual ) ) {
-			StorageFailed::raise( 'The downloaded listing could not be written completely.' );
+			StorageFailed::raise( 'The downloaded answer could not be written completely.' );
 		}
 	}
 
@@ -120,11 +121,11 @@ final class StreamedBody {
 			$output->flush();
 			$output->close();
 			if ( ! rename( $temporary, $path ) ) {
-				StorageFailed::raise( 'The decoded listing could not be replaced.' );
+				StorageFailed::raise( 'The decoded answer could not be replaced.' );
 			}
 		} finally {
 			if ( is_file( $temporary ) && ! unlink( $temporary ) ) {
-				StorageFailed::raise( 'An incomplete decoded listing could not be removed.' );
+				StorageFailed::raise( 'An incomplete decoded answer could not be removed.' );
 			}
 		}
 	}

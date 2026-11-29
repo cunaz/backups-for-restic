@@ -16,8 +16,9 @@ use BackupsForRestic\Backend\ObjectType;
  * Passes every request on to another backend; a load holds its bytes three times at once
  * before it returns them, as the Requests library in WordPress does with cURL and with
  * fsockopen: the body it collected, the raw response with the headers in front of it, and the
- * body cut out of that (MemoryBudget::RESPONSE_COPIES). A memory test that reads through it
- * measures what a job inside WordPress takes.
+ * body cut out of that. A download into a file holds nothing, as the Requests library streams
+ * such an answer into the file (tests/Unit/WordPress/HttpStreamingTest.php measures it). A
+ * memory test that reads through it measures what a job inside WordPress takes.
  */
 final class WordPressResponses implements Backend {
 
@@ -65,6 +66,21 @@ final class WordPressResponses implements Backend {
 		$body      = substr( $raw, strlen( self::HEAD ) );
 		unset( $collected, $raw );
 		return $body;
+	}
+
+	/**
+	 * Downloads a range into a file. WordPress' HTTP API streams such an answer into the file
+	 * as it arrives (the stream and filename arguments) and keeps no copy of it, so nothing is
+	 * held here either.
+	 *
+	 * @param ObjectType $type   Type.
+	 * @param string     $name   Name.
+	 * @param int        $offset Offset.
+	 * @param int        $length Length.
+	 * @param string     $file   Existing file.
+	 */
+	public function load_to_file( ObjectType $type, string $name, int $offset, int $length, string $file ): void {
+		$this->inner->load_to_file( $type, $name, $offset, $length, $file );
 	}
 
 	/**

@@ -106,6 +106,10 @@ final class Taking implements Backend {
 		return $bytes;
 	}
 
+	public function load_to_file( ObjectType $type, string $name, int $offset, int $length, string $file ): void {
+		$this->inner->load_to_file( $type, $name, $offset, $length, $file );
+	}
+
 	public function save( ObjectType $type, string $name, string $body ): void {
 		$this->inner->save( $type, $name, $body );
 	}
