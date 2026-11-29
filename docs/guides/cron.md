@@ -58,8 +58,10 @@ request comes minutes later. Where the site cannot call itself, or its calls to 
 arrive (some hosts answer a request that waits for its answer and drop one that does not), a
 cron job therefore does not put the site into maintenance for it: keep the **Restores** tab
 open, in the browser in which you confirmed the restore, until the exchange has run, or run
-`wp backups-for-restic tick` at a terminal, which then tells you to run it once more. The review
-says so before you confirm. Without either, the restore waits with the site up and stops after
+`wp backups-for-restic tick --until-idle` at a terminal, which runs the restore up to its exchange
+and then tells you to run `wp backups-for-restic tick` once more. The review says so before you
+confirm. Where the site's own calls to itself need a `cron_request` filter, as behind HTTP
+authentication, the plugin's calls go through that filter too. Without either, the restore waits with the site up and stops after
 15 minutes, before it changes the live database, and the next review says that the site does
 not call itself; backups and file restores are not affected.
 

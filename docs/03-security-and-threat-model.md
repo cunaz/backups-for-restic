@@ -503,22 +503,49 @@ at confirmation and preflight only (ADR 0041); for a database exchange, a capabi
 such code grants stops the job at the exchange. A database exchange runs only in such an
 admitted request, so that no plugin of the generation that was live goes on after the RENAME
 against the one that is live then; the tick that enters maintenance ends there, and enters it
-only where the plugin brings that request at once: a request that the site sent to itself
-arrived during the job, the tick is the job's tick from the admin page with its control token,
-or the plugin's command runs at a terminal; where the site requests itself, the entry sends
-that request whatever the driver. The plugin starts no process for it (principle 3). A
-database marker stops holding the site and admitting requests a minute after its last renewal;
-the admitted request renews it when it begins and every second while it waits, each time only
-after it found that the marker still held the site, and looks once more before it accepts a
-quiet interval and under the write barrier right before the RENAME, so no ordinary request
-boots between the entry and the last look. A request held up for longer than the minute finds
-the marker lapsed at its next look and ends its attempt without the exchange; the job tries
-again with a new entry. What stays open: the statements between the look under the barrier and
-the RENAME, in which a request that boots waits for the barrier and reads the generation that
-the RENAME brings live, and clocks that differ between web servers that share the site's files.
-Where no such request comes, the job stops before it changes a table (ADR 0043). The control token of a database apply
-and undo is issued and scoped as that of a file change: to the confirming client only, and
-the gate admits it only to that job's routes while its marker holds the site. The plugin enqueues admin assets
+only where the plugin brings that request at once: one of the plugin's own requests to the site
+itself arrived after the job was confirmed, the tick is the job's tick from the admin page with
+its control token, or the plugin's command runs at a terminal; where the site requests itself, the
+entry sends that request whatever the driver, and it asks once whether it does. The plugin starts
+no process for it (principle 3). The plugin's request to the site's `wp-cron.php` goes through
+WordPress's `cron_request` filter, as WordPress's own spawn does, so that it takes the route that
+a filter gives the spawn. Of what the filter returns the plugin takes the address only where it
+names this site's `wp-cron.php` and still carries the request's key: http or https, the host of
+the site's address or a loopback address (`localhost`, 127.0.0.0/8, `::1`) with any port, the path
+of the site's `wp-cron.php` and the key as `doing_wp_cron`; and of the arguments the headers, the
+cookies, `sslverify`, `user-agent`, `httpversion` and a timeout of at most five seconds, each of the
+type that WordPress takes. It never waits for the answer, whatever the filter says, and takes no
+other argument. A request that the filter points anywhere else, or whose key it changes, is not
+sent: the key of WordPress's cron lock does not leave for another host, and the site then counts as
+one that does not request itself. Only the plugin's own requests count as evidence that the site
+requests itself: a request to `wp-cron.php` that carries the key of the last one that it sent, not
+WordPress's spawn, whose key is WordPress's, nor a cron service's request, which carries none; a
+request that replays that key within WordPress's minute can at worst give one entry a minute of
+maintenance for nothing. A database marker stops holding the site and admitting requests a minute
+after its last renewal. The admitted request renews it when it begins and every second while it
+waits, and once more before it accepts a quiet interval and under the write barrier right before
+the RENAME, each time in one step with a look at it: the step reads the time of the last renewal,
+renews the marker, reads the clock again, and answers that the marker held only where that reading
+is still within the window of the time read first, and only while the job's maintenance is still
+the entry that the attempt began in. Where each step answers that it held, the marker held the
+site without a gap from the entry to the last step, so no ordinary request boots between the entry
+and the last step; a hold-up of the admitted request for longer than the minute, between two steps
+or within one, ends its attempt without the exchange at its next step, and the job tries again
+with a new entry. After the last step no look follows: a request that boots in the few statements
+to the RENAME, or after it, reads the site's options first, waits for the write barrier, and reads
+the generation that the RENAME brings live. That holds because the plugin refuses an exchange where
+a persistent object cache is in use (`persistent_object_cache`, at the review, at the entry and
+when the admitted request begins), from which such a request could read the earlier generation
+instead. Accepted: clocks that differ between web servers that share the site's files, and a
+filesystem whose clock runs behind PHP's by more than the minute, which fails closed. Where no such
+request comes, the job stops before it changes a table (ADR 0043). The control token of a database
+apply and undo is issued and scoped as that of a file change: to the confirming client only, and
+the gate admits a request that carries it while the job's marker holds the site to two kinds of
+route only, the job's own, which carry its ID (`GET /jobs/{id}`, `GET /jobs/{id}/log`,
+`POST /jobs/{id}/cancel`), and the plugin's own screen with the shared reading routes that it
+needs (`GET /status`, `GET /restores`, `GET /undo`). That is the gate's admission alone: WordPress
+still authorises each such request as any other, by the administrator's session, the REST nonce and
+the capability that the route requires. The plugin enqueues admin assets
 only on its own screen and uses local WordPress scripts.
 
 The routes and the command that read snapshots (`GET /snapshots…`, `ls`) treat every name,

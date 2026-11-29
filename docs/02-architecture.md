@@ -254,11 +254,11 @@ directly and keep the limit of the CLI process.
 
 | Driver | Behaviour | Typical on shared hosting |
 | --- | --- | --- |
-| **Loopback chain** | At the end of a tick that advanced a job which still has work (`TickReport::should_chain()`), `Cron::chain()` schedules `backups_for_restic_tick` for *now*, writes WordPress' `doing_cron` transient itself and sends a non-blocking request to `wp-cron.php`. It does not call `spawn_cron()`, which does nothing inside a `wp-cron.php` request and spawns at most once a minute. The next tick starts within a second. The chain stops when the job finishes, when a tick finds the runner busy, and while a job waits out a back-off ([ADR 0011](adr/0011-scheduling.md)); while the site is in maintenance for a database exchange no tick chains, and the tick that entered it sent the one request for it (§7). Each tick of a request that the chain or WordPress's spawn sent records its arrival, on which the database exchange relies, not on the blocking probe of the Doctor (`Cron::requests_itself()`). A new job is started the same way: `POST /jobs`, `POST /repository/connect` and the WP-CLI commands without `--wait` call `Cron::chain()` after they created it. With `advanced.loopback_chaining: off`, `Cron::chain()` does nothing in either place: no tick event is scheduled and `wp-cron.php` is not requested. A job then gets one tick per heartbeat, every five minutes, plus the ticks of an open admin page. | Works on most hosts; some block loopback (Doctor detects it, like Site Health does) |
+| **Loopback chain** | At the end of a tick that advanced a job which still has work (`TickReport::should_chain()`), `Cron::chain()` schedules `backups_for_restic_tick` for *now*, writes WordPress' `doing_cron` transient itself and sends a non-blocking request to `wp-cron.php`, through WordPress's `cron_request` filter as WordPress's own spawn, so that it takes the route that a filter gives the spawn; a request that the filter points away from this site's `wp-cron.php` is not sent (docs/03). It does not call `spawn_cron()`, which does nothing inside a `wp-cron.php` request and spawns at most once a minute. The next tick starts within a second. The chain stops when the job finishes, when a tick finds the runner busy, and while a job waits out a back-off ([ADR 0011](adr/0011-scheduling.md)); while the site is in maintenance for a database exchange no tick chains, and the tick that entered it sent the one request for it (§7). The plugin keeps the key of the last request that it sent, and each tick of a request that carries it records its arrival, on which the database exchange relies (`Cron::requests_itself()`): not on the blocking probe of the Doctor, nor on WordPress's own spawn, which carries a key of WordPress's. A new job is started the same way: `POST /jobs`, `POST /repository/connect` and the WP-CLI commands without `--wait` call `Cron::chain()` after they created it. With `advanced.loopback_chaining: off`, `Cron::chain()` does nothing in either place: no tick event is scheduled and `wp-cron.php` is not requested. A job then gets one tick per heartbeat, every five minutes, plus the ticks of an open admin page. | Works on most hosts; some block loopback (Doctor detects it, like Site Health does) |
 | **WP-Cron on traffic** | Due events run at the end of ordinary page loads. | Baseline; speed depends on visitors |
 | **External cron ping** | cPanel/Plesk cron or an external cron service fetching `wp-cron.php?doing_wp_cron` every 1–5 minutes, with `DISABLE_WP_CRON` optionally set. No plugin-specific URL or token is involved. On a site that does not request itself such a request does not put the site into maintenance for a database exchange, which then needs the admin page or the command; on one that does, its tick can, and the entry sends the request that runs the exchange (§7). | Recommended; see [`guides/cron.md`](guides/cron.md) |
 | **Admin polling** | While the admin page follows a running job it requests `GET /jobs/{id}` every 3 s; such a request runs a tick of at most 5 s, at most once per 5 s, and does not chain. "Keep this tab open to speed up the backup on slow hosts." Where its tick puts the site into maintenance for a database exchange, the page sends the next request at once, which the maintenance admits and which ticks at once with a whole tick (§7). | Always available |
-| **Heartbeat** | Recurring `backups_for_restic_heartbeat` every 5 minutes (`Cron::heartbeat()`). Once setup is completed it probes for append-only mode once a day (hourly while the last answer was inconclusive, and at once when the repository of the settings has no probe result yet, for example after another server was saved) and creates the one job that is due: a scheduled backup first, then forget after a successful backup, then prune and check. If a job is active it then runs one tick, which takes up a job whose chain broke once its lease has expired or its back-off has passed. Then it lets the notifier send the stale notice when due and retry unsent ones. The probe and the notifier run under the runner lock and wait for the next heartbeat while a tick holds it. Last, for at most five seconds and without that lock, it removes restore staging that is due: what expired and what jobs that did not succeed left behind (§10, [ADR 0040](adr/0040-restore-staging-expiry.md)); what a large tree needs beyond that, the next heartbeats do. The heartbeat has no duties of its own for leases, repository locks or logs: leases and locks are handled inside the tick, and nothing rotates logs (§14). | Needs any of the above to fire |
+| **Heartbeat** | Recurring `backups_for_restic_heartbeat` every 5 minutes (`Cron::heartbeat()`). Once setup is completed it probes for append-only mode once a day (hourly while the last answer was inconclusive, and at once when the repository of the settings has no probe result yet, for example after another server was saved) and creates the one job that is due: a scheduled backup first, then forget after a successful backup, then prune and check. If a job is active it then runs one tick, which takes up a job whose chain broke once its lease has expired or its back-off has passed; where that tick left the site in maintenance for a database exchange, the heartbeat ends there, and what follows waits for the next heartbeat, so that the request that runs the exchange gets the runner (§7). Then it lets the notifier send the stale notice when due and retry unsent ones. The probe and the notifier run under the runner lock and wait for the next heartbeat while a tick holds it. Last, for at most five seconds and without that lock, it removes restore staging that is due: what expired and what jobs that did not succeed left behind (§10, [ADR 0040](adr/0040-restore-staging-expiry.md)); what a large tree needs beyond that, the next heartbeats do. The heartbeat has no duties of its own for leases, repository locks or logs: leases and locks are handled inside the tick, and nothing rotates logs (§14). | Needs any of the above to fire |
 | **WP-CLI** (`wp backups-for-restic …`) | `tick` runs one tick with the budget of §4.2; `tick --until-idle` repeats such ticks until no job is left. `backup`, `forget`, `prune` and `check` with `--wait` run the job in the same process in ticks of 300 s each, which do not pass through `Container::tick_budget()`: neither `max_execution_time` nor the gentle mode shortens them. Without `--wait` these commands create the job and return; the other drivers advance it. | Where the host offers WP-CLI |
 
 Only one runner may advance a job at a time: `flock()` on `<private>/runner.lock`
@@ -738,19 +738,23 @@ a tick of the admin page with the job's control token, or the plugin's WP-CLI co
 enters maintenance only where the plugin brings that request at once: a request that the site
 sent to itself arrived during the job (the site requests itself), the tick is the admin page's
 with the job's control token and the page sends its next one at once, or the plugin's command
-runs at a terminal and tells its operator to run it again. Where the site requests itself, the
-entry sends the request that runs the exchange, whatever the driver and once; a request that
-the maintenance admitted waits for the runner while no attempt has begun, and ends at once when
-another one has. Any other tick, such as a cron service's request to a site
-that does not request itself, leaves the site up: the job waits, says what for, and ends with
-`database_exchange_unadmitted` after 15 minutes without such a request. A database marker
-stops holding the site a minute after its last renewal; the admitted request renews it when it
-begins and every second while it waits, each time after it found that the marker still held the
-site, and looks once more before it accepts a quiet interval and under the write barrier before
-the RENAME. Where the request never came, the job stops with `database_exchange_unadmitted`
-before it changes a table; where the marker lapsed while the admitted request was held up, or
-the request stopped in its attempt, the attempt ends without the exchange and counts as failed
-(`database_exchange_lapsed`), and the job tries again. In that request the job waits until the
+runs at a terminal and tells its operator to run it again. Only the plugin's own requests to the
+site itself show that it requests itself, and the entry asks that once. Where the site requests
+itself, the entry sends the request that runs the exchange, whatever the driver and once; where it
+counted on that request and the request could not be sent, the site leaves maintenance in the same
+tick. A request that the maintenance admitted waits for the runner as long as no attempt has begun
+and the marker holds the site, and ends at once when another one has begun. Any other tick, such as
+a cron service's request to a site that does not request itself, leaves the site up: the job
+waits, says what for, and ends with `database_exchange_unadmitted` after 15 minutes without such a
+request. A database marker stops holding the site a minute after its last renewal; the admitted
+request renews it when it begins and every second while it waits, and once more before it accepts
+a quiet interval and under the write barrier before the RENAME, each time in one step with a look
+that answers whether the marker held until the renewal (`FileMaintenance::renews()`), and only
+while the job's maintenance is the entry that the attempt began in. Where no request came, the job
+stops with `database_exchange_unadmitted` before it changes a table; where the marker lapsed while
+the admitted request was held up, before or within a renewal, or the request stopped in its
+attempt, or the request that the entry sent came and began none, the attempt ends without the
+exchange and counts as failed (`database_exchange_lapsed`), and the job tries again. In that request the job waits until the
 requests that started earlier have ended, for at most a minute from the beginning of its wait; a
 failed attempt counts towards the five retries of §14 also though the tick that enters
 maintenance for the next one returns without an error. One
@@ -1311,8 +1315,10 @@ maintenance, and the job's answer says so (`exchange`: `waiting`, `maintenance` 
 `exchanging`), after which the page sends its next tick at once. The review answers
 `requests_itself`, and the job's answer of a database change too: where the site is not known
 to request itself, the page says before the confirmation that the tab has to stay open until
-the exchange has run, and says so again while the job runs in a tab that carries the job's
-token (`control`). Under the roles of
+the exchange has run, or the command has to run at a terminal, and says so again while the job
+runs in a tab that carries the job's token (`control`), until the job's answer says that the site
+requests itself. Where nothing is known, the review sends a request to the site itself first and
+looks for its arrival for up to two seconds once it is made. Under the roles of
 the generation that
 becomes live, the confirming user's own roles and capabilities must still give all five; the
 review refuses otherwise with the blocker `database_admin_capabilities`, and the exchange
