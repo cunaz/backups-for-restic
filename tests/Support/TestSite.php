@@ -971,7 +971,8 @@ final class TestSite {
 	 * %) that does not hold it, and afterwards takes back exactly what it granted, so that a site
 	 * that was given the grant keeps it. A run that is killed meanwhile cannot take it back; the
 	 * next `bin/test-site.sh install` does, as it takes PROCESS from the site's accounts, which a
-	 * reset keeps. A global privilege reaches only the connections that open after the grant, and
+	 * reset keeps, unless it is asked to give it (BFR_SITE_PROCESS=1, as CI's browser job asks
+	 * for every installation it makes). A global privilege reaches only the connections that open after the grant, and
 	 * every request of api() and php() opens its own. Needs BFR_TEST_MYSQL_* for an account that
 	 * may grant.
 	 *
