@@ -446,6 +446,12 @@ final readonly class DatabaseGeneration {
 			$job->data['database_cleanup'] = $next;
 			return false;
 		}
+		if ( microtime( true ) >= $deadline ) {
+			// The search for what is left does not begin past the tick's end: the next tick repeats
+			// the last ordinal, which finds its table gone, and then searches.
+			$job->data['database_cleanup'] = $binding->count;
+			return false;
+		}
 		// The names outlive the binding: the job is kept, and uninstall refuses, while they are
 		// there (JobStore::left_tables(), DatabaseChanges::expire()).
 		self::named( $jobs, $job, self::left( $connection, $jobs, $job, $binding ) );
@@ -503,7 +509,12 @@ final readonly class DatabaseGeneration {
 	 * A table found here is only named, never dropped: it carries the plugin's name and the
 	 * binding's token or physical table, but not the proof that the cleanup requires. The
 	 * fingerprint alone does not count: a rehearsal of the same backup, or a second apply of it,
-	 * carries it too.
+	 * carries it too. The tables of the other records' tokens are left out as they are listed,
+	 * before their identities would be looked up: many private tables are those of a rehearsal or
+	 * of another apply, whose identities cost the lookup most. The search has no pages and keeps no
+	 * position: measured on MySQL 8.4 it takes 3 to 20 ms, and up to 1.6 s only beside thousands of
+	 * private tables of no stored record; it runs once, at the end of the cleanup, and never
+	 * begins past the end of a tick (clean()).
 	 *
 	 * @param Connection $connection Current, verified server.
 	 * @param JobStore   $jobs Directory-local store.
@@ -514,16 +525,18 @@ final readonly class DatabaseGeneration {
 	 * @throws FormatException If an identity lookup exceeds its limits.
 	 */
 	private static function left( Connection $connection, JobStore $jobs, Job $job, self $binding ): array {
-		$data    = self::binding( $job );
+		$data   = self::binding( $job );
+		$others = $jobs->private_table_tokens();
+		unset( $others[ $data['token'] ] );
 		$private = [];
 		$left    = [];
 		$rows    = $connection->rows( "SELECT TABLE_NAME, TABLE_COMMENT FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND ( LEFT( TABLE_NAME, 7 ) = '_bfr_r_' OR LEFT( TABLE_NAME, 6 ) = 'bfr_r_' )" );
 		foreach ( $rows as $row ) {
 			$name = $row['TABLE_NAME'] ?? null;
-			if ( ! is_string( $name ) || 1 !== preg_match( JobStore::PRIVATE_TABLE, $name, $named ) ) {
+			if ( ! is_string( $name ) || 1 !== preg_match( JobStore::PRIVATE_TABLE, $name, $named ) || isset( $others[ $named[1] ] ) ) {
 				continue;
 			}
-			$private[ $name ] = $named[1];
+			$private[ $name ] = true;
 			$comment          = $row['TABLE_COMMENT'] ?? null;
 			if ( $named[1] === $data['token'] || ( is_string( $comment ) && str_starts_with( $comment, 'backups-for-restic-restore/1:' . $data['token'] . ':' ) ) ) {
 				$left[ $name ] = true;
@@ -542,9 +555,7 @@ final readonly class DatabaseGeneration {
 				}
 			}
 		}
-		$others = $jobs->private_table_tokens();
-		unset( $others[ $data['token'] ] );
-		$names = array_values( array_filter( array_keys( $left ), static fn ( string $name ): bool => ! isset( $others[ $private[ $name ] ] ) ) );
+		$names = array_keys( $left );
 		sort( $names, SORT_STRING );
 		return $names;
 	}

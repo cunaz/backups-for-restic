@@ -1290,11 +1290,13 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertTrue( $changes->expire( false, microtime( true ) + 2 ) );
 		self::assertCount( 6, DatabaseGeneration::exclusions( $this->direct, $jobs->get( $apply->id ) ) );
 		$clock->seconds += 86401;
+		// Short ticks, each of which drops a few tables; the search for what is left, which comes
+		// last, begins only in a tick with time left (DatabaseGeneration::clean()).
 		for ( $i = 0; $i < 16; ++$i ) {
 			if ( ! isset( $jobs->get( $apply->id )->data['database_owner'] ) ) {
 				break;
 			}
-			$changes->expire( false, microtime( true ) + 0.01 );
+			$changes->expire( false, microtime( true ) + ( $i < 4 ? 0.01 : 0.5 ) );
 		}
 		self::assertArrayNotHasKey( 'database_owner', $jobs->get( $apply->id )->data );
 		self::assertSame( 'live-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
@@ -3592,5 +3594,115 @@ final class DatabaseExchangeTest extends TestCase {
 		$services['jobs']->save( $copy );
 		self::expire_all( $services, $job );
 		self::assertSame( [], $this->tables_of( $token ) );
+	}
+
+	public function test_the_search_for_tables_that_a_cleanup_left_does_not_begin_past_the_end_of_a_tick(): void {
+		$this->mysql_only();
+		$services = $this->services();
+		// The cursor at the ledger, the last table of an import: one bounded step drops it, and the
+		// shadows that the cursor skipped are left.
+		$count   = count( $this->manifest->tables );
+		$job     = $this->import_binding( $services, [], [ 'database_cleanup' => $count ] );
+		$token   = $job->data['database_owner']['token'];
+		$shadows = array_values( preg_grep( '/_t[0-9]+\z/', $this->tables_of( $token ) ) );
+		self::assertNotSame( [], $shadows );
+		// A spent tick drops the ledger, and the search waits for the next tick. Before, it began
+		// past the end of the tick, and the binding was forgotten in the same call.
+		self::assertFalse( $services['changes']->expire( false, microtime( true ) - 1 ) );
+		$waiting = $services['jobs']->get( $job->id );
+		self::assertNotNull( $waiting );
+		self::assertArrayHasKey( 'database_owner', $waiting->data );
+		self::assertArrayNotHasKey( 'database_left', $waiting->data );
+		self::assertSame( $count, $waiting->data['database_cleanup'] ?? null );
+		self::assertTrue( DatabaseGeneration::cleanable( $waiting ) );
+		self::assertSame( $shadows, $this->tables_of( $token ), 'The ledger is gone.' );
+		// The next tick repeats the last ordinal, finds its table gone, and searches.
+		self::assertTrue( $services['changes']->expire( false, microtime( true ) + 30 ) );
+		$named = $services['jobs']->get( $job->id );
+		self::assertNotNull( $named );
+		self::assertArrayNotHasKey( 'database_owner', $named->data );
+		self::assertSame( $shadows, $named->data['database_left'] ?? null );
+	}
+
+	/**
+	 * The connection of this suite, recording the SQL of every query that reads rows.
+	 *
+	 * @param \ArrayObject<int, string> $queries The queries, in order.
+	 */
+	private function recording( \ArrayObject $queries ): Connection {
+		return new class( $this->direct, $queries ) implements Connection {
+			/**
+			 * @param \ArrayObject<int, string> $queries The queries.
+			 */
+			public function __construct( private Direct $direct, private \ArrayObject $queries ) {}
+
+			public function rows( string $sql ): array {
+				$this->queries[] = $sql;
+				return $this->direct->rows( $sql );
+			}
+
+			public function execute( string $sql ): int {
+				return $this->direct->execute( $sql );
+			}
+		};
+	}
+
+	/**
+	 * The table names that the identity lookups among these queries asked about.
+	 *
+	 * @param list<string> $queries Queries.
+	 * @return list<string>
+	 */
+	private function looked_up( array $queries ): array {
+		$names = [];
+		foreach ( $queries as $sql ) {
+			if ( str_contains( $sql, 'information_schema.INNODB_TABLES WHERE NAME IN (' ) && 1 <= preg_match_all( '/0x([0-9a-f]+)/', $sql, $literals ) ) {
+				foreach ( $literals[1] as $literal ) {
+					$names[] = substr( (string) hex2bin( $literal ), strlen( $this->database ) + 1 );
+				}
+			}
+		}
+		return $names;
+	}
+
+	public function test_the_search_for_tables_that_a_cleanup_left_looks_up_no_identity_of_another_record(): void {
+		$this->mysql_only();
+		$queries  = new \ArrayObject();
+		$services = $this->services( null, null, fn (): Connection => $this->recording( $queries ) );
+		$applied  = self::applied( $services );
+		$saved    = $services['jobs']->get( $applied->id );
+		self::assertNotNull( $saved );
+		$saved->data['retained_until'] = $services['clock']->seconds - 1;
+		$services['jobs']->save( $saved );
+		// Beside it a database restore within its window, with a table of its token, and a table of
+		// a token that no stored record names.
+		$other              = new Job( '20250101T000000Z-cccccc', JobType::DatabaseApply, 'manual', $services['clock']->seconds );
+		$other->state       = JobState::Succeeded;
+		$other->finished_at = $services['clock']->seconds;
+		$other->data        = [
+			'restore'        => $services['source']->id,
+			'user'           => 1,
+			'database_owner' => [ 'token' => str_repeat( '9', 32 ) ] + $saved->data['database_owner'],
+			'retained_until' => $services['clock']->seconds + 3600,
+		];
+		$services['jobs']->save( $other );
+		$held   = '_bfr_r_' . str_repeat( '9', 32 ) . '_t0';
+		$unheld = '_bfr_r_' . str_repeat( '8', 32 ) . '_t0';
+		foreach ( [ $held, $unheld ] as $table ) {
+			$this->db->execute( 'CREATE TABLE `' . $table . '` (id INT PRIMARY KEY) ENGINE=InnoDB' );
+		}
+		$queries->exchangeArray( [] );
+		self::assertTrue( $services['changes']->expire( false, microtime( true ) + 30 ) );
+		$looked = $this->looked_up( $queries->getArrayCopy() );
+		// The search asked about the table of no record, and not about the other record's, whose
+		// own cleanup removes it. Before, it looked up the identities of every private table and
+		// left out the other records' names afterwards.
+		self::assertContains( $unheld, $looked );
+		self::assertNotContains( $held, $looked );
+		$expired = $services['jobs']->get( $applied->id );
+		self::assertNotNull( $expired );
+		self::assertArrayNotHasKey( 'database_owner', $expired->data );
+		self::assertArrayNotHasKey( 'database_left', $expired->data, 'Neither table is the binding\'s.' );
+		self::assertSame( [ $unheld, $held ], array_values( array_intersect( [ $unheld, $held ], $this->private_tables() ) ) );
 	}
 }

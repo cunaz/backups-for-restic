@@ -782,8 +782,14 @@ expiry looks once in the connected database for the tables of the plugin's names
 carry it (`DatabaseGeneration::left()`): those whose name carries the binding's token, those
 whose ownership comment names that token, and for a binding with a plan those that are physical
 tables of the plan. The tokens of the other records that hold private tables, another apply's
-binding or a rehearsal's, are left out; the fingerprint alone does not count, since a rehearsal
-and a second apply of the same backup carry it too. It names what it finds on the job
+binding or a rehearsal's, are left out as the tables are listed, before any identity is looked
+up (since 2026-11-29; before, they were left out afterwards, and their identities were looked up
+too); the fingerprint alone does not count, since a rehearsal and a second apply of the same
+backup carry it too. The search has no pages and keeps no position: measured on MySQL 8.4 it
+takes 3 to 20 ms, and up to 1.6 s only beside thousands of private tables of no stored record.
+It runs once, at the end of the cleanup, and does not begin past the end of a tick: the cleanup
+then returns unfinished with the cursor at its last ordinal, and the next tick repeats that
+ordinal, finds its table gone, and searches. It names what it finds on the job
 (`database_left`) with a warning that the limit of warnings keeps, as for rebuilt tables, records
 with the names the database and the server UUID of the binding (`database_left_on`), drops none
 of it, and forgets the binding. Until 2026-11-28, and on every version before, the binding was
