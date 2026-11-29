@@ -244,15 +244,22 @@ once (`ExchangeSite::$driver`, since 2026-11-28), not where it hopes for one:
 
 - **The site requests itself** and chaining is not switched off (`Cron::requests_itself()`):
   the tick runs in a request that the site sent to itself, a request to `wp-cron.php` with the
-  key that WordPress's spawn or the chain gave it, or the site's own `wp-cron.php` answered
-  (`Cron::loopback_works()`, asked where nothing is known). The tick chains the next one, as
-  every tick does. A cron service's request has no such key: one that names `doing_wp_cron`, as
-  the cron guide shows, leaves it empty.
+  key that WordPress's spawn or the chain gave it, or such a request arrived since the job began
+  and none that the plugin sent for an exchange went missing since. Each tick of such a request
+  records its arrival before it sends the next one (`Cron::note_chain()`), so an import that the
+  chain drives shows it with every tick. A cron service's request has no such key: one that
+  names `doing_wp_cron`, as the cron guide shows, leaves it empty. Since 2026-11-29 this rests
+  on requests that the site sent to itself and that arrived, not on the probe
+  (`Cron::loopback_works()`), whose request waits for its answer: a host that answers such a
+  request and drops one that does not wait, as the chain sends it, passed the probe for a day,
+  and each attempt of that day kept the site in maintenance for a minute for a request that
+  never came.
 - **The tick is the job's tick from the admin page**, with the control token that the
   confirming browser holds. The page sends its next tick at once, from the answer and not
   through a timer, which a browser may stretch for a tab in the background, and follows every
-  half second while another request holds the job; a request that the job's maintenance
-  admitted ticks at once, past the five seconds between polls, with a whole tick for the wait.
+  half second while the site is in maintenance and no attempt has begun; a request that the
+  job's maintenance admitted ticks at once, past the five seconds between polls, with a whole
+  tick for the wait.
 - **The plugin's WP-CLI command at a terminal** (its input and output are terminals): it puts
   the site into maintenance and tells the operator to run `wp backups-for-restic tick` again;
   the run that WordPress starts in maintenance is admitted and runs the exchange. The plugin
@@ -261,37 +268,98 @@ once (`ExchangeSite::$driver`, since 2026-11-28), not where it hopes for one:
   new process's wait with its own open session, and its plugins' shutdown hooks would run after
   the exchange.
 
+The entry into maintenance itself sends the request that the site sends to itself
+(`ExchangeSite::$chain`, `Cron::chain()`) where the site requests itself, whatever the driver,
+once, after the marker is published and the entry saved, so that the request finds both. No
+other tick sends one while the site is in maintenance (`Cron::tick()`), and the command sends
+none. It covers the page that is closed in the second after its tick entered maintenance and the
+command that is not run again. Until 2026-11-29 only a tick whose caller chained sent it: the
+tick of the job's route chains nothing, so a tab without the job's token on a site that requests
+itself, another browser's or another administrator's, decided `loopback` and kept the site in
+maintenance for a minute for nothing; and the command sent a second request.
+
+That request may be the only one that comes. It boots within a few hundredths of a second, while
+the tick that entered maintenance may still hold the runner as it ends, or a tick of a request
+from before maintenance holds it. A request that the maintenance admitted therefore asks for the
+runner again every 50 milliseconds for up to five seconds (`Cron::run()`, `Cron::PATIENCE`) while
+no admitted request has begun the attempt (`DatabaseChanges::awaits_attempt()`); no attempt runs
+meanwhile, so its session holds nothing up. The attempt saves that it began before its wait
+(`database_admitted`, and the job's `exchange` reads `exchanging`); every other admitted request
+then ends at once: the page's next tick, or the request that the site sent to itself where the
+page's tick won the runner, or a second run of the command, which says so. Their sessions end
+within the wait's grace or a moment after it, and none of them is an attempt; the page then polls
+at its normal pace. Until 2026-11-29 a run of `tick --until-idle` that found another request's
+attempt under way waited for the runner with its session open until the job ended, which kept that
+attempt's wait going until it gave up.
+
 Any other tick, a cron service's request to a site that does not request itself while the page
 is closed, or a command that a cron job runs without a terminal, leaves the site up: the job
 waits before the exchange, says once in its log what it waits for, and its step says so on the
 page and in the command (`DatabaseChanges::exchange()`); after 15 minutes without a request that
 can run the exchange (`DatabaseChanges::WAIT`) it ends with `database_exchange_unadmitted`, and
 the site was never in maintenance for it. A run of `tick --until-idle` ends while the job waits.
-Where the site does not request itself, the review of a database apply and of an undo says
-before the confirmation that the tab has to stay open until the exchange has run, or the
-command be run twice at a terminal (`requests_itself`), and the page no longer says that the
-tab only speeds the job up. Until 2026-11-28 any tick entered maintenance: a site whose only
-driver was a cron service every five minutes while loopback requests were blocked, a setup that
-the readme recommends, was in maintenance for two minutes, and the job failed, every time.
+Where the site is not known to request itself, the review of a database apply and of an undo
+says before the confirmation that the tab has to stay open until the exchange has run, or the
+command be run twice at a terminal (`requests_itself`: false where chaining is off or the last
+request that the plugin sent for an exchange did not arrive, null where none arrived in the last
+day), and the page no longer says that the tab only speeds the job up; in a tab that carries the
+job's token it says so again while the job runs. A job that ends with `database_exchange_unadmitted`
+while chaining is on, without a request that the site sent to itself arriving after the plugin
+last sent one for it, records that (`Cron::missed()`): no later entry counts on such a request
+until one arrives again, and the next review says that the site does not request itself. Until
+2026-11-28 any tick entered maintenance: a site whose only driver was a cron service every five
+minutes while loopback requests were blocked, a setup that the readme recommends, was in
+maintenance for two minutes, and the job failed, every time.
 
-Where the request that the plugin brings never comes, as when the browser is closed in that
-second, the site does not stay in maintenance. The marker of a database exchange stops holding
-the site a minute after its last renewal (`DatabaseChanges::WINDOW`): `FileMaintenanceGate::stamp()`
-then hands core a time ten minutes old, so that every request boots normally, and admits none.
-The tick that enters maintenance renews the marker, and the admitted request renews it when it
-begins and about once a second while it waits for earlier requests (`SessionDrain::wait()`), so
-that only that request's arrival has to fit in the minute; the minute leaves room for a host
-whose few PHP workers are still busy with the requests before it. Before the admitted request
-renews the marker it checks, as the gate checks for a request that boots now, that the marker is
-the job's own and still holds the site (`FileMaintenance::holds()`): a renewal only moves the
-marker's time on, so a marker that holds now has held since the request booted, and no ordinary
-request booted in between. Where it no longer holds, the request leaves maintenance and ends the
-job with `database_exchange_unadmitted` before it changes a table; another marker in the job's
-place stays `maintenance_failed`. The next tick of the job, in any request, finds a marker that
-no longer holds, leaves maintenance and ends the job the same way, and the cleanup removes the
-import. It is not retried. Until 2026-11-28 the window was two minutes and the admitted request
-renewed the marker only when it began; one that booted in the window's last moment renewed it
-over ordinary requests that had booted since. A file change keeps core's ten minutes.
+Where the request that the plugin brings never comes, the site does not stay in maintenance. The
+marker of a database exchange stops holding the site a minute after its last renewal
+(`DatabaseChanges::WINDOW`): `FileMaintenanceGate::stamp()` then hands core a time ten minutes old,
+so that every request boots normally, and admits none. The tick that enters maintenance renews
+the marker, and the admitted request renews it when it begins and about once a second while it
+waits for earlier requests (`SessionDrain::wait()`), so that only that request's arrival has to
+fit in the minute; the minute leaves room for a host whose few PHP workers are still busy with the
+requests before it. Each renewal comes only after a look that finds the marker the job's own and
+still holding the site (`FileMaintenance::holds()`), as the gate decides for a request that boots
+now; the wait looks once more before it accepts a quiet interval, and the exchange once more
+under its write barrier, right before the RENAME (`TableExchange::run()`). Between two looks that
+find the marker holding, less than the window has passed since the renewal before, so no
+ordinary request booted between the entry and the last look. Where a look finds that the marker
+no longer holds the site, as after a hold-up of the admitted request for longer than the window
+(a host that suspends a process, a statement that stalls), the attempt ends without a renewal and
+without the exchange, leaves maintenance, and counts as a failed attempt
+(`database_exchange_lapsed`), which the runner retries as any counted failure: a new entry with a
+new wait. Where the admitted request finds it lapsed as it begins, it leaves maintenance and ends
+the job with `database_exchange_unadmitted` before it changes a table; another marker in the
+job's place stays `maintenance_failed`. The next tick of the job, in any request, that finds a
+marker that no longer holds leaves maintenance: where an admitted request had begun the attempt
+and stopped, killed or held up beyond its lease, that is a failed attempt as well
+(`database_exchange_lapsed`), since the exchange has not run and a new entry is safe; otherwise
+the job ends with `database_exchange_unadmitted`, which is not retried, and the cleanup removes
+the import. Until 2026-11-28 the window was two minutes and the admitted request renewed the
+marker only when it began; until 2026-11-29 it renewed it without a look and went from its wait
+to the RENAME without one, so that, held up for 75 seconds, it exchanged after visitors had had
+the site with every plugin for 17 seconds; and a request killed in its wait ended the job, not
+retried, as if none had come. A file change keeps core's ten minutes.
+
+What the looks leave open, and why it is harmless or accepted:
+
+- From the look under the write barrier to the RENAME there are a few statements on the
+  exchange's session. A request that boots in a lapse that begins there reads the options only
+  once the barrier is released, from the generation that the RENAME brought live: harmless. After
+  the RENAME no look is needed: a request that boots then reads the restored generation, which is
+  the state that ends maintenance anyway.
+- The gate and `holds()` compare the marker's time with the clock of the process that asks.
+  Where several web servers share the site's files and their clocks differ, another server's gate
+  can find the marker expired while this one's look does not: accepted, as for the window itself;
+  servers whose clocks are kept differ by far less than its minute.
+- A filesystem whose clock runs behind PHP's by more than the window makes every marker expire
+  at once: the admitted request finds it lapsed, and the job ends with
+  `database_exchange_unadmitted` before it changes a table. It fails closed; before the window, a
+  skew below core's ten minutes did not matter.
+- A request held up beyond its lease (80 seconds by default) that goes on after the next tick took
+  the job over saves its stale view of the job over that tick's: both counted the same failed
+  attempt, and the marker is gone, so the request's next look ends its attempt. No save checks
+  the lease, for any step.
 
 What it costs, on the local test site, PHP's built-in server, WordPress 7.1.5 and MySQL 8.4.11,
 from the publication of the marker to the end of the exchange (the job's log says how long, in
@@ -334,14 +402,18 @@ filter of `backups_for_restic_capability` in one, now stops the job at the excha
 `database_exchange_changed`, before it changes a table. Between the last check of the private
 target's list and the exchange, a request of the earlier site cannot start, but a process
 that maintenance does not stop, such as an SFTP client, can still change files of the site.
-The command at a terminal relies on its operator to run it again within the minute; where
-nobody does, the site leaves maintenance and the job ends. The control token is in the
-browser that confirmed the change, as a cookie for a day: the Restores tab in another browser
-drives nothing, and the job waits with the site up. A host that answers the site's request to
-its own `wp-cron.php` but drops one that does not wait for its answer, as the chain sends it,
-keeps the site in maintenance for the minute, after which the job ends; the tab, kept open,
-then runs the exchange. Anyone can request `wp-cron.php` during the exchange's maintenance,
-and each such request is admitted and is a session that the wait sees, as before.
+Where the site does not request itself, the command at a terminal relies on its operator to run
+it again within the minute; where nobody does, the site leaves maintenance and the job ends. The
+control token is in the browser that confirmed the change, as a cookie for a day: where the site
+does not request itself, the Restores tab in another browser drives nothing, and the job waits
+with the site up. A host that answers the site's request to its own `wp-cron.php` but drops one
+that does not wait for its answer, as the chain sends it, shows no request that the site sent to
+itself arriving, so the job waits with the site up for the tab or the command; where it starts
+dropping them during a job, one entry waits in maintenance for the minute, and that is then
+remembered. While the lock of a dropped request is fresh, a cron service's requests to
+`wp-cron.php` run nothing for WordPress's minute, as on `main`. Anyone can request `wp-cron.php`
+during the exchange's maintenance, and each such request is admitted and is a session that the
+wait sees, as before; one that arrives before an attempt has begun can run it.
 
 ### A binding of another server or database
 
@@ -1114,5 +1186,27 @@ integration suite shows each request that the plugin brings: the chain of a site
 itself, the page's next tick with chaining off, and the command run again after one at a
 terminal, while a run without a terminal leaves the site up; and a cron service alone with
 chaining off, which never takes the site into maintenance and ends the job after its wait.
+
+After the second reviews of pull request 74 the MySQL tests also cover: one request that the
+site sends to itself from each entry into maintenance, whatever its driver, saved before it is
+sent, and none from the ticks of requests from before maintenance or from the admitted one; the
+attempt that saves that it began before its wait; a hold-up of the admitted request of 70
+seconds in its quiet interval, in the grace before its first look, and after its wait under the
+write barrier, each of which ends the attempt without the exchange, leaves maintenance and is
+counted, after which the job exchanges at its next entry; an admitted request that a process
+test kills in its wait, which the tick after its lease counts as a failed attempt; and an entry
+whose request did not come, and a wait without one, which are remembered, while an entry that
+sent none records nothing. Unit tests cover the keeper's answer before a quiet interval counts
+and at each renewal, the state `exchanging`, and the texts of a lapsed attempt and of the
+refusal of a new job while a database change waits. On a real WordPress the integration suite
+shows a tab without the job's token on a site that requests itself, whose entry sends the one
+request that runs the exchange within seconds; an admitted request that waits for a tick that
+holds the runner; a second admitted run of the command that ends at once while the first runs
+the attempt; the command held up with SIGSTOP for 75 seconds within its quiet second, which does
+not exchange after the lapse, and whose job exchanges at its next entry; and a host that drops
+the site's requests to itself that do not wait, where the probe passes, the job waits with the
+site up, the next review says that the site does not request itself, and the tab with the token
+runs the next attempt. The browser test runs an undo with chaining off, whose review warns, and
+whose confirming tab says to keep it open while a second tab without the token does not.
 
 The server behavior is described in the MySQL manual. [RENAME TABLE](https://dev.mysql.com/doc/refman/8.4/en/rename-table.html), [LOCK TABLES](https://dev.mysql.com/doc/refman/8.4/en/lock-tables.html), [atomic DDL](https://dev.mysql.com/doc/refman/8.4/en/atomic-ddl.html).

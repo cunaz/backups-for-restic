@@ -503,13 +503,20 @@ at confirmation and preflight only (ADR 0041); for a database exchange, a capabi
 such code grants stops the job at the exchange. A database exchange runs only in such an
 admitted request, so that no plugin of the generation that was live goes on after the RENAME
 against the one that is live then; the tick that enters maintenance ends there, and enters it
-only where the plugin brings that request at once: the site requests itself, the tick is the
-job's tick from the admin page with its control token, or the plugin's command runs at a
-terminal. The plugin starts no process for it (principle 3). A database marker stops holding
-the site and admitting requests a minute after its last renewal; the admitted request renews it
-only while it still holds the site, and then every second while it waits, so no ordinary
-request boots in between. Where no such request comes, the job stops before it changes a table
-(ADR 0043). The control token of a database apply
+only where the plugin brings that request at once: a request that the site sent to itself
+arrived during the job, the tick is the job's tick from the admin page with its control token,
+or the plugin's command runs at a terminal; where the site requests itself, the entry sends
+that request whatever the driver. The plugin starts no process for it (principle 3). A
+database marker stops holding the site and admitting requests a minute after its last renewal;
+the admitted request renews it when it begins and every second while it waits, each time only
+after it found that the marker still held the site, and looks once more before it accepts a
+quiet interval and under the write barrier right before the RENAME, so no ordinary request
+boots between the entry and the last look. A request held up for longer than the minute finds
+the marker lapsed at its next look and ends its attempt without the exchange; the job tries
+again with a new entry. What stays open: the statements between the look under the barrier and
+the RENAME, in which a request that boots waits for the barrier and reads the generation that
+the RENAME brings live, and clocks that differ between web servers that share the site's files.
+Where no such request comes, the job stops before it changes a table (ADR 0043). The control token of a database apply
 and undo is issued and scoped as that of a file change: to the confirming client only, and
 the gate admits it only to that job's routes while its marker holds the site. The plugin enqueues admin assets
 only on its own screen and uses local WordPress scripts.

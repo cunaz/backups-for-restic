@@ -223,17 +223,27 @@ All notable changes are documented here. The format follows
   active when it started: WP-Cron ran the other due events of its list against the restored
   database and rescheduled them into its cron array, and every request ran its plugins'
   shutdown hooks there. The tick that enters maintenance now ends there, and enters it only
-  where the plugin brings that request at once: a site that requests itself chains it, the
-  Restores tab with the job's control token sends its next tick at once, and the plugin's
-  WP-CLI command at a terminal says to run it again. Any other tick, such as a cron service's
-  request to a site that does not request itself while the tab is closed, leaves the site up:
-  the job waits, says what for, and stops with `database_exchange_unadmitted` after 15 minutes.
-  Where the site does not request itself, the review says before the confirmation that the tab
-  has to stay open until the exchange has run, or the command be run. A database marker stops
-  holding the site a minute after its last renewal, which the request that runs the exchange
-  makes only while the marker still holds the site and then every second while it waits for
-  earlier requests; where that request does not come, the next tick leaves maintenance and
-  stops the job before it changes a table. The maintenance gate decides when WordPress boots a
+  where the plugin brings that request at once: on a site whose request to itself arrived during
+  the job, the entry sends that request itself, whatever request entered and once; the Restores
+  tab with the job's control token sends its next tick at once; and the plugin's WP-CLI command
+  at a terminal says to run it again. A request that the maintenance admitted waits for the
+  runner while no attempt has begun, and ends at once when another one has, a second run of the
+  command too. Whether the site requests itself rests on its requests to itself that arrived,
+  not on a probe that waits for its answer, which hosts that drop the site's requests that do
+  not wait pass: on such a host the job waits with the site up. Any other tick, such as a cron
+  service's request to a site that does not request itself while the tab is closed, leaves the
+  site up: the job waits, says what for, and stops with `database_exchange_unadmitted` after 15
+  minutes, after which the next review says that the site does not request itself. Where the
+  site is not known to request itself, the review says before the confirmation that the tab has
+  to stay open until the exchange has run, or the command be run, and the tab with the job's
+  token says so while the job runs. A database marker stops holding the site a minute after its
+  last renewal; the request that runs the exchange renews it, every second while it waits for
+  earlier requests, only after a look that finds it still holding the site, and looks once more
+  before it accepts a quiet interval and under the write barrier before the RENAME: no ordinary
+  request boots before the exchange and reads the earlier generation. Where the marker lapsed while that request was held up, or
+  the request stopped in its attempt, the site leaves maintenance without the exchange and the
+  job tries again (`database_exchange_lapsed`); where the request does not come, the next tick
+  leaves maintenance and stops the job before it changes a table. The maintenance gate decides when WordPress boots a
   request: a later look at the marker, as WordPress's fatal error handler takes at the end of
   every request, admits nothing. A session that stays still ends the job after five attempts,
   and the wait for earlier requests has its whole minute however late in the window the

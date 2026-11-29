@@ -548,17 +548,21 @@ current site address and password. The job imports verified data into private ta
 first. WordPress enters maintenance during the final write-locked exchange, and the
 exchange itself runs only in a request that WordPress starts in that maintenance, which
 loads Backups for restic alone. The site goes into maintenance only when the plugin brings
-that request at once: where the site can request its own address, the next WP-Cron run, which
-the plugin requests itself; the Restores tab kept open in the browser that confirmed the
-restore, whose next tick follows at once; or `wp backups-for-restic tick` at a terminal, which
-then says to run it again: the run that WordPress starts in maintenance runs the exchange. No
-other plugin of either database runs after the exchange in that request. Where the site cannot
-request itself, keep the tab open until the exchange has run, or run the command; the review
-says so before you confirm. A cron service alone, as on such a site with the tab closed, does
-not take the site into maintenance: the restore waits with the site up and stops after 15
-minutes, before it changes the live tables. If the request that the plugin brings does not
-come, as when the browser is closed in that moment, the site leaves maintenance after a minute
-and the restore stops before it changes the live tables, with a message that says what to do.
+that request at once: where a request that the site sent to its own address arrived during the
+restore, the next WP-Cron run, which the plugin requests itself as it enters maintenance; the
+Restores tab kept open in the browser that confirmed the restore, whose next tick follows at
+once; or `wp backups-for-restic tick` at a terminal, which then says to run it again: the run
+that WordPress starts in maintenance runs the exchange. No other plugin of either database runs
+after the exchange in that request. Where the site cannot request itself, or such requests do
+not arrive, keep the tab open until the exchange has run, or run the command; the review says
+so before you confirm. A cron service alone, as on such a site with the tab closed, does not
+take the site into maintenance: the restore waits with the site up and stops after 15 minutes,
+before it changes the live tables, and the next review says that the site does not request
+itself. If the request that the plugin brings does not come, as when the browser is closed in
+that moment on a site that cannot request itself, the site leaves maintenance after a minute and
+the restore stops before it changes the live tables, with a message that says what to do. If the
+request that runs the exchange stops, or is held up for longer than that minute, the site leaves
+maintenance without the exchange and the restore tries again by itself.
 Before it takes the locks, the job waits for up to a minute until requests that started before
 maintenance have ended: the site's database account must have had no other connection to the
 site database for a second, so a request that reconnected in between is waited for as well.

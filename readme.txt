@@ -93,7 +93,7 @@ An append-only server accepts new backups but refuses to delete them. Then nobod
 
 = My site has few visitors, or the host disables WP-Cron. Do backups still run? =
 
-Yes, if a cron job of your host requests `wp-cron.php` every few minutes. [Running backups with a real cron job](https://github.com/cunaz/backups-for-restic/blob/main/docs/guides/cron.md) shows how in cPanel, Plesk and similar panels. While the dashboard is open in a browser tab, jobs also advance from there. A live database restore on a site that cannot call itself is the exception: its exchange of tables runs only in a request that the plugin starts at once, so keep the Restores tab open in the browser that confirmed it until it has run, or run `wp backups-for-restic tick` at a terminal. A cron job alone does not put the site into maintenance for it; the restore then waits and stops after 15 minutes without changing the live database.
+Yes, if a cron job of your host requests `wp-cron.php` every few minutes. [Running backups with a real cron job](https://github.com/cunaz/backups-for-restic/blob/main/docs/guides/cron.md) shows how in cPanel, Plesk and similar panels. While the dashboard is open in a browser tab, jobs also advance from there. A live database restore on a site that cannot call itself, or whose calls to itself do not arrive, is the exception: its exchange of tables runs only in a request that the plugin starts at once, so keep the Restores tab open in the browser that confirmed it until it has run, or run `wp backups-for-restic tick` at a terminal. A cron job alone does not put the site into maintenance for it; the restore then waits and stops after 15 minutes without changing the live database.
 
 = How do I run my own restic REST server? =
 
