@@ -4081,13 +4081,28 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertNotContains( self::LATER_PLUGIN, $plugins, 'Nothing of the generation that was live before.' );
 	}
 
-	public function test_an_admitted_request_killed_in_its_wait_is_a_failed_attempt_and_the_job_tries_again(): void {
+	/**
+	 * The next tick after the killed request: one that the maintenance admitted when it booted,
+	 * or one that it did not admit, as every request that boots after the marker lapsed.
+	 *
+	 * @return array<string, array{bool}>
+	 */
+	public static function next_ticks(): array {
+		return [
+			'a request that the maintenance admitted' => [ true ],
+			'a tick that it did not admit'            => [ false ],
+		];
+	}
+
+	#[DataProvider( 'next_ticks' )]
+	public function test_an_admitted_request_killed_in_its_wait_is_a_failed_attempt_and_the_job_tries_again( bool $admitted ): void {
 		$this->mysql_only();
 		// The request that the maintenance admitted dies while it waits for earlier requests: the
 		// host's watchdog, a PHP worker that is recycled, an out-of-memory kill. Its lease keeps
 		// every tick out for longer than the marker holds the site, so the next tick finds the
 		// maintenance over. Before, that ended the job as if no request had come.
-		$services = $this->services();
+		$next     = new \ArrayObject( [ 'admitted' => $admitted ] );
+		$services = $this->services( admitted: static fn ( string $job ): bool => true === $next['admitted'] );
 		$job      = self::in_maintenance( $services );
 		$process  = proc_open(
 			[ PHP_BINARY, dirname( __DIR__ ) . '/Fixtures/Database/admitted-kill.php', $this->database, $this->directory, (string) $services['clock']->seconds ],
@@ -4123,6 +4138,8 @@ final class DatabaseExchangeTest extends TestCase {
 		$errors = array_values( array_filter( $services['jobs']->log( $after )->read( 50 ), static fn ( array $entry ): bool => 'error' === $entry['level'] ) );
 		self::assertSame( 'database_exchange_lapsed', $errors[0]['context']['code'] ?? null, (string) json_encode( $errors ) );
 		self::assertSame( 'The request that began the database exchange stopped, or was held up, before it ran the exchange, and the maintenance for it ended.', $errors[0]['message'] ?? null );
+		// The next attempt's request is admitted by its own maintenance.
+		$next['admitted']           = true;
 		$services['clock']->seconds = $after->not_before + 1;
 		$applied                    = self::advance( $services['runner'], $after );
 		self::assertSame( JobState::Succeeded, $applied->state, $applied->error?->message ?? '' );
