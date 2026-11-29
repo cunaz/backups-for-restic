@@ -765,4 +765,69 @@ final class DatabaseExchangeRequestTest extends TestCase {
 			self::marker_gone();
 		}
 	}
+
+	/**
+	 * The command that WordPress started in the maintenance, held up (SIGSTOP) for 75 seconds
+	 * within the quiet second of its wait, as a host that suspends a process would: the marker
+	 * lapses meanwhile, and the site answers visitors with every plugin. When the process goes on,
+	 * its attempt ends without a renewal and without the exchange, and the job tries again after
+	 * its back-off. Before, the exchange ran as soon as the process went on.
+	 *
+	 * @param array{snapshot:string,restore:string} $setup Backup and rehearsal.
+	 */
+	#[Depends( 'test_a_backup_and_its_rehearsal_without_the_plugin_of_the_earlier_site' )]
+	#[Depends( 'test_a_second_run_that_the_maintenance_admitted_ends_at_once_while_the_first_runs_the_attempt' )]
+	public function test_a_request_held_up_beyond_the_maintenance_does_not_exchange_and_the_job_tries_again( array $setup ): void {
+		try {
+			$apply                      = self::entered_by_terminal( $setup['restore'] );
+			$session                    = self::site_session();
+			[ $process, $output, $pid ] = self::background( [ 'tick', '--until-idle' ] );
+			$deadline                   = microtime( true ) + 60;
+			do {
+				usleep( 200000 );
+				$job = Job::from_array( TestSite::job_document( $apply ) );
+			} while ( 'exchanging' !== DatabaseChanges::exchange( $job ) && microtime( true ) < $deadline );
+			self::assertSame( 'exchanging', DatabaseChanges::exchange( $job ) );
+			usleep( 1500000 );
+			// The session ends, the quiet second begins, and the process is held up within it.
+			$session->close();
+			usleep( 450000 );
+			self::assertTrue( posix_kill( $pid, SIGSTOP ) );
+			$stopped = microtime( true );
+			$up      = null;
+			do {
+				[ $status ] = TestSite::visit( TestSite::url() . '/' );
+				if ( 200 === $status && null === $up ) {
+					$up = microtime( true ) - $stopped;
+				}
+				sleep( 1 );
+			} while ( microtime( true ) < $stopped + 75 );
+			self::assertNotNull( $up, 'The marker lapsed while the process was held up, and visitors got the site.' );
+			self::assertTrue( posix_kill( $pid, SIGCONT ) );
+			[ $exit, $printed ] = self::finish( $process, $output, 180 );
+			self::assertSame( 0, $exit, $printed );
+			$document = TestSite::job_document( $apply );
+			$log      = self::messages( $apply );
+			self::assertStringNotContainsString( 'The database exchange ran in a request that WordPress started in maintenance.', $log, 'The exchange did not run after the lapse.' );
+			self::assertStringContainsString( '"code":"database_exchange_lapsed"', $log );
+			self::assertSame( 'running', $document['state'], $printed );
+			self::assertSame( 'swapping_database', $document['step'] );
+			self::assertSame( 1, $document['data']['database_exchange_failures'] ?? null );
+			self::assertFileDoesNotExist( TestSite::root() . '/.maintenance' );
+			// After its back-off the job enters maintenance again, and the exchange runs.
+			$deadline = time() + 180;
+			while ( (int) ( TestSite::job_document( $apply )['not_before'] ?? 0 ) > time() && time() < $deadline ) {
+				sleep( 2 );
+			}
+			[ $exit, $printed ] = TestSite::wp_terminal( [ 'backups-for-restic', 'tick', '--until-idle' ], '' );
+			self::assertSame( 0, $exit, $printed );
+			self::assertFileExists( TestSite::root() . '/.maintenance', $printed );
+			[ $exit, $printed ] = TestSite::wp( [ 'backups-for-restic', 'tick', '--until-idle' ] );
+			self::assertSame( 0, $exit, $printed );
+			self::assertSame( 'succeeded', TestSite::job_document( $apply )['state'], $printed );
+		} finally {
+			self::settings( self::$chaining );
+			self::marker_gone();
+		}
+	}
 }

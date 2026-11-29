@@ -113,7 +113,10 @@ final readonly class TableExchange {
 
 	/**
 	 * Exchanges live and private tables, or returns the already-committed outcome. The
-	 * caller keeps WordPress in maintenance mode through this call and the cache flush.
+	 * caller keeps WordPress in maintenance mode through this call and the cache flush, and
+	 * the last thing that it is asked, under the write barrier right before the RENAME, is
+	 * whether the maintenance still holds the site: a request that boots once that check has
+	 * passed waits for the barrier and reads the generation that the RENAME brings live.
 	 * Before undo, every current live table is kept intact under its own private name.
 	 *
 	 * @param ExchangePlan                        $plan Persisted plan.
@@ -122,13 +125,14 @@ final readonly class TableExchange {
 	 * @param Continuity                          $continuity What the generation that becomes live must leave the administrator and this plugin.
 	 * @param \Closure(list<string>):list<string> $copies The entries of a list that name another copy of this plugin now.
 	 * @param string|null                         $authority Reviewed administrative credential and role binding.
-	 * @throws DatabaseFailed If any occupied source, schema, dependency or witness changed.
+	 * @param (\Closure():bool)|null              $holds Whether the maintenance that keeps other requests from booting with every plugin has held the site without a gap and still does; none where no maintenance is kept.
+	 * @throws DatabaseFailed If any occupied source, schema, dependency or witness changed, or with the code database_exchange_lapsed if the maintenance no longer held the site.
 	 */
-	public function run( ExchangePlan $plan, int $admin, bool $undo, Continuity $continuity, \Closure $copies, ?string $authority = null ): void {
+	public function run( ExchangePlan $plan, int $admin, bool $undo, Continuity $continuity, \Closure $copies, ?string $authority = null, ?\Closure $holds = null ): void {
 		$received = WordPressState::charset( $this->connection );
 		$plan->owned->locked(
 			null,
-			function () use ( $plan, $admin, $undo, $continuity, $copies, $authority, $received ): void {
+			function () use ( $plan, $admin, $undo, $continuity, $copies, $authority, $received, $holds ): void {
 				$facts  = $this->destination( $plan );
 				$from   = $undo ? 'applied' : 'prepared';
 				$to     = $undo ? 'undone' : 'applied';
@@ -142,7 +146,7 @@ final readonly class TableExchange {
 				$expected = $plan->positions( $from );
 				$this->barrier->hold(
 					array_keys( $expected ),
-					function () use ( $plan, $admin, $undo, $continuity, $copies, $facts, $from, $to, $authority, $received ): void {
+					function () use ( $plan, $admin, $undo, $continuity, $copies, $facts, $from, $to, $authority, $received, $holds ): void {
 						[ $targets, $rename ] = $this->moves( $plan, $facts, $from, $undo );
 						$state                = new WordPressState( $this->connection, $received );
 						if ( null !== $authority && ! hash_equals( $authority, $state->authority( $plan->document['prefix'], $admin ) ) ) {
@@ -150,6 +154,9 @@ final readonly class TableExchange {
 						}
 						$state->copy( $plan->document['prefix'], $targets, $admin, $continuity, $copies );
 						$this->connection->execute( 'COMMIT' );
+						if ( null !== $holds && true !== $holds() ) {
+							DatabaseFailed::raise( 'The maintenance for the database exchange ended before the exchange: this request was held up for longer than the maintenance lasts.', [ 'code' => 'database_exchange_lapsed' ] );
+						}
 						$rename[] = self::move( $plan->owned->marker( $from ), $plan->owned->marker( $to ) );
 						$this->connection->execute( 'RENAME TABLE ' . implode( ',', $rename ) );
 						if ( $this->catalog->identities( $facts, $plan->all_names() ) !== $plan->positions( $to ) ) {

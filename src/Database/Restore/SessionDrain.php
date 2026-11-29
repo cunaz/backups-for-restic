@@ -63,16 +63,21 @@ final readonly class SessionDrain {
 	 * that WordPress started in maintenance some time after the entry: it ends at the tick's
 	 * deadline, but never later than the bound after its beginning and never sooner than the
 	 * minimum. A session list that cannot be shown complete never counts as quiet. While it
-	 * waits, it calls the keeper about once a second, which renews the maintenance marker, so
-	 * that the marker's window needs to hold only until this wait begins.
+	 * waits, it asks the keeper about once a second, and once more before it accepts a quiet
+	 * interval: the keeper answers whether the maintenance marker still held the site and renews
+	 * it only then, so that the marker's window needs to hold only until this wait begins. Where
+	 * the marker no longer held, as after a hold-up of this process for longer than its window,
+	 * requests may have booted with every plugin meanwhile; the wait ends, and no quiet interval
+	 * from before counts.
 	 *
 	 * @param Connection             $connection The session that will take the exchange locks.
 	 * @param string                 $database Site database, as bound by the reviewed plan.
 	 * @param float                  $entered Time maintenance was entered, on this drain's clock.
 	 * @param float                  $deadline End of the tick, on the same clock.
-	 * @param (\Closure():void)|null $keep Renews what holds the site in maintenance; none for a wait without a marker.
-	 * @throws DatabaseFailed With the code database_exchange_sessions if other sessions stay, or
-	 *                        performance_schema if the list stays incomplete until the end.
+	 * @param (\Closure():bool)|null $keep Answers whether what holds the site in maintenance still held it, and renews it if so; none for a wait without a marker.
+	 * @throws DatabaseFailed With the code database_exchange_sessions if other sessions stay,
+	 *                        performance_schema if the list stays incomplete until the end, or
+	 *                        database_exchange_lapsed if the keeper found the site out of maintenance.
 	 */
 	public function wait( Connection $connection, string $database, float $entered, float $deadline, ?\Closure $keep = null ): void {
 		$catalog = new SwapCatalog( $connection );
@@ -88,13 +93,15 @@ final readonly class SessionDrain {
 			if ( [] === $others ) {
 				$since ??= $now;
 				if ( $now - $since >= $this->quiet ) {
+					// A hold-up within the quiet interval shows here, before it counts.
+					self::keep( $keep );
 					return;
 				}
 			} else {
 				$since = null;
 			}
 			if ( null !== $keep && $now - $kept >= 1.0 ) {
-				$keep();
+				self::keep( $keep );
 				$kept = $now;
 			}
 			if ( $now >= $until ) {
@@ -104,6 +111,18 @@ final readonly class SessionDrain {
 				DatabaseFailed::raise( 'Other sessions of the site database account did not end, or did not stay away, before the wait ended.', [ 'code' => 'database_exchange_sessions' ] );
 			}
 			$this->pause( min( $this->poll, $until - $now ) );
+		}
+	}
+
+	/**
+	 * Asks the keeper whether the site is still in maintenance, which renews it if so.
+	 *
+	 * @param (\Closure():bool)|null $keep Keeper, or none.
+	 * @throws DatabaseFailed With the code database_exchange_lapsed if it is not.
+	 */
+	private static function keep( ?\Closure $keep ): void {
+		if ( null !== $keep && true !== $keep() ) {
+			DatabaseFailed::raise( 'The maintenance for the database exchange ended while this request waited for earlier requests: it was held up for longer than the maintenance lasts.', [ 'code' => 'database_exchange_lapsed' ] );
 		}
 	}
 

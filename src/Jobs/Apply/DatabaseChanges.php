@@ -79,11 +79,15 @@ final readonly class DatabaseChanges implements StepProvider {
 	 * in maintenance, nor admits a request (FileMaintenanceGate::stamp()). The tick that enters
 	 * maintenance renews it, and the admitted request renews it when it begins and about once a
 	 * second while it waits for the requests from before maintenance (SessionDrain::wait()), so
-	 * that only the arrival of that request has to fit in it. The plugin brings that request at
-	 * once (DRIVERS); a minute leaves room for a host whose few PHP workers are still busy with
-	 * the requests before it. Where it never comes, as when the browser was closed in that
-	 * second, the site leaves maintenance a minute after the entry, and the next tick of the job
-	 * ends it with database_exchange_unadmitted.
+	 * that only the arrival of that request has to fit in it. Each renewal comes after a look
+	 * that finds the marker still holding the site (FileMaintenance::holds()), as does the end of
+	 * the wait, and the marker is asked once more under the write barrier before the RENAME: an
+	 * admitted request held up for longer than the window, whose marker lapsed meanwhile, ends
+	 * its attempt there without an exchange (database_exchange_lapsed), and the job tries again.
+	 * The plugin brings that request at once (DRIVERS); a minute leaves room for a host whose few
+	 * PHP workers are still busy with the requests before it. Where it never comes, the site
+	 * leaves maintenance a minute after the entry, and the next tick of the job ends it with
+	 * database_exchange_unadmitted.
 	 */
 	public const int WINDOW = 60;
 
@@ -1167,30 +1171,34 @@ final readonly class DatabaseChanges implements StepProvider {
 				];
 				$this->jobs->save( $owner );
 			}
+			// Each renewal comes only after a look at the marker: where this request was held up
+			// for longer than the window, requests may have booted with every plugin since the
+			// last one, and a renewal would hide that. The marker is asked once more under the
+			// write barrier, right before the RENAME.
+			$holds = fn (): bool => $this->maintenance->holds( $job->id, $directory, self::WINDOW );
 			// Only a few statements separate the quiet interval from the table locks.
 			$this->drain->wait(
 				$connection,
 				$plan->document['database'],
 				(float) $entered,
 				$deadline,
-				function () use ( $job, $directory ): void {
+				function () use ( $job, $directory, $holds ): bool {
+					if ( ! $holds() ) {
+						return false;
+					}
 					$this->maintenance->enter( $job->id, $directory, self::grant( $job ), self::WINDOW );
+					return true;
 				}
 			);
 			$attempted = true;
-			$exchange->run( $plan, $user, $undo, $this->continuity( $job ), $this->site->copies( ... ), self::field( $job, 'authority' ) );
+			$exchange->run( $plan, $user, $undo, $this->continuity( $job ), $this->site->copies( ... ), self::field( $job, 'authority' ), $holds );
 			DatabaseGeneration::record( $owner, $job, $state );
 			$this->jobs->save( $owner );
 			( $this->refresh )();
 			$refreshed = true;
 			$this->jobs->log( $job )->write( 'info', 'The database exchange ran in a request that WordPress started in maintenance.', [ 'seconds' => round( microtime( true ) - $entered, 3 ) ] );
 		} catch ( PluginException $failure ) {
-			// The runner retries a failure as often as the job's consecutive failures allow, and
-			// the tick that entered maintenance for this attempt reset them: the attempts of the
-			// exchange carry them over, so that the job ends after as many as any step's.
-			$failures                                = $job->data['database_exchange_failures'] ?? 0;
-			$job->consecutive_failures               = max( $job->consecutive_failures, is_int( $failures ) ? $failures : 0 );
-			$job->data['database_exchange_failures'] = $job->consecutive_failures + 1;
+			self::counted( $job );
 			throw $failure;
 		} finally {
 			if ( $attempted && ! $refreshed ) {
@@ -1203,6 +1211,20 @@ final readonly class DatabaseChanges implements StepProvider {
 			$this->maintenance->release( $job->id, $directory );
 		}
 		return true;
+	}
+
+	/**
+	 * Counts a failed attempt of the exchange. The runner retries a failure as often as the job's
+	 * consecutive failures allow, and the tick that entered maintenance for this attempt reset
+	 * them: the attempts of the exchange carry them over, so that the job ends after as many as
+	 * any step's.
+	 *
+	 * @param Job $job Database apply or undo.
+	 */
+	private static function counted( Job $job ): void {
+		$failures                                = $job->data['database_exchange_failures'] ?? 0;
+		$job->consecutive_failures               = max( $job->consecutive_failures, is_int( $failures ) ? $failures : 0 );
+		$job->data['database_exchange_failures'] = $job->consecutive_failures + 1;
 	}
 
 	/**

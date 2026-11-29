@@ -191,13 +191,15 @@ final class SessionDrainTest extends TestCase {
 				'site',
 				1000.0,
 				1100.0,
-				function () use ( &$kept ): void {
+				function () use ( &$kept ): bool {
 					$kept[] = $this->now;
+					return true;
 				}
 			)
 		);
-		// The session ends at 1003.5, the quiet second ends the wait at 1004.5.
-		self::assertSame( [ 1001.0, 1002.0, 1003.0, 1004.0 ], $kept );
+		// The session ends at 1003.5, the quiet second ends the wait at 1004.5, once the keeper
+		// found the marker holding then as well.
+		self::assertSame( [ 1001.0, 1002.0, 1003.0, 1004.0, 1004.5 ], $kept );
 		$this->now = 2000.0;
 		$kept      = [];
 		self::assertNull(
@@ -206,12 +208,72 @@ final class SessionDrainTest extends TestCase {
 				'site',
 				2000.0,
 				2100.0,
-				function () use ( &$kept ): void {
+				function () use ( &$kept ): bool {
 					$kept[] = $this->now;
+					return true;
 				}
 			)
 		);
-		self::assertSame( [], $kept, 'A wait shorter than a second renews nothing.' );
+		self::assertSame( [ 2000.5 ], $kept, 'A wait shorter than a second asks the keeper once, before its quiet interval counts.' );
+	}
+
+	public function test_a_quiet_interval_counts_only_where_the_keeper_finds_the_maintenance_still_holding(): void {
+		// The exchange's process is held up inside the quiet interval for 70 seconds: its clock
+		// jumps at the second pause, and the marker's last renewal is as old. Before, the wait
+		// accepted the quiet interval at once and the exchange ran after the lapse.
+		$renewed = 1000.0;
+		$asked   = [];
+		$jumped  = false;
+		$drain   = new SessionDrain(
+			0.0,
+			60.0,
+			5.0,
+			0.25,
+			1.0,
+			fn (): float => $this->now,
+			function ( float $seconds ) use ( &$jumped ): void {
+				$this->now += $seconds + ( $jumped ? 0.0 : 70.0 );
+				$jumped     = true;
+			}
+		);
+		$keeper  = function () use ( &$renewed, &$asked ): bool {
+			$asked[] = $this->now;
+			if ( $this->now - $renewed >= 60.0 ) {
+				return false;
+			}
+			$renewed = $this->now;
+			return true;
+		};
+		try {
+			$drain->wait( $this->server( [ [] ] ), 'site', 1000.0, 1100.0, $keeper );
+			self::fail( 'A quiet interval counted after the maintenance had ended.' );
+		} catch ( DatabaseFailed $refused ) {
+			self::assertSame( 'database_exchange_lapsed', $refused->context()['code'] ?? null );
+		}
+		self::assertSame( [ 1070.25 ], $asked );
+		self::assertSame( 1000.0, $renewed, 'A marker that no longer held the site was not renewed.' );
+	}
+
+	public function test_a_keeper_that_finds_the_maintenance_ended_ends_the_wait_there(): void {
+		$asked  = [];
+		$server = $this->server( [ [ '10' ] ] );
+		try {
+			$this->drain( 0.0, 60.0, 5.0, 0.25, 1.0 )->wait(
+				$server,
+				'site',
+				1000.0,
+				1100.0,
+				function () use ( &$asked ): bool {
+					$asked[] = $this->now;
+					return count( $asked ) < 3;
+				}
+			);
+			self::fail( 'The wait went on after the maintenance had ended.' );
+		} catch ( DatabaseFailed $refused ) {
+			self::assertSame( 'database_exchange_lapsed', $refused->context()['code'] ?? null );
+		}
+		self::assertSame( [ 1001.0, 1002.0, 1003.0 ], $asked );
+		self::assertSame( 1003.0, end( $server->listed ), 'No session was listed after the end of the maintenance.' );
 	}
 
 	public function test_the_last_pause_ends_at_the_bound(): void {

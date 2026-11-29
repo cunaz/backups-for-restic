@@ -407,6 +407,10 @@ final class Messages {
 				'message' => __( 'Other connections to the site database did not end during maintenance in several attempts, so the table exchange did not start and the job stopped.', 'backups-for-restic' ),
 				'hint'    => __( 'Persistent database connections, long-running WP-CLI processes or another application using the same database account keep connections open. Stop them, then review and confirm the database change again.', 'backups-for-restic' ),
 			],
+			'database_exchange_lapsed' => [
+				'message' => __( 'The request that runs the table exchange stopped, or was held up for longer than the maintenance lasts, so the site left maintenance before the exchange: no table was exchanged.', 'backups-for-restic' ),
+				'hint'    => __( 'The job tries the exchange again by itself, up to five times. Where it keeps stopping, the host holds up or ends PHP requests for longer than a minute, as a watchdog does, or PHP workers that are recycled or too few: ask the host about it.', 'backups-for-restic' ),
+			],
 			'database_exchange_unadmitted' => [
 				'message' => __( 'No request that could run the table exchange came in time, so the job stopped before it changed the live tables: none was started, and the site stayed up, or the one that was started did not come, and the site left maintenance without the exchange.', 'backups-for-restic' ),
 				'hint'    => __( 'The exchange runs only in a request that loads Backups for restic alone: the WP-Cron request that the plugin starts itself where the site can request its own address, the next tick of the Restores tab kept open in the browser that confirmed the restore, or "wp backups-for-restic tick" run again at a terminal while the site is in maintenance. Allow the site to request itself, or keep the tab open until the exchange has run, then review and confirm the database change again.', 'backups-for-restic' ),
