@@ -636,20 +636,43 @@ damaged outside the plugin, so that the plugin can no longer read the binding of
 or how far their cleanup got, the plugin can neither remove the tables nor discard the binding:
 its tables may be on this server. The heartbeat then adds a warning to that job, once. From then
 on backups and other jobs go on, but no other database restore can start (its review names the
-record), and deleting the plugin is refused. The warning names the tables where the binding can
-be read, and otherwise how to find them: their names begin with `_bfr_r_` or `bfr_r_` and the
-restore's token, and their comment begins with `backups-for-restic-restore/1:`, for example
+record), and deleting the plugin is refused.
+
+If you have an unchanged copy of the job document, `job.json` in the job's folder, put it back:
+the heartbeat then goes on removing the tables itself, and it drops nothing that it cannot
+prove. This is the way that drops nothing by hand.
+
+Otherwise the warning names the tables where the binding can be read, and otherwise the
+restore's token, 32 characters: the names of its private tables begin with `_bfr_r_` or `bfr_r_`
+and that token. Find them by their names, on the server and in the database that held them,
+with the token of the warning in place of `<token>`:
 
 ```sql
 SELECT TABLE_NAME, TABLE_COMMENT FROM information_schema.TABLES
- WHERE TABLE_SCHEMA = DATABASE() AND TABLE_COMMENT LIKE 'backups-for-restic-restore/1:%';
+ WHERE TABLE_SCHEMA = DATABASE()
+   AND (TABLE_NAME LIKE '\_bfr\_r\_<token>\_%' OR TABLE_NAME LIKE 'bfr\_r\_<token>\_%');
 ```
 
-A database administrator drops those of this restore by hand, on the server and in the database
-where they can be verified. Then move the job's folder, which has its ID as its name, out of
-`jobs/` in the private working directory and keep that copy: another database restore can
-start again, and the plugin can be deleted. If you have an unchanged copy of the job document,
-putting it back lets the heartbeat remove the tables itself.
+What the end of a name says:
+
+- `_p`, `_a` or `_u`: the ledger or the witness of the import or of its exchange;
+- `_t` and a number: the import's copy of a table of the backup, or, after an undo, a table
+  that was live between the exchange and the undo, with what was changed in it meanwhile;
+- `_b` and a number: after an applied exchange, a table of the site's earlier database, kept
+  for the undo. These keep the site's own comments.
+
+The others carry the ownership comment `backups-for-restic-restore/1:<token>:<fingerprint>`
+unless it was changed since. The comment tells an import's tables apart, but it does not find
+them: the tables that an exchange kept have none, and the comment of another restore's tables
+begins the same. Do not search by the comment alone; it lists other restores' private tables,
+which their own cleanup and undo need, and misses the earlier database. Where the warning names
+no token, the record lost it: leave alone the tables of every token that another stored job
+names (`"token"` in the documents under `jobs/`), a rehearsal's or another database restore's.
+
+A database administrator drops by hand only the tables that they have verified to be this
+restore's. Then move the job's folder, which has its ID as its name, out of `jobs/` in the
+private working directory and keep that copy: another database restore can start again, and the
+plugin can be deleted.
 
 **Tables that the cleanup leaves.** The heartbeat drops only the private tables that it can
 prove to be a restore's. Where tables carry the restore's token in their names or their comment,

@@ -1515,16 +1515,24 @@ final readonly class DatabaseChanges implements StepProvider {
 	}
 
 	/**
-	 * What the warning of unreadable() says: what is the case, and how to end it by hand. Where
-	 * the binding can be read, it names every table that it can own; otherwise how to find them,
-	 * by the token where its record has one of its form.
+	 * What the warning of unreadable() says: what is the case, and how to end it. The way that
+	 * drops nothing comes first: an unchanged copy of the job document, put back, lets the
+	 * heartbeat's cleanup go on. Otherwise a database administrator drops by hand only the tables
+	 * that they have verified to be this restore's, and the job's folder is moved out of jobs/.
+	 * Where the binding can be read, the warning names every table that it can own; otherwise it
+	 * says how to find them: by their names, with the token where the record has one of its form.
+	 * The ownership comment is no way to find them: the site's earlier tables that an applied
+	 * exchange retains keep their own comments, and the comment of another restore's tables has
+	 * the same beginning. Until 2026-11-29 the warning said to find them by their names and their
+	 * comment, and a search by the comment missed the whole earlier database.
 	 *
 	 * @param Job    $owner Owning apply.
 	 * @param string $code database_binding_unreadable or database_cleanup_unreadable.
 	 * @return string Warning.
 	 */
 	private function unreadable_warning( Job $owner, string $code ): string {
-		$after   = 'Backups and other jobs go on; no other database restore can start, and the plugin cannot be deleted, while this job holds the record. Once those tables are dropped, move this job\'s folder, which has its ID as its name, out of jobs/ in the private working directory and keep that copy.';
+		$after   = 'Backups and other jobs go on; no other database restore can start, and the plugin cannot be deleted, while this job holds the record. If you have an unchanged copy of this job\'s document, job.json in its folder under jobs/ in the private working directory, put it back: the heartbeat then goes on removing the tables itself and drops nothing that it cannot prove. Otherwise, once a database administrator has dropped by hand only the tables that they have verified to be this restore\'s, move this job\'s folder, which has its ID as its name, out of jobs/ and keep that copy.';
+		$kept    = 'Those whose names end in _b and a number are the site\'s earlier tables that an applied exchange kept for its undo, with the site\'s own comments; the others carry an ownership comment that begins with backups-for-restic-restore/1: and the restore\'s token, unless it was changed since.';
 		$binding = null;
 		if ( 'database_cleanup_unreadable' === $code ) {
 			try {
@@ -1536,12 +1544,12 @@ final readonly class DatabaseChanges implements StepProvider {
 			}
 		}
 		if ( null !== $binding ) {
-			return sprintf( 'The record of how far the cleanup of the private tables of this database restore got, or of the generation that it removes, cannot be read: its job document was changed outside the plugin, so the heartbeat cannot go on removing them, and their binding cannot be discarded. %1$s A database administrator can drop by hand those of these tables in the database %2$s that exist and that are this restore\'s copies: %3$s', $after, self::printable( $binding['database'] ), implode( ', ', $binding['tables'] ) );
+			return sprintf( 'The record of how far the cleanup of the private tables of this database restore got, or of the generation that it removes, cannot be read: its job document was changed outside the plugin, so the heartbeat cannot go on removing them, and their binding cannot be discarded. %1$s %2$s Its private tables in the database %3$s are those of these that exist: %4$s', $after, $kept, self::printable( $binding['database'] ), implode( ', ', $binding['tables'] ) );
 		}
 		$data  = is_array( $owner->data['database_owner'] ?? null ) ? $owner->data['database_owner'] : [];
 		$token = is_string( $data['token'] ?? null ) && 1 === preg_match( '/\A[0-9a-f]{32}\z/', $data['token'] ) ? $data['token'] : null;
-		$names = null === $token ? 'their names, which begin with _bfr_r_ or bfr_r_, and their comment, which begins with backups-for-restic-restore/1:' : sprintf( 'their names, which begin with _bfr_r_%1$s or bfr_r_%1$s, and their comment, which begins with backups-for-restic-restore/1:%1$s', $token );
-		return sprintf( 'The record of the private tables of this database restore cannot be read: its job document was changed or damaged outside the plugin, so the heartbeat cannot remove those tables, and their binding cannot be discarded. %1$s A database administrator can find them by %2$s, on the server that holds them.', $after, $names );
+		$names = null === $token ? 'Their names begin with _bfr_r_ or bfr_r_ and the token of this restore, 32 characters, which its record no longer gives: leave alone the tables of every token that another stored job names, a rehearsal\'s or another database restore\'s, since their own cleanups remove them.' : sprintf( 'Their names begin with _bfr_r_%1$s_ or bfr_r_%1$s_.', $token );
+		return sprintf( 'The record of the private tables of this database restore cannot be read: its job document was changed or damaged outside the plugin, so the heartbeat cannot remove those tables, and their binding cannot be discarded. %1$s A database administrator finds them on the server that holds them by their names: %2$s %3$s', $after, $names, $kept );
 	}
 
 	/**

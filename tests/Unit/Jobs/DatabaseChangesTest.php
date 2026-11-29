@@ -1736,8 +1736,8 @@ final class DatabaseChangesTest extends TestCase {
 		$token   = str_repeat( 'c', 32 );
 		$number  = 2;
 		$names   = '_bfr_r_' . $token . '_p, _bfr_r_' . $token . '_a, _bfr_r_' . $token . '_u, _bfr_r_' . $token . '_t0, _bfr_r_' . $token . '_b0';
-		$tokened = 'begin with _bfr_r_' . $token . ' or bfr_r_' . $token . ', and their comment, which begins with backups-for-restic-restore/1:' . $token;
-		$generic = 'their names, which begin with _bfr_r_ or bfr_r_, and their comment, which begins with backups-for-restic-restore/1:, on the server';
+		$tokened = 'by their names: Their names begin with _bfr_r_' . $token . '_ or bfr_r_' . $token . '_.';
+		$generic = 'by their names: Their names begin with _bfr_r_ or bfr_r_ and the token of this restore, 32 characters, which its record no longer gives: leave alone the tables of every token that another stored job names';
 		foreach ( [
 			'a cursor past the count'                  => [ 'database_cleanup_unreadable', [], [ 'database_cleanup' => 4 ], $names ],
 			'a cursor that is not a number'            => [ 'database_cleanup_unreadable', [], [ 'database_cleanup' => 'unreadable' ], $names ],
@@ -1770,7 +1770,14 @@ final class DatabaseChangesTest extends TestCase {
 			self::assertCount( 1, $saved->warnings, $case );
 			self::assertSame( 1, $saved->warnings_kept, $case );
 			self::assertStringContainsString( 'Backups and other jobs go on; no other database restore can start, and the plugin cannot be deleted', $saved->warnings[0], $case );
-			self::assertStringContainsString( "move this job's folder, which has its ID as its name, out of jobs/ in the private working directory and keep that copy", $saved->warnings[0], $case );
+			// The way that drops nothing first, then the one by hand, for tables that were verified.
+			self::assertStringContainsString( "If you have an unchanged copy of this job's document, job.json in its folder under jobs/ in the private working directory, put it back: the heartbeat then goes on removing the tables itself and drops nothing that it cannot prove.", $saved->warnings[0], $case );
+			self::assertStringContainsString( "once a database administrator has dropped by hand only the tables that they have verified to be this restore's, move this job's folder, which has its ID as its name, out of jobs/ and keep that copy.", $saved->warnings[0], $case );
+			// The ownership comment tells an import's tables apart, but the earlier tables that an
+			// exchange kept carry the site's own: until 2026-11-29 the warning said to find the
+			// tables by their names and their comment.
+			self::assertStringContainsString( "Those whose names end in _b and a number are the site's earlier tables that an applied exchange kept for its undo, with the site's own comments", $saved->warnings[0], $case );
+			self::assertStringNotContainsString( 'and their comment', $saved->warnings[0], $case );
 			self::assertStringNotContainsString( 'database connection', $saved->warnings[0], $case );
 			// Where the binding can be read, the warning names every table that it can own;
 			// otherwise how to find them, by its token where it has one of its form.
@@ -1828,7 +1835,7 @@ final class DatabaseChangesTest extends TestCase {
 		self::assertNotNull( $saved );
 		self::assertSame( 2, $opened );
 		self::assertIsInt( $saved->data['database_unreadable'] ?? null );
-		self::assertStringContainsString( 'begin with _bfr_r_' . $token . ' or bfr_r_' . $token, $saved->warnings[0] ?? '' );
+		self::assertStringContainsString( 'Their names begin with _bfr_r_' . $token . '_ or bfr_r_' . $token . '_.', $saved->warnings[0] ?? '' );
 	}
 
 	public function test_a_binding_whose_saved_database_name_the_plugin_cannot_have_saved_is_never_foreign(): void {

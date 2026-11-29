@@ -2398,7 +2398,7 @@ final class DatabaseExchangeTest extends TestCase {
 		$expired                    = self::expire_all( $services, $applied );
 		// Before, a job at its limit of warnings dropped the one that names the tables to drop by hand.
 		self::assertCount( Job::MAX_WARNINGS + 1, $expired->warnings );
-		self::assertStringContainsString( 'check them and drop them by hand: ' . $retained, $expired->warnings[ Job::MAX_WARNINGS ] );
+		self::assertStringContainsString( 'Drop by hand only those that you have verified to be this restore\'s copies: ' . $retained, $expired->warnings[ Job::MAX_WARNINGS ] );
 	}
 
 	/**
@@ -3396,5 +3396,126 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertSame( $left, JobStore::left_tables( $kept ) );
 		// Uninstall cannot see them there and goes on: their names go with the plugin's files.
 		self::assertTrue( $services['changes']->expire( true, microtime( true ) + 30 ) );
+	}
+
+	/**
+	 * Records of an applied exchange that the plugin refuses after its window, and how its
+	 * warning lets a database administrator find the tables: by the token that it names, or by
+	 * the names that it lists.
+	 *
+	 * @return iterable<string,array{\Closure(Job):void,string}>
+	 */
+	public static function stuck_exchanges(): iterable {
+		yield 'a binding that cannot be read' => [
+			static function ( Job $job ): void {
+				$job->data['database_owner']['version'] = 2;
+			},
+			'token',
+		];
+		yield 'a cleanup record that cannot be read' => [
+			static function ( Job $job ): void {
+				$job->data['database_cleanup'] = $job->data['database_owner']['count'] + 1;
+			},
+			'names',
+		];
+	}
+
+	/**
+	 * An applied exchange of this suite after its window, with the change of a record that the
+	 * plugin refuses, beside another database restore whose binding holds a table of its own.
+	 *
+	 * @param array<string,mixed>  $services Job services.
+	 * @param \Closure(Job):void $change The change of the record.
+	 * @return array{Job,Job,string,list<string>,list<string>} The job as changed, as saved before, its token, its tables and those of the others.
+	 */
+	private function stuck_exchange( array $services, \Closure $change ): array {
+		$applied = self::applied( $services );
+		$saved   = $services['jobs']->get( $applied->id );
+		self::assertNotNull( $saved );
+		$saved->data['retained_until'] = $services['clock']->seconds - 1;
+		$services['jobs']->save( $saved );
+		$token = $saved->data['database_owner']['token'];
+		$own   = $this->tables_of( $token );
+		self::assertContains( '_bfr_r_' . $token . '_a', $own );
+		self::assertNotSame( [], preg_grep( '/_b[0-9]+\z/', $own ), 'The exchange kept the earlier tables.' );
+		// Another database restore within its window, whose table carries the ownership comment.
+		$other              = new Job( '20250101T000000Z-cccccc', JobType::DatabaseApply, 'manual', $services['clock']->seconds );
+		$other->state       = JobState::Succeeded;
+		$other->finished_at = $services['clock']->seconds;
+		$other->data        = [
+			'restore'        => $services['source']->id,
+			'user'           => 1,
+			'database_owner' => [ 'token' => str_repeat( '9', 32 ) ] + $saved->data['database_owner'],
+			'retained_until' => $services['clock']->seconds + 3600,
+		];
+		$services['jobs']->save( $other );
+		$this->db->execute( 'CREATE TABLE `_bfr_r_' . str_repeat( '9', 32 ) . "_t0` (id INT PRIMARY KEY) ENGINE=InnoDB COMMENT='backups-for-restic-restore/1:" . str_repeat( '9', 32 ) . ':' . $this->manifest->fingerprint . "'" );
+		$others  = array_values( array_diff( $this->private_tables(), $own ) );
+		$changed = clone $saved;
+		$change( $changed );
+		$services['jobs']->save( $changed );
+		return [ $changed, $saved, $token, $own, $others ];
+	}
+
+	/**
+	 * @param \Closure(Job):void $change The change of the record.
+	 */
+	#[DataProvider( 'stuck_exchanges' )]
+	public function test_the_way_out_that_the_warning_names_finds_every_table_of_an_applied_exchange_and_no_other( \Closure $change, string $finder ): void {
+		$this->mysql_only();
+		$services                         = $this->services();
+		[ $job, , $token, $own, $others ] = $this->stuck_exchange( $services, $change );
+		self::assertNotContains( '_bfr_r_' . $token . '_a', array_filter( $others ) );
+		for ( $expiry = 0; $expiry < 3; ++$expiry ) {
+			$services['changes']->expire( false, microtime( true ) + 30 );
+		}
+		$marked = $services['jobs']->get( $job->id );
+		self::assertNotNull( $marked );
+		self::assertIsInt( $marked->data['database_unreadable'] ?? null );
+		$warning = $marked->warnings[ count( $marked->warnings ) - 1 ];
+		self::assertStringContainsString( 'If you have an unchanged copy of this job\'s document', $warning );
+		self::assertStringContainsString( 'only the tables that they have verified to be this restore\'s', $warning );
+		if ( 'token' === $finder ) {
+			// docs/06: the names with the token that the warning names. Before, it found the tables
+			// by their comment, which the earlier tables that the exchange kept do not carry, and
+			// which every other restore's tables carry too.
+			self::assertStringContainsString( 'Their names begin with _bfr_r_' . $token . '_ or bfr_r_' . $token . '_.', $warning );
+			$found = array_column( $this->db->rows( "SELECT TABLE_NAME, TABLE_COMMENT FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND (TABLE_NAME LIKE '\\_bfr\\_r\\_" . $token . "\\_%' OR TABLE_NAME LIKE 'bfr\\_r\\_" . $token . "\\_%')" ), 'TABLE_NAME' );
+		} else {
+			self::assertSame( 1, preg_match( '/ are those of these that exist: (.*)\z/', $warning, $listed ), $warning );
+			$found = array_values( array_intersect( explode( ', ', $listed[1] ), $this->private_tables() ) );
+		}
+		sort( $found, SORT_STRING );
+		self::assertSame( $own, $found, 'Every table of the restore, and no other.' );
+		foreach ( $found as $table ) {
+			$this->db->execute( 'DROP TABLE `' . $table . '`' );
+		}
+		// Then the job's folder is moved out of jobs/, and that copy is kept.
+		self::assertTrue( rename( $services['jobs']->directory( $job ), $this->directory . '/kept-' . $job->id ) );
+		self::assertSame( [], $this->tables_of( $token ), 'No table of the restore is left.' );
+		self::assertSame( $others, array_values( array_diff( $this->private_tables(), $own ) ), 'Nothing of another record was touched.' );
+		self::assertArrayHasKey( 'database_owner', $services['jobs']->get( '20250101T000000Z-cccccc' )?->data ?? [] );
+		self::assertTrue( $services['changes']->expire( true, microtime( true ) + 30 ), 'Uninstall goes on.' );
+	}
+
+	public function test_an_unchanged_copy_of_the_job_document_put_back_lets_the_heartbeat_remove_the_tables_itself(): void {
+		$this->mysql_only();
+		$services                              = $this->services();
+		[ $job, $copy, $token, $own, $others ] = $this->stuck_exchange(
+			$services,
+			static function ( Job $job ): void {
+				$job->data['database_owner']['version'] = 2;
+			}
+		);
+		self::assertNotSame( [], $own );
+		self::assertTrue( $services['changes']->expire( false, microtime( true ) + 30 ) );
+		self::assertIsInt( $services['jobs']->get( $job->id )?->data['database_unreadable'] ?? null );
+		self::assertSame( $own, $this->tables_of( $token ), 'Nothing is dropped while the record cannot be read.' );
+		// The way that drops nothing by hand: the copy is put back, and the cleanup goes on.
+		$services['jobs']->save( $copy );
+		$cleaned = self::expire_all( $services, $job );
+		self::assertSame( [], $this->tables_of( $token ), 'The heartbeat removed every table of the restore.' );
+		self::assertArrayNotHasKey( 'database_left', $cleaned->data );
+		self::assertSame( $others, array_values( array_diff( $this->private_tables(), $own ) ) );
 	}
 }

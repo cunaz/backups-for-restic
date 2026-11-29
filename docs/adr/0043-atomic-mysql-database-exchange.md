@@ -735,9 +735,17 @@ well, since its tables may be on this server. The expiry records that once on th
 (`database_unreadable`), with a warning that the limit of a job's warnings keeps: what is the
 case; that backups and other jobs go on while no other database restore can start and the
 plugin cannot be deleted; the tables by name where the binding can be read, and otherwise how
-to find them, by their names, which begin with `_bfr_r_` or `bfr_r_` and the restore's token,
-and by their ownership comment; and the way out, the one that the texts of `job_unreadable`
-name: drop those tables by hand, then move the job's folder out of `jobs/` and keep that copy.
+to find them, by their names, which begin with `_bfr_r_` or `bfr_r_` and the restore's token;
+and the ways out. The way that drops nothing comes first: an unchanged copy of the job
+document, put back, lets the heartbeat's cleanup go on. Otherwise the one that the texts of
+`job_unreadable` name: a database administrator drops by hand only the tables that they have
+verified to be this restore's, then the job's folder is moved out of `jobs/` and that copy kept.
+The ownership comment is no way to find the tables (since 2026-11-29): the retained tables of an
+applied exchange, the site's earlier database, keep the site's own comments, and every other
+restore's private tables carry a comment of the same beginning. Before, the texts said to find
+the tables by their names and by their comment, and docs/06's query by the comment missed the
+earlier database and listed the tables of every other restore, which their own cleanup and undo
+need.
 From then on the job holds no other job, as one of another server does; a new database apply
 waits with the code of its record, the review of its discard names that code, and uninstall
 refuses with the job and the code, since the tables would stay behind with no record that names

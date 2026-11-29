@@ -524,7 +524,7 @@ final readonly class DatabaseGeneration {
 		}
 		$job->data['database_left'] = [ ...$known, ...$new ];
 		self::left_on( $job );
-		$job->warn_kept( sprintf( '%1$d private tables of this database restore are still in the database after its cleanup. Each carries the token of its private tables in its name or ownership comment, or is one of the tables that its saved exchange plan names, but not the proof that the cleanup requires, for example because the job document or the table\'s comment was changed outside the plugin. They are kept; check them and drop them by hand: %2$s', count( $new ), implode( ', ', $new ) ) );
+		$job->warn_kept( sprintf( '%1$d private tables of this database restore are still in the database after its cleanup. Each carries the token of its private tables in its name or ownership comment, or is one of the tables that its saved exchange plan names, but not the proof that the cleanup requires, for example because the job document or the table\'s comment was changed outside the plugin. They are kept, and this job names them until the heartbeat sees them gone or they are marked as taken care of. If the job document was changed and you have an unchanged copy of it, putting it back lets the heartbeat remove what it can prove. Otherwise drop by hand only those that you have verified to be this restore\'s copies: %2$s', count( $new ), implode( ', ', $new ) ) );
 		$jobs->log( $job )->write( 'warning', 'Private tables that the cleanup could not prove to be the restore\'s were kept.', [ 'code' => 'database_tables_left' ] );
 	}
 
@@ -592,7 +592,7 @@ final readonly class DatabaseGeneration {
 		$job->data['database_rebuilt'] = [ ...$known, ...$new ];
 		self::left_on( $job );
 		// What is left to do by hand: the limit of a job's warnings must not drop it.
-		$job->warn_kept( sprintf( '%1$d private tables of this database restore were rebuilt after the exchange, for example by OPTIMIZE TABLE, and have new physical identities. They cannot be proven to be its copies and are kept; check them and drop them by hand: %2$s', count( $new ), implode( ', ', $new ) ) );
+		$job->warn_kept( sprintf( '%1$d private tables of this database restore were rebuilt after the exchange, for example by OPTIMIZE TABLE, and have new physical identities. They cannot be proven to be its copies and are kept, and this job names them until the heartbeat sees them gone or they are marked as taken care of. Drop by hand only those that you have verified to be this restore\'s copies: %2$s', count( $new ), implode( ', ', $new ) ) );
 		$jobs->log( $job )->write( 'warning', 'Rebuilt private tables were kept.', [ 'code' => 'database_exchange_rebuilt' ] );
 	}
 
