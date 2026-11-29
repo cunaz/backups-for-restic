@@ -552,6 +552,26 @@ final class MemoryBudgetTest extends TestCase {
 		self::assertSame( 65536, $measure->invoke( null ), 'With less, the largest page that Linux uses is assumed.' );
 	}
 
+	/**
+	 * A host that lists posix_sysconf() in disable_functions while the POSIX extension is loaded:
+	 * the function counts as undefined and is not called, and the page is measured when the budget
+	 * is made, so that a count with memory short afterwards still rounds to the system's page.
+	 */
+	#[RunInSeparateProcess]
+	public function test_where_posix_sysconf_is_disabled_the_page_is_measured_when_the_budget_is_made(): void {
+		if ( 'Windows' === PHP_OS_FAMILY || ! function_exists( 'posix_sysconf' ) || ! defined( 'POSIX_SC_PAGESIZE' ) ) {
+			self::markTestSkipped( 'Needs the POSIX extension, whose page the measure is compared with.' );
+		}
+		$system = posix_sysconf( POSIX_SC_PAGESIZE );
+		require dirname( __DIR__, 2 ) . '/Fixtures/disabled-functions.php';
+		self::limit_memory( '128M' );
+		$budget = new MemoryBudget( 134217728 );
+		self::limit_memory( memory_get_usage( true ) + 2 * self::BLOCK - 4096 );
+		self::assertSame( intdiv( 3000032 + $system - 1, $system ) * $system, MemoryBudget::own( 3000000 ), 'Rounded to the page measured when the budget was made, not to the 64 KiB assumed with memory short.' );
+		self::assertSame( $system, MemoryBudget::page() );
+		self::assertSame( 134217728, $budget->limit );
+	}
+
 	public function test_a_string_counts_as_its_length_and_32_bytes(): void {
 		self::assertSame( 32, MemoryBudget::string_size( 0 ) );
 		self::assertSame( 39, MemoryBudget::string_size( 7 ) );
