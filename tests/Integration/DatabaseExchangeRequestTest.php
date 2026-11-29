@@ -739,7 +739,7 @@ final class DatabaseExchangeRequestTest extends TestCase {
 				TestSite::heartbeat();
 				self::assertFileDoesNotExist( $marker );
 				$document = TestSite::job_document( $apply );
-			} while ( ! isset( $document['data']['database_waiting_since'] ) && 'running' === ( $document['state'] ?? 'running' ) && time() < $deadline );
+			} while ( ! isset( $document['data']['database_waiting_since'] ) && in_array( $document['state'] ?? 'queued', [ 'queued', 'running' ], true ) && time() < $deadline );
 			self::assertSame( 'running', $document['state'], (string) json_encode( $document['error'] ?? null ) );
 			self::assertSame( 'swapping_database', $document['step'] );
 			self::assertStringContainsString( 'The database exchange waits for the Restores tab', self::messages( $apply ) );
@@ -755,7 +755,7 @@ final class DatabaseExchangeRequestTest extends TestCase {
 				TestSite::heartbeat();
 				self::assertFileDoesNotExist( $marker );
 				$document = TestSite::job_document( $apply );
-			} while ( 'running' === ( $document['state'] ?? 'running' ) && time() < $deadline );
+			} while ( in_array( $document['state'] ?? 'queued', [ 'queued', 'running' ], true ) && time() < $deadline );
 		} finally {
 			self::recover( $apply );
 			self::settings( self::$chaining );
@@ -1049,7 +1049,7 @@ final class DatabaseExchangeRequestTest extends TestCase {
 				self::assertFileDoesNotExist( $marker, 'The site was never in maintenance for a request that did not come.' );
 				$document = TestSite::job_document( $apply );
 				sleep( 2 );
-			} while ( ! isset( $document['data']['database_waiting_since'] ) && 'running' === ( $document['state'] ?? 'running' ) && time() < $deadline );
+			} while ( ! isset( $document['data']['database_waiting_since'] ) && in_array( $document['state'] ?? 'queued', [ 'queued', 'running' ], true ) && time() < $deadline );
 			self::assertSame( 'swapping_database', $document['step'], (string) json_encode( $document['error'] ?? null ) );
 			[ $status, $listed, $raw ] = TestSite::api( 'GET', '/jobs/' . $apply );
 			self::assertSame( 200, $status, $raw );
@@ -1070,7 +1070,7 @@ final class DatabaseExchangeRequestTest extends TestCase {
 				sleep( 2 );
 				self::assertSame( 200, self::poll( $apply, null ) );
 				$document = TestSite::job_document( $apply );
-			} while ( 'running' === ( $document['state'] ?? 'running' ) && time() < $deadline );
+			} while ( in_array( $document['state'] ?? 'queued', [ 'queued', 'running' ], true ) && time() < $deadline );
 			self::assertSame( 'database_exchange_unadmitted', $document['error']['code'] ?? null );
 			self::assertStringNotContainsString( 'The site is in maintenance', self::messages( $apply ) );
 			self::assertNotSame( [], TestSite::background_loopback(), 'The host dropped the requests that the site sent to itself.' );
@@ -1181,7 +1181,7 @@ final class DatabaseExchangeRequestTest extends TestCase {
 				self::assertFileDoesNotExist( $marker, 'The site was never in maintenance for a request that did not come.' );
 				$document = TestSite::job_document( $apply );
 				sleep( 2 );
-			} while ( ! isset( $document['data']['database_waiting_since'] ) && 'running' === ( $document['state'] ?? 'running' ) && time() < $deadline );
+			} while ( ! isset( $document['data']['database_waiting_since'] ) && in_array( $document['state'] ?? 'queued', [ 'queued', 'running' ], true ) && time() < $deadline );
 			self::assertSame( 'swapping_database', $document['step'], (string) json_encode( $document['error'] ?? null ) );
 			// A visitor's request spawns WP-Cron; the spawn arrives and runs the job's tick.
 			$ticks = (int) ( $document['ticks'] ?? 0 );
@@ -1203,7 +1203,7 @@ final class DatabaseExchangeRequestTest extends TestCase {
 				sleep( 2 );
 				self::assertSame( 200, self::poll( $apply, null ) );
 				$document = TestSite::job_document( $apply );
-			} while ( 'running' === ( $document['state'] ?? 'running' ) && time() < $deadline + 120 );
+			} while ( in_array( $document['state'] ?? 'queued', [ 'queued', 'running' ], true ) && time() < $deadline + 120 );
 			self::assertSame( 'database_exchange_unadmitted', $document['error']['code'] ?? null );
 			[ $status, $plan, $raw ] = TestSite::api( 'POST', '/restores/' . $setup['restore'] . '/database/plan' );
 			self::assertSame( 200, $status, $raw );
@@ -1273,7 +1273,7 @@ final class DatabaseExchangeRequestTest extends TestCase {
 				self::assertContains( self::poll( $apply, null ), [ 200, 503 ] );
 				$document = TestSite::job_document( $apply );
 				sleep( 1 );
-			} while ( ! isset( $document['data']['database_waiting_since'] ) && 'running' === ( $document['state'] ?? 'running' ) && time() < $deadline );
+			} while ( ! isset( $document['data']['database_waiting_since'] ) && in_array( $document['state'] ?? 'queued', [ 'queued', 'running' ], true ) && time() < $deadline );
 			self::assertFileDoesNotExist( $marker, 'The site left maintenance in the tick that entered it.' );
 			self::assertSame( 'running', $document['state'], (string) json_encode( $document['error'] ?? null ) );
 			self::assertArrayNotHasKey( 'database_maintenance', $document['data'] );
@@ -1365,7 +1365,7 @@ final class DatabaseExchangeRequestTest extends TestCase {
 				// A cron service drives the import; with chaining off the job comes to wait at its exchange.
 				TestSite::heartbeat();
 				$document = TestSite::job_document( $apply );
-			} while ( ! isset( $document['data']['database_waiting_since'] ) && 'running' === ( $document['state'] ?? 'running' ) && time() < $deadline );
+			} while ( ! isset( $document['data']['database_waiting_since'] ) && in_array( $document['state'] ?? 'queued', [ 'queued', 'running' ], true ) && time() < $deadline );
 			self::assertArrayHasKey( 'database_waiting_since', $document['data'], (string) json_encode( $document['error'] ?? null ) );
 			// Chaining on, and a request that the plugin sent to the site itself arrives, as one does
 			// where the chain ran earlier in the job; it finds the runner held and ticks nothing.
@@ -1387,7 +1387,7 @@ final class DatabaseExchangeRequestTest extends TestCase {
 			do {
 				sleep( 1 );
 				$document = TestSite::job_document( $apply );
-			} while ( 'running' === ( $document['state'] ?? 'running' ) && time() < $deadline );
+			} while ( in_array( $document['state'] ?? 'queued', [ 'queued', 'running' ], true ) && time() < $deadline );
 		} finally {
 			$slow = TestSite::slow_notifier( false );
 			self::recover( $apply );
