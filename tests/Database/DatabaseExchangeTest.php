@@ -3711,8 +3711,19 @@ final class DatabaseExchangeTest extends TestCase {
 	public function test_an_entry_under_loopback_whose_request_was_not_sent_leaves_maintenance_at_once_and_waits(): void {
 		$this->mysql_only();
 		// The filter pointed the request away, or WordPress answered with an error: nothing is on
-		// its way. Before, the site stayed in maintenance for the window, and the job failed.
-		$services = $this->services( admitted: static fn ( string $job ): bool => false, chain: static fn ( Job $job ): ?string => null );
+		// its way. Before, the site stayed in maintenance for the window, and the job failed. As the
+		// site's record does (SelfRequests::unsent()), the site then counts as one that does not
+		// request itself, and no driver is left for a later tick (Container::exchange_driver()).
+		$unsent   = new \ArrayObject( [ 'unsent' => false ] );
+		$services = $this->services(
+			admitted: static fn ( string $job ): bool => false,
+			driver: static fn ( Job $job, bool $requests ): ?string => $requests ? 'loopback' : null,
+			chain: static function ( Job $job ) use ( $unsent ): ?string {
+				$unsent['unsent'] = true;
+				return null;
+			},
+			requests: static fn ( Job $job ): ?bool => true !== $unsent['unsent']
+		);
 		$job      = self::advance( $services['runner'], self::before_swap( $services ), static fn ( Job $job ): bool => isset( $job->data['database_waiting_since'] ) || isset( $job->data['database_maintenance'] ) );
 		self::assertSame( JobState::Running, $job->state, $job->error?->message ?? '' );
 		self::assertArrayNotHasKey( 'database_maintenance', $job->data );
@@ -3720,8 +3731,15 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertArrayHasKey( 'database_waiting_since', $job->data );
 		self::assertFileDoesNotExist( $services['site'] . '/.maintenance' );
 		self::assertSame( 'waiting', DatabaseChanges::exchange( $job ) );
-		$messages = array_column( $services['jobs']->log( $job )->read( 50 ), 'message' );
-		self::assertContains( 'The request that the site sends to itself for the database exchange could not be sent, so the site left maintenance at once.', $messages );
+		$entries = $services['jobs']->log( $job )->read( 50 );
+		$unsent  = array_values( array_filter( $entries, static fn ( array $entry ): bool => 'The request that the site sends to itself for the database exchange could not be sent, so the site left maintenance at once.' === $entry['message'] ) );
+		self::assertCount( 1, $unsent, (string) json_encode( $entries ) );
+		self::assertSame( [ 'driver' => 'loopback' ], $unsent[0]['context'] ?? null, 'The entry names the driver that it counted on.' );
+		// Nothing was sent, so no request of the site's own is on its way to arrive: the wait does not
+		// say that one may still come.
+		$waits = array_values( array_filter( $entries, static fn ( array $entry ): bool => str_starts_with( $entry['message'], 'The database exchange waits for the Restores tab' ) ) );
+		self::assertCount( 1, $waits, (string) json_encode( $entries ) );
+		self::assertStringContainsString( ': the site does not request itself, and no other request starts the one that runs the exchange.', $waits[0]['message'] );
 		self::assertSame( 'live-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
 	}
 
