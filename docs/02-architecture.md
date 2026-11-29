@@ -320,8 +320,9 @@ and, while it runs, a current step. The steps of each type come from `Jobs\JobTy
   (`MemoryBudget::blob()`, measured before each blob): a blob that does not fit ends its group
   before it, and as the first blob of a group it ends the job with `restore_blob_memory` before
   the group is downloaded; so does, once a group is downloaded, a blob whose opening no longer
-  fits into the memory left, or that the decoder cannot decode in it, as a frame without a
-  declared size and with a large window can be. A group that cannot be written to the private
+  fits into the memory left because other code took memory meanwhile (a block that the group's
+  own earlier blobs emptied is free for it, `MemoryBudget::kept()`), or that the decoder cannot
+  decode in it, as a frame without a declared size and with a large window can be. A group that cannot be written to the private
   file ends the job with `download_write`. The job's progress
   holds `phase`, `files`, `bytes`, `total_files`, `total_bytes`, `skipped`
   and `percent`. A run whose repository lock did not hold gives up its tick and is resumed
