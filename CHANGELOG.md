@@ -227,23 +227,35 @@ All notable changes are documented here. The format follows
   the job, the entry sends that request itself, whatever request entered and once; the Restores
   tab with the job's control token sends its next tick at once; and the plugin's WP-CLI command
   at a terminal says to run it again. A request that the maintenance admitted waits for the
-  runner while no attempt has begun, and ends at once when another one has, a second run of the
-  command too. Whether the site requests itself rests on its requests to itself that arrived,
-  not on a probe that waits for its answer, which hosts that drop the site's requests that do
-  not wait pass: on such a host the job waits with the site up. Any other tick, such as a cron
+  runner as long as no attempt has begun and the marker holds the site, and ends at once when
+  another one has begun, a second run of the command too; a heartbeat whose tick put the site
+  into maintenance leaves its notifier and cleanup for the next heartbeat. Whether the site
+  requests itself rests on the plugin's own requests to itself that arrived after the job was
+  confirmed: not on a probe that waits for its answer, which hosts that drop the site's requests
+  that do not wait pass, nor on WordPress's own spawn; on such a host the job waits with the site
+  up. The plugin's requests to the site itself go through WordPress's `cron_request` filter, so
+  that they take the route that a filter gives WordPress's spawn, such as the credentials of HTTP
+  authentication; a request that the filter points away from the site's `wp-cron.php` is not
+  sent. The entry into maintenance asks once whether the site requests itself, and where the
+  request that it counted on could not be sent, the site leaves maintenance at once. Any other tick, such as a cron
   service's request to a site that does not request itself while the tab is closed, leaves the
   site up: the job waits, says what for, and stops with `database_exchange_unadmitted` after 15
   minutes, after which the next review says that the site does not request itself. Where the
   site is not known to request itself, the review says before the confirmation that the tab has
-  to stay open until the exchange has run, or the command be run, and the tab with the job's
-  token says so while the job runs. A database marker stops holding the site a minute after its
-  last renewal; the request that runs the exchange renews it, every second while it waits for
-  earlier requests, only after a look that finds it still holding the site, and looks once more
-  before it accepts a quiet interval and under the write barrier before the RENAME: no ordinary
-  request boots before the exchange and reads the earlier generation. Where the marker lapsed while that request was held up, or
-  the request stopped in its attempt, the site leaves maintenance without the exchange and the
-  job tries again (`database_exchange_lapsed`); where the request does not come, the next tick
-  leaves maintenance and stops the job before it changes a table. While a database apply or
+  to stay open until the exchange has run, or that `wp backups-for-restic tick --until-idle` has
+  to run at a terminal and `wp backups-for-restic tick` again when it says so, and the tab with
+  the job's token says so while the job runs, until the site is known to request itself; where
+  nothing is known, the review sends a request to the site itself first. A database marker stops
+  holding the site a minute after its last renewal; the request that runs the exchange renews it,
+  every second while it waits for earlier requests, once more before it accepts a quiet interval
+  and under the write barrier before the RENAME, each time in one step with a look that answers
+  whether the marker held until the renewal, and only while the job's maintenance is still the
+  entry that its attempt began in: no ordinary request boots before the last look, and one that
+  boots after it waits for the write barrier and reads the restored generation, since no exchange
+  runs where a persistent object cache is in use. Where the marker lapsed while that request was
+  held up, or the request stopped in its attempt, or came and began none, the site leaves
+  maintenance without the exchange and the job tries again (`database_exchange_lapsed`); where no
+  request comes, the next tick leaves maintenance and stops the job before it changes a table. While a database apply or
   undo waits for its exchange, another job is refused with a text that names it and what it
   waits for, not as if a backup were running. The maintenance gate decides when WordPress boots a
   request: a later look at the marker, as WordPress's fatal error handler takes at the end of
