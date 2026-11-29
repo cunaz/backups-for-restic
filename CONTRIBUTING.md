@@ -138,8 +138,9 @@ string. The template is not committed.
   need a green conformance run. Changes to `Crypto`, `Format` or `Engine\Forget` must keep
   the covered mutation score at or above its floor of 92 %.
 - Changes to `Crypto`, `Format` or `Engine` wait 24 hours after their last commit before
-  they are merged, and the author reads the diff once more before merging (the cooling-off
-  period of [ADR 0024](docs/adr/0024-governance-and-quality-assurance.md)).
+  they are merged, unless an entry of ADR 0024's "As built" list waives them for a stated
+  time, and the author reads the diff once more before merging (the cooling-off period of
+  [ADR 0024](docs/adr/0024-governance-and-quality-assurance.md)).
 - Never weaken a security control to make a test pass; open an issue instead.
 - Security problems go to [SECURITY.md](SECURITY.md), not to the issue tracker.
 
