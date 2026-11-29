@@ -335,6 +335,37 @@ final class DatabaseExchangeRequestTest extends TestCase {
 		return [ $status['running'] ? -1 : (int) $status['exitcode'], $printed, microtime( true ) - $start ];
 	}
 
+	/**
+	 * Brings a test's job and the maintenance for it to an end, as a test that ended early leaves
+	 * them, before anything goes through REST, which the maintenance does not admit: the live
+	 * marker goes as its expiry would take it, the job is cancelled, and ticks of WP-Cron run its
+	 * cleanup, which removes its private marker.
+	 */
+	private static function recover( ?string $job ): void {
+		$marker = TestSite::root() . '/.maintenance';
+		if ( is_file( $marker ) ) {
+			unlink( $marker );
+		}
+		if ( null === $job ) {
+			return;
+		}
+		$deadline = time() + 180;
+		while ( ! in_array( TestSite::job_document( $job )['state'] ?? null, [ 'succeeded', 'failed', 'cancelled' ], true ) && time() < $deadline ) {
+			TestSite::api( 'POST', '/jobs/' . $job . '/cancel' );
+			TestSite::cron();
+			sleep( 2 );
+		}
+		self::marker_gone();
+	}
+
+	/**
+	 * A visitor's request spawns WP-Cron, as WordPress does on a page load where an event is due
+	 * and its lock is free: through the cron_request filter, with a key of WordPress's.
+	 */
+	private static function spawn(): void {
+		self::assertSame( 'true', TestSite::last_line( TestSite::php( 'delete_transient( "doing_cron" ); echo "\n", var_export( spawn_cron(), true );' ) ), 'WordPress spawned WP-Cron.' );
+	}
+
 	/** Waits until the marker of a test that ended early is gone, and the site answers visitors again. */
 	private static function marker_gone(): void {
 		$deadline = time() + 150;
@@ -705,7 +736,7 @@ final class DatabaseExchangeRequestTest extends TestCase {
 		self::assertStringContainsString( '"driver":"loopback","chained":true', $log );
 		self::assertSame( 1, preg_match( '/The database exchange ran in a request that WordPress started in maintenance\.".*"seconds":([0-9.]+)/', $log, $ran ), $log );
 		self::assertLessThan( 10.0, (float) $ran[1], 'The site was in maintenance for seconds, not a minute.' );
-		self::assertCount( 1, array_filter( $sent, static fn ( array $request ): bool => 'maintenance' === $request[2] ), 'One request to itself while the site was in maintenance: the one that the entry sent. ' . json_encode( $sent ) );
+		self::assertCount( 1, array_filter( $sent, static fn ( array $request ): bool => 'arrived' !== $request[1] && 'maintenance' === $request[2] ), 'One request to itself while the site was in maintenance: the one that the entry sent. ' . json_encode( $sent ) );
 	}
 
 	/**
@@ -936,5 +967,55 @@ final class DatabaseExchangeRequestTest extends TestCase {
 			// this one find the site as it was.
 			TestSite::php( 'delete_transient( "backups_for_restic_unchained" );' );
 		}
+	}
+
+	/**
+	 * A site whose own requests reach wp-cron.php only by the route that a cron_request filter
+	 * gives WordPress's spawn: the credentials of HTTP authentication that such a filter adds, an
+	 * address of the server that the host lets the site reach, or a longer timeout. A filter of the
+	 * test site marks that route, and the requests to wp-cron.php without the mark are dropped on
+	 * their way. The plugin's requests take that route too: they arrive, a tab without the job's
+	 * token takes the site into maintenance, the request that the entry sent runs the exchange, and
+	 * visitors get the site again within seconds. Before, the plugin's requests did not go through
+	 * the filter and never arrived, WordPress's spawn did and counted for them, and a tick entered
+	 * maintenance for a request that never came: visitors got 503 for a minute, and the job failed.
+	 *
+	 * @param array{snapshot:string,restore:string} $setup Backup and rehearsal.
+	 */
+	#[Depends( 'test_a_backup_and_its_rehearsal_without_the_plugin_of_the_earlier_site' )]
+	#[Depends( 'test_a_host_that_drops_the_sites_requests_to_itself_that_do_not_wait_never_takes_the_site_into_maintenance_for_them' )]
+	public function test_a_site_whose_requests_to_itself_arrive_only_by_the_route_of_wordpress_spawn_gets_the_exchange_within_seconds( array $setup ): void {
+		self::settings( 'auto' );
+		self::heartbeat_away();
+		TestSite::record_background_loopback( true );
+		TestSite::spawn_route_only( true );
+		$apply = null;
+		$down  = 0;
+		try {
+			[ $apply ] = self::confirm( '/restores/' . $setup['restore'] . '/database/apply', '/restores/' . $setup['restore'] . '/database/plan' );
+			$deadline  = time() + 600;
+			do {
+				// Another browser's tab, without the job's token, and a visitor.
+				self::assertContains( self::poll( $apply, null ), [ 200, 503 ] );
+				[ $status ] = TestSite::visit( TestSite::url() . '/' );
+				$down      += 503 === $status ? 1 : 0;
+				$document   = TestSite::job_document( $apply );
+				sleep( 1 );
+			} while ( ! in_array( $document['state'] ?? null, [ 'succeeded', 'failed', 'cancelled' ], true ) && time() < $deadline );
+			$requests = TestSite::background_loopback();
+		} finally {
+			TestSite::spawn_route_only( false );
+			TestSite::record_background_loopback( false );
+			self::recover( $apply );
+			self::settings( self::$chaining );
+		}
+		self::assertSame( 'succeeded', $document['state'], (string) json_encode( $document['error'] ?? null ) . json_encode( $requests ) );
+		$log = self::messages( $apply );
+		self::assertStringContainsString( '"driver":"loopback","chained":true', $log );
+		self::assertSame( 1, preg_match( '/The database exchange ran in a request that WordPress started in maintenance\.".*"seconds":([0-9.]+)/', $log, $ran ), $log );
+		self::assertLessThan( 10.0, (float) $ran[1], 'The site was in maintenance for seconds, not a minute.' );
+		self::assertLessThan( 10, $down, 'Visitors got the maintenance page for seconds.' );
+		self::assertSame( [], array_values( array_filter( $requests, static fn ( array $request ): bool => 'dropped' === $request[1] && 'plugin' === $request[3] ) ), 'The plugin\'s requests took the route of the spawn. ' . json_encode( $requests ) );
+		self::assertNotSame( [], array_filter( $requests, static fn ( array $request ): bool => 'arrived' === $request[1] && 'maintenance' === $request[2] && 'plugin' === $request[3] ), 'The request that the entry sent arrived in the maintenance. ' . json_encode( $requests ) );
 	}
 }

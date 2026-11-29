@@ -14,11 +14,19 @@
  *
  * While wp-content/bfr-loopback-log exists, every request that the site sends to its own
  * wp-cron.php without waiting for the answer (the plugin's chain, WordPress's spawn) is written
- * to wp-content/bfr-loopback.log, a line each with the time, whether the site was in maintenance
- * when it was sent, and the address. While
- * wp-content/bfr-drop-background-loopback exists, such requests are dropped as well, as on hosts
- * that answer the site's own requests only where they wait for the answer; requests that wait,
- * as the plugin's probe does, still go through.
+ * to wp-content/bfr-loopback.log, a line each with the time, whether it was sent or dropped,
+ * whether the site was in maintenance then, whether WordPress's spawn sent it, and the address;
+ * so is every request to wp-cron.php that arrives with a key, with whether that key is the one of
+ * the plugin's last request. Requests are dropped on their way, as hosts drop them, without a
+ * word to the site that sent them:
+ * - every one while wp-content/bfr-drop-background-loopback exists, as on hosts that answer the
+ *   site's own requests only where they wait for the answer; requests that wait, as the plugin's
+ *   probe does, still go through;
+ * - every one that did not take the route that the cron_request filter gives WordPress's spawn
+ *   while wp-content/bfr-spawn-route-only exists: a filter of this file marks that route, as the
+ *   credentials of HTTP authentication would, or an address that the host lets the site reach;
+ * - every one that WordPress's spawn did not send while wp-content/bfr-drop-plugin-loopback
+ *   exists, as on a host that lets the spawn through and not the plugin's requests.
  *
  * @package BackupsForRestic
  */
@@ -38,17 +46,48 @@ if ( is_file( WP_CONTENT_DIR . '/bfr-no-loopback' ) ) {
 	);
 }
 
-if ( is_file( WP_CONTENT_DIR . '/bfr-loopback-log' ) || is_file( WP_CONTENT_DIR . '/bfr-drop-background-loopback' ) ) {
+if ( is_file( WP_CONTENT_DIR . '/bfr-spawn-route-only' ) ) {
+	add_filter(
+		'cron_request',
+		static function ( $request ) {
+			if ( is_array( $request ) && is_string( $request['url'] ?? null ) ) {
+				$request['url'] = add_query_arg( 'bfr_route', '1', $request['url'] );
+			}
+			return $request;
+		}
+	);
+}
+
+if ( is_file( WP_CONTENT_DIR . '/bfr-loopback-log' ) && defined( 'DOING_CRON' ) && isset( $_GET['doing_wp_cron'] ) && is_string( $_GET['doing_wp_cron'] ) && '' !== $_GET['doing_wp_cron'] ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Development tooling of the test site.
+	// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents, WordPress.Security.NonceVerification.Recommended, WordPress.Security.ValidatedSanitizedInput -- Development tooling of the test site.
+	file_put_contents( WP_CONTENT_DIR . '/bfr-loopback.log', sprintf( "%.6F arrived %s %s %s\n", microtime( true ), is_file( ABSPATH . '.maintenance' ) ? 'maintenance' : 'up', get_transient( 'backups_for_restic_chain' ) === $_GET['doing_wp_cron'] ? 'plugin' : 'other', $_SERVER['REQUEST_URI'] ?? '' ), FILE_APPEND | LOCK_EX );
+}
+
+if ( array_filter( [ 'bfr-loopback-log', 'bfr-drop-background-loopback', 'bfr-spawn-route-only', 'bfr-drop-plugin-loopback' ], static fn ( string $flag ): bool => is_file( WP_CONTENT_DIR . '/' . $flag ) ) ) {
 	add_filter(
 		'pre_http_request',
 		static function ( $response, $arguments, $url ) {
 			if ( ! is_string( $url ) || ! str_starts_with( $url, site_url( 'wp-cron.php' ) ) || false !== ( $arguments['blocking'] ?? true ) ) {
 				return $response;
 			}
-			$drop = is_file( WP_CONTENT_DIR . '/bfr-drop-background-loopback' );
-			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents -- Development tooling of the test site.
-			file_put_contents( WP_CONTENT_DIR . '/bfr-loopback.log', sprintf( "%.6F %s %s %s\n", microtime( true ), $drop ? 'dropped' : 'sent', is_file( ABSPATH . '.maintenance' ) ? 'maintenance' : 'up', $url ), FILE_APPEND | LOCK_EX );
-			return $drop ? new WP_Error( 'http_request_failed', 'Requests of the site to itself that do not wait are dropped by a test.' ) : $response;
+			// phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace -- Development tooling of the test site.
+			$spawn = in_array( 'spawn_cron', array_column( debug_backtrace( DEBUG_BACKTRACE_IGNORE_ARGS ), 'function' ), true );
+			$drop  = is_file( WP_CONTENT_DIR . '/bfr-drop-background-loopback' ) || ( is_file( WP_CONTENT_DIR . '/bfr-spawn-route-only' ) && ! str_contains( $url, 'bfr_route=1' ) ) || ( is_file( WP_CONTENT_DIR . '/bfr-drop-plugin-loopback' ) && ! $spawn );
+			if ( is_file( WP_CONTENT_DIR . '/bfr-loopback-log' ) ) {
+				// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents -- Development tooling of the test site.
+				file_put_contents( WP_CONTENT_DIR . '/bfr-loopback.log', sprintf( "%.6F %s %s %s %s\n", microtime( true ), $drop ? 'dropped' : 'sent', is_file( ABSPATH . '.maintenance' ) ? 'maintenance' : 'up', $spawn ? 'spawn' : 'plugin', $url ), FILE_APPEND | LOCK_EX );
+			}
+			// WordPress's answer to a request that does not wait: the site that sent it learns nothing.
+			return $drop ? [
+				'headers'       => [],
+				'body'          => '',
+				'response'      => [
+					'code'    => false,
+					'message' => false,
+				],
+				'cookies'       => [],
+				'http_response' => null,
+			] : $response;
 		},
 		10,
 		3

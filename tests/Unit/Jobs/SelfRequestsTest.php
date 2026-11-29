@@ -1,0 +1,144 @@
+<?php
+declare( strict_types=1 );
+
+namespace BackupsForRestic\Tests\Unit\Jobs;
+
+use BackupsForRestic\Jobs\SelfRequests;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\TestCase;
+
+/**
+ * The request that the plugin sends to the site itself, as the cron_request filter leaves it: it
+ * has to reach this site's wp-cron.php with the request's own key, and it never waits.
+ */
+final class SelfRequestsTest extends TestCase {
+
+	private const string CRON = 'https://example.com/blog/wp-cron.php';
+
+	private const string KEY = '1795979648.5361869335174560546875';
+
+	/**
+	 * What WordPress gives the filter for its own spawn, for this plugin's request.
+	 *
+	 * @return array{url:string,key:string,args:array<string,mixed>}
+	 */
+	private static function unfiltered(): array {
+		return [
+			'url'  => self::CRON . '?doing_wp_cron=' . self::KEY,
+			'key'  => self::KEY,
+			'args' => [
+				'timeout'   => 0.01,
+				'blocking'  => false,
+				'sslverify' => false,
+			],
+		];
+	}
+
+	public function test_the_request_that_no_filter_changed_is_sent_as_wordpress_sends_its_spawn(): void {
+		self::assertSame(
+			[
+				'url'  => self::CRON . '?doing_wp_cron=' . self::KEY,
+				'args' => [
+					'timeout'   => 0.01,
+					'sslverify' => false,
+					'blocking'  => false,
+				],
+			],
+			SelfRequests::accepted( self::unfiltered(), self::KEY, self::CRON )
+		);
+	}
+
+	public function test_what_a_filter_adds_for_the_spawn_to_arrive_is_sent_with_it(): void {
+		// The credentials of HTTP authentication, a parameter of the host, a longer timeout and
+		// the server's own address with the site's name, as snippets for these hosts do it.
+		$filtered                        = self::unfiltered();
+		$filtered['url']                 = 'http://127.0.0.1:8080/blog/wp-cron.php?doing_wp_cron=' . self::KEY . '&bfr_route=1';
+		$filtered['args']['timeout']     = 2;
+		$filtered['args']['sslverify']   = true;
+		$filtered['args']['headers']     = [
+			'Authorization' => 'Basic ' . base64_encode( 'staging:secret' ),
+			'Host'          => 'example.com',
+		];
+		$filtered['args']['cookies']     = [ 'gate' => 'open' ];
+		$filtered['args']['user-agent']  = 'WordPress/7.1.5';
+		$filtered['args']['httpversion'] = '1.1';
+		$accepted                        = SelfRequests::accepted( $filtered, self::KEY, self::CRON );
+		self::assertNotNull( $accepted );
+		self::assertSame( $filtered['url'], $accepted['url'] );
+		self::assertSame( 2.0, $accepted['args']['timeout'] );
+		self::assertTrue( $accepted['args']['sslverify'] );
+		self::assertSame( $filtered['args']['headers'], $accepted['args']['headers'] );
+		self::assertSame( [ 'gate' => 'open' ], $accepted['args']['cookies'] );
+		self::assertSame( 'WordPress/7.1.5', $accepted['args']['user-agent'] );
+		self::assertSame( '1.1', $accepted['args']['httpversion'] );
+		self::assertFalse( $accepted['args']['blocking'] );
+	}
+
+	public function test_the_request_never_waits_and_takes_no_other_argument_of_the_filter(): void {
+		$filtered         = self::unfiltered();
+		$filtered['args'] = [
+			'blocking' => true,
+			'timeout'  => 60,
+			'stream'   => true,
+			'filename' => '/tmp/answer',
+			'method'   => 'GET',
+			'body'     => 'x',
+		];
+		self::assertSame(
+			[
+				'url'  => $filtered['url'],
+				'args' => [
+					'timeout'  => SelfRequests::TIMEOUT,
+					'blocking' => false,
+				],
+			],
+			SelfRequests::accepted( $filtered, self::KEY, self::CRON )
+		);
+		$filtered['args'] = [ 'timeout' => 'soon' ];
+		self::assertSame( 0.01, SelfRequests::accepted( $filtered, self::KEY, self::CRON )['args']['timeout'] ?? null );
+		unset( $filtered['args'] );
+		self::assertSame(
+			[
+				'timeout'  => 0.01,
+				'blocking' => false,
+			],
+			SelfRequests::accepted( $filtered, self::KEY, self::CRON )['args'] ?? null
+		);
+	}
+
+	/** @return array<string, array{0:mixed}> What a filter may return that names no request to this site's wp-cron.php with the key. */
+	public static function elsewhere(): array {
+		$key = '?doing_wp_cron=' . self::KEY;
+		return [
+			'another host'                 => [ [ 'url' => 'https://cron.example.net/blog/wp-cron.php' . $key ] ],
+			'another host on the loopback' => [ [ 'url' => 'https://128.0.0.1/blog/wp-cron.php' . $key ] ],
+			'a host that only begins so'   => [ [ 'url' => 'https://example.com.example.net/blog/wp-cron.php' . $key ] ],
+			'another path'                 => [ [ 'url' => 'https://example.com/wp-cron.php' . $key ] ],
+			'another script'               => [ [ 'url' => 'https://example.com/blog/index.php' . $key ] ],
+			'another key'                  => [ [ 'url' => self::CRON . '?doing_wp_cron=1795979648.1' ] ],
+			'no key'                       => [ [ 'url' => self::CRON ] ],
+			'another scheme'               => [ [ 'url' => 'ftp://example.com/blog/wp-cron.php' . $key ] ],
+			'no address'                   => [ [ 'args' => [] ] ],
+			'an address that is no string' => [ [ 'url' => [ self::CRON . $key ] ] ],
+			'arguments that are no list'   => [
+				[
+					'url'  => self::CRON . $key,
+					'args' => 'blocking=0',
+				],
+			],
+			'no request'                   => [ false ],
+			'an address alone'             => [ self::CRON . $key ],
+		];
+	}
+
+	#[DataProvider( 'elsewhere' )]
+	public function test_a_request_that_the_filter_points_away_from_this_sites_wp_cron_or_its_key_is_not_sent( mixed $filtered ): void {
+		self::assertNull( SelfRequests::accepted( $filtered, self::KEY, self::CRON ) );
+	}
+
+	public function test_the_loopback_addresses_and_the_sites_host_in_any_case_and_port_reach_the_site(): void {
+		foreach ( [ 'http://localhost/blog/wp-cron.php', 'http://127.0.0.1/blog/wp-cron.php', 'http://127.1.2.3:8443/blog/wp-cron.php', 'http://[::1]:8080/blog/wp-cron.php', 'https://EXAMPLE.com:8443/blog/wp-cron.php' ] as $cron ) {
+			self::assertNotNull( SelfRequests::accepted( [ 'url' => $cron . '?doing_wp_cron=' . self::KEY ], self::KEY, self::CRON ), $cron );
+		}
+	}
+}

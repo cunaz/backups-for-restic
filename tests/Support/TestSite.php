@@ -402,18 +402,48 @@ final class TestSite {
 	}
 
 	/**
-	 * The requests that the site sent to its own wp-cron.php without waiting since the record
-	 * began: the time of each, whether it was sent or dropped, and whether the site was in
+	 * Lets only the requests to the site's own wp-cron.php that take the route of WordPress's
+	 * spawn arrive, which a cron_request filter of the test site marks, as the credentials of HTTP
+	 * authentication would; the others are dropped on their way. Or stops doing so.
+	 */
+	public static function spawn_route_only( bool $active ): void {
+		self::flag( 'bfr-spawn-route-only', $active );
+	}
+
+	/**
+	 * Drops every request to the site's own wp-cron.php that does not wait and that WordPress's
+	 * spawn did not send, as a host does that lets the spawn through and not the plugin's
+	 * requests. Or stops doing so.
+	 */
+	public static function drop_plugin_loopback( bool $active ): void {
+		self::flag( 'bfr-drop-plugin-loopback', $active );
+	}
+
+	/** Creates or removes a flag file of the test site's must-use plugin. */
+	private static function flag( string $name, bool $active ): void {
+		$flag = self::root() . '/wp-content/' . $name;
+		if ( $active ) {
+			file_put_contents( $flag, '' );
+		} elseif ( is_file( $flag ) ) {
+			unlink( $flag );
+		}
+	}
+
+	/**
+	 * What the record of the site's requests to its own wp-cron.php holds since it began: each
+	 * that the site sent without waiting, with whether it went or was dropped on its way, and
+	 * whether WordPress's spawn or the plugin sent it; and each that arrived with a key, with
+	 * whether that key was the plugin's last one. For each also whether the site was in
 	 * maintenance then.
 	 *
-	 * @return list<array{0:float,1:string,2:string}> Time, sent or dropped, and maintenance or up.
+	 * @return list<array{0:float,1:string,2:string,3:string}> Time; sent, dropped or arrived; maintenance or up; spawn, plugin or other.
 	 */
 	public static function background_loopback(): array {
 		$lines = @file( self::root() . '/wp-content/bfr-loopback.log', FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES );
 		$seen  = [];
 		foreach ( false === $lines ? [] : $lines as $line ) {
-			[ $at, $what, $site ] = explode( ' ', $line, 4 );
-			$seen[]               = [ (float) $at, $what, $site ];
+			[ $at, $what, $site, $who ] = array_pad( explode( ' ', $line, 5 ), 4, '' );
+			$seen[]                     = [ (float) $at, $what, $site, $who ];
 		}
 		return $seen;
 	}

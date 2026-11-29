@@ -517,8 +517,7 @@ final class Container {
 		if ( true !== Cron::requests_itself( $this, DatabaseChanges::since( $job ) ) ) {
 			return false;
 		}
-		Cron::chain( $this );
-		return true;
+		return null !== Cron::chain( $this );
 	}
 
 	/**

@@ -16,6 +16,7 @@ use BackupsForRestic\Exception\PluginException;
 use BackupsForRestic\Exception\StorageFailed;
 use BackupsForRestic\Jobs\Apply\DatabaseChanges;
 use BackupsForRestic\Jobs\JobType;
+use BackupsForRestic\Jobs\SelfRequests;
 use BackupsForRestic\Jobs\TickReport;
 use BackupsForRestic\Scheduling\SchedulePolicy;
 use BackupsForRestic\Support\Decoded;
@@ -186,32 +187,52 @@ final class Cron {
 	 * Starts the next tick soon: schedules the tick event and requests wp-cron.php without
 	 * waiting. Unlike spawn_cron(), this also works from inside a wp-cron.php request and more
 	 * than once a minute; the running cron request notices the new lock holder and stops
-	 * after the current event, as WordPress intends.
+	 * after the current event, as WordPress intends. The request goes through the cron_request
+	 * filter as WordPress's own spawn does, so that it reaches wp-cron.php wherever the spawn
+	 * does; where the filter points it away from this site's wp-cron.php, nothing is sent
+	 * (SelfRequests::accepted()).
 	 *
 	 * With advanced.loopback_chaining off this does nothing, wherever it is called from: after
 	 * a tick, and after a job was created. The heartbeat and the polling of an open admin page
 	 * then advance the job.
 	 *
 	 * @param Container $container Services.
+	 * @return string|null The key of the request that was sent, or null if none was.
 	 */
-	public static function chain( Container $container ): void {
+	public static function chain( Container $container ): ?string {
 		if ( 'off' === $container->settings()->string( 'advanced.loopback_chaining' ) ) {
-			return;
+			return null;
 		}
 		if ( false === wp_next_scheduled( self::TICK ) ) {
 			wp_schedule_single_event( time(), self::TICK );
 		}
-		$key = sprintf( '%.22F', microtime( true ) );
-		set_transient( 'doing_cron', $key );
-		wp_remote_post(
-			add_query_arg( 'doing_wp_cron', $key, site_url( 'wp-cron.php' ) ),
-			[
-				'timeout'   => 0.01,
-				'blocking'  => false,
-				/** This filter is documented in wp-includes/class-wp-http-streams.php */
-				'sslverify' => (bool) apply_filters( 'https_local_ssl_verify', false ), // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Core's filter for requests to the site itself.
-			]
+		$key     = sprintf( '%.22F', microtime( true ) );
+		$cron    = site_url( 'wp-cron.php' );
+		$request = SelfRequests::accepted(
+			/** This filter is documented in wp-includes/cron.php */
+			apply_filters(
+				'cron_request', // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Core's filter for the request that starts WP-Cron.
+				[
+					'url'  => add_query_arg( 'doing_wp_cron', $key, $cron ),
+					'key'  => $key,
+					'args' => [
+						'timeout'   => 0.01,
+						'blocking'  => false,
+						/** This filter is documented in wp-includes/class-wp-http-streams.php */
+						'sslverify' => (bool) apply_filters( 'https_local_ssl_verify', false ), // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Core's filter for requests to the site itself.
+					],
+				],
+				$key
+			),
+			$key,
+			$cron
 		);
+		if ( null === $request ) {
+			return null;
+		}
+		set_transient( 'doing_cron', $key );
+		wp_remote_post( $request['url'], $request['args'] );
+		return $key;
 	}
 
 	/**
