@@ -115,13 +115,19 @@ ends the same way.
   ciphertext, Poly1305's pages and its plaintext, and for a compressed blob its frame beside
   what decoding takes, the larger of what the decoder requires and what the buffers of the
   loaded zstd extension take; each string at most what PHP asks for, the smaller ones in new
-  blocks of 2 MiB, which stay counted while the blob is opened. `MemoryBudget::measure()`
-  says what the limit leaves beside the reserved memory and one block that a read keeps free
-  (2026-11-28). A full chunk stored uncompressed takes 26.0 MiB so counted, a full chunk that
-  restic stored compressed in 2.5 MiB 22.5 MiB (30.5 MiB with ext-zstd 0.15, which copies its
-  output once more), and the budget for the index leaves at least 32 MiB. A restore whose
-  next blob does not fit is refused with `restore_blob_memory`; a check hashes such a blob
-  with its piece of the pack but does not open it (`pack_memory`). From 2026-11-26 to
+  blocks of 2 MiB that leave 8 of their pages to the read's small allocations and stay counted
+  while the blob is opened, Poly1305's pages as kept until the plaintext is made (2026-11-29).
+  `MemoryBudget::measure()` says what the limit leaves beside the reserved memory and one
+  block that a read keeps free (2026-11-28): the count and that block together bound what PHP
+  reserves for the blob. Where the room holds a plain bound of four times each string, at
+  least a block each, the blob is not counted (2026-11-29). A full chunk stored uncompressed
+  takes 26.0 MiB so counted, a full chunk that restic stored compressed in 2.5 MiB 22.5 MiB
+  (30.5 MiB with ext-zstd 0.15, which copies its output once more), and the budget for the
+  index leaves at least 32 MiB. A restore whose next blob does not fit is refused with
+  `restore_blob_memory`, before its group is downloaded, or once it is where other code took
+  memory meanwhile: a block that the group's own earlier blobs emptied is free for the next
+  blob's strings that go into blocks (2026-11-29, `MemoryBudget::kept()`). A check hashes such a
+  blob with its piece of the pack but does not open it (`pack_memory`). From 2026-11-26 to
   2026-11-28 the budget counted a whole range instead, three copies of the response and every
   blob before the last beside it (`RangePlan`); ADR 0036 says why that was given up. What
   decodes outside the reads of blobs does not count ext-zstd 0.15's third copy yet: the
