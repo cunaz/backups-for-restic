@@ -263,6 +263,44 @@ final class RestBackendTest extends TestCase {
 		}
 	}
 
+	/**
+	 * A server or a proxy that answers a range with another part of the object and says so in
+	 * Content-Range is refused as a fault of the answer, before a blob of it could be taken for
+	 * damage in the repository; an answer that names the range asked for is taken, and one
+	 * without the header is judged by its length, as before.
+	 */
+	public function test_an_answer_that_names_another_part_of_the_object_is_refused(): void {
+		$directory = \BackupsForRestic\Tests\Support\TempDir::create( 'range-download' );
+		try {
+			$bytes = random_bytes( 100 );
+			foreach ( [ 'bytes 8192-8291/20000', 'bytes 4096-4196/20000', 'bytes */20000', 'pages 4096-4195/20000' ] as $named ) {
+				[ $backend ] = $this->backend( [ new HttpResponse( 206, [ 'content-range' => $named ], $bytes ), new HttpResponse( 206, [ 'content-range' => $named ], $bytes ) ] );
+				foreach ( [ 'into a file', 'into memory' ] as $way ) {
+					try {
+						if ( 'into a file' === $way ) {
+							$backend->load_to_file( ObjectType::Data, self::NAME, 4096, 100, self::range_file( $directory ) );
+						} else {
+							$backend->load( ObjectType::Data, self::NAME, 4096, 100 );
+						}
+						self::fail( 'Another part than was asked for: ' . $named . ', ' . $way . '.' );
+					} catch ( BackendException $error ) {
+						self::assertSame( 'The server returned another part of the object than was requested.', $error->getMessage() );
+						self::assertSame( 'bytes 4096-4195', $error->context()['expected'] ?? null );
+						self::assertSame( $named, $error->context()['received'] ?? null );
+					}
+				}
+			}
+			$file              = self::range_file( $directory );
+			[ $backend, $log ] = $this->backend( [ new HttpResponse( 206, [ 'content-range' => 'bytes 4096-4195/20000' ], $bytes ), new HttpResponse( 206, [ 'content-range' => 'bytes 4096-19999/20000' ], str_repeat( 'r', 15904 ) ) ] );
+			$backend->load_to_file( ObjectType::Data, self::NAME, 4096, 100, $file );
+			self::assertSame( $bytes, file_get_contents( $file ) );
+			self::assertSame( str_repeat( 'r', 15904 ), $backend->load( ObjectType::Data, self::NAME, 4096 ), 'The rest of the object from an offset.' );
+			self::assertCount( 2, $log );
+		} finally {
+			\BackupsForRestic\Tests\Support\TempDir::remove( $directory );
+		}
+	}
+
 	public function test_a_retried_range_download_holds_only_the_bytes_of_the_last_attempt(): void {
 		$directory = \BackupsForRestic\Tests\Support\TempDir::create( 'range-download' );
 		try {

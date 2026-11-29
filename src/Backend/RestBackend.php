@@ -159,6 +159,9 @@ final class RestBackend implements Backend {
 		$limit    = $length ?? self::MAX_BYTES[ $type->value ];
 		$response = $this->send( 'GET', $this->url( $type, $name ), $headers, '', true, $limit );
 		$this->expect_success( $response, 'load' );
+		if ( [] !== $headers ) {
+			self::expect_range( $response, $offset, $length );
+		}
 		if ( null === $length && strlen( $response->body ) > $limit ) {
 			FormatException::raise(
 				'The server sent more than a repository file of this kind can hold.',
@@ -202,6 +205,7 @@ final class RestBackend implements Backend {
 		}
 		$response = $this->send( 'GET', $this->url( $type, $name ), [ 'Range' => 'bytes=' . $offset . '-' . ( $offset + $length - 1 ) ], '', true, $length, $file );
 		$this->expect_success( $response, 'load' );
+		self::expect_range( $response, $offset, $length );
 		$download = new WorkFile( $file );
 		$size     = $download->size();
 		$download->close();
@@ -211,6 +215,36 @@ final class RestBackend implements Backend {
 				[
 					'expected' => $length,
 					'received' => $size,
+				]
+			);
+		}
+	}
+
+	/**
+	 * Refuses an answer whose Content-Range names another range than was asked for, where it
+	 * names one: a server or a proxy that served other bytes of the object, which a restore would
+	 * report as damage of the repository. An answer without the header is judged by its length;
+	 * one that names the range and sends other bytes is told only when the blobs are opened.
+	 *
+	 * @param HttpResponse $response The answer.
+	 * @param int          $offset   First byte asked for.
+	 * @param int|null     $length   Bytes asked for; null for the rest of the object.
+	 * @throws BackendException If it names another range, or names one in a form that is no range.
+	 */
+	private static function expect_range( HttpResponse $response, int $offset, ?int $length ): void {
+		$named = $response->header( 'Content-Range' );
+		if ( '' === $named ) {
+			return;
+		}
+		$right = 1 === preg_match( '/\Abytes (\d{1,18})-(\d{1,18})\/(\d{1,18}|\*)\z/i', trim( $named ), $parts )
+			&& (int) $parts[1] === $offset
+			&& ( null === $length || (int) $parts[2] === $offset + $length - 1 );
+		if ( ! $right ) {
+			BackendException::raise(
+				'The server returned another part of the object than was requested.',
+				[
+					'expected' => 'bytes ' . $offset . '-' . ( null === $length ? '' : (string) ( $offset + $length - 1 ) ),
+					'received' => substr( (string) preg_replace( '/[^\x20-\x7e]/', '', $named ), 0, 80 ),
 				]
 			);
 		}

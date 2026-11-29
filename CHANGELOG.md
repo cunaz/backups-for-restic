@@ -380,6 +380,11 @@ All notable changes are documented here. The format follows
   PHP's fatal error or `decompression_limit`. The block kept free costs the last 2 MiB: a file
   of full chunks that the version before restored with 102 MiB in use, and the small files of a
   repository that restic wrote with 124 MiB, now stop with `restore_blob_memory`.
+- An answer of the repository server, or of a proxy before it, that names another part of an
+  object in its `Content-Range` than was requested is refused as a fault of the answer, which the
+  next request asks for again. It was taken, and a restore reported its blobs as damaged and a
+  check the pack. An answer that names the part asked for and holds other bytes is still told only
+  when its blobs are opened.
 - A check reads every sampled pack whole and reports its damage whatever memory is left. It
   downloads the pack into its private file in pieces of 8 MiB, compares the content with the
   pack's name from that file, and leaves only the blobs that cannot be opened in the memory left

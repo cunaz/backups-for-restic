@@ -171,8 +171,10 @@ Final-head CI remains the merge gate.
     client reads no more than the range, a byte, 4 KiB and a 64th of the range, room for the
     framing of a chunked answer (for a range of 16 MiB, 17,043,457 bytes). An answer that is
     not exactly the range is refused, a short one, a longer one and the whole object of a server
-    that ignores the range alike (`BackendException`), and so are a status that is not a
-    success and a write that the disk refuses (`StorageFailed`). Every test
+    that ignores the range alike (`BackendException`), and so are an answer whose
+    `Content-Range` names another part of the object (since 2026-11-29, as for `load()`; an
+    answer that names the range and holds other bytes is told when its blobs are opened), a
+    status that is not a success and a write that the disk refuses (`StorageFailed`). Every test
     double implements it, the in-memory backend in the pieces that WordPress writes.
     Measured through the integration site with both transports: a range of 16 MiB takes no
     memory that grows with it (`HttpStreamingTest`).
