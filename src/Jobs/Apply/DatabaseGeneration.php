@@ -400,46 +400,40 @@ final readonly class DatabaseGeneration {
 			$next = $binding->owned->clean( $binding->count, $cursor, $deadline );
 		} else {
 			$exchange = new TableExchange( $connection );
-			try {
-				$plan  = self::witness( $jobs, $job, $exchange, $binding->plan );
-				$phase = $job->data['database_cleanup_generation'] ?? null;
-				if ( null === $phase ) {
-					$phase = $exchange->status( $plan );
-					if ( 'prepared' !== $phase ) {
-						if ( 'applied' === $phase && ! isset( $job->data['database_generation'] ) ) {
-							self::record( $job, $job, $phase );
-							$jobs->save( $job );
-						}
-						if ( 'undone' === $phase && 'applied' === ( $job->data['database_generation'] ?? null ) ) {
-							self::undone( $jobs, $job );
-						}
-						if ( ! $uninstall && ( $job->data['database_generation'] ?? null ) !== $phase ) {
-							FormatException::raise( 'The database undo result must be reconciled before its retention window can expire.', [ 'code' => 'database_cleanup_unreadable' ] );
-						}
-						if ( ! $uninstall && ! is_int( $job->data['retained_until'] ?? null ) ) {
-							FormatException::raise( 'The database undo deadline must be recovered before its tables can expire.', [ 'code' => 'database_cleanup_unreadable' ] );
-						}
-						if ( ! $uninstall && $job->data['retained_until'] > $now ) {
-							return true;
-						}
+			$plan     = self::witness( $jobs, $job, $exchange, $binding->plan );
+			$phase    = $job->data['database_cleanup_generation'] ?? null;
+			if ( null === $phase ) {
+				$phase = $exchange->status( $plan );
+				if ( 'prepared' !== $phase ) {
+					if ( 'applied' === $phase && ! isset( $job->data['database_generation'] ) ) {
+						self::record( $job, $job, $phase );
+						$jobs->save( $job );
 					}
-					$job->data['database_cleanup_generation'] = $phase;
-					self::kept( $jobs, $job, $exchange->rebuilt( $plan, $phase ) );
-					$jobs->save( $job );
+					if ( 'undone' === $phase && 'applied' === ( $job->data['database_generation'] ?? null ) ) {
+						self::undone( $jobs, $job );
+					}
+					if ( ! $uninstall && ( $job->data['database_generation'] ?? null ) !== $phase ) {
+						FormatException::raise( 'The database undo result must be reconciled before its retention window can expire.', [ 'code' => 'database_cleanup_unreadable' ] );
+					}
+					if ( ! $uninstall && ! is_int( $job->data['retained_until'] ?? null ) ) {
+						FormatException::raise( 'The database undo deadline must be recovered before its tables can expire.', [ 'code' => 'database_cleanup_unreadable' ] );
+					}
+					if ( ! $uninstall && $job->data['retained_until'] > $now ) {
+						return true;
+					}
 				}
-				if ( ! is_string( $phase ) ) {
-					FormatException::raise( 'The database cleanup generation is unreadable.', [ 'code' => 'database_cleanup_unreadable' ] );
-				}
-				$next = $exchange->clean( $plan, $phase, $cursor, $deadline );
-				if ( $next > $binding->count ) {
-					// A table rebuilt while the cleanup ran over several ticks is named before the
-					// binding that leads to it is forgotten.
-					self::kept( $jobs, $job, $exchange->rebuilt( $plan, $phase ) );
-				}
-			} catch ( DatabaseFailed $error ) {
-				// A refusal that names no cause, where the witness is under the binding's name but
-				// carries the comment of another owner: the record no longer proves its tables.
-				self::disowned( $exchange, $binding->plan, $error );
+				$job->data['database_cleanup_generation'] = $phase;
+				self::kept( $jobs, $job, $exchange->rebuilt( $plan, $phase ) );
+				$jobs->save( $job );
+			}
+			if ( ! is_string( $phase ) ) {
+				FormatException::raise( 'The database cleanup generation is unreadable.', [ 'code' => 'database_cleanup_unreadable' ] );
+			}
+			$next = $exchange->clean( $plan, $phase, $cursor, $deadline );
+			if ( $next > $binding->count ) {
+				// A table rebuilt while the cleanup ran over several ticks is named before the
+				// binding that leads to it is forgotten.
+				self::kept( $jobs, $job, $exchange->rebuilt( $plan, $phase ) );
 			}
 		}
 		if ( $next <= $binding->count ) {
@@ -460,39 +454,32 @@ final readonly class DatabaseGeneration {
 	}
 
 	/**
-	 * Raises the refusal of an exchange's cleanup as what it is where the witness names another
-	 * owner: a table under one of the binding's three witness names whose ownership comment is
-	 * not the binding's (TableExchange::disowned()), as after its recorded fingerprint was
-	 * changed outside the plugin. The exchange refuses every status read of such a witness
-	 * ("occupied by a table that this import does not own"), so no expiry gets further: the
-	 * cleanup cannot go on from its record, which the expiry records once on the job
-	 * (database_cleanup_unreadable, DatabaseChanges::unreadable()), and the binding is kept with
-	 * every name that it can own. It is not skipped as the cleanup of an import skips a table of
-	 * another owner (OwnedTables::clean()): the witness says which generation is live and which
-	 * one is retained, and without it nothing can be dropped or told apart. Every other refusal
-	 * is raised as it came, and so is this one where the witness cannot be asked about. Until
-	 * 2026-11-29 such a binding was deferred on every expiry as a database failure, with texts
-	 * that sent the administrator to the database connection, and uninstall refused with the
-	 * text of a cleanup that could not finish.
+	 * Whether the cleanup of a binding failed because it is an exchange whose witness names another
+	 * owner: a table under one of the binding's three witness names whose ownership comment is not
+	 * the binding's (TableExchange::disowned()), as after its recorded fingerprint was changed
+	 * outside the plugin. The exchange refuses every status read of such a witness ("occupied by a
+	 * table that this import does not own"), so no expiry gets further: the cleanup cannot go on
+	 * from its record, which the expiry then records once on the job as one whose cleanup record
+	 * cannot be read (database_cleanup_unreadable, DatabaseChanges::expire()), and the binding is
+	 * kept with every name that it can own. It is not skipped as the cleanup of an import skips a
+	 * table of another owner (OwnedTables::clean()): the witness says which generation is live and
+	 * which one is retained, and without it nothing can be dropped or told apart. Asked after a
+	 * database failure of the cleanup, whatever it said: a witness of another owner keeps every
+	 * later cleanup from going on. A binding without a plan, and one whose witness cannot be asked
+	 * about, answer no, and the failure stays what it was. Until 2026-11-29 such a binding was
+	 * deferred on every expiry as a database failure, with texts that sent the administrator to the
+	 * database connection, and uninstall refused with the text of a cleanup that could not finish.
 	 *
-	 * @param TableExchange  $exchange Exchange on the verified server.
-	 * @param ExchangePlan   $plan Saved plan.
-	 * @param DatabaseFailed $error The refusal.
-	 * @throws FormatException With the code database_cleanup_unreadable if the witness names another owner.
-	 * @throws DatabaseFailed The refusal otherwise.
+	 * @param Connection $connection Current SQL session.
+	 * @param Job        $job Owning apply, whose cleanup failed.
+	 * @return bool Whether the witness names another owner.
 	 */
-	private static function disowned( TableExchange $exchange, ExchangePlan $plan, DatabaseFailed $error ): never {
-		if ( [] === $error->context() ) {
-			try {
-				$disowned = $exchange->disowned( $plan );
-			} catch ( PluginException ) {
-				throw $error;
-			}
-			if ( $disowned ) {
-				FormatException::raise( 'The witness of this database exchange carries the ownership comment of another owner than its record names.', [ 'code' => 'database_cleanup_unreadable' ], $error );
-			}
+	public static function disowned( Connection $connection, Job $job ): bool {
+		try {
+			return ( new TableExchange( $connection ) )->disowned( self::load( $connection, $job )->exchange() );
+		} catch ( PluginException ) {
+			return false;
 		}
-		throw $error;
 	}
 
 	/**
