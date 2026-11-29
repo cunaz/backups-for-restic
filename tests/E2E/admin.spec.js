@@ -1545,11 +1545,7 @@ test( 'the outcome of each discard whose answer was lost is shown once the lists
 		const results = page.locator( '.bfr-discarded' );
 		await expect( results.filter( { hasText: second } ) ).toContainText( 'The binding was discarded. Nothing was dropped.' );
 		// Now the request of the first discard reaches the server, which records it.
-		const answered = await page.request.post( request.url(), {
-			headers: { 'content-type': 'application/json', 'x-wp-nonce': request.headers()[ 'x-wp-nonce' ] },
-			data: request.postData(),
-		} );
-		expect( answered.status() ).toBe( 200 );
+		await replayDiscard( page, request );
 		// The page reads the lists again and shows the outcome of the first discard; both bindings
 		// are listed among the discarded ones.
 		await expect( results.filter( { hasText: first } ) ).toContainText( 'The answer to the confirmation was lost, but the binding was discarded. Nothing was dropped.' );
@@ -1934,20 +1930,8 @@ test( 'a lost answer whose fourth reading of the lists shows the discard later t
 		const shown = [];
 		await page.route( isList, async ( route ) => {
 			if ( 3 === shown.length ) {
-				// The discard that the lost answer sent reaches the server now; WP-Cron's heartbeat may
-				// hold the runner lock for a moment, and the request is then sent again.
-				let answered = null;
-				for ( let attempt = 1; attempt <= 10; attempt++ ) {
-					answered = await page.request.post( request.url(), {
-						headers: { 'content-type': 'application/json', 'x-wp-nonce': request.headers()[ 'x-wp-nonce' ] },
-						data: request.postData(),
-					} );
-					if ( 'backups_for_restic_database_discard_busy' !== ( await answered.json() ).code ) {
-						break;
-					}
-					await new Promise( ( resolve ) => setTimeout( resolve, 1000 ) );
-				}
-				expect( answered.status() ).toBe( 200 );
+				// The discard that the lost answer sent reaches the server now.
+				await replayDiscard( page, request );
 			}
 			const response = await route.fetch();
 			shown.push( ( await response.json() ).discarded.some( ( entry ) => entry.job === id ) );
