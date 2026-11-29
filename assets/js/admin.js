@@ -1736,7 +1736,9 @@
 				}
 				options.busy( false );
 				// A refusal that leaves the review valid, such as a lock held for a moment, keeps the form.
-				if ( 409 === error.data.status && ! ( options.retry || [] ).includes( error.code ) ) {
+				// One that says that the binding is gone or not as the review showed it ends the review,
+				// also where it is answered with 500, as a record that cannot be read is.
+				if ( ( 409 === error.data.status || BINDING_CHANGED.includes( error.code ) ) && ! ( options.retry || [] ).includes( error.code ) ) {
 					options.stale( error );
 				} else {
 					submit.disabled = false;

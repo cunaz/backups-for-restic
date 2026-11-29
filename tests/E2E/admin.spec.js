@@ -1984,6 +1984,35 @@ async function loseRecordedDiscard( page ) {
 	}, { times: 1 } );
 }
 
+/**
+ * Records in the page, on the page's clock, when each request for the list of bindings started,
+ * and counts the page's REST requests whose answers have not settled yet. Both are updated as the
+ * requests start and settle, without a timer, so that they hold where the page's clock is paused.
+ *
+ * @param {import('@playwright/test').Page} page Page.
+ * @return {Promise<() => Promise<{open: number, starts: number[]}>>} Reads them.
+ */
+async function listCalls( page ) {
+	await page.evaluate( () => {
+		const send = globalThis.wp.apiFetch;
+		globalThis.bfrListCalls = { open: 0, starts: [] };
+		globalThis.wp.apiFetch = Object.assign( function ( options ) {
+			const answer = send.apply( this, arguments );
+			const calls = globalThis.bfrListCalls;
+			if ( options && 'string' === typeof options.path && /\/database-changes\/foreign(?:[?&]|$)/.test( options.path ) ) {
+				calls.starts.push( Date.now() );
+			}
+			calls.open++;
+			const settled = () => {
+				calls.open--;
+			};
+			answer.then( settled, settled );
+			return answer;
+		}, send );
+	} );
+	return () => page.evaluate( () => ( { open: globalThis.bfrListCalls.open, starts: [ ...globalThis.bfrListCalls.starts ] } ) );
+}
+
 test( 'a reading of the lists that never answers keeps the Restores tab from asking for ten times POLL_MS at most', async ( { page } ) => {
 	// The server records the discard and the answer is lost; the request for the lists that the
 	// page sends then never answers. The page reads the lists again only once the last reading has
@@ -2040,3 +2069,35 @@ test( 'a reading of the lists that never answers keeps the Restores tab from ask
 		removeJobs( [ id ] );
 	}
 } );
+
+test( 'a confirmation refused because the record of its binding cannot be read ends its review and reads the lists, and a busy refusal keeps the form', async ( { page } ) => {
+	const id = '20261128T160000Z-0d3064';
+	try {
+		foreignBinding( id, 'bfr_moved', 'b' );
+		await page.route( '**/*', ( route ) => route.fallback() );
+		await openBackups( page, 'restores' );
+		const url = new URL( page.url() ).origin;
+		const review = bindingToDiscard( page, id );
+		await review.getByRole( 'button', { name: 'Review the discard of this binding' } ).click();
+		await expect( review.locator( '.bfr-database-discard-tables code' ) ).toHaveCount( 7 );
+		const calls = await listCalls( page );
+		// A busy refusal keeps the review and its form, and the lists are not read again.
+		await page.route( isDiscard, ( route ) => route.fulfill( { status: 409, json: { code: 'backups_for_restic_database_discard_busy', message: 'Another request is working on the jobs of the plugin right now, so the binding was not discarded.', data: { status: 409 } } } ), { times: 1 } );
+		await confirmDiscard( page, id, url, ADMIN.password );
+		await expect( review ).toContainText( 'Another request is working on the jobs of the plugin right now, so the binding was not discarded.' );
+		await expect( review.getByRole( 'button', { name: 'Discard binding', exact: true } ) ).toBeEnabled();
+		expect( ( await calls() ).starts ).toHaveLength( 0 );
+		// A refusal for a record that cannot be read, answered with 500, ends the review, and the
+		// lists are read again. Before, the form was offered again beside lists that still offered it.
+		await page.route( isDiscard, ( route ) => route.fulfill( { status: 500, json: { code: 'backups_for_restic_database_cleanup_unreadable', message: 'The record of the cleanup of the private tables of this database restore cannot be read or no longer matches those tables, so the plugin can neither remove them nor discard their binding.', data: { status: 500 } } } ), { times: 1 } );
+		await review.getByLabel( 'Your WordPress password' ).fill( ADMIN.password );
+		await review.getByRole( 'button', { name: 'Discard binding', exact: true } ).click();
+		await expect( review ).toContainText( 'The record of the cleanup of the private tables of this database restore cannot be read' );
+		await expect( review.getByRole( 'button', { name: 'Discard binding', exact: true } ) ).toHaveCount( 0 );
+		await expect.poll( async () => ( await calls() ).starts.length ).toBe( 1 );
+		expect( storedJob( id ).data ).toHaveProperty( 'database_owner' );
+	} finally {
+		removeJobs( [ id ] );
+	}
+} );
+
