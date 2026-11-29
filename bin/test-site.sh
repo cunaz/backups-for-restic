@@ -127,12 +127,14 @@ install_site() {
 	# after a run that was killed while TestSite::with_process_privilege() held its grant: reset
 	# drops the databases and keeps the accounts with their global privileges, and until
 	# 2026-11-29 such a site kept the grant, so that local runs passed where CI failed. Taken
-	# back only where it is held.
+	# back only where it is held, and only from the two accounts that this installation creates:
+	# an account of the same user on another host keeps a grant that someone gave it, which until
+	# 2026-11-30 an installation took as well.
 	if [ "${BFR_SITE_PROCESS:-}" = 1 ]; then
 		admin_sql "GRANT PROCESS ON *.* TO '$DB_USER'@'localhost', '$DB_USER'@'%'; FLUSH PRIVILEGES;"
 	else
 		local granted
-		granted="$(admin_sql "SELECT GROUP_CONCAT(CONCAT(QUOTE(User), '@', QUOTE(Host))) FROM mysql.user WHERE User = '$DB_USER' AND Process_priv = 'Y';" | tail -n 1)"
+		granted="$(admin_sql "SELECT GROUP_CONCAT(CONCAT(QUOTE(User), '@', QUOTE(Host))) FROM mysql.user WHERE User = '$DB_USER' AND Host IN ('localhost', '%') AND Process_priv = 'Y';" | tail -n 1)"
 		if [ -n "$granted" ] && [ "$granted" != "NULL" ]; then
 			admin_sql "REVOKE PROCESS ON *.* FROM $granted; FLUSH PRIVILEGES;"
 		fi
