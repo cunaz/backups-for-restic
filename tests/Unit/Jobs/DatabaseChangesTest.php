@@ -1610,6 +1610,34 @@ final class DatabaseChangesTest extends TestCase {
 		}
 	}
 
+	public function test_the_warning_of_a_cleanup_that_cannot_go_on_says_how_to_find_the_tables_where_the_connection_does_not_open_again(): void {
+		$token = str_repeat( 'c', 32 );
+		$job   = $this->owner(
+			'20260101T000001Z-aaaaaa',
+			[
+				'database_owner'   => self::binding( $token ),
+				'database_cleanup' => 5,
+			]
+		);
+		// The cleanup has the connection, and it does not open again for the names of the warning.
+		$opened  = 0;
+		$server  = $this->server();
+		$changes = $this->changes_through(
+			static function () use ( &$opened, $server ): Connection {
+				if ( ++$opened > 1 ) {
+					throw new DatabaseFailed( 'Lost connection to the server.', [ 'code' => 2013 ] );
+				}
+				return $server;
+			}
+		);
+		self::assertTrue( $changes->expire( false, microtime( true ) + 5 ) );
+		$saved = $this->jobs->get( $job->id );
+		self::assertNotNull( $saved );
+		self::assertSame( 2, $opened );
+		self::assertIsInt( $saved->data['database_unreadable'] ?? null );
+		self::assertStringContainsString( 'begin with _bfr_r_' . $token . ' or bfr_r_' . $token, $saved->warnings[0] ?? '' );
+	}
+
 	public function test_a_binding_whose_saved_database_name_the_plugin_cannot_have_saved_is_never_foreign(): void {
 		$number = 2;
 		foreach ( [

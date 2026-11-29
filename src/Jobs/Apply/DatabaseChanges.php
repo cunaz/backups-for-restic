@@ -1310,9 +1310,10 @@ final readonly class DatabaseChanges implements StepProvider {
 		$binding = null;
 		if ( 'database_cleanup_unreadable' === $code ) {
 			try {
-				// Only the names are derived: the cleanup that was refused has just used this connection.
+				// Only the names are derived, from a binding that load() accepted: the cleanup that
+				// was refused has just used a connection, which may not open again.
 				$binding = DatabaseGeneration::names( ( $this->connection )(), $owner );
-			} catch ( FormatException | DatabaseFailed ) {
+			} catch ( DatabaseFailed ) {
 				$binding = null;
 			}
 		}
