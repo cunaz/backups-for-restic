@@ -5,6 +5,7 @@ namespace BackupsForRestic\Tests\Integration;
 
 use PHPUnit\Framework\Attributes\DependsExternal;
 use PHPUnit\Framework\TestCase;
+use BackupsForRestic\Jobs\Apply\DatabaseReview;
 use BackupsForRestic\Jobs\JobStore;
 use BackupsForRestic\Storage\PrivateDirectory;
 use BackupsForRestic\Tests\Support\TempDir;
@@ -868,25 +869,32 @@ final class CliTest extends TestCase {
 	public function test_database_left_lists_the_tables_that_a_cleanup_left_until_they_are_marked_as_taken_care_of(): void {
 		$job   = '20261126T130000Z-0d1609';
 		$table = '_bfr_r_' . str_repeat( 'c', 32 ) . '_b1';
+		$later = '_bfr_r_' . str_repeat( 'c', 32 ) . '_b3';
+		// Kept by a cleanup on a server that the site no longer uses: the heartbeat cannot see them gone.
+		$left = static fn ( array $tables ) => TestSite::database_binding(
+			$job,
+			true,
+			[
+				'database_owner'   => null,
+				'database_rebuilt' => $tables,
+				'database_left_on' => [
+					'database' => 'bfr_moved',
+					'server'   => '7c4dd2a2-d1b4-11f1-9b6f-0242ac120002',
+				],
+			],
+			'succeeded'
+		);
+		// What the listing prints of a job: the names, the digest of what it shows, and the mark with what it gives up.
+		$listing = static function ( array $tables ) use ( $job ): array {
+			$digest = DatabaseReview::digest( 1, [ 'left', $job, 'bfr_moved', '7c4dd2a2-d1b4-11f1-9b6f-0242ac120002', $tables ] );
+			return [ $digest, 'Database restore ' . $job . "\nPrivate tables that its cleanup kept, in the database bfr_moved on the server 7c4dd2a2-d1b4-11f1-9b6f-0242ac120002. Drop by hand only those that you have verified to be this restore's copies; they are listed until the heartbeat sees them gone from that database, or until they are marked as taken care of:\n  " . implode( "\n  ", $tables ) . "\nDigest of this listing: " . $digest . "\nOnce they are taken care of, \"wp backups-for-restic database-left " . $job . ' --done --digest=' . $digest . '" marks them so. Afterwards the plugin can be deleted while they are in the database, and the job history deletes this job with its log, the only record of their names.' ];
+		};
 		try {
 			[ $status, $output ] = self::command( [ 'database-left' ] );
 			self::assertSame( 0, $status, $output );
 			self::assertStringNotContainsString( $job, $output );
-			// Kept by a cleanup on a server that the site no longer uses: the heartbeat cannot see it gone.
-			TestSite::database_binding(
-				$job,
-				true,
-				[
-					'database_owner'   => null,
-					'database_rebuilt' => [ $table ],
-					'database_left_on' => [
-						'database' => 'bfr_moved',
-						'server'   => '7c4dd2a2-d1b4-11f1-9b6f-0242ac120002',
-					],
-				],
-				'succeeded'
-			);
-			$listed              = 'Database restore ' . $job . "\nPrivate tables that its cleanup kept, in the database bfr_moved on the server 7c4dd2a2-d1b4-11f1-9b6f-0242ac120002. Drop by hand only those that you have verified to be this restore's copies; they are listed until the heartbeat sees them gone from that database, or until they are marked as taken care of:\n  " . $table;
+			$left( [ $table ] );
+			[ $shown, $listed ]  = $listing( [ $table ] );
 			[ $status, $output ] = self::command( [ 'database-left' ] );
 			self::assertSame( 0, $status, $output );
 			self::assertStringContainsString( $listed, $output );
@@ -895,8 +903,14 @@ final class CliTest extends TestCase {
 			[ $status, $output ] = self::command( [ 'database-left', '--done' ] );
 			self::assertSame( 1, $status, $output );
 			self::assertStringContainsString( 'Error: --done needs the ID of the database apply job whose tables are taken care of. Nothing was changed.', $output );
+			// The mark covers what a listing showed: without its digest it covers nothing.
+			foreach ( [ [], [ '--digest' ], [ '--digest=' . strtoupper( $shown ) ] ] as $digest ) {
+				[ $status, $output ] = self::command( [ 'database-left', $job, '--done', ...$digest ] );
+				self::assertSame( 1, $status, $output );
+				self::assertStringContainsString( 'Error: --done needs --digest with the digest that the listing of this job printed: 64 characters, the digits 0 to 9 and the letters a to f. Nothing was changed.', $output );
+			}
 			TestSite::user( 'bfr-cli-editor', 'editor' );
-			[ $status, $output ] = self::command( [ 'database-left', $job, '--done', '--user=bfr-cli-editor' ] );
+			[ $status, $output ] = self::command( [ 'database-left', $job, '--done', '--digest=' . $shown, '--user=bfr-cli-editor' ] );
 			self::assertSame( 1, $status, $output );
 			self::assertStringContainsString( 'Error: The selected WordPress user may not change the database of this site.', $output );
 			// Another request holds the runner lock, as the pruning of the job history does.
@@ -904,7 +918,7 @@ final class CliTest extends TestCase {
 			self::assertIsResource( $lock );
 			self::assertTrue( flock( $lock, LOCK_EX ) );
 			try {
-				[ $status, $output ] = self::command( [ 'database-left', $job, '--done' ] );
+				[ $status, $output ] = self::command( [ 'database-left', $job, '--done', '--digest=' . $shown ] );
 				self::assertSame( 1, $status, $output );
 				self::assertStringContainsString( 'Error: Another request is working on the jobs of the plugin right now, so the tables were not marked as taken care of.', $output );
 				self::assertArrayNotHasKey( 'database_left_done', TestSite::job_document( $job )['data'] ?? [] );
@@ -912,12 +926,22 @@ final class CliTest extends TestCase {
 				flock( $lock, LOCK_UN );
 				fclose( $lock );
 			}
+			// The cleanup names another table after the listing: the mark of what it showed is
+			// refused, and both stay listed, with a new digest. Before, the mark let go of both.
 			// Once the test lets go of the lock, a heartbeat may hold it for a moment.
-			[ $status, $output ] = self::unless_busy( [ 'database-left', $job, '--done' ] );
+			$left( [ $table, $later ] );
+			[ $status, $output ] = self::unless_busy( [ 'database-left', $job, '--done', '--digest=' . $shown ] );
+			self::assertSame( 1, $status, $output );
+			self::assertStringContainsString( 'Error: The private tables that this database restore lists are no longer those that were shown, so nothing was marked.', $output );
+			self::assertArrayNotHasKey( 'database_left_done', TestSite::job_document( $job )['data'] ?? [] );
+			[ $now, $listed ]    = $listing( [ $table, $later ] );
+			[ $status, $output ] = self::command( [ 'database-left', $job ] );
+			self::assertSame( [ 0, $listed ], [ $status, $output ] );
+			[ $status, $output ] = self::unless_busy( [ 'database-left', $job, '--done', '--digest=' . $now ] );
 			self::assertSame( 0, $status, $output );
-			self::assertStringContainsString( 'Success: The 1 private tables that the cleanup of ' . $job . ' left are no longer listed.', $output );
+			self::assertStringContainsString( 'Success: The 2 private tables that the cleanup of ' . $job . ' left are no longer listed.', $output );
 			self::assertSame( [ 0, 'wp-cli' ], [ TestSite::job_document( $job )['data']['database_left_done']['user'] ?? null, TestSite::job_document( $job )['data']['database_left_done']['via'] ?? null ] );
-			foreach ( [ [ 'database-left', $job ], [ 'database-left', $job, '--done' ] ] as $arguments ) {
+			foreach ( [ [ 'database-left', $job ], [ 'database-left', $job, '--done', '--digest=' . $now ] ] as $arguments ) {
 				[ $status, $output ] = self::unless_busy( $arguments );
 				self::assertSame( 1, $status, $output );
 				self::assertStringContainsString( 'Error: This database restore lists no private tables that its cleanup left.', $output );

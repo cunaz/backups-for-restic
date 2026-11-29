@@ -482,7 +482,11 @@ on one site, without retries:
   discards whose answers were lost or arrived in between is shown once the lists show it, also
   where the first request reaches the server only after a reading; an older answer to the list
   of database changes does not put back the undo of a binding that a discard forgot; and a
-  second click on "Show the log of this job" while a read is on its way starts no read.
+  second click on "Show the log of this job" while a read is on its way starts no read;
+- the private tables that a cleanup left: the card says what the mark gives up and offers it
+  once they are confirmed as taken care of, and a mark of a job that named another table since
+  the card was read is refused, the card read again shows that table and why nothing was
+  marked, and the confirmed mark of the card as it is now ends the listing.
 
 The restore tests download the selected file, ZIP and report, and a restore of a snapshot
 that another client forgot after the page listed it says so in the restore's own words. On a

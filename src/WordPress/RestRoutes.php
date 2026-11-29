@@ -970,20 +970,23 @@ final class RestRoutes {
 	/**
 	 * Ends the listing of the private tables that the cleanup of a database restore left: the
 	 * administrator says that they are taken care of. Afterwards the job history prunes that job
-	 * as any other.
+	 * as any other. The request names the digest of the entry that the list showed (`digest`);
+	 * where the entry is no longer that one, or no digest is given, the mark is refused
+	 * (database_left_changed), and the page reads the list again.
 	 *
 	 * @param \WP_REST_Request<array<string, mixed>> $request Request.
 	 * @return \WP_REST_Response|\WP_Error The entry that is no longer listed, or a refusal.
 	 */
 	public function left_done( \WP_REST_Request $request ): \WP_REST_Response|\WP_Error {
-		$id = Decoded::string( $request->get_url_params()['id'] ?? null );
+		$id     = Decoded::string( $request->get_url_params()['id'] ?? null );
+		$digest = Decoded::string( $request->get_json_params()['digest'] ?? null );
 		// Under the runner lock, as discarded_done().
 		$lock = $this->container->runner_lock();
 		if ( ! $lock->acquire() ) {
 			return $this->error( 'database_discarded_busy', 409 );
 		}
 		try {
-			$entry = $this->container->database_changes()->left_done( $id, get_current_user_id(), 'rest' );
+			$entry = $this->container->database_changes()->left_done( $id, get_current_user_id(), 'rest', $digest );
 		} catch ( PluginException $refused ) {
 			return $this->discard_error( $refused );
 		} finally {

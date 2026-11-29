@@ -5,6 +5,7 @@ namespace BackupsForRestic\Tests\Integration;
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use BackupsForRestic\Jobs\Apply\DatabaseReview;
 use BackupsForRestic\Storage\PrivateDirectory;
 use BackupsForRestic\Tests\Support\TestSite;
 use BackupsForRestic\Tests\Support\TempDir;
@@ -596,7 +597,10 @@ final class AccessTest extends TestCase {
 			],
 			'succeeded'
 		);
-		$route  = '/database-changes/' . $job . '/left-done';
+		$route = '/database-changes/' . $job . '/left-done';
+		$later = '_bfr_r_' . str_repeat( 'c', 32 ) . '_b3';
+		// What the list shows of the entry and the mark names: the job, the database, the server and the names.
+		$digest = static fn ( array $tables ): string => DatabaseReview::digest( 1, [ 'left', $job, 'elsewhere', '7c4dd2a2-d1b4-11f1-9b6f-0242ac120002', $tables ] );
 		$listed = static function () use ( $job ): array {
 			[ $status, $listed, $raw ] = TestSite::api( 'GET', '/database-changes/foreign' );
 			self::assertSame( 200, $status, $raw );
@@ -612,6 +616,7 @@ final class AccessTest extends TestCase {
 						'database' => 'elsewhere',
 						'server'   => '7c4dd2a2-d1b4-11f1-9b6f-0242ac120002',
 						'tables'   => [ $table ],
+						'digest'   => $digest( [ $table ] ),
 					],
 				],
 				$listed()
@@ -621,18 +626,42 @@ final class AccessTest extends TestCase {
 			self::assertIsResource( $lock );
 			self::assertTrue( flock( $lock, LOCK_EX ) );
 			try {
-				[ $status, $error ] = TestSite::api( 'POST', $route, [] );
+				[ $status, $error ] = TestSite::api( 'POST', $route, [ 'digest' => $digest( [ $table ] ) ] );
 				self::assertSame( [ 409, 'backups_for_restic_database_discarded_busy' ], [ $status, $error['code'] ?? null ] );
 				self::assertArrayNotHasKey( 'database_left_done', TestSite::job_document( $job )['data'] ?? [] );
 			} finally {
 				flock( $lock, LOCK_UN );
 				fclose( $lock );
 			}
-			// Once the test lets go of the lock, a heartbeat may hold it for a moment.
-			$mark                    = static fn (): array => TestSite::api( 'POST', $route, [] );
+			// Once the test lets go of the lock, a heartbeat may hold it for a moment. A mark that
+			// names no digest covers nothing that the list showed.
+			[ $status, $error ] = self::unless_busy( static fn (): array => TestSite::api( 'POST', $route, [] ), 'database_discarded_busy' );
+			self::assertSame( [ 409, 'backups_for_restic_database_left_changed' ], [ $status, $error['code'] ?? null ] );
+			// The cleanup names another table after the list was read: the mark of what the list
+			// showed is refused, and both stay listed. Before, it let go of both.
+			TestSite::database_binding(
+				$job,
+				true,
+				[
+					'database_owner'   => null,
+					'database_rebuilt' => [ $table, $later ],
+					'database_left_on' => [
+						'database' => 'elsewhere',
+						'server'   => '7c4dd2a2-d1b4-11f1-9b6f-0242ac120002',
+					],
+				],
+				'succeeded'
+			);
+			[ $status, $error ] = self::unless_busy( static fn (): array => TestSite::api( 'POST', $route, [ 'digest' => $digest( [ $table ] ) ] ), 'database_discarded_busy' );
+			self::assertSame( [ 409, 'backups_for_restic_database_left_changed' ], [ $status, $error['code'] ?? null ] );
+			self::assertSame( 'The private tables that this database restore lists are no longer those that were shown, so nothing was marked.', $error['message'] ?? null );
+			self::assertArrayNotHasKey( 'database_left_done', TestSite::job_document( $job )['data'] ?? [] );
+			self::assertSame( [ [ $table, $later ] ], array_column( $listed(), 'tables' ) );
+			// The digest of the list read again marks them.
+			$mark                    = static fn (): array => TestSite::api( 'POST', $route, [ 'digest' => $digest( [ $table, $later ] ) ] );
 			[ $status, $done, $raw ] = self::unless_busy( $mark, 'database_discarded_busy' );
 			self::assertSame( 200, $status, $raw );
-			self::assertSame( [ $job, [ $table ] ], [ $done['done']['job'] ?? null, $done['done']['tables'] ?? null ] );
+			self::assertSame( [ $job, [ $table, $later ] ], [ $done['done']['job'] ?? null, $done['done']['tables'] ?? null ] );
 			self::assertSame( [ 1, 'rest' ], [ TestSite::job_document( $job )['data']['database_left_done']['user'] ?? null, TestSite::job_document( $job )['data']['database_left_done']['via'] ?? null ] );
 			self::assertSame( [], $listed() );
 			[ $status, $error ] = self::unless_busy( $mark, 'database_discarded_busy' );

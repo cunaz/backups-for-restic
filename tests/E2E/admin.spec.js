@@ -1387,6 +1387,31 @@ test( 'the review of a discard on a site that allows no changes to its files say
 	}
 } );
 
+/** The confirmation that the card of the tables that a cleanup left asks for before its mark. */
+const LEFT_CONFIRMATION = 'I have taken care of these tables: dropped them by hand, or keep them knowingly.';
+
+/**
+ * Sends the mark of a card of the tables that a cleanup left: a heartbeat that holds the runner
+ * lock meanwhile refuses it as busy, and it is sent again.
+ *
+ * @param {import('@playwright/test').Page}    page  Page.
+ * @param {import('@playwright/test').Locator} entry Card.
+ * @return {Promise<Array>} Status and body of the answer that was not busy.
+ */
+async function markLeft( page, entry ) {
+	for ( let attempt = 1; ; ++attempt ) {
+		const answer = page.waitForResponse( ( response ) => /\/database-changes\/[^/?&]+\/left-done(?:[?&]|$)/.test( decodeURIComponent( response.url() ) ) );
+		await entry.getByRole( 'button', { name: 'Mark these tables as taken care of' } ).click();
+		const status = ( await answer ).status();
+		const body = await ( await answer ).json();
+		if ( 409 !== status || 'backups_for_restic_database_discarded_busy' !== body.code ) {
+			return [ status, body ];
+		}
+		expect( attempt ).toBeLessThan( 20 );
+		await page.waitForTimeout( 500 );
+	}
+}
+
 test( 'the tables that a cleanup left are listed on the Restores tab until they are marked as taken care of', async ( { page } ) => {
 	const job = '20261126T140000Z-0d1704';
 	const table = '_bfr_r_' + 'c'.repeat( 32 ) + '_b1';
@@ -1405,24 +1430,51 @@ test( 'the tables that a cleanup left are listed on the Restores tab until they 
 		await expect( entry.locator( '.bfr-left-tables-names code' ) ).toHaveText( [ table ] );
 		await expect( entry ).toContainText( 'bfr_moved' );
 		await expect( entry ).toContainText( '7c4dd2a2-d1b4-11f1-9b6f-0242ac120002' );
-		await expect( entry ).toContainText( 'so this page cannot mark these tables as taken care of here. On the command line, "wp backups-for-restic database-left ' + job + ' --done" can, run without --user.' );
+		await expect( entry ).toContainText( 'so this page cannot mark these tables as taken care of here. On the command line, "wp backups-for-restic database-left ' + job + '" lists them with the command that marks them, run without --user.' );
 		await expect( entry.getByRole( 'button', { name: 'Mark these tables as taken care of' } ) ).toHaveCount( 0 );
-		// With the capabilities, the mark ends the listing; a heartbeat that holds the runner lock
-		// meanwhile refuses it as busy, and it is sent again.
+		// With the capabilities, the card says what the mark gives up and offers it once the
+		// tables are confirmed as taken care of; the mark ends the listing.
 		await page.reload();
-		for ( let attempt = 1; ; ++attempt ) {
-			const answer = page.waitForResponse( ( response ) => /\/database-changes\/[^/?&]+\/left-done(?:[?&]|$)/.test( decodeURIComponent( response.url() ) ) );
-			await entry.getByRole( 'button', { name: 'Mark these tables as taken care of' } ).click();
-			const status = ( await answer ).status();
-			if ( 200 === status ) {
-				break;
-			}
-			expect( [ status, await ( await answer ).json() ] ).toMatchObject( [ 409, { code: 'backups_for_restic_database_discarded_busy' } ] );
-			expect( attempt ).toBeLessThan( 20 );
-			await page.waitForTimeout( 500 );
-		}
+		await expect( entry ).toContainText( 'Afterwards the plugin can be deleted while these tables are in the database, and the job history deletes this job with its log, the only record of their names.' );
+		await expect( entry.getByRole( 'button', { name: 'Mark these tables as taken care of' } ) ).toBeDisabled();
+		await entry.getByRole( 'checkbox', { name: LEFT_CONFIRMATION } ).check();
+		expect( await markLeft( page, entry ) ).toMatchObject( [ 200, { done: { job, tables: [ table ] } } ] );
 		await expect( entry ).toHaveCount( 0 );
 		await expect( page.getByRole( 'heading', { name: 'Private tables left by a cleanup', exact: true } ) ).toHaveCount( 0 );
+		expect( storedJob( job ).data.database_left_done ).toMatchObject( { user: 1, via: 'rest' } );
+	} finally {
+		removeJobs( [ job ] );
+	}
+} );
+
+test( 'the mark of the tables that a cleanup left covers what the card showed, and the card is read again where the job names more', async ( { page } ) => {
+	const job = '20261126T140000Z-0d1705';
+	const first = '_bfr_r_' + 'c'.repeat( 32 ) + '_b1';
+	const later = '_bfr_r_' + 'c'.repeat( 32 ) + '_b3';
+	const entry = page.locator( '.bfr-left-tables' ).filter( { has: page.getByRole( 'heading', { name: job, exact: true } ) } );
+	// Kept by a cleanup on a server that the site no longer uses, where the heartbeat cannot see them gone.
+	const left = ( tables ) => wordpress( siteRoot(), '$container = new BackupsForRestic\\WordPress\\Container( WP_PLUGIN_DIR . "/backups-for-restic/backups-for-restic.php" ); $apply = new BackupsForRestic\\Jobs\\Job( $argv[2], BackupsForRestic\\Jobs\\JobType::DatabaseApply, "manual", time() - 120 ); $apply->state = BackupsForRestic\\Jobs\\JobState::Succeeded; $apply->finished_at = time() - 60; $apply->data = [ "restore" => "20261126T130000Z-0d16ff", "user" => 1, "database_rebuilt" => json_decode( $argv[3], true ), "database_left_on" => [ "database" => "bfr_moved", "server" => "7c4dd2a2-d1b4-11f1-9b6f-0242ac120002" ] ]; $container->jobs()->save( $apply );', [ job, JSON.stringify( tables ) ] );
+	try {
+		left( [ first ] );
+		await openBackups( page, 'restores' );
+		await expect( entry.locator( '.bfr-left-tables-names code' ) ).toHaveText( [ first ] );
+		// The cleanup, still running, names another table after the card was read, as the end of
+		// a cleanup over several ticks adds the tables rebuilt since it began. Before, the mark
+		// let go of both, and the page never showed the second.
+		left( [ first, later ] );
+		await entry.getByRole( 'checkbox', { name: LEFT_CONFIRMATION } ).check();
+		expect( await markLeft( page, entry ) ).toMatchObject( [ 409, { code: 'backups_for_restic_database_left_changed' } ] );
+		expect( storedJob( job ).data ).not.toHaveProperty( 'database_left_done' );
+		// The card read again shows both, says why nothing was marked, and asks for the
+		// confirmation again.
+		await expect( entry.locator( '.bfr-left-tables-names code' ) ).toHaveText( [ first, later ] );
+		await expect( entry ).toContainText( 'The private tables that this database restore lists are no longer those that were shown, so nothing was marked.' );
+		await expect( entry.getByRole( 'checkbox', { name: LEFT_CONFIRMATION } ) ).not.toBeChecked();
+		await expect( entry.getByRole( 'button', { name: 'Mark these tables as taken care of' } ) ).toBeDisabled();
+		// The card as it is now is marked.
+		await entry.getByRole( 'checkbox', { name: LEFT_CONFIRMATION } ).check();
+		expect( await markLeft( page, entry ) ).toMatchObject( [ 200, { done: { job, tables: [ first, later ] } } ] );
+		await expect( entry ).toHaveCount( 0 );
 		expect( storedJob( job ).data.database_left_done ).toMatchObject( { user: 1, via: 'rest' } );
 	} finally {
 		removeJobs( [ job ] );

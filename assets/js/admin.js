@@ -2608,13 +2608,13 @@
 		if ( answer.file_mods_disallowed && lacking.includes( 'update_core' ) ) {
 			return sprintf(
 				/* translators: %s: ID of the database apply job. */
-				__( 'This site does not allow changes to its files (DISALLOW_FILE_MODS, or a filter of file_mod_allowed). WordPress then gives no account the capability update_core, which a change of the database needs, so this page cannot mark these tables as taken care of here. On the command line, "wp backups-for-restic database-left %s --done" can, run without --user.', 'backups-for-restic' ),
+				__( 'This site does not allow changes to its files (DISALLOW_FILE_MODS, or a filter of file_mod_allowed). WordPress then gives no account the capability update_core, which a change of the database needs, so this page cannot mark these tables as taken care of here. On the command line, "wp backups-for-restic database-left %s" lists them with the command that marks them, run without --user.', 'backups-for-restic' ),
 				id,
 			);
 		}
 		return sprintf(
 			/* translators: 1: capabilities, 2: ID of the database apply job. */
-			__( 'This account lacks the capabilities %1$s, which a change of the database needs, so it cannot mark these tables as taken care of. An administrator who has them can, and so can "wp backups-for-restic database-left %2$s --done" on the command line, run without --user.', 'backups-for-restic' ),
+			__( 'This account lacks the capabilities %1$s, which a change of the database needs, so it cannot mark these tables as taken care of. An administrator who has them can, and so can the command that "wp backups-for-restic database-left %2$s" prints on the command line, run without --user.', 'backups-for-restic' ),
 			lacking.join( ', ' ),
 			id,
 		);
@@ -2622,26 +2622,55 @@
 
 	/**
 	 * The card of a database restore whose cleanup left private tables that its job still names:
-	 * where they are, their names, the log of the job and the control that ends the listing.
+	 * where they are, their names, the log of the job and the control that ends the listing. The
+	 * mark says beside it what it gives up and is offered once the administrator has confirmed
+	 * that the tables are taken care of; it names the digest of the entry that the card shows,
+	 * so it covers no table that the card did not show. Where the job names other tables by then,
+	 * it is refused: the page reads the list again, and the card that it builds for the entry as it
+	 * is now says why.
 	 *
-	 * @param {Object}     entry    Entry of the list of tables that cleanups left, with the list's `write_allowed`, `write_lacking` and `file_mods_disallowed`.
-	 * @param {() => void} reloaded Called when the listing ended, or may have: the page reads the lists again.
+	 * @param {Object}              entry    Entry of the list of tables that cleanups left, with its `digest` and the list's `write_allowed`, `write_lacking` and `file_mods_disallowed`.
+	 * @param {() => void}          reloaded Called when the listing ended, or may have: the page reads the lists again.
+	 * @param {Map<string, string>} notes    Texts by job ID for the card that the next reading builds.
 	 * @return {Element} Card.
 	 */
-	function leftCard( entry, reloaded ) {
+	function leftCard( entry, reloaded, notes ) {
 		const message = el( 'div', { role: 'status' } );
-		const done = entry.write_allowed ? button( __( 'Mark these tables as taken care of', 'backups-for-restic' ), function () {
+		if ( notes.has( entry.job ) ) {
+			replace( message, [ notice( 'warning', notes.get( entry.job ), false ) ] );
+			notes.delete( entry.job );
+		}
+		const confirmed = el( 'input', { type: 'checkbox' } );
+		const done = button( __( 'Mark these tables as taken care of', 'backups-for-restic' ), function () {
 			done.disabled = true;
-			api( '/database-changes/' + encodeURIComponent( entry.job ) + '/left-done', { method: 'POST' } ).then( reloaded ).catch( function ( error ) {
-				done.disabled = false;
+			confirmed.disabled = true;
+			api( '/database-changes/' + encodeURIComponent( entry.job ) + '/left-done', { method: 'POST', data: { digest: entry.digest } } ).then( reloaded ).catch( function ( error ) {
+				confirmed.disabled = false;
+				done.disabled = ! confirmed.checked;
 				const lost = ! error || ! error.data || 'number' !== typeof error.data.status;
-				replace( message, [ notice( 'error', lost ? __( 'The answer did not arrive, so the tables may or may not be marked as taken care of. This tab asks the server again: if they were, this restore is no longer listed; if not, mark them again.', 'backups-for-restic' ) : errorText( error ), false ) ] );
-				// A lost answer, or an end that another request or the heartbeat made: the lists say what is the case.
-				if ( lost || 'backups_for_restic_database_left_missing' === error.code ) {
+				const text = lost ? __( 'The answer did not arrive, so the tables may or may not be marked as taken care of. This tab asks the server again: if they were, this restore is no longer listed; if not, mark them again.', 'backups-for-restic' ) : errorText( error );
+				replace( message, [ notice( 'error', text, false ) ] );
+				// Names that the job gained since the list was read: the card of the list read again
+				// shows them, and why nothing was marked.
+				const changed = ! lost && 'backups_for_restic_database_left_changed' === error.code;
+				if ( changed ) {
+					notes.set( entry.job, text );
+				}
+				// A lost answer, an end that another request or the heartbeat made, or other names: the lists say what is the case.
+				if ( lost || changed || 'backups_for_restic_database_left_missing' === error.code ) {
 					reloaded();
 				}
 			} );
-		} ) : notice( 'info', leftRefused( entry, entry.job ), false );
+		} );
+		done.disabled = true;
+		confirmed.addEventListener( 'change', function () {
+			done.disabled = ! confirmed.checked;
+		} );
+		const controls = entry.write_allowed ? [
+			el( 'p', {}, [ __( 'Afterwards the plugin can be deleted while these tables are in the database, and the job history deletes this job with its log, the only record of their names.', 'backups-for-restic' ) ] ),
+			el( 'p', {}, [ el( 'label', {}, [ confirmed, ' ', __( 'I have taken care of these tables: dropped them by hand, or keep them knowingly.', 'backups-for-restic' ) ] ) ] ),
+			done,
+		] : [ notice( 'info', leftRefused( entry, entry.job ), false ) ];
 		return el( 'section', { className: 'bfr-card bfr-left-tables' }, [
 			el( 'h3', {}, [ entry.job ] ),
 			el( 'p', {}, [ __( 'Its cleanup kept these tables: it could not prove them to be its copies, or they were rebuilt after the exchange. The plugin drops none of them. They are listed until the heartbeat sees them gone from the database that held them, or until they are marked as taken care of.', 'backups-for-restic' ) ] ),
@@ -2651,7 +2680,7 @@
 			] ),
 			databaseTables( 'bfr-left-tables-names', [ __( 'Private table to check', 'backups-for-restic' ) ], entry.tables, ( name ) => [ el( 'code', {}, [ untrusted( name ) ] ) ] ),
 			jobLogButton( entry.job ),
-			done, message,
+			...controls, message,
 		] );
 	}
 
@@ -2761,6 +2790,9 @@
 		const foreignCards = new Map();
 		const discardedCards = new Map();
 		const leftCards = new Map();
+		// What the card of a job whose mark was refused for other names says, by job ID, until the
+		// next reading of the lists builds it (leftCard()).
+		const leftNotes = new Map();
 		// The discards whose answer did not arrive, by job ID: how many readings of the lists have
 		// answered since, and how to offer each review that waits for it again or to close it. An
 		// ID leaves when an answer or a list shows what became of the binding, or when the page
@@ -3002,7 +3034,9 @@
 					...( cards.length || partial.length ? [ foreignIntro, ...partial, ...cards ] : [] ),
 					...( discards.length ? [ discardedHeading, discardedIntro, ...discards ] : [] ),
 				] : [] );
-				const kept = keyedCards( leftCards, ( response.left || [] ).map( ( entry ) => ( { ...entry, ...allowed } ) ), ( entry ) => leftCard( entry, load ) );
+				const kept = keyedCards( leftCards, ( response.left || [] ).map( ( entry ) => ( { ...entry, ...allowed } ) ), ( entry ) => leftCard( entry, load, leftNotes ) );
+				// A note whose card was not built anew, as its entry did not change, is shown on it already.
+				leftNotes.clear();
 				place( leftHistory, kept.length ? [ leftHeading, leftIntro, ...kept ] : [] );
 				settle( response );
 				return null;

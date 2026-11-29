@@ -752,13 +752,19 @@ final class CliCommand {
 	 *
 	 * [--done]
 	 * : Mark the tables of this job as taken care of, for example after you dropped them on a
-	 * database server that the site no longer uses. They are no longer listed, and the job
-	 * history prunes the job as any other, with its log.
+	 * database server that the site no longer uses, or for tables that you keep. They are no
+	 * longer listed: afterwards the plugin can be deleted while they are in the database, and the
+	 * job history deletes the job as any other, with its log, the only record of their names.
+	 * Needs --digest.
+	 *
+	 * [--digest=<digest>]
+	 * : With --done: the digest that the listing of this job printed. The mark covers the tables
+	 * that the listing with this digest showed, and is refused where the job names others now.
 	 *
 	 * ## EXAMPLES
 	 *
 	 *     wp backups-for-restic database-left
-	 *     wp backups-for-restic database-left 20261120T000000Z-0a0b0c --done
+	 *     wp backups-for-restic database-left 20261120T000000Z-0a0b0c --done --digest=<digest>
 	 *
 	 * @subcommand database-left
 	 * @param list<string>              $args Apply job.
@@ -771,6 +777,11 @@ final class CliCommand {
 			if ( null === $id ) {
 				\WP_CLI::error( __( '--done needs the ID of the database apply job whose tables are taken care of. Nothing was changed.', 'backups-for-restic' ) );
 			}
+			// The mark covers what a listing showed: without its digest, there is nothing it covers.
+			$given = $assoc_args['digest'] ?? null;
+			if ( ! is_string( $given ) || 1 !== preg_match( '/\A[0-9a-f]{64}\z/', $given ) ) {
+				\WP_CLI::error( __( '--done needs --digest with the digest that the listing of this job printed: 64 characters, the digits 0 to 9 and the letters a to f. Nothing was changed.', 'backups-for-restic' ) );
+			}
 			$user = get_current_user_id();
 			if ( $user > 0 && ! RestRoutes::database_writes_allowed() ) {
 				\WP_CLI::error( __( 'The selected WordPress user may not change the database of this site.', 'backups-for-restic' ) );
@@ -781,7 +792,7 @@ final class CliCommand {
 				\WP_CLI::error( $texts['message'] . ' ' . $texts['hint'] );
 			}
 			try {
-				$entry = $service->left_done( $id, $user, 'wp-cli' );
+				$entry = $service->left_done( $id, $user, 'wp-cli', $given );
 			} catch ( PluginException $refused ) {
 				self::discard_refused( $refused );
 			} finally {
@@ -821,6 +832,16 @@ final class CliCommand {
 			foreach ( $entry['tables'] as $table ) {
 				\WP_CLI::line( '  ' . SnapshotBrowser::printable( $table ) );
 			}
+			/* translators: %s: SHA-256 digest of the listing of one job. */
+			\WP_CLI::line( sprintf( __( 'Digest of this listing: %s', 'backups-for-restic' ), $entry['digest'] ) );
+			\WP_CLI::line(
+				sprintf(
+					/* translators: 1: ID of the database apply job, 2: SHA-256 digest of the listing. */
+					__( 'Once they are taken care of, "wp backups-for-restic database-left %1$s --done --digest=%2$s" marks them so. Afterwards the plugin can be deleted while they are in the database, and the job history deletes this job with its log, the only record of their names.', 'backups-for-restic' ),
+					$entry['job'],
+					$entry['digest']
+				)
+			);
 		}
 	}
 

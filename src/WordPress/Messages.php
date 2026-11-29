@@ -472,6 +472,10 @@ final class Messages {
 				'message' => __( 'This database restore lists no private tables that its cleanup left.', 'backups-for-restic' ),
 				'hint'    => __( 'Its tables were marked as taken care of already, the heartbeat found them gone from the database that held them, or its cleanup left none.', 'backups-for-restic' ),
 			],
+			'database_left_changed' => [
+				'message' => __( 'The private tables that this database restore lists are no longer those that were shown, so nothing was marked.', 'backups-for-restic' ),
+				'hint'    => __( 'Its cleanup named more tables after they were listed, or the database or the server that holds them changed. Check the tables as they are listed now, then mark them again: the Restores tab reads the list again by itself, and "wp backups-for-restic database-left" prints it with its new digest.', 'backups-for-restic' ),
+			],
 			'database_discard_unexpected' => [
 				'message' => __( 'An unexpected error stopped the review or the discard of this binding, so the binding was not discarded.', 'backups-for-restic' ),
 				'hint'    => __( 'The plugin recorded nothing about this error. Open the review of the discard again; if the error comes back, "wp backups-for-restic database-discard" with the ID of the database restore job prints its details. Please report it.', 'backups-for-restic' ),

@@ -845,6 +845,23 @@ taken care of (`POST /database-changes/{id}/left-done`,
 `wp backups-for-restic database-left <apply-job> --done`, under the runner lock, as the mark of
 a discarded binding). Absence from another server proves nothing: after a migration or a
 failover only the mark lets them go. A later cleanup that names more tables lists the job again.
+
+The mark covers what the list showed, as a discard is bound to its review (since 2026-11-30).
+Each entry of the list carries a digest over the job, the database and the server that held the
+tables, and their names (`DatabaseReview::digest()`, version 1 of its own); the page sends it
+with the mark, and `--done` needs it as `--digest`, which the listing prints. The mark compares
+it with the entry as it stands, under the runner lock, and refuses one that differs with
+`database_left_changed`, marking nothing; the page then reads the list again. A cleanup that
+runs over several ticks adds names to its job while the job is listed: `kept()` names the
+rebuilt tables when it first reads the generation, and the end of the cleanup adds those that
+it found then and those of `left()`. It holds the runner lock while it does, so a digest compared
+under that lock covers no name that the request did not show. Until then the mark took the job
+alone and covered whatever the job named when it arrived: a list read while a cleanup still ran,
+and a mark sent after it ended, let go of names that the page never showed, and uninstall then
+went on with those tables there. The page and the command say beside the mark what it gives up,
+and the page offers it once the administrator has confirmed that the tables are taken care of.
+It asks for no password: it changes nothing in the database, needs the capabilities of a
+database write, and the mark of a discarded binding asks for none either.
 Names that an earlier version recorded without their place have the place of the binding while
 it is there, and none after it: only the mark lets those go.
 

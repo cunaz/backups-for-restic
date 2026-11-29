@@ -691,10 +691,17 @@ them, and `wp backups-for-restic database-left` prints them; the job history kee
 its warnings and its log, as long as they are listed. Drop by hand only those that you have
 verified to be the restore's copies: a table with one of these names may be another one. The
 listing ends by itself once the heartbeat sees none of them in that database on that server any
-more. Choose **Mark these tables as taken care of**, or run
-`wp backups-for-restic database-left <apply-job-id> --done`, for tables that you keep, and for
-those that you dropped on a server that the site no longer uses: the plugin cannot see them gone
-there, and their absence from the server that the site uses now proves nothing. Deleting the
+more. Mark them as taken care of for tables that you keep, and for those that you dropped on a
+server that the site no longer uses: the plugin cannot see them gone there, and their absence
+from the server that the site uses now proves nothing. Afterwards the plugin can be deleted
+while they are in the database, and the job history deletes the job with its log, the only
+record of their names. On the Restores tab, confirm that you have taken care of them, then
+choose **Mark these tables as taken care of**. On the command line,
+`wp backups-for-restic database-left <apply-job-id>` prints the digest of the listing, and
+`wp backups-for-restic database-left <apply-job-id> --done --digest=<digest>` marks them. The
+mark covers the tables that were shown: where a cleanup that was still running named more
+since, it is refused, nothing is marked, and the tab reads the list again; list them again on
+the command line for the new digest. Deleting the
 plugin is refused while one of them is in the database that the site uses, also after the
 heartbeat has forgotten their binding, since afterwards no record would name them: drop them, or
 mark those that you keep, then retry. Where the site uses another database server than the one

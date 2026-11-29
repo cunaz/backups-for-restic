@@ -1199,6 +1199,7 @@ final class DatabaseChangesTest extends TestCase {
 				'database' => 'site',
 				'server'   => self::UUID,
 				'tables'   => [ $here, $also ],
+				'digest'   => self::left_digest( $left->id, 'site', self::UUID, [ $here, $also ] ),
 			],
 			[
 				'job'      => $elsewhere->id,
@@ -1206,6 +1207,7 @@ final class DatabaseChangesTest extends TestCase {
 				'database' => 'site',
 				'server'   => self::OTHER,
 				'tables'   => [ $moved ],
+				'digest'   => self::left_digest( $elsewhere->id, 'site', self::OTHER, [ $moved ] ),
 			],
 		];
 		self::assertSame( $entries, $changes->left_listed() );
@@ -1231,9 +1233,9 @@ final class DatabaseChangesTest extends TestCase {
 			$this->jobs->get( $left->id )?->data['database_left_done'] ?? null
 		);
 		self::assertSame( [ $entries[1] ], $gone->left_listed() );
-		self::refused( 'database_left_missing', fn () => $gone->left_done( $left->id, 9, 'rest' ) );
+		self::refused( 'database_left_missing', fn () => $gone->left_done( $left->id, 9, 'rest', $entries[0]['digest'] ) );
 		// The other only an administrator can let go, as after dropping it on the other server.
-		self::assertSame( $entries[1], $gone->left_done( $elsewhere->id, 9, 'wp-cli' ) );
+		self::assertSame( $entries[1], $gone->left_done( $elsewhere->id, 9, 'wp-cli', $entries[1]['digest'] ) );
 		self::assertSame(
 			[
 				'at'   => $this->clock->seconds,
@@ -1254,14 +1256,83 @@ final class DatabaseChangesTest extends TestCase {
 			[ end( $logged )['message'] ?? null, end( $logged )['context'] ?? null ]
 		);
 		self::assertSame( [], $gone->left_listed() );
-		self::refused( 'database_left_missing', fn () => $gone->left_done( $elsewhere->id, 9, 'rest' ) );
-		self::refused( 'database_left_missing', fn () => $gone->left_done( '20991231T235959Z-ffffff', 9, 'rest' ) );
+		self::refused( 'database_left_missing', fn () => $gone->left_done( $elsewhere->id, 9, 'rest', $entries[1]['digest'] ) );
+		self::refused( 'database_left_missing', fn () => $gone->left_done( '20991231T235959Z-ffffff', 9, 'rest', $entries[1]['digest'] ) );
 		self::assertTrue( $gone->expire( true, microtime( true ) + 5 ), 'Uninstall goes on.' );
 		// The job history prunes both as any other.
 		$backup        = new Job( '20260102T000000Z-cccccc', JobType::Backup, 'schedule', $this->clock->seconds );
 		$backup->state = JobState::Succeeded;
 		$this->jobs->save( $backup );
 		self::assertSame( 2, $this->jobs->prune( 1, $this->clock->seconds ) );
+	}
+
+	/**
+	 * The digest of an entry of the tables that cleanups left, over what the list shows of it and
+	 * the mark names: the job, the database, the server and the names.
+	 *
+	 * @param list<string> $tables Names.
+	 */
+	private static function left_digest( string $job, string $database, string $server, array $tables ): string {
+		return DatabaseReview::digest( 1, [ 'left', $job, $database, $server, $tables ] );
+	}
+
+	public function test_the_mark_of_left_tables_covers_only_what_the_list_showed(): void {
+		$first   = '_bfr_r_' . str_repeat( 'a', 32 ) . '_b0';
+		$later   = '_bfr_r_' . str_repeat( 'a', 32 ) . '_b4';
+		$place   = [
+			'database' => 'site',
+			'server'   => self::OTHER,
+		];
+		$job     = $this->owner(
+			'20260101T000001Z-aaaaaa',
+			[
+				'database_rebuilt' => [ $first ],
+				'database_left_on' => $place,
+			],
+			JobState::Succeeded
+		);
+		$changes = $this->changes( $this->server() );
+		$shown   = $changes->left_listed()[0];
+		self::assertSame( self::left_digest( $job->id, 'site', self::OTHER, [ $first ] ), $shown['digest'] );
+		// The cleanup, still running, names another table after the list was read, as its end adds
+		// the tables rebuilt since it began. Before, the mark took the job alone and let go of both.
+		$saved = $this->jobs->get( $job->id );
+		self::assertNotNull( $saved );
+		$saved->data['database_rebuilt'] = [ $first, $later ];
+		$this->jobs->save( $saved );
+		self::refused( 'database_left_changed', fn () => $changes->left_done( $job->id, 9, 'rest', $shown['digest'] ) );
+		self::refused( 'database_left_changed', fn () => $changes->left_done( $job->id, 9, 'rest', '' ) );
+		self::assertArrayNotHasKey( 'database_left_done', $this->jobs->get( $job->id )?->data ?? [] );
+		$now = $changes->left_listed();
+		self::assertSame( [ [ $first, $later ] ], array_column( $now, 'tables' ), 'Both are still listed.' );
+		self::assertSame( self::left_digest( $job->id, 'site', self::OTHER, [ $first, $later ] ), $now[0]['digest'] );
+		// The same names in another database, or on another server, are another entry.
+		foreach ( [ [ 'site2', self::OTHER ], [ 'site', self::UUID ] ] as [ $database, $server ] ) {
+			$moved = $this->jobs->get( $job->id );
+			self::assertNotNull( $moved );
+			$moved->data['database_left_on'] = [
+				'database' => $database,
+				'server'   => $server,
+			];
+			$this->jobs->save( $moved );
+			self::assertSame( self::left_digest( $job->id, $database, $server, [ $first, $later ] ), $changes->left_listed()[0]['digest'] );
+			self::refused( 'database_left_changed', fn () => $changes->left_done( $job->id, 9, 'rest', $now[0]['digest'] ) );
+		}
+		$back = $this->jobs->get( $job->id );
+		self::assertNotNull( $back );
+		$back->data['database_left_on'] = $place;
+		$this->jobs->save( $back );
+		// The entry as it is now, which the list read again shows, is marked.
+		self::assertSame( $now[0], $changes->left_done( $job->id, 9, 'rest', $now[0]['digest'] ) );
+		self::assertSame(
+			[
+				'at'   => $this->clock->seconds,
+				'user' => 9,
+				'via'  => 'rest',
+			],
+			$this->jobs->get( $job->id )?->data['database_left_done'] ?? null
+		);
+		self::assertSame( [], $changes->left_listed() );
 	}
 
 	public function test_each_job_that_names_left_tables_is_let_go_or_refuses_uninstall_by_its_own_tables(): void {
@@ -1350,7 +1421,7 @@ final class DatabaseChangesTest extends TestCase {
 		$directory = $this->jobs->directory( $job );
 		chmod( $directory, 0500 );
 		try {
-			self::refused_storage( fn () => $changes->left_done( $job->id, 9, 'rest' ) );
+			self::refused_storage( fn () => $changes->left_done( $job->id, 9, 'rest', $changes->left_listed()[0]['digest'] ) );
 		} finally {
 			chmod( $directory, 0700 );
 		}

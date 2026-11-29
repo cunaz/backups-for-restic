@@ -52,7 +52,7 @@ defined( 'ABSPATH' ) || exit;
  * @phpstan-type Forgotten array{job:string,database:string,server:string,tables:list<string>,until:int}
  * @phpstan-type Discarded array{job:string,restore:string,at:int,via:string,database:string,server:string,tables:list<string>,until:int}
  * @phpstan-type Foreign array{job:string,restore:string,generation:'applied'|'undone'|null,retained_until:int|null}
- * @phpstan-type Left array{job:string,restore:string,database:string,server:string,tables:list<string>}
+ * @phpstan-type Left array{job:string,restore:string,database:string,server:string,tables:list<string>,digest:string}
  * @phpstan-type DiscardReview array{job:string,restore:string,database:string,server:string,connected:array{database:string,server:string},tables:list<string>,generation:'applied'|'undone'|null,retained_until:int|null,undo_until:int|null,kept:list<string>,digest:string,applicable:true}
  */
 final readonly class DatabaseChanges implements StepProvider {
@@ -65,7 +65,7 @@ final readonly class DatabaseChanges implements StepProvider {
 	public const array DISCARD_KEPT = [ 'live_database', 'private_tables', 'job_record' ];
 
 	/** Codes of a refused review or discard of a binding, or of the end of its listing, which say what is the case. */
-	public const array DISCARD_REFUSALS = [ 'database_binding_missing', 'database_binding_discarded', 'database_binding_verified', 'database_binding_unverified', 'database_binding_busy', 'database_discard_changed', 'database_discarded_missing', 'database_left_missing', 'job_unreadable', 'job_inaccessible' ];
+	public const array DISCARD_REFUSALS = [ 'database_binding_missing', 'database_binding_discarded', 'database_binding_verified', 'database_binding_unverified', 'database_binding_busy', 'database_discard_changed', 'database_discarded_missing', 'database_left_missing', 'database_left_changed', 'job_unreadable', 'job_inaccessible' ];
 
 	/**
 	 * Codes of a review or discard of a binding that failed, which say what failed: any other
@@ -80,6 +80,13 @@ final readonly class DatabaseChanges implements StepProvider {
 	 * no longer confirmed (database_discard_changed) and has to be opened again.
 	 */
 	private const int DISCARD_VERSION = 2;
+
+	/**
+	 * Version of what the digest of an entry of the tables that a cleanup left covers
+	 * (DatabaseReview::digest()): the job, the database and the server that held them, and their
+	 * names. The mark names it (left_done()), so that it covers what the list showed.
+	 */
+	private const int LEFT_VERSION = 1;
 
 	/**
 	 * Errors after which a session is gone and its last statement's outcome unknown: the
@@ -624,23 +631,32 @@ final readonly class DatabaseChanges implements StepProvider {
 	 * administrator says that they are taken care of, for example dropped by hand on a server
 	 * that the site no longer uses. The job records who said so and when, and the job history
 	 * prunes it as any other; a later cleanup that names more tables lists them again. The
-	 * caller holds the runner lock, as for discarded_done().
+	 * caller holds the runner lock, as for discarded_done(). The mark covers what the list
+	 * showed: it names the digest of the entry that was shown (left_entry()), and where the
+	 * entry is no longer that one, it is refused, and nothing is marked. A cleanup that runs over
+	 * several ticks adds names to its job while the job is listed, under the runner lock, so a
+	 * digest compared under that lock covers no name that the list did not show; until
+	 * 2026-11-30 the mark covered whatever the job named when it arrived.
 	 *
 	 * @param string $apply Database apply whose cleanup left the tables.
 	 * @param int    $user Confirming WordPress user, 0 from WP-CLI without a user.
 	 * @param string $via Where it was confirmed: rest or wp-cli.
+	 * @param string $digest Digest of the entry that the list showed.
 	 * @return Left The entry that is no longer listed.
-	 * @throws JobConflict With the code database_left_missing if the job lists no such tables.
+	 * @throws JobConflict With the code database_left_missing if the job lists no such tables, database_left_changed if the entry is no longer the one that the digest names.
 	 * @throws StorageFailed With the code database_discard_storage if the jobs could not be read or the decision could not be recorded.
 	 */
-	public function left_done( string $apply, int $user, string $via ): array {
+	public function left_done( string $apply, int $user, string $via, string $digest ): array {
 		try {
 			return $this->staging->guard(
-				function () use ( $apply, $user, $via ): array {
+				function () use ( $apply, $user, $via, $digest ): array {
 					$job   = $this->jobs->get( $apply );
 					$entry = null === $job ? null : self::left_entry( $job );
 					if ( null === $job || null === $entry ) {
 						JobConflict::raise( 'This job lists no private tables that its cleanup left.', [ 'code' => 'database_left_missing' ] );
+					}
+					if ( ! hash_equals( $entry['digest'], $digest ) ) {
+						JobConflict::raise( 'The private tables that this job names are no longer those that were listed.', [ 'code' => 'database_left_changed' ] );
 					}
 					$job->data['database_left_done'] = [
 						'at'   => $this->clock->now()[0],
@@ -667,7 +683,8 @@ final readonly class DatabaseChanges implements StepProvider {
 	/**
 	 * The entry of a database apply in the list of tables that cleanups left: while its job
 	 * names any (JobStore::left_tables()), with the database and the server that held them, or
-	 * empty strings where no record says (DatabaseGeneration::left_place()).
+	 * empty strings where no record says (DatabaseGeneration::left_place()), and the digest over
+	 * the job, the database, the server and the names that the mark names (left_done()).
 	 *
 	 * @param Job $job Job.
 	 * @return Left|null The entry, or null if the job lists no such tables.
@@ -677,13 +694,16 @@ final readonly class DatabaseChanges implements StepProvider {
 		if ( [] === $tables ) {
 			return null;
 		}
-		$place = DatabaseGeneration::left_place( $job );
+		$place    = DatabaseGeneration::left_place( $job );
+		$database = $place['database'] ?? '';
+		$server   = $place['server'] ?? '';
 		return [
 			'job'      => $job->id,
 			'restore'  => self::text( $job, 'restore' ),
-			'database' => $place['database'] ?? '',
-			'server'   => $place['server'] ?? '',
+			'database' => $database,
+			'server'   => $server,
 			'tables'   => $tables,
+			'digest'   => DatabaseReview::digest( self::LEFT_VERSION, [ 'left', $job->id, $database, $server, $tables ] ),
 		];
 	}
 

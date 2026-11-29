@@ -314,7 +314,11 @@ All notable changes are documented here. The format follows
   prints them, and deleting the plugin is refused while one of them is in the database. The
   names are let go once the heartbeat sees the tables gone from the database and the server that
   held them, or once the administrator marks them as taken care of; their absence from another
-  server proves nothing.
+  server proves nothing. The mark covers the tables that were shown: the list gives each entry
+  a digest, which the Restores tab sends with the mark and `--done` takes as `--digest`, and a
+  mark of an entry that a cleanup has added names to since is refused. The tab and the command
+  say beside the mark that afterwards the plugin can be deleted while the tables are there and
+  that the job history deletes the job with its log, and the tab asks for a confirmation.
 - A live database restore brings back the roles, the active plugins and the scheduled events
   of the backup. Before, it kept those of the running site, so a change made after the
   backup survived the restore: a capability given to a role reached every restored account,
