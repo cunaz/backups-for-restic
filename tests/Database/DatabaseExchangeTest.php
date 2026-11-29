@@ -3879,4 +3879,20 @@ final class DatabaseExchangeTest extends TestCase {
 			self::assertSame( 'database_tables_left', $refused->context()['code'] ?? null );
 		}
 	}
+
+	public function test_a_row_limit_of_the_session_leaves_no_table_of_a_forgotten_binding_unnamed(): void {
+		$this->mysql_only();
+		$services = $this->services();
+		$job      = $this->import_binding( $services, [ 'fingerprint' => str_repeat( 'c', 64 ) ] );
+		$own      = $this->tables_of( $job->data['database_owner']['token'] );
+		sort( $own, SORT_STRING );
+		self::assertGreaterThan( 2, count( $own ) );
+		// Before, the search listed two of the six tables, named them, and forgot the binding with
+		// the other four named nowhere.
+		self::assertTrue( $this->under_row_limit( 2, fn (): bool => $services['changes']->expire( false, microtime( true ) + 30 ) ) );
+		$saved = $services['jobs']->get( $job->id );
+		self::assertNotNull( $saved );
+		self::assertArrayNotHasKey( 'database_owner', $saved->data );
+		self::assertSame( $own, $saved->data['database_left'] ?? null );
+	}
 }

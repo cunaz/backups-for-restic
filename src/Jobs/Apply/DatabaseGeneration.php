@@ -517,7 +517,8 @@ final readonly class DatabaseGeneration {
 		unset( $others[ $data['token'] ] );
 		$private = [];
 		$left    = [];
-		$rows    = $connection->rows( "SELECT TABLE_NAME, TABLE_COMMENT FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND ( LEFT( TABLE_NAME, 7 ) = '_bfr_r_' OR LEFT( TABLE_NAME, 6 ) = 'bfr_r_' )" );
+		// A limit of its own: one that the session inherited would leave tables out (present()).
+		$rows = $connection->rows( "SELECT TABLE_NAME, TABLE_COMMENT FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND ( LEFT( TABLE_NAME, 7 ) = '_bfr_r_' OR LEFT( TABLE_NAME, 6 ) = 'bfr_r_' ) LIMIT 18446744073709551615" );
 		foreach ( $rows as $row ) {
 			$name = $row['TABLE_NAME'] ?? null;
 			if ( ! is_string( $name ) || 1 !== preg_match( JobStore::PRIVATE_TABLE, $name, $named ) || isset( $others[ $named[1] ] ) ) {
