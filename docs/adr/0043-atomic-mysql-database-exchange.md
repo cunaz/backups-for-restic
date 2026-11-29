@@ -397,9 +397,14 @@ database could not get rid of the binding. Since then:
   place of the first), and no answer of the list of undoable changes, also an older one, puts an
   undo card on the page for a job that an answer showed as discarded. An answer to a
   reading sent before the latest that a change on the page asked for changes nothing, and
-  neither does an answer to a list that shows the answer of a newer reading already, so that
+  neither does an answer to a list that shows the list of a newer reading already, so that
   an older answer cannot put back the card of a binding that a discard forgot meanwhile, nor
-  count as a reading after a lost answer. After a refusal of a review or a confirmation that
+  count as a reading after a lost answer. A newer reading whose list failed or has not answered
+  showed nothing of it: a list that answers after it is shown, with the outcome that it may
+  carry, and only a list of bindings that is shown ends a row of failed readings (since
+  2026-11-30; before, a failure counted as the newer list, and a late list that it made the older
+  one set the count back before it was dropped, so that with late and failed lists in turn the
+  page asked without end and never showed the outcome). After a refusal of a review or a confirmation that
   says that a binding is gone or not as the lists showed it (`database_binding_discarded`,
   `database_binding_missing`, `database_binding_verified`, `database_discard_changed`, and the
   codes of a record that cannot be read), and after an undo preview or confirmation answered

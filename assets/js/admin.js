@@ -2808,7 +2808,8 @@
 		// The jobs of the latest answer of the list of undoable database changes that was shown.
 		let changes = null;
 		// The readings of the lists, numbered: the newest one, the first one sent after the latest
-		// load(), and for each list the reading whose answer it shows.
+		// load(), and for each list the reading whose list it shows: an error that a reading's
+		// answer showed in its place counts for nothing (read()).
 		let readings = 0;
 		let fresh = 0;
 		const applied = { undo: 0, changes: 0, bindings: 0, restores: 0 };
@@ -2985,32 +2986,42 @@
 		// where another list of that reading has not answered; such an answer of an older reading
 		// leaves the newer one to decide. After FAILED_READINGS readings in a row whose list of
 		// bindings failed or did not answer in time, it stops as well. Either way each review that
-		// waits for an outcome is offered again with why.
+		// waits for an outcome is offered again with why. A list that answers late is dropped only
+		// where the list of a newer reading has been shown: a newer reading whose list failed, or
+		// has not answered, showed nothing of it, so the late list, which may carry the outcome, is
+		// shown. Only a list of bindings that is shown ends a row of failed readings. Until
+		// 2026-11-30 a failure counted as shown, and a late list that it made the older one set the
+		// count back before it was dropped: with late and failed lists in turn, the page asked
+		// without end and never showed the outcome that every other answer carried.
 		function read() {
 			const generation = ++readings;
-			function take( key ) {
+			// Whether this reading's answer to a list is shown: a list where no newer one has been
+			// shown, an error where no newer list has been. Only a list counts as shown.
+			function take( key, shown ) {
 				if ( generation < fresh || generation < applied[ key ] ) {
 					return false;
 				}
-				applied[ key ] = generation;
+				if ( shown ) {
+					applied[ key ] = generation;
+				}
 				return true;
 			}
 			const undoAnswer = api( '/undo' ).then( function ( response ) {
-				if ( take( 'undo' ) ) {
+				if ( take( 'undo', true ) ) {
 					const cards = keyedCards( undoCards, response.jobs, undoCard );
 					place( history, cards.length ? [ undoHeading, ...cards ] : [] );
 				}
 			} ).catch( function ( error ) {
-				if ( take( 'undo' ) ) {
+				if ( take( 'undo', false ) ) {
 					place( history, [ notice( 'error', errorText( error ) ) ] );
 				}
 			} );
 			const changesAnswer = api( '/database-changes' ).then( function ( response ) {
-				if ( take( 'changes' ) ) {
+				if ( take( 'changes', true ) ) {
 					showChanges( response.jobs );
 				}
 			} ).catch( function ( error ) {
-				if ( take( 'changes' ) ) {
+				if ( take( 'changes', false ) ) {
 					changes = null;
 					place( databaseHistory, [ notice( 'error', errorText( error ) ) ] );
 				}
@@ -3019,10 +3030,10 @@
 			let answered = false;
 			const bindingsAnswer = api( '/database-changes/foreign' ).then( function ( response ) {
 				answered = true;
-				failures = 0;
-				if ( ! take( 'bindings' ) ) {
+				if ( ! take( 'bindings', true ) ) {
 					return null;
 				}
+				failures = 0;
 				response.discarded.forEach( ( entry ) => forget( entry.job ) );
 				const cards = keyedCards( foreignCards, response.jobs, foreignCard );
 				const partial = response.complete ? [] : [ notice( 'warning', __( 'The database server could not be asked about every database restore that keeps private tables, so this list may be incomplete. Reload the page to ask again.', 'backups-for-restic' ), false ) ];
@@ -3041,7 +3052,7 @@
 				settle( response );
 				return null;
 			} ).catch( function ( error ) {
-				if ( take( 'bindings' ) ) {
+				if ( take( 'bindings', false ) ) {
 					// One answer holds both lists: the error stands for both.
 					place( foreignHistory, [ notice( 'error', errorText( error ) ) ] );
 					place( leftHistory, [] );
@@ -3052,11 +3063,11 @@
 				return error || {};
 			} );
 			const stagedAnswer = api( '/restores' ).then( function ( response ) {
-				if ( take( 'restores' ) ) {
+				if ( take( 'restores', true ) ) {
 					render( response );
 				}
 			} ).catch( function ( error ) {
-				if ( take( 'restores' ) ) {
+				if ( take( 'restores', false ) ) {
 					place( list, [ notice( 'error', errorText( error ) ), button( __( 'Try again', 'backups-for-restic' ), load ) ] );
 				}
 			} );

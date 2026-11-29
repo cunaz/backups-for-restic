@@ -2216,6 +2216,60 @@ test( 'the Restores tab stops reading the lists after ten readings in a row that
 	}
 } );
 
+test( 'a list of bindings that answers after a newer one failed is shown, with the outcome of the discard', async ( { page } ) => {
+	// After a lost answer, the readings alternate: one whose list of bindings answers after its
+	// bound, which carries the outcome, and the next one, which the bound started and whose list
+	// fails at once. Before, the failure counted as the newer list shown, so the late list was
+	// dropped, and it set the count of failed readings back first: the page asked without end and
+	// never showed the outcome.
+	const id = '20261128T160000Z-0d3065';
+	const held = [];
+	try {
+		foreignBinding( id, 'bfr_moved', 'b' );
+		await page.clock.install();
+		await page.route( '**/*', ( route ) => route.fallback() );
+		await openBackups( page, 'restores' );
+		const url = new URL( page.url() ).origin;
+		const review = bindingToDiscard( page, id );
+		await review.getByRole( 'button', { name: 'Review the discard of this binding' } ).click();
+		await expect( review.locator( '.bfr-database-discard-tables code' ) ).toHaveCount( 7 );
+		const calls = await listCalls( page );
+		let lists = 0;
+		await page.route( isList, async ( route ) => {
+			if ( 1 === ++lists % 2 ) {
+				const response = await route.fetch();
+				await new Promise( ( resolve ) => held.push( resolve ) );
+				await route.fulfill( { response } );
+			} else {
+				await route.fulfill( { status: 500, json: { code: 'backups_for_restic_database_discard_storage', message: 'The plugin could not read or write the jobs in its private working directory.', data: { status: 500 } } } );
+			}
+		} );
+		await loseRecordedDiscard( page );
+		await pauseClock( page );
+		await confirmDiscard( page, id, url, ADMIN.password );
+		// The first reading's list is held: at the bound the next reading starts, and its list fails.
+		await expect.poll( async () => held.length ).toBe( 1 );
+		await page.clock.runFor( 10 * 3000 );
+		await expect.poll( async () => ( await calls() ).starts.length ).toBe( 2 );
+		await expect( page.getByRole( 'alert' ).filter( { hasText: 'The plugin could not read or write the jobs in its private working directory.' } ) ).toBeVisible();
+		await expect.poll( async () => ( await calls() ).open ).toBe( 1 );
+		// The late list arrives after the failure of the newer one: it is shown, with the outcome.
+		held.shift()();
+		await expect.poll( async () => ( await calls() ).open ).toBe( 0 );
+		await expect( page.locator( '.bfr-discarded' ).filter( { hasText: id } ) ).toContainText( 'The answer to the confirmation was lost, but the binding was discarded. Nothing was dropped.' );
+		await expect( discardedBinding( page, id ).locator( '.bfr-discarded-binding-tables code' ) ).toHaveCount( 7 );
+		await expect( page.locator( '.bfr-discard-unknown' ) ).toHaveCount( 0 );
+		// The outcome is known: the page asks no more.
+		await page.clock.runFor( 60 * 1000 );
+		expect( ( await calls() ).starts ).toHaveLength( 2 );
+	} finally {
+		while ( held.length ) {
+			held.shift()();
+		}
+		removeJobs( [ id ] );
+	}
+} );
+
 const isChanges = ( requestURL ) => /\/database-changes(?:[?&]|$)/.test( decodeURIComponent( requestURL.href ) );
 
 /**

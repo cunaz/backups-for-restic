@@ -486,7 +486,11 @@ on one site, without retries:
 - the private tables that a cleanup left: the card says what the mark gives up and offers it
   once they are confirmed as taken care of, and a mark of a job that named another table since
   the card was read is refused, the card read again shows that table and why nothing was
-  marked, and the confirmed mark of the card as it is now ends the listing.
+  marked, and the confirmed mark of the card as it is now ends the listing;
+- the readings of the Restores tab after a lost answer to a discard, on the page's clock: a
+  reading that never answers holds the next one for thirty seconds; a refusal of access ends the
+  readings; ten failed readings in a row end them with what to do; and a list of bindings that
+  answers after a newer reading failed is shown, with the outcome of the discard.
 
 The restore tests download the selected file, ZIP and report, and a restore of a snapshot
 that another client forgot after the page listed it says so in the restore's own words. On a

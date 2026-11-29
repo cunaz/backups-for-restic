@@ -170,8 +170,10 @@ All notable changes are documented here. The format follows
   discarded the binding, or the binding changed, and when the preview of an undo says that the
   exchange is no longer available, the tab reads its lists again, so that no card goes on
   offering what is gone. After a lost answer to marking the tables it reads the lists
-  again; an older answer to any list of the Restores tab that arrives after a newer one, or to
-  a reading sent before the page read the lists again after a change, changes nothing, and
+  again; an older answer to any list of the Restores tab that arrives after the list of a newer
+  one was shown, or to a reading sent before the page read the lists again after a change,
+  changes nothing, while a list that answers after a newer reading failed is shown, with the
+  outcome that it carries, and
   "Show the log of this job" reads the log once at a time. So does a row of the Logs tab, where
   a failed read showed nothing; it now says so in place of the log.
 - An end that does not fit into an integer, which only a change of a job document leaves, was
