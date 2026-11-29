@@ -20,6 +20,7 @@ use BackupsForRestic\Engine\Identity;
 use BackupsForRestic\Engine\IndexCache;
 use BackupsForRestic\Engine\Locking;
 use BackupsForRestic\Engine\MemoryBudget;
+use BackupsForRestic\Engine\RangeFile;
 use BackupsForRestic\Engine\Repository;
 use BackupsForRestic\Exception\BackendException;
 use BackupsForRestic\Exception\InvalidArgument;
@@ -27,6 +28,7 @@ use BackupsForRestic\Exception\IndexTooLarge;
 use BackupsForRestic\Exception\InsufficientDecodingMemory;
 use BackupsForRestic\Exception\LockConflict;
 use BackupsForRestic\Exception\NotFound;
+use BackupsForRestic\Exception\StorageFailed;
 use BackupsForRestic\Exception\UnsupportedRepository;
 use BackupsForRestic\Format\BlobType;
 use BackupsForRestic\Format\Chunker\RabinChunker;
@@ -765,9 +767,17 @@ final class CheckTest extends TestCase {
 		self::assertSame( 1, $result['counts']['error:pack_missing'], 'Counted once, not again when the sample is read.' );
 	}
 
+	/**
+	 * A transport error ends the tick, the lock stays, and the next tick goes on: once for a tree
+	 * that the walk loads, once for a range of a pack that the read downloads into the private
+	 * file, which is made before the download and removed when it fails.
+	 */
 	public function test_a_transport_error_ends_the_tick_and_the_check_resumes(): void {
-		$flaky = new class( $this->backend ) implements Backend {
+		$flaky    = new class( $this->backend ) implements Backend {
 			private bool $failed = false;
+
+			/** Whether a range failed, and whether its file was there when it did. */
+			public ?bool $range_file_made = null;
 
 			public function __construct( private readonly Backend $inner ) {
 			}
@@ -789,8 +799,8 @@ final class CheckTest extends TestCase {
 			}
 
 			public function load_to_file( ObjectType $type, string $name, int $offset, int $length, string $file ): void {
-				if ( ObjectType::Data === $type && ! $this->failed ) {
-					$this->failed = true;
+				if ( ObjectType::Data === $type && null === $this->range_file_made ) {
+					$this->range_file_made = is_file( $file );
 					throw new BackendException( 'Connection reset by peer.' );
 				}
 				$this->inner->load_to_file( $type, $name, $offset, $length, $file );
@@ -813,16 +823,21 @@ final class CheckTest extends TestCase {
 				$this->inner->list_to_file( $type, $file );
 			}
 		};
-		$work  = $this->work_dir();
-		$range = $work . '/' . CheckRun::RANGE_FILE;
-		$run   = CheckRun::start( Repository::open( $flaky, $this->repository->master_key(), new SystemRandom() ), $work, $this->identity, new SystemClock(), new SystemRandom(), 100 );
-		try {
-			$run->advance( INF );
-			self::fail( 'The transport error ends the tick.' );
-		} catch ( BackendException ) {
-			self::assertCount( 1, $this->backend->list( ObjectType::Locks ), 'The lock stays for the next tick.' );
-			self::assertFileDoesNotExist( $range, 'The private file of the range is removed when its download fails.' );
+		$work     = $this->work_dir();
+		$range    = $work . '/' . CheckRun::RANGE_FILE;
+		$unstable = Repository::open( $flaky, $this->repository->master_key(), new SystemRandom() );
+		$run      = CheckRun::start( $unstable, $work, $this->identity, new SystemClock(), new SystemRandom(), 100 );
+		for ( $tick = 0; $tick < 2; ++$tick ) {
+			try {
+				$run->advance( INF );
+				self::fail( 'The transport error ends the tick.' );
+			} catch ( BackendException ) {
+				self::assertCount( 1, $this->backend->list( ObjectType::Locks ), 'The lock stays for the next tick.' );
+				self::assertFileDoesNotExist( $range, 'The private file of the range is removed when its download fails.' );
+			}
+			$run = CheckRun::resume( $unstable, $work, $this->identity, new SystemClock() );
 		}
+		self::assertTrue( $flaky->range_file_made, 'A range failed, after its file was made.' );
 
 		// What a killed request left in place of the file, here a link, is removed and not followed.
 		$outside = dirname( $work ) . '/outside';
@@ -1687,10 +1702,98 @@ final class CheckTest extends TestCase {
 		try {
 			[ $result ] = $this->check_with_budget( static fn (): MemoryBudget => self::leaving( $room * 1048576 ) );
 			self::assertSame( [ 'error:pack_header:' . $name ], array_map( static fn ( array $finding ): string => $finding['severity'] . ':' . $finding['code'] . ':' . $finding['object'], $result['findings'] ), 'Nothing else is found, about the blob neither.' );
-			self::assertStringStartsWith( 'A blob in the pack header is not indexed as the header lists it: ', $result['findings'][0]['message'] );
+			self::assertMatchesRegularExpression( '/^A blob in the pack header is not indexed as the header lists it: [0-9a-f]{64}$/', $result['findings'][0]['message'], 'The finding names the blob.' );
 		} finally {
 			unset( $this->backend->objects['data'][ $name ] );
 		}
+	}
+
+	/**
+	 * Two blobs of one stored length whose index entries give each the other's offset: the
+	 * lengths agree with the header, the offsets do not. restic compares the whole entry; the
+	 * pack's header is the error, for each of the two, and neither blob is read from the index's
+	 * offset.
+	 */
+	public function test_an_offset_that_differs_in_header_and_index_is_a_header_error(): void {
+		$cipher = $this->repository->cipher();
+		$values = [ random_bytes( 1000 ), random_bytes( 1000 ) ];
+		$sealed = array_map( static fn ( string $value ): string => $cipher->seal( $value ), $values );
+		$header = '';
+		foreach ( $values as $number => $value ) {
+			$header .= chr( 0 ) . pack( 'V', strlen( $sealed[ $number ] ) ) . Id::of( $value )->bytes();
+		}
+		$header = $cipher->seal( $header );
+		$body   = $sealed[0] . $sealed[1] . $header . pack( 'V', strlen( $header ) );
+		$name   = hash( 'sha256', $body );
+		$length = strlen( $sealed[0] );
+
+		$this->backend->objects['data'][ $name ] = $body;
+		$this->repository->save_unpacked(
+			ObjectType::Index,
+			IndexFile::encode(
+				[
+					$name => [
+						new PackEntry( BlobType::Data, Id::of( $values[1] ), 0, $length ),
+						new PackEntry( BlobType::Data, Id::of( $values[0] ), $length, $length ),
+					],
+				]
+			)
+		);
+		try {
+			[ $result ] = $this->check_with_budget( static fn (): ?MemoryBudget => null );
+			$messages   = [];
+			foreach ( $result['findings'] as $finding ) {
+				self::assertSame( 'error:pack_header:' . $name, $finding['severity'] . ':' . $finding['code'] . ':' . $finding['object'] );
+				$messages[] = $finding['message'];
+			}
+			sort( $messages, SORT_STRING );
+			$expected = array_map( static fn ( string $value ): string => 'A blob in the pack header is not indexed as the header lists it: ' . Id::of( $value )->hex(), $values );
+			sort( $expected, SORT_STRING );
+			self::assertSame( $expected, $messages );
+		} finally {
+			unset( $this->backend->objects['data'][ $name ] );
+		}
+	}
+
+	/**
+	 * The length of a pack's header cannot be written to the private file, as on a disk that is
+	 * full for a moment: the check ends with the storage error of the file, not with a finding
+	 * about the pack's header, and the next request reads the pack.
+	 */
+	public function test_a_header_that_cannot_be_written_to_the_private_file_ends_the_request_as_a_storage_error(): void {
+		$full     = true;
+		$unstable = Repository::open(
+			new HookedBackend(
+				$this->backend,
+				static function ( string $method, ?ObjectType $type, string $name = '', int $offset = 0, ?int $length = null ) use ( &$full ): void {
+					// The length of a header is the only download of four bytes.
+					if ( $full && 'load' === $method && ObjectType::Data === $type && 4 === $length ) {
+						$full = false;
+						StorageFailed::raise( 'The downloaded answer could not be written completely.' );
+					}
+				}
+			),
+			$this->repository->master_key(),
+			new SystemRandom()
+		);
+		$work = $this->work_dir();
+		$run  = CheckRun::start( $unstable, $work, $this->identity, new SystemClock(), new SystemRandom(), 100 );
+		try {
+			while ( ! $run->advance( INF ) ) {
+				continue;
+			}
+			self::fail( 'The header cannot be written.' );
+		} catch ( StorageFailed $error ) {
+			self::assertSame( RangeFile::WRITE_FAILED, JobError::from_throwable( $error )->code, 'The disk of the site, not damage of the pack.' );
+			self::assertSame( 'The next range of the pack could not be written to the private working directory.', $error->getMessage() );
+		}
+		self::assertFalse( $full );
+		self::assertFileDoesNotExist( $work . '/' . CheckRun::RANGE_FILE );
+		$run = CheckRun::resume( $unstable, $work, $this->identity, new SystemClock() );
+		while ( ! $run->advance( INF ) ) {
+			continue;
+		}
+		self::assertSame( [], $run->result()['findings'], 'No finding about the pack.' );
 	}
 
 	public function test_a_compressed_blob_needs_room_for_twice_its_content_before_the_check_opens_it(): void {

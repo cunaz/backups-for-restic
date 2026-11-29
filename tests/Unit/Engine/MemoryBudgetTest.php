@@ -653,6 +653,7 @@ final class MemoryBudgetTest extends TestCase {
 		self::assertSame( $counted, MemoryBudget::blob( $fits, self::BLOCK - 1 ), 'Less than a block left: PHP is not asked.' );
 		$before = memory_get_usage( true );
 		self::assertSame( MemoryBudget::decoding( 3 * self::MIB, null, false ), MemoryBudget::blob( $fits, $counted - 1 ), 'The run takes the strings: what has memory of its own and what the decoder requires.' );
+		self::assertSame( MemoryBudget::decoding( 3 * self::MIB, null, false ), MemoryBudget::blob( $fits, self::BLOCK ), 'A block left: PHP is asked.' );
 		self::assertSame( $before, memory_get_usage( true ), 'Asking took no block.' );
 		self::assertSame( $counted, MemoryBudget::blob( $wider, $counted - 1 ), 'Twenty pages more each: the run takes the stored bytes and the ciphertext, and the plaintext counts in a new block.' );
 		self::assertTrue( $new, 'PHP reserved a new block before the room for the strings ran out.' );
@@ -676,6 +677,22 @@ final class MemoryBudgetTest extends TestCase {
 		self::assertTrue( $new, 'PHP reserved a new block before the room for the strings ran out.' );
 	}
 
+	/**
+	 * In a process of its own, as above: no run of PHP's free pages takes the stored bytes of a
+	 * blob of 500 pages, so PHP takes a block for them, and the asking stops there: no string of
+	 * the blob counts as taken, and the count stays.
+	 */
+	#[RunInSeparateProcess]
+	public function test_the_asking_stops_at_the_first_string_for_which_php_takes_a_block(): void {
+		self::warm();
+		$large = new PackEntry( BlobType::Data, Id::of( 'large' ), 0, self::filling( 500 ) );
+		$fill  = array_fill( 0, 4096, '' );
+		$new   = self::fill_runs( $fill );
+		self::assertSame( 3 * self::BLOCK, MemoryBudget::blob( $large ), 'Stored bytes, ciphertext and plaintext in a block each.' );
+		self::assertSame( 3 * self::BLOCK, MemoryBudget::blob( $large, 3 * self::BLOCK - 1 ), 'PHP took a block for the stored bytes: the count stays.' );
+		self::assertTrue( $new, 'PHP reserved a new block before the room for the strings ran out.' );
+	}
+
 	public function test_decoding_takes_what_the_decoder_requires_or_what_its_buffers_take(): void {
 		$raw = static fn ( int $bytes ): int => intdiv( $bytes + MemoryBudget::page() - 1, MemoryBudget::page() ) * MemoryBudget::page();
 		// ext-zstd 0.16 to 0.18: the first output buffer in a block, the output of the content and the
@@ -686,6 +703,15 @@ final class MemoryBudgetTest extends TestCase {
 		self::assertSame( [ MemoryBudget::DECODER_BUFFER, 256 ], MemoryBudget::decoder_buffers( 231, '0.17.0' ), 'A smart_str of a few bytes.' );
 		self::assertSame( [ MemoryBudget::DECODER_BUFFER, 4096 ], MemoryBudget::decoder_buffers( 232, '0.16.0' ) );
 		self::assertSame( [ MemoryBudget::DECODER_BUFFER, 8192 ], MemoryBudget::decoder_buffers( 4072, '0.18.0' ) );
+		self::assertSame( [ MemoryBudget::DECODER_BUFFER, 135168 ], MemoryBudget::decoder_buffers( MemoryBudget::DECODER_BUFFER, '0.18.0' ), 'Content that the first buffer holds: it is not grown.' );
+		self::assertSame( [ MemoryBudget::DECODER_BUFFER, MemoryBudget::DECODER_BUFFER + 1, 135168 ], MemoryBudget::decoder_buffers( MemoryBudget::DECODER_BUFFER + 1, '0.18.0' ) );
+		// The first buffer of 32 pages and the content of 479 fill a block; one byte more of content
+		// takes a page more, and the buffers then take three blocks, more than the decoder requires.
+		self::assertSame( 2 * 1961984 + Compression::RESERVE, MemoryBudget::decoding( 1961984, '0.18.0' ) );
+		self::assertSame( 3 * self::BLOCK, MemoryBudget::decoding( 1961985, '0.18.0' ) );
+		// Content as long as the largest allocation in a block goes into one; the smart_str has
+		// memory of its own.
+		self::assertSame( 2 * self::BLOCK + $raw( self::BLOCK ), MemoryBudget::decoding( self::BLOCK - 4096, '0.18.0' ) );
 		// ext-zstd 0.15 copies its output once more out of a smart_string: three times the content.
 		self::assertSame( [ MemoryBudget::DECODER_BUFFER, 8 * self::MIB, 8 * self::MIB + 4096, 8 * self::MIB + 32 ], MemoryBudget::decoder_buffers( 8 * self::MIB, '0.15.2' ) );
 		self::assertSame( self::BLOCK + $raw( 8 * self::MIB ) + $raw( 8 * self::MIB + 4096 ) + $raw( 8 * self::MIB + 32 ), MemoryBudget::decoding( 8 * self::MIB, '0.15.2' ) );
@@ -751,6 +777,17 @@ final class MemoryBudgetTest extends TestCase {
 		// plaintext take a block each, and the decoder's first buffer the run that the stored
 		// bytes left.
 		yield 'a decoder buffer in the run that the stored bytes left' => [ new PackEntry( BlobType::Data, $id, 0, 1585082, 4354516 ), static fn (): int => 3 * $block + MemoryBudget::decoding( 4354516, null, false ) ];
+		// The plaintext is one byte longer than the ciphertext: with memory of its own, a page more
+		// where that byte begins a page, and none where it does not.
+		yield 'a plaintext of its own a page beyond the ciphertext' => [ new PackEntry( BlobType::Data, $id, 0, 4194304 ), static fn (): int => $block + $own( 4194304, 4194272, 4194273 ) ];
+		yield 'a plaintext of its own in the last page of the ciphertext' => [ new PackEntry( BlobType::Data, $id, 0, 4194303 ), static fn (): int => $block + $own( 4194303, 4194271, 4194272 ) ];
+		// In a block: stored bytes of 171 pages and a ciphertext of 170 leave the plaintext 170
+		// pages of it; a plaintext of 171 takes a second block.
+		yield 'a plaintext a page beyond the block of the stored bytes and the ciphertext' => [ new PackEntry( BlobType::Data, $id, 0, 696320 ), static fn (): int => 2 * $block ];
+		yield 'a plaintext that the block of the stored bytes and the ciphertext holds' => [ new PackEntry( BlobType::Data, $id, 0, 696319 ), static fn (): int => $block ];
+		// Stored bytes and ciphertext of 32 pages each: the decoder's first buffer, 32 pages, takes
+		// a run that one of them left, exactly as long.
+		yield 'a decoder buffer in a run exactly as long' => [ new PackEntry( BlobType::Data, $id, 0, 130032, 4194304 ), static fn (): int => $block + MemoryBudget::decoding( 4194304, null, false ) ];
 		yield 'a blob that claims more than Compression decodes' => [ new PackEntry( BlobType::Tree, $id, 0, 1000, Compression::MAX_DECOMPRESSED_SIZE + 1 ), static fn (): int => $block ];
 		yield 'a blob that claims exactly what Compression decodes' => [ new PackEntry( BlobType::Tree, $id, 0, 1000, Compression::MAX_DECOMPRESSED_SIZE ), static fn (): int => $block + MemoryBudget::decoding( Compression::MAX_DECOMPRESSED_SIZE ) ];
 	}

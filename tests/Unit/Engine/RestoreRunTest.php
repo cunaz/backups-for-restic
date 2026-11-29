@@ -513,6 +513,10 @@ final class RestoreRunTest extends TestCase {
 		self::assertSame( 'not to be written', file_get_contents( $outside ) );
 		self::assertFalse( is_link( $range ) );
 		self::assertFileDoesNotExist( $range );
+		// A request killed after the restore was complete leaves the file; the next one removes it.
+		file_put_contents( $range, 'sealed bytes of a killed request' );
+		self::assertTrue( RestoreRun::resume( $this->repository, $this->work, $this->clock )->advance( 0.0 ) );
+		self::assertFileDoesNotExist( $range, 'Removed by a request after the restore was complete.' );
 
 		TempDir::remove( $this->target );
 		TempDir::remove( $this->work );

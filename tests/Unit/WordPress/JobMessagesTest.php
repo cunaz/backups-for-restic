@@ -329,6 +329,22 @@ final class JobMessagesTest extends TestCase {
 		self::assertSame( Messages::check_finding( 'some_other_finding' ), Messages::check_finding( 'pack_unread' ) );
 	}
 
+	/**
+	 * The findings of a check that have a label have one of their own, not the one of an unknown
+	 * code, and no two share one.
+	 */
+	#[RunInSeparateProcess]
+	public function test_the_findings_of_a_check_have_labels_of_their_own(): void {
+		self::text( 'internal' );
+		$unknown = Messages::check_finding( 'some_other_finding' );
+		$labels  = [];
+		foreach ( [ 'index_unreadable', 'pack_in_several_indexes', 'pack_missing', 'pack_size', 'pack_unindexed', 'snapshot_unreadable', 'blob_missing', 'tree_unreadable', 'pack_hash', 'pack_header', 'blob_corrupt', 'compressed_unverified', 'pack_memory' ] as $code ) {
+			$labels[ $code ] = Messages::check_finding( $code );
+			self::assertNotSame( $unknown, $labels[ $code ], $code );
+		}
+		self::assertSame( $labels, array_unique( $labels ), 'No two findings share a label.' );
+	}
+
 	#[RunInSeparateProcess]
 	public function test_a_rehearsal_refused_for_a_table_name_names_the_table_escaped_and_says_what_to_do(): void {
 		self::text( 'internal' );

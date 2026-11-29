@@ -217,6 +217,11 @@ final class RestBackendTest extends TestCase {
 			$backend->load_to_file( ObjectType::Data, self::NAME, 0, 3, $file );
 			self::assertSame( 'abc', file_get_contents( $file ) );
 			self::assertSame( 'bytes=0-2', $log[0][2]['Range'] );
+			// And a range of one byte.
+			[ $backend, $log ] = $this->backend( [ new HttpResponse( 206, [], 'z' ) ] );
+			$backend->load_to_file( ObjectType::Data, self::NAME, 7, 1, $file );
+			self::assertSame( 'z', file_get_contents( $file ) );
+			self::assertSame( 'bytes=7-7', $log[0][2]['Range'] );
 		} finally {
 			\BackupsForRestic\Tests\Support\TempDir::remove( $directory );
 		}

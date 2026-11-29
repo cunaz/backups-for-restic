@@ -210,6 +210,30 @@ final class LockingTest extends TestCase {
 		self::assertSame( [], $this->locks() );
 	}
 
+	public function test_a_backup_whose_parent_folder_is_damaged_reads_its_files_again(): void {
+		$this->cleanup[] = $site = TempDir::create( 'site' );
+		TempDir::fixture( $site, 1048576 );
+		$this->cleanup[] = $work = TempDir::create( 'work' );
+		$plan            = new BackupPlan( [ $site ], [ 'backups-for-restic' ] );
+		// A parent whose root tree is authenticated but no tree: its nodes are no list.
+		$tree   = '{"nodes":{"a":1}}';
+		$cipher = $this->repository->cipher();
+		$sealed = $cipher->seal( $tree );
+		$id     = Id::of( $tree );
+		$header = $cipher->seal( chr( 1 ) . pack( 'V', strlen( $sealed ) ) . $id->bytes() );
+		$body   = $sealed . $header . pack( 'V', strlen( $header ) );
+		$this->backend->save( ObjectType::Data, Id::of( $body )->hex(), $body );
+		$this->repository->save_unpacked( ObjectType::Index, IndexFile::encode( [ Id::of( $body )->hex() => [ new PackEntry( BlobType::Tree, $id, 0, strlen( $sealed ) ) ] ] ) );
+		$parent = $this->repository->save_unpacked( ObjectType::Snapshots, ( new Snapshot( '2026-01-01T00:00:00Z', $id, [ $site ] ) )->to_json() );
+		$run    = BackupRun::start( $this->repository, $plan, $work . '/run', $this->identity, $this->clock, $parent, 262144 );
+		while ( ! $run->advance( INF ) ) {
+			continue;
+		}
+		self::assertNotNull( $run->snapshot_id(), 'The backup is made, reading every file again.' );
+		self::assertSame( [ 'The parent snapshot is incomplete; files are read again.' ], $run->warnings() );
+		self::assertSame( [], $this->locks() );
+	}
+
 	public function test_a_backup_whose_parent_folder_cannot_be_decoded_in_the_memory_left_says_so(): void {
 		if ( ! Compression::available() ) {
 			self::markTestSkipped( 'Needs the zstd extension.' );

@@ -118,6 +118,8 @@ final class RangeFileTest extends TestCase {
 		self::assertSame( 50000, filesize( $this->path ) );
 		self::assertSame( substr( $this->pack, 1000, 10 ), $file->read( 0, 10 ) );
 		self::assertSame( substr( $this->pack, 50990, 10 ), $file->read( 49990, 10 ) );
+		self::assertSame( $this->pack[1000], $file->read( 0, 1 ), 'One byte, the first.' );
+		self::assertSame( $this->pack[50999], $file->read( 49999, 1 ), 'One byte, the last.' );
 		self::assertSame( substr( $this->pack, 1000, 50000 ), $file->read( 0, 50000 ) );
 		$context = hash_init( 'sha256' );
 		$file->hash( $context );
@@ -246,6 +248,62 @@ final class RangeFileTest extends TestCase {
 		self::assertSame( substr( $this->pack, 0, 50000 ), $enough->read( 0, 50000 ) );
 	}
 
+	public function test_no_free_space_at_all_is_a_refusal_and_without_a_figure_the_host_is_asked(): void {
+		$none = new RangeFile( $this->path, static fn (): float => 0.0 );
+		self::assert_refused( fn () => $none->load( $this->backend, $this->pack_name(), 0, 1 ), 'The private working directory has no free space for the next range of the pack.' );
+		// The host's own figure (disk_free_space()): no disk has room for a range of 4 EiB.
+		$host = new RangeFile( $this->path );
+		self::assert_refused( fn () => $host->load( $this->backend, $this->pack_name(), 0, PHP_INT_MAX >> 1 ), 'The private working directory has no free space for the next range of the pack.' );
+		self::assertSame( 0, $this->backend->requests, 'Nothing was asked of the server.' );
+		self::assertFileDoesNotExist( $this->path );
+	}
+
+	public function test_the_file_is_made_owner_only_and_the_process_keeps_its_mask(): void {
+		$umask = umask( 0022 );
+		try {
+			$file = new RangeFile( $this->path );
+			$file->load( $this->backend, $this->pack_name(), 0, 10 );
+			self::assertSame( 0600, fileperms( $this->path ) & 0777 );
+			self::assertSame( 0022, umask(), 'The mask of the process is the one before.' );
+		} finally {
+			umask( $umask );
+		}
+	}
+
+	public function test_after_a_download_that_fails_nothing_of_the_range_before_is_read(): void {
+		$free = 1000000.0;
+		$file = new RangeFile(
+			$this->path,
+			static function () use ( &$free ): float {
+				return $free;
+			}
+		);
+		$file->load( $this->backend, $this->pack_name(), 0, 50000 );
+		try {
+			$file->load( $this->backend, $this->pack_name(), 90000, 20000 );
+			self::fail( 'A short answer must be refused.' );
+		} catch ( BackendException ) {
+			self::assert_unreadable( $file );
+		}
+		$file->load( $this->backend, $this->pack_name(), 0, 50000 );
+		$free = 0.0;
+		self::assert_refused( fn () => $file->load( $this->backend, $this->pack_name(), 0, 50000 ), 'The private working directory has no free space for the next range of the pack.' );
+		self::assert_unreadable( $file );
+	}
+
+	public function test_a_file_cut_short_after_it_was_opened_is_not_read_past_its_end(): void {
+		$file = new RangeFile( $this->path );
+		$file->load( $this->backend, $this->pack_name(), 0, 50000 );
+		// Its name and its inode stay, most of its bytes do not.
+		$cut = fopen( $this->path, 'r+b' );
+		self::assertNotFalse( $cut );
+		ftruncate( $cut, 100 );
+		fclose( $cut );
+		self::assert_refused( fn () => $file->read( 0, 1000 ), 'The downloaded range cannot be read back.' );
+		self::assert_refused( fn () => $file->hash( hash_init( 'sha256' ) ), 'The downloaded range cannot be read back.' );
+		self::assertSame( substr( $this->pack, 0, 100 ), $file->read( 0, 100 ), 'What is left is read as it is.' );
+	}
+
 	public function test_a_link_in_place_of_the_file_is_removed_and_not_followed(): void {
 		$outside = TempDir::create( 'range-file-outside' );
 		try {
@@ -284,6 +342,24 @@ final class RangeFileTest extends TestCase {
 		} finally {
 			fclose( $left );
 		}
+	}
+
+	public function test_a_file_that_cannot_be_made_is_a_storage_error_of_its_own(): void {
+		if ( function_exists( 'posix_geteuid' ) && 0 === posix_geteuid() ) {
+			self::markTestIncomplete( 'Root can write everywhere; a file that cannot be made cannot be observed.' );
+		}
+		chmod( $this->directory, 0500 );
+		// fopen() warns of the directory it cannot write to; the refusal is what counts.
+		set_error_handler( static fn (): bool => true, E_WARNING );
+		try {
+			$file = new RangeFile( $this->path );
+			self::assert_refused( fn () => $file->load( $this->backend, $this->pack_name(), 0, 10 ), 'The file for the next range of the pack cannot be created.' );
+		} finally {
+			restore_error_handler();
+			chmod( $this->directory, 0700 );
+		}
+		self::assertSame( 0, $this->backend->requests, 'Nothing was asked of the server.' );
+		self::assertFileDoesNotExist( $this->path );
 	}
 
 	public function test_a_directory_in_place_of_the_file_is_refused(): void {
