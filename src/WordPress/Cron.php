@@ -40,6 +40,9 @@ final class Cron {
 	/** Seconds a heartbeat may spend on deleting restore staging that is due (ADR 0040). */
 	private const float STAGING_SECONDS = 5.0;
 
+	/** Seconds for which a review looks, once it is made, for the request that it sent to the site itself (asked()). */
+	private const float ASKED_SECONDS = 2.0;
+
 	/**
 	 * Registers the hooks.
 	 *
@@ -534,6 +537,53 @@ final class Cron {
 			return false;
 		}
 		return self::requests()->requests_itself( $since );
+	}
+
+	/**
+	 * Sends a request to the site itself for a review of a database change that says whether the
+	 * site requests itself, where nothing is known of it: as between jobs on a site that runs
+	 * WP-Cron from a cron service (DISABLE_WP_CRON), where WordPress never spawns and only the
+	 * plugin's requests during a job are seen. It is the request that a tick sends, and ticks the
+	 * active job, if any, as one would; none is sent while a job is at its exchange, whose entry
+	 * sends the one request for it.
+	 *
+	 * @param Container $container Services.
+	 * @return string|null The key of the request that it sent, or null where it sent none.
+	 */
+	public static function ask( Container $container ): ?string {
+		if ( null !== self::requests_itself( $container ) ) {
+			return null;
+		}
+		$active = $container->jobs()->active();
+		if ( null !== $active && null !== DatabaseChanges::exchange( $active ) ) {
+			return null;
+		}
+		return self::chain( $container );
+	}
+
+	/**
+	 * Whether the site requests itself, as a review answers it once it is made: as
+	 * requests_itself(), and where the review sent a request to the site itself (ask()) and
+	 * nothing is known yet, after looking for its arrival for up to ASKED_SECONDS. That arrival is
+	 * recorded by another request, so each look reads the record again past this request's cache.
+	 *
+	 * @param Container   $container Services.
+	 * @param string|null $key The key of the request that the review sent, or null for none.
+	 * @return bool|null Whether requests that the site sends to itself carry the next tick, or null if that is not known.
+	 */
+	public static function asked( Container $container, ?string $key ): ?bool {
+		$known = self::requests_itself( $container );
+		$until = microtime( true ) + self::ASKED_SECONDS;
+		while ( null !== $key && null === $known && microtime( true ) < $until ) {
+			usleep( 100000 );
+			foreach ( [ SelfRequests::ARRIVED, SelfRequests::MISSED ] as $name ) {
+				wp_cache_delete( '_transient_' . $name, 'options' );
+				wp_cache_delete( '_transient_timeout_' . $name, 'options' );
+			}
+			wp_cache_delete( 'notoptions', 'options' );
+			$known = self::requests_itself( $container );
+		}
+		return $known;
 	}
 
 	/**

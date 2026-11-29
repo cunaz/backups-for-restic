@@ -863,6 +863,9 @@ final class RestRoutes {
 	 */
 	private function review_database( \WP_REST_Request $request, bool $undo ): \WP_REST_Response|\WP_Error {
 		$id = Decoded::string( $request->get_url_params()['id'] ?? null );
+		// Where nothing is known of the site's requests to itself, the review sends one, which can
+		// arrive while the review is made.
+		$asked = Cron::ask( $this->container );
 		try {
 			$service = $this->container->database_changes();
 			$plan    = $undo ? $service->preview_undo( $id, get_current_user_id() ) : $service->preview( $id, get_current_user_id() );
@@ -872,7 +875,7 @@ final class RestRoutes {
 		// Where the site is not known to request itself, only the page that confirms it, kept
 		// open, or the command at a terminal brings the request that runs the exchange: the
 		// review says so, and whether it is known not to.
-		$plan['requests_itself'] = Cron::requests_itself( $this->container );
+		$plan['requests_itself'] = Cron::asked( $this->container, $asked );
 		return $this->reviewed_response( $plan, $id, $undo ? 'undo' : 'apply', false, true );
 	}
 

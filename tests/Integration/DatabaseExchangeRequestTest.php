@@ -1359,6 +1359,39 @@ final class DatabaseExchangeRequestTest extends TestCase {
 	}
 
 	/**
+	 * A review on a site where nothing is known of its requests to itself, as between jobs on one
+	 * that runs WP-Cron from a cron service (DISABLE_WP_CRON), where WordPress never spawns. The
+	 * review sends one, and where it arrives while the review is made or shortly after, the review
+	 * says that the site requests itself, without the warning to keep the tab open. Where it does
+	 * not arrive, the review says that nothing is known, as before. Before, the review sent none
+	 * and warned on every such site.
+	 *
+	 * @param array{snapshot:string,restore:string} $setup Backup and rehearsal.
+	 */
+	#[Depends( 'test_a_backup_and_its_rehearsal_without_the_plugin_of_the_earlier_site' )]
+	#[Depends( 'test_a_heartbeat_whose_tick_entered_maintenance_leaves_the_runner_to_the_request_that_runs_the_exchange' )]
+	public function test_a_review_where_nothing_is_known_of_the_sites_requests_to_itself_sends_one_and_says_what_came_of_it( array $setup ): void {
+		self::settings( 'auto' );
+		$forget = 'foreach ( [ "backups_for_restic_chain", "backups_for_restic_chained", "backups_for_restic_unchained" ] as $name ) { delete_transient( $name ); }';
+		try {
+			TestSite::php( $forget );
+			[ $status, $plan, $raw ] = TestSite::api( 'POST', '/restores/' . $setup['restore'] . '/database/plan' );
+			self::assertSame( 200, $status, $raw );
+			self::assertTrue( $plan['requests_itself'] ?? null, 'The review sent a request to the site itself, and it arrived.' );
+			TestSite::php( $forget );
+			TestSite::drop_background_loopback( true );
+			[ $status, $plan, $raw ] = TestSite::api( 'POST', '/restores/' . $setup['restore'] . '/database/plan' );
+			self::assertSame( 200, $status, $raw );
+			self::assertArrayHasKey( 'requests_itself', $plan, $raw );
+			self::assertNull( $plan['requests_itself'], 'Where it does not arrive, nothing is known.' );
+		} finally {
+			TestSite::drop_background_loopback( false );
+			TestSite::php( $forget );
+			self::settings( self::$chaining );
+		}
+	}
+
+	/**
 	 * A request to wp-cron.php that carries the key of the plugin's last request to the site itself
 	 * shows that the site requests itself, for a job, only where it arrived after the job was
 	 * confirmed, as every other arrival: one that arrived before and ticks a job confirmed since
