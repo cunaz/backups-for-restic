@@ -94,6 +94,27 @@ final class UninstallTest extends TestCase {
 			mkdir( TestSite::private_dir() . '/jobs/' . $unreadable, 0700 );
 			file_put_contents( TestSite::private_dir() . '/jobs/' . $unreadable . '/job.json', '{' );
 			self::assertSame( 'refused: Backups for restic cannot be deleted yet: this version cannot read the stored job ' . $unreadable . '. A newer version of the plugin may have written it: install that version, let it finish the job&#039;s cleanup, then retry deletion. If no version reads it, its document is damaged: once the job cannot be running any more, move its folder out of jobs/ in the private working directory, keep that copy, then retry deletion.', $delete() );
+			// The Plugins page deletes by AJAX and shows the answer as text, which it escapes itself.
+			// Before, the answer was escaped as well, and the page showed "the job&#039;s cleanup".
+			$by_ajax = TestSite::last_line(
+				TestSite::php(
+					'
+					require_once ABSPATH . "wp-admin/includes/plugin.php";
+					add_filter( "wp_doing_ajax", "__return_true" );
+					add_filter( "wp_die_ajax_handler", static fn () => static function ( $message ) {
+						throw new RuntimeException( "refused: " . ( is_string( $message ) ? $message : "" ) );
+					} );
+					try {
+						uninstall_plugin( $arguments[0] );
+						echo "\nreturned";
+					} catch ( RuntimeException $e ) {
+						echo "\n", $e->getMessage();
+					}
+					',
+					[ TestSite::PLUGIN ]
+				)
+			);
+			self::assertSame( 'refused: Backups for restic cannot be deleted yet: this version cannot read the stored job ' . $unreadable . ". A newer version of the plugin may have written it: install that version, let it finish the job's cleanup, then retry deletion. If no version reads it, its document is damaged: once the job cannot be running any more, move its folder out of jobs/ in the private working directory, keep that copy, then retry deletion.", $by_ajax );
 			self::assertSame( $stored, self::stored(), 'Options, transients and cron events stay.' );
 		} finally {
 			chmod( $folder, 0700 );
