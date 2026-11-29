@@ -45,8 +45,13 @@ final class DatabaseExchangeRequestTest extends TestCase {
 	/** The account of the site's database, as bin/test-site.sh creates it. */
 	private const array ACCOUNT = [ "'bfr_site'@'localhost'", "'bfr_site'@'%'" ];
 
-	/** Whether this class gave the site's account PROCESS, which the exchange needs. */
-	private static bool $granted = false;
+	/**
+	 * The accounts of the site's database to which this class gave PROCESS, which the exchange
+	 * needs: only those are taken back.
+	 *
+	 * @var list<string>
+	 */
+	private static array $granted = [];
 
 	/** Loopback chaining as the site had it. */
 	private static string $chaining = 'auto';
@@ -59,11 +64,13 @@ final class DatabaseExchangeRequestTest extends TestCase {
 		if ( null === $root || str_contains( strtolower( $root->rows( 'SELECT VERSION() AS version' )[0]['version'] ?? '' ), 'mariadb' ) ) {
 			self::markTestSkipped( 'The live exchange needs MySQL; MariaDB has the manual procedure.' );
 		}
-		$grants = implode( "\n", array_column( $root->rows( 'SHOW GRANTS FOR ' . self::ACCOUNT[1] ), 'Grants for bfr_site@%' ) );
-		if ( ! str_contains( $grants, 'PROCESS' ) ) {
-			// The exchange lists the sessions of the account with the dictionary's help.
-			$root->execute( 'GRANT PROCESS ON *.* TO ' . implode( ', ', self::ACCOUNT ) );
-			self::$granted = true;
+		foreach ( self::ACCOUNT as $account ) {
+			$grants = implode( "\n", array_map( static fn ( array $row ): string => (string) reset( $row ), $root->rows( 'SHOW GRANTS FOR ' . $account ) ) );
+			if ( ! str_contains( $grants, 'PROCESS' ) ) {
+				// The exchange lists the sessions of the account with the dictionary's help.
+				$root->execute( 'GRANT PROCESS ON *.* TO ' . $account );
+				self::$granted[] = $account;
+			}
 		}
 	}
 
@@ -84,8 +91,8 @@ final class DatabaseExchangeRequestTest extends TestCase {
 			TempDir::remove( (string) $staging );
 		}
 		self::remove_generations();
-		if ( self::$granted ) {
-			self::root()?->execute( 'REVOKE PROCESS ON *.* FROM ' . implode( ', ', self::ACCOUNT ) );
+		foreach ( self::$granted as $account ) {
+			self::root()?->execute( 'REVOKE PROCESS ON *.* FROM ' . $account );
 		}
 	}
 
