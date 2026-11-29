@@ -37,8 +37,23 @@ final class DatabaseMessagesTest extends TestCase {
 			self::assertStringContainsString( 'stopped', $text, $code );
 			self::assertDoesNotMatchRegularExpression( '/tries again|retries|next attempt/', $text, $code );
 		}
+		// What is known is the last attempt: an earlier one may have failed for another reason.
+		foreach ( [ 'database_exchange_sessions', 'database_exchange_lapsed' ] as $code ) {
+			self::assertStringContainsString( 'in the last of the job\'s attempts', self::text( $code ), $code );
+			self::assertDoesNotMatchRegularExpression( '/several attempts|each time/', self::text( $code ), $code );
+		}
 		self::assertStringContainsString( 'review and confirm the database change again', self::text( 'database_exchange_sessions' ) );
 		self::assertStringContainsString( 'review and confirm the database change again', self::text( 'database_exchange_lapsed' ) );
+	}
+
+	#[RunInSeparateProcess]
+	public function test_the_hint_after_no_request_came_names_the_run_up_to_the_exchange_first_and_what_the_plugin_counts_on(): void {
+		// A single tick may not bring the job to its exchange; the run until idle does, and says when
+		// to run the command again. The plugin counts on its own requests to the site itself only.
+		$text = self::text( 'database_exchange_unadmitted' );
+		self::assertStringContainsString( 'Or run "wp backups-for-restic tick --until-idle" at a terminal, and "wp backups-for-restic tick" again when it says so.', $text );
+		self::assertStringNotContainsString( 'twice', $text );
+		self::assertStringContainsString( 'where the one that the plugin sent for the exchange did not, the plugin counts on none until one of its own arrives again', $text );
 	}
 
 	#[RunInSeparateProcess]

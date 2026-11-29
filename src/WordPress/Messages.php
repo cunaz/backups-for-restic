@@ -404,16 +404,16 @@ final class Messages {
 				'hint'    => __( 'Keep the private job directory, reconnect the original database with its restore permissions, and allow the next heartbeat to retry.', 'backups-for-restic' ),
 			],
 			'database_exchange_sessions' => [
-				'message' => __( 'Other connections to the site database did not end during maintenance in several attempts, so the table exchange did not start and the job stopped.', 'backups-for-restic' ),
+				'message' => __( 'Other connections to the site database did not end during maintenance in the last of the job\'s attempts, so the table exchange did not start, and the job stopped.', 'backups-for-restic' ),
 				'hint'    => __( 'Persistent database connections, long-running WP-CLI processes or another application using the same database account keep connections open. Stop them, then review and confirm the database change again.', 'backups-for-restic' ),
 			],
 			'database_exchange_lapsed' => [
-				'message' => __( 'The request that runs the table exchange stopped, or was held up for longer than the maintenance lasts, in several attempts, so the site left maintenance before the exchange each time and the job stopped: no table was exchanged.', 'backups-for-restic' ),
+				'message' => __( 'The request that runs the table exchange stopped, or was held up for longer than the maintenance lasts, in the last of the job\'s attempts, so the site left maintenance before the exchange, and the job stopped: no table was exchanged.', 'backups-for-restic' ),
 				'hint'    => __( 'The host holds up or ends PHP requests for longer than a minute, as a watchdog does, or PHP workers that are recycled or too few. Ask the host about it, then review and confirm the database change again.', 'backups-for-restic' ),
 			],
 			'database_exchange_unadmitted' => [
 				'message' => __( 'No request that could run the table exchange came in time, so the job stopped before it changed the live tables: none was started, and the site stayed up, or the one that was started did not come, and the site left maintenance without the exchange.', 'backups-for-restic' ),
-				'hint'    => __( 'Review and confirm the database change again, and keep the Restores tab open in the browser that confirms it until the exchange has run: the exchange runs only in a request that loads Backups for restic alone, and the next tick of that tab is one. Or run "wp backups-for-restic tick" twice at a terminal. The WP-Cron request that the site sends to itself runs it too where it arrives; where it did not, the plugin no longer counts on it until one arrives again.', 'backups-for-restic' ),
+				'hint'    => __( 'Review and confirm the database change again, and keep the Restores tab open in the browser that confirms it until the exchange has run: the exchange runs only in a request that loads Backups for restic alone, and the next tick of that tab is one. Or run "wp backups-for-restic tick --until-idle" at a terminal, and "wp backups-for-restic tick" again when it says so. The WP-Cron request that the plugin sends to the site itself runs it too where it arrives; where the one that the plugin sent for the exchange did not, the plugin counts on none until one of its own arrives again.', 'backups-for-restic' ),
 			],
 			'performance_schema' => [
 				'message' => __( 'The database server does not list every connection, so the table exchange cannot tell whether earlier requests have ended.', 'backups-for-restic' ),

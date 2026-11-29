@@ -927,6 +927,8 @@ test( 'a fresh installation can import a source snapshot and keep its own config
 			await expect( undo ).toContainText( 'Everything else comes back with the earlier database, among it:' );
 			await expect( undo.locator( 'table.bfr-database-roles tr' ).filter( { hasText: 'editor' } ) ).toContainText( 'Denied afterwards, not now:' );
 			await expect( undo ).toContainText( 'This site does not request itself, so nothing in the background starts the request that runs the exchange.' );
+			// A single tick may not bring the job to its exchange: the command at a terminal runs it up to there first.
+			await expect( undo ).toContainText( 'Or run "wp backups-for-restic tick --until-idle" at a terminal, which runs the job up to its exchange and puts the site into maintenance, and then "wp backups-for-restic tick" when it says so' );
 			// Another browser of the same administrator follows the job without its control token:
 			// its ticks cannot run the exchange, and it does not say to keep it open for that.
 			const other = await browser.newContext( { baseURL: target.url } );
