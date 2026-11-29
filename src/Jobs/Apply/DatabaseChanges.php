@@ -1565,7 +1565,7 @@ final readonly class DatabaseChanges implements StepProvider {
 			}
 		}
 		if ( null !== $binding ) {
-			return sprintf( 'The record of the cleanup of the private tables of this database restore cannot be read or no longer matches those tables: its job document was changed outside the plugin, how far the cleanup got, the generation that it removes or the owner that the comments of the tables name, so the heartbeat cannot go on removing them, and their binding cannot be discarded. %1$s %2$s Its private tables in the database %3$s are those of these that exist: %4$s', $after, $kept, self::printable( $binding['database'] ), implode( ', ', $binding['tables'] ) );
+			return sprintf( 'The record of the cleanup of the private tables of this database restore cannot be read or no longer matches those tables: its job document was changed outside the plugin, how far the cleanup got, the generation that it removes or the owner that the comments of the tables name, or its witness, the table whose name ends in _p, _a or _u and that says which of the tables are live, was converted to another engine, so the heartbeat cannot go on removing them, and their binding cannot be discarded. If the witness was converted, convert it back to InnoDB, which keeps its comment: the heartbeat then goes on removing the tables itself. %1$s %2$s Its private tables in the database %3$s are those of these that exist: %4$s', $after, $kept, self::printable( $binding['database'] ), implode( ', ', $binding['tables'] ) );
 		}
 		$data  = is_array( $owner->data['database_owner'] ?? null ) ? $owner->data['database_owner'] : [];
 		$token = is_string( $data['token'] ?? null ) && 1 === preg_match( '/\A[0-9a-f]{32}\z/', $data['token'] ) ? $data['token'] : null;

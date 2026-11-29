@@ -784,6 +784,19 @@ as a database failure, with the texts of the database connection, on `main` as w
 whose token was changed before its cleanup began finds no witness under the binding's names; it
 is still deferred as a database failure.
 
+So is an exchange whose witness was converted to another engine after the apply (since
+2026-11-30). The status read looks the witness up in the InnoDB dictionary, finds none under the
+binding's names and refuses ("lost its versioned physical state witness"). `TableExchange::disowned()`
+looks the three names up among the tables and views of every engine (`information_schema.TABLES`,
+with a limit of its own), so it sees such a table, and `OwnedTables::exists()` finds that the
+binding does not own it. The three answers stay apart: a name without a row holds no witness and
+names no other owner, a row that the binding does not own makes the cleanup one that cannot go on,
+and a lookup that fails leaves the failure as it was. Converting the witness back to InnoDB is a
+rebuild that keeps its comment, which the cleanup recognises, so it lets the cleanup go on. Until
+then the names were looked up in the InnoDB dictionary alone: each expiry of such a binding was
+deferred as a database failure, and an exchange that stopped before its swap held every backup and
+every other job for good, on `main` as well.
+
 ### Tables that the expiry cannot prove
 
 The cleanup drops only what it can prove to be the binding's: the shadows of an import by their

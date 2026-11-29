@@ -3895,4 +3895,68 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertArrayNotHasKey( 'database_owner', $saved->data );
 		self::assertSame( $own, $saved->data['database_left'] ?? null );
 	}
+
+	/**
+	 * Exchanges whose witness was converted to another engine after the apply: one applied and
+	 * after its window, and one that stopped before its swap, whose witness is the import's ledger.
+	 *
+	 * @return iterable<string,array{bool}>
+	 */
+	public static function witnesses_of_another_engine(): iterable {
+		yield 'an applied exchange' => [ false ];
+		yield 'an exchange that stopped before its swap' => [ true ];
+	}
+
+	#[DataProvider( 'witnesses_of_another_engine' )]
+	public function test_a_witness_of_another_engine_is_a_cleanup_that_cannot_go_on_and_says_so( bool $prepared ): void {
+		$this->mysql_only();
+		$services                = $this->services();
+		[ $job, , $token, $own ] = $this->stuck_exchange( $services, static function (): void {}, $prepared );
+		$witness                 = '`_bfr_r_' . $token . ( $prepared ? '_p' : '_a' ) . '`';
+		// The conversion keeps the table's ownership comment.
+		$this->db->execute( 'ALTER TABLE ' . $witness . ' ENGINE=MyISAM' );
+		// Before, the witness names were looked up in the InnoDB dictionary alone: every expiry was
+		// deferred as a database failure ("lost its versioned physical state witness"), with the
+		// texts of the database connection, and the exchange that stopped before its swap refused
+		// every backup for good.
+		for ( $expiry = 0; $expiry < 3; ++$expiry ) {
+			self::assertTrue( $services['changes']->expire( false, microtime( true ) + 30 ), (string) $expiry );
+		}
+		$saved = $services['jobs']->get( $job->id );
+		self::assertNotNull( $saved );
+		self::assertArrayHasKey( 'database_owner', $saved->data, 'Nothing is forgotten.' );
+		self::assertIsInt( $saved->data['database_unreadable'] ?? null );
+		self::assertArrayNotHasKey( 'database_cleanup_pending', $saved->result );
+		self::assertSame( $own, $this->tables_of( $token ), 'Nothing is dropped.' );
+		self::assertSame( [ 'database_cleanup_unreadable' ], array_column( array_column( $services['jobs']->log( $saved )->read(), 'context' ), 'code' ) );
+		$warning = $saved->warnings[ count( $saved->warnings ) - 1 ];
+		self::assertStringStartsWith( 'The record of the cleanup of the private tables of this database restore cannot be read or no longer matches those tables', $warning );
+		self::assertStringContainsString( 'converted to another engine', $warning );
+		self::assertStringNotContainsString( 'database connection', $warning );
+		foreach ( $own as $table ) {
+			self::assertStringContainsString( $table, $warning );
+		}
+		$backup        = $services['jobs']->create( JobType::Backup, 'schedule', $services['clock']->seconds );
+		$backup->state = JobState::Succeeded;
+		$services['jobs']->save( $backup );
+		self::assertContains( 'database_cleanup_unreadable', $services['changes']->preview( $services['source']->id, 1 )['blockers'] );
+		self::not_discarded( 'database_cleanup_unreadable', fn () => $services['changes']->discard_review( $job->id, 1 ) );
+		try {
+			$services['changes']->expire( true, microtime( true ) + 30 );
+			self::fail( 'Uninstall forgot a binding whose tables it cannot remove.' );
+		} catch ( JobConflict $refused ) {
+			self::assertSame(
+				[
+					'job'  => $job->id,
+					'code' => 'database_cleanup_unreadable',
+				],
+				$refused->context()
+			);
+		}
+		// The way back that the warning gives: the witness converted back to InnoDB, a rebuild that
+		// keeps its comment, which the cleanup recognises.
+		$this->db->execute( 'ALTER TABLE ' . $witness . ' ENGINE=InnoDB' );
+		self::expire_all( $services, $job );
+		self::assertSame( [], $this->tables_of( $token ) );
+	}
 }

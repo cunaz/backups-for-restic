@@ -455,10 +455,12 @@ final readonly class DatabaseGeneration {
 
 	/**
 	 * Whether the cleanup of a binding failed because it is an exchange whose witness names another
-	 * owner: a table under one of the binding's three witness names whose ownership comment is not
-	 * the binding's (TableExchange::disowned()), as after its recorded fingerprint was changed
-	 * outside the plugin. The exchange refuses every status read of such a witness ("occupied by a
-	 * table that this import does not own"), so no expiry gets further: the cleanup cannot go on
+	 * owner: a table under one of the binding's three witness names whose ownership comment, type
+	 * or engine is not the binding's (TableExchange::disowned()), as after its recorded fingerprint
+	 * was changed outside the plugin or the witness was converted to another engine. The exchange
+	 * refuses every status read of such a witness ("occupied by a table that this import does not
+	 * own", or "lost its versioned physical state witness" for a witness of another engine, which
+	 * the InnoDB dictionary does not list), so no expiry gets further: the cleanup cannot go on
 	 * from its record, which the expiry then records once on the job as one whose cleanup record
 	 * cannot be read (database_cleanup_unreadable, DatabaseChanges::expire()), and the binding is
 	 * kept with every name that it can own. It is not skipped as the cleanup of an import skips a

@@ -293,6 +293,12 @@ All notable changes are documented here. The format follows
   connection, and deleting the plugin was refused with the text of a cleanup that could not
   finish. Its witness carries the comment of another owner than the record names; the heartbeat
   now records it once as a cleanup that cannot go on from its record, as above.
+- The cleanup of a database restore whose witness, the table that says which of its tables are
+  live, was converted to another engine after the apply failed on every heartbeat as a database
+  failure, with texts that sent the administrator to the database connection, and one that
+  stopped before its exchange held every backup and every other job for good. The heartbeat now
+  sees a witness of any engine and records it once as a cleanup that cannot go on from its
+  record, as above; converting the witness back to InnoDB lets the cleanup go on.
 - The expiry of a database restore forgot its binding when it could not prove the tables that
   were still there to be the binding's, for example after its fingerprint or its token was
   changed, or a cleanup cursor skipped tables, and the tables stayed on the server named

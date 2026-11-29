@@ -642,6 +642,13 @@ If you have an unchanged copy of the job document, `job.json` in the job's folde
 the heartbeat then goes on removing the tables itself, and it drops nothing that it cannot
 prove. This is the way that drops nothing by hand.
 
+The same holds where the record no longer matches its tables: where the witness of an exchange,
+the table whose name ends in `_p`, `_a` or `_u` and that says which of the tables are live, is no
+longer the restore's own, because the fingerprint in the job document was changed or the witness
+was converted to another engine. A witness that was converted goes back with
+`ALTER TABLE … ENGINE=InnoDB`, which keeps its comment: the heartbeat then goes on removing the
+tables itself.
+
 Otherwise the warning names the tables where the binding can be read, and otherwise the
 restore's token, 32 characters: the names of its private tables begin with `_bfr_r_` or `bfr_r_`
 and that token. Find them by their names, on the server and in the database that held them,
