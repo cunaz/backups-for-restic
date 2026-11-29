@@ -349,12 +349,17 @@ final class DatabaseExchangeRequestTest extends TestCase {
 		if ( null === $job ) {
 			return;
 		}
-		$deadline = time() + 180;
-		while ( ! in_array( TestSite::job_document( $job )['state'] ?? null, [ 'succeeded', 'failed', 'cancelled' ], true ) && time() < $deadline ) {
-			TestSite::api( 'POST', '/jobs/' . $job . '/cancel' );
-			TestSite::cron();
-			sleep( 2 );
+		if ( in_array( TestSite::job_document( $job )['state'] ?? null, [ 'succeeded', 'failed', 'cancelled' ], true ) ) {
+			self::marker_gone();
+			return;
 		}
+		TestSite::api( 'POST', '/jobs/' . $job . '/cancel' );
+		$deadline = time() + 180;
+		do {
+			// The heartbeat ticks the active job; a lease that a stopped tick left runs out first.
+			TestSite::heartbeat();
+			sleep( 2 );
+		} while ( ! in_array( TestSite::job_document( $job )['state'] ?? null, [ 'succeeded', 'failed', 'cancelled' ], true ) && time() < $deadline );
 		self::marker_gone();
 	}
 
@@ -1091,5 +1096,121 @@ final class DatabaseExchangeRequestTest extends TestCase {
 		self::assertStringNotContainsString( 'The site is in maintenance', self::messages( $apply ) );
 		self::assertNotSame( [], array_filter( $requests, static fn ( array $request ): bool => 'arrived' === $request[1] && 'other' === $request[3] ), 'WordPress\'s spawn arrived. ' . json_encode( $requests ) );
 		self::assertSame( [], array_values( array_filter( $requests, static fn ( array $request ): bool => 'arrived' === $request[1] && 'plugin' === $request[3] ) ), 'None of the plugin\'s requests arrived. ' . json_encode( $requests ) );
+	}
+
+	/**
+	 * Confirms the apply of the rehearsal while a tick holds the runner, as a tab's tick does in that
+	 * moment: the request that the confirmation sends to the site itself arrives, which shows that
+	 * the site requests itself, and ends; from then on the polls of a tab without the job's token
+	 * drive the job, and no request that the plugin sends comes before the entry's.
+	 *
+	 * @return string The apply.
+	 */
+	private static function confirmed_with_the_runner_held( string $restore ): string {
+		$lock = fopen( TestSite::private_dir() . '/runner.lock', 'c' );
+		self::assertIsResource( $lock );
+		self::assertTrue( flock( $lock, LOCK_EX ) );
+		try {
+			[ $apply ] = self::confirm( '/restores/' . $restore . '/database/apply', '/restores/' . $restore . '/database/plan' );
+			sleep( 3 );
+		} finally {
+			flock( $lock, LOCK_UN );
+			fclose( $lock );
+		}
+		return $apply;
+	}
+
+	/**
+	 * The request that the entry into maintenance sends under loopback, which WordPress answers with
+	 * an error, as for a request that a filter refused or a connection that failed at once: nothing
+	 * is on its way, so the site leaves maintenance in the same tick and the job waits with the site
+	 * up. WordPress's lock is not kept for it, and the request counts as one that did not come: the
+	 * job's answer says that the site does not request itself. Before, the error was not looked at,
+	 * and the site stayed in maintenance for a minute for a request that had not gone.
+	 *
+	 * @param array{snapshot:string,restore:string} $setup Backup and rehearsal.
+	 */
+	#[Depends( 'test_a_backup_and_its_rehearsal_without_the_plugin_of_the_earlier_site' )]
+	#[Depends( 'test_wordpress_spawn_that_arrives_where_the_plugins_request_does_not_never_takes_the_site_into_maintenance' )]
+	public function test_an_entry_whose_request_to_the_site_itself_wordpress_refuses_leaves_maintenance_at_once_and_waits( array $setup ): void {
+		self::settings( 'auto' );
+		self::heartbeat_away();
+		$marker = TestSite::root() . '/.maintenance';
+		$apply  = null;
+		TestSite::record_background_loopback( true );
+		try {
+			$apply = self::confirmed_with_the_runner_held( $setup['restore'] );
+			TestSite::no_loopback( true );
+			$deadline = time() + 600;
+			do {
+				// Another browser's tab, without the job's token.
+				self::assertContains( self::poll( $apply, null ), [ 200, 503 ] );
+				$document = TestSite::job_document( $apply );
+				sleep( 1 );
+			} while ( ! isset( $document['data']['database_waiting_since'] ) && 'running' === ( $document['state'] ?? 'running' ) && time() < $deadline );
+			self::assertFileDoesNotExist( $marker, 'The site left maintenance in the tick that entered it.' );
+			self::assertSame( 'running', $document['state'], (string) json_encode( $document['error'] ?? null ) );
+			self::assertArrayNotHasKey( 'database_maintenance', $document['data'] );
+			[ $status, $listed, $raw ] = TestSite::api( 'GET', '/jobs/' . $apply );
+			self::assertSame( 200, $status, $raw );
+			self::assertSame( 'waiting', $listed['job']['exchange'] ?? null, $raw );
+			self::assertFalse( $listed['job']['requests_itself'] ?? null, 'The request that was not sent counts as one that did not come.' );
+			$lock     = TestSite::last_line( TestSite::php( 'echo "\n", (string) get_transient( "doing_cron" );' ) );
+			$requests = TestSite::background_loopback();
+		} finally {
+			TestSite::no_loopback( false );
+			TestSite::record_background_loopback( false );
+			self::recover( $apply );
+			self::settings( self::$chaining );
+			TestSite::php( 'delete_transient( "backups_for_restic_unchained" );' );
+		}
+		$log = self::messages( $apply );
+		self::assertStringContainsString( '"driver":"loopback"', $log, 'The entry counted on the request that the site sends to itself.' );
+		self::assertStringContainsString( 'could not be sent, so the site left maintenance at once', $log );
+		$keys = [];
+		foreach ( $requests as $request ) {
+			parse_str( (string) parse_url( $request[4], PHP_URL_QUERY ), $query );
+			if ( 'plugin' === $request[3] && is_string( $query['doing_wp_cron'] ?? null ) ) {
+				$keys[] = $query['doing_wp_cron'];
+			}
+		}
+		self::assertNotSame( [], $keys, 'The plugin tried to send its request. ' . json_encode( $requests ) );
+		self::assertNotContains( $lock, $keys, 'WordPress\'s lock was not kept for a request of the plugin that did not go.' );
+	}
+
+	/**
+	 * The record of the request that the site sent to itself, read once by the entry: where it
+	 * reads as gone a moment later in the same request, as a transient that an object cache evicted
+	 * would, the driver and the request that the entry sends rest on the same answer, and the
+	 * exchange runs within seconds. Before, the sending of the request asked again, found nothing,
+	 * and the site stayed in maintenance under loopback for a minute without a request on its way.
+	 *
+	 * @param array{snapshot:string,restore:string} $setup Backup and rehearsal.
+	 */
+	#[Depends( 'test_a_backup_and_its_rehearsal_without_the_plugin_of_the_earlier_site' )]
+	#[Depends( 'test_an_entry_whose_request_to_the_site_itself_wordpress_refuses_leaves_maintenance_at_once_and_waits' )]
+	public function test_an_entry_reads_once_whether_the_site_requests_itself_and_sends_the_request_that_it_counts_on( array $setup ): void {
+		self::settings( 'auto' );
+		self::heartbeat_away();
+		$apply = null;
+		try {
+			$apply = self::confirmed_with_the_runner_held( $setup['restore'] );
+			TestSite::arrival_read_once( true );
+			$deadline = time() + 600;
+			do {
+				self::assertContains( self::poll( $apply, null ), [ 200, 503 ] );
+				$document = TestSite::job_document( $apply );
+				sleep( 1 );
+			} while ( ! in_array( $document['state'] ?? null, [ 'succeeded', 'failed', 'cancelled' ], true ) && time() < $deadline );
+		} finally {
+			TestSite::arrival_read_once( false );
+			self::recover( $apply );
+			self::settings( self::$chaining );
+		}
+		self::assertSame( 'succeeded', $document['state'], (string) json_encode( $document['error'] ?? null ) );
+		$log = self::messages( $apply );
+		self::assertStringContainsString( '"driver":"loopback","chained":true', $log );
+		self::assertSame( 1, preg_match( '/The database exchange ran in a request that WordPress started in maintenance\.".*"seconds":([0-9.]+)/', $log, $ran ), $log );
+		self::assertLessThan( 10.0, (float) $ran[1], 'The site was in maintenance for seconds, not a minute.' );
 	}
 }

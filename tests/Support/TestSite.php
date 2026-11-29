@@ -419,6 +419,15 @@ final class TestSite {
 		self::flag( 'bfr-drop-plugin-loopback', $active );
 	}
 
+	/**
+	 * Lets the plugin's record of the arrival of its last request to the site itself read as gone
+	 * after its first reading in each request, as a transient that an object cache evicted. Or
+	 * stops doing so.
+	 */
+	public static function arrival_read_once( bool $active ): void {
+		self::flag( 'bfr-arrival-read-once', $active );
+	}
+
 	/** Creates or removes a flag file of the test site's must-use plugin. */
 	private static function flag( string $name, bool $active ): void {
 		$flag = self::root() . '/wp-content/' . $name;
@@ -436,14 +445,14 @@ final class TestSite {
 	 * whether that key was the plugin's last one. For each also whether the site was in
 	 * maintenance then.
 	 *
-	 * @return list<array{0:float,1:string,2:string,3:string}> Time; sent, dropped or arrived; maintenance or up; spawn, plugin or other.
+	 * @return list<array{0:float,1:string,2:string,3:string,4:string}> Time; sent, dropped or arrived; maintenance or up; spawn, plugin or other; the address.
 	 */
 	public static function background_loopback(): array {
 		$lines = @file( self::root() . '/wp-content/bfr-loopback.log', FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES );
 		$seen  = [];
 		foreach ( false === $lines ? [] : $lines as $line ) {
-			[ $at, $what, $site, $who ] = array_pad( explode( ' ', $line, 5 ), 4, '' );
-			$seen[]                     = [ (float) $at, $what, $site, $who ];
+			[ $at, $what, $site, $who, $url ] = array_pad( explode( ' ', $line, 5 ), 5, '' );
+			$seen[]                           = [ (float) $at, $what, $site, $who, $url ];
 		}
 		return $seen;
 	}

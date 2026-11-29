@@ -1114,7 +1114,9 @@ final readonly class DatabaseChanges implements StepProvider {
 		}
 		$entered = $job->data['database_maintenance'] ?? null;
 		if ( ! is_float( $entered ) && ! is_int( $entered ) ) {
-			$driver = ( $this->site->driver )( $job );
+			// Asked once for this entry: its driver and the request that it sends rest on the answer.
+			$requests = ( $this->site->requests )( $job );
+			$driver   = ( $this->site->driver )( $job, true === $requests );
 			if ( ! in_array( $driver, self::DRIVERS, true ) ) {
 				// Nothing that the plugin starts would come to run the exchange: the site stays up.
 				return $this->wait_for_driver( $job );
@@ -1131,10 +1133,17 @@ final readonly class DatabaseChanges implements StepProvider {
 			// in this maintenance is on its way also when the page is closed in this second or the
 			// command is not run again. No other tick sends one while the site is in maintenance
 			// (Cron::tick()), and the request that finds the runner busy waits for it (Cron::run()).
-			$chain = ( $this->site->chain )( $job );
+			$chain = true === $requests ? ( $this->site->chain )( $job ) : null;
 			if ( null !== $chain ) {
 				// Whether that request came is known by its key alone (Cron::missed()).
 				$job->data['database_chain'] = $chain;
+			} elseif ( 'loopback' === $driver ) {
+				// The one request that this entry counted on was not sent, so none is on its way: the
+				// site leaves maintenance in this tick, and the job waits with the site up.
+				self::leave( $job );
+				$this->maintenance->release( $job->id, $directory );
+				$this->jobs->log( $job )->write( 'info', 'The request that the site sends to itself for the database exchange could not be sent, so the site left maintenance at once.', [ 'driver' => $driver ] );
+				return $this->wait_for_driver( $job );
 			}
 			$this->jobs->log( $job )->write(
 				'info',

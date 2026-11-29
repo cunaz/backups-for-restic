@@ -456,8 +456,9 @@ final class Container {
 				static fn ( string $plugin ): bool => 0 === validate_file( $plugin ) && str_ends_with( $plugin, '.php' ) && file_exists( WP_PLUGIN_DIR . '/' . $plugin ),
 				$this->copy_of_this_plugin( ... ),
 				static fn ( string $job ): bool => FileMaintenanceGate::admitted_for() === $job,
+				fn ( Job $job ): ?bool => Cron::requests_itself( $this, DatabaseChanges::since( $job ) ),
 				$this->exchange_driver( ... ),
-				$this->chain_exchange( ... ),
+				fn (): ?string => Cron::chain( $this ),
 				function ( ?string $key, float $since ): void {
 					Cron::missed( $this, $key, $since );
 				}
@@ -470,23 +471,24 @@ final class Container {
 	 * for a job's database exchange, to run it there (ExchangeSite::$driver). This request is
 	 * the job's tick from the admin page, with the control token that the confirming browser
 	 * holds, whose next tick the page sends at once (page); or this plugin's WP-CLI command at a
-	 * terminal, whose operator it tells to run it again (command); or a request that the site sent
-	 * to itself arrived since the job began, and the entry sends the next one (loopback,
-	 * chain_exchange()). Otherwise none: a cron service's request to a site that does not request
-	 * itself, or whose requests to itself have not been seen to arrive during the job, does not
-	 * take the site into maintenance.
+	 * terminal, whose operator it tells to run it again (command); or the site requests itself, a
+	 * request that the plugin sent to it having arrived since the job was confirmed, and the entry
+	 * sends the next one (loopback). Otherwise none: a cron service's request to a site that does
+	 * not request itself, or whose requests to itself have not been seen to arrive during the job,
+	 * does not take the site into maintenance.
 	 *
-	 * @param Job $job Database apply or undo.
+	 * @param Job  $job Database apply or undo.
+	 * @param bool $requests Whether the site requests itself, as the entry found it once.
 	 * @return string|null Driver, or null.
 	 */
-	private function exchange_driver( Job $job ): ?string {
+	private function exchange_driver( Job $job, bool $requests ): ?string {
 		if ( $this->controls( $job ) ) {
 			return 'page';
 		}
 		if ( CliCommand::drives_exchange() ) {
 			return 'command';
 		}
-		return true === Cron::requests_itself( $this, DatabaseChanges::since( $job ) ) ? 'loopback' : null;
+		return $requests ? 'loopback' : null;
 	}
 
 	/**
@@ -502,22 +504,6 @@ final class Container {
 		$grant = $job->data['maintenance_grant'] ?? null;
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended, WordPress.Security.NonceVerification.Missing -- The gate's own check of the token and the exact route; WordPress verifies the REST nonce at the route.
 		return is_string( $grant ) && '' !== $grant && FileMaintenanceGate::admitted( $job->id, $grant, rest_url( RestRoutes::REST_NAMESPACE ), admin_url( 'admin.php' ), $_SERVER, $_GET, $_POST, $_COOKIE );
-	}
-
-	/**
-	 * Sends the request that the site sends to itself for the tick after the one that put the
-	 * site into maintenance for a job's exchange (ExchangeSite::$chain), where one that the plugin
-	 * sent arrived since the job began (Cron::requests_itself()). WordPress starts it in that
-	 * maintenance, and the gate admits it as a WP-Cron request.
-	 *
-	 * @param Job $job Database apply or undo, whose tick has put the site into maintenance.
-	 * @return string|null The key of the request that it sent, or null if it sent none.
-	 */
-	private function chain_exchange( Job $job ): ?string {
-		if ( true !== Cron::requests_itself( $this, DatabaseChanges::since( $job ) ) ) {
-			return null;
-		}
-		return Cron::chain( $this );
 	}
 
 	/**

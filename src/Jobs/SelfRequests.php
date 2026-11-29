@@ -36,7 +36,7 @@ final readonly class SelfRequests {
 	/** Transient with the time at which a request that the plugin sent arrived last, and its key. */
 	public const string ARRIVED = 'backups_for_restic_chained';
 
-	/** Transient with the time at which one that it sent for a database exchange was last found missing. */
+	/** Transient with the time at which one that it sent, or was to send, was last found not to come. */
 	public const string MISSED = 'backups_for_restic_unchained';
 
 	/**
@@ -56,6 +56,21 @@ final readonly class SelfRequests {
 	 */
 	public function sent( string $key ): void {
 		( $this->write )( self::SENT, $key );
+	}
+
+	/**
+	 * Records that the request that the plugin was to send now was not sent: the filter pointed it
+	 * away from this site's wp-cron.php, or WordPress answered with an error. It will not arrive, so
+	 * it is recorded as one that went missing, and its key no longer counts.
+	 *
+	 * @param string|null $key Its key, or null where it never had one that was remembered.
+	 * @param float       $now Unix time.
+	 */
+	public function unsent( ?string $key, float $now ): void {
+		if ( null !== $key && ( $this->read )( self::SENT ) === $key ) {
+			( $this->write )( self::SENT, null );
+		}
+		( $this->write )( self::MISSED, sprintf( '%.6F', $now ) );
 	}
 
 	/**

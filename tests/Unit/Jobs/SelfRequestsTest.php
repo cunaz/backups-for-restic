@@ -223,6 +223,27 @@ final class SelfRequestsTest extends TestCase {
 		self::assertFalse( $record->requests_itself( 100.0 ) );
 	}
 
+	public function test_a_request_that_was_not_sent_goes_missing_and_its_key_no_longer_counts(): void {
+		// The filter pointed it away from this site's wp-cron.php, or WordPress answered with an
+		// error, as for a request that a filter refused or a connection that failed at once.
+		$store  = new \ArrayObject();
+		$record = self::record( $store );
+		$record->sent( self::KEY );
+		self::assertTrue( $record->arrived( self::KEY, 200.0 ) );
+		$record->sent( '1795979700.1000000000000000000000' );
+		$record->unsent( '1795979700.1000000000000000000000', 300.0 );
+		self::assertArrayNotHasKey( SelfRequests::SENT, $store->getArrayCopy() );
+		self::assertSame( '300.000000', $store[ SelfRequests::MISSED ] );
+		self::assertFalse( $record->requests_itself( 100.0 ) );
+		self::assertFalse( $record->arrived( '1795979700.1000000000000000000000', 301.0 ), 'A key that was not sent does not arrive.' );
+		// A request that never had a key, and one whose key was replaced meanwhile.
+		$record->sent( self::KEY );
+		$record->unsent( null, 400.0 );
+		$record->unsent( '1795979800.1000000000000000000000', 401.0 );
+		self::assertSame( self::KEY, $store[ SelfRequests::SENT ] );
+		self::assertSame( '401.000000', $store[ SelfRequests::MISSED ] );
+	}
+
 	public function test_values_that_the_record_does_not_write_count_for_nothing(): void {
 		$store  = new \ArrayObject(
 			[

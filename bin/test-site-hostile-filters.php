@@ -28,6 +28,10 @@
  * - every one that WordPress's spawn did not send while wp-content/bfr-drop-plugin-loopback
  *   exists, as on a host that lets the spawn through and not the plugin's requests.
  *
+ * While wp-content/bfr-arrival-read-once exists, the plugin's record of the arrival of its last
+ * request to the site itself reads as gone after its first reading in a request, as a transient
+ * that an object cache evicted would.
+ *
  * @package BackupsForRestic
  */
 
@@ -91,6 +95,16 @@ if ( array_filter( [ 'bfr-loopback-log', 'bfr-drop-background-loopback', 'bfr-sp
 		},
 		10,
 		3
+	);
+}
+
+if ( is_file( WP_CONTENT_DIR . '/bfr-arrival-read-once' ) ) {
+	add_filter(
+		'transient_backups_for_restic_chained',
+		static function ( $value ) {
+			static $reads = 0;
+			return 1 === ++$reads ? $value : false;
+		}
 	);
 }
 

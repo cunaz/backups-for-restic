@@ -497,7 +497,7 @@ final class DatabaseExchangeTest extends TestCase {
 	 *
 	 * @return array{changes:DatabaseChanges,runner:Runner,jobs:JobStore,staging:Staging,clock:FrozenClock,source:Job,files:string,site:string}
 	 */
-	private function services( ?SessionDrain $drain = null, ?\Closure $refresh = null, ?\Closure $connection = null, ?\Closure $capabilities = null, ?\Closure $admitted = null, ?\Closure $copy = null, ?\Closure $installed = null, ?\Closure $policy = null, ?\Closure $driver = null, ?\Closure $chain = null, ?\Closure $missed = null ): array {
+	private function services( ?SessionDrain $drain = null, ?\Closure $refresh = null, ?\Closure $connection = null, ?\Closure $capabilities = null, ?\Closure $admitted = null, ?\Closure $copy = null, ?\Closure $installed = null, ?\Closure $policy = null, ?\Closure $driver = null, ?\Closure $chain = null, ?\Closure $missed = null, ?\Closure $requests = null ): array {
 		$clock   = new FrozenClock();
 		$random  = new SystemRandom();
 		$jobs    = new JobStore( $this->directory . '/jobs', new Redactor(), $random );
@@ -542,7 +542,7 @@ final class DatabaseExchangeTest extends TestCase {
 			// WordPress booted in it and that the maintenance gate admitted, and every tick that
 			// may enter it for one whose driver the plugin starts at once, on a site that requests
 			// itself, unless a test says.
-			new ExchangeSite( self::OWN, $capabilities ?? static fn (): array => [ 'manage_options', ...WordPressRoles::DATABASE ], $installed ?? static fn ( string $plugin ): bool => self::LATER_PLUGIN === $plugin, $copy ?? static fn ( string $path ): bool => false, $admitted ?? static fn ( string $job ): bool => true, $driver ?? static fn ( Job $job ): ?string => 'loopback', $chain ?? static fn ( Job $job ): ?string => self::CHAIN, $missed ?? static function ( ?string $key, float $since ): void {} ),
+			new ExchangeSite( self::OWN, $capabilities ?? static fn (): array => [ 'manage_options', ...WordPressRoles::DATABASE ], $installed ?? static fn ( string $plugin ): bool => self::LATER_PLUGIN === $plugin, $copy ?? static fn ( string $path ): bool => false, $admitted ?? static fn ( string $job ): bool => true, $requests ?? static fn ( Job $job ): ?bool => true, $driver ?? static fn ( Job $job, bool $requests ): ?string => 'loopback', $chain ?? static fn ( Job $job ): ?string => self::CHAIN, $missed ?? static function ( ?string $key, float $since ): void {} ),
 			$drain ?? new SessionDrain( 0.05, 10.0, 5.0, 0.02, 0.1 )
 		);
 		return [
@@ -3618,7 +3618,7 @@ final class DatabaseExchangeTest extends TestCase {
 
 	public function test_an_entry_on_a_site_that_does_not_request_itself_says_that_it_sent_no_request(): void {
 		$this->mysql_only();
-		$services = $this->services( driver: static fn ( Job $job ): ?string => 'page', chain: static fn ( Job $job ): ?string => null );
+		$services = $this->services( driver: static fn ( Job $job ): ?string => 'page', requests: static fn ( Job $job ): ?bool => false );
 		$job      = self::in_maintenance( $services );
 		self::assertArrayNotHasKey( 'database_chain', $job->data );
 		$entries = array_values( array_filter( $services['jobs']->log( $job )->read( 50 ), static fn ( array $entry ): bool => str_starts_with( $entry['message'], 'The site is in maintenance' ) ) );
@@ -3629,6 +3629,54 @@ final class DatabaseExchangeTest extends TestCase {
 			],
 			$entries[0]['context'] ?? null
 		);
+	}
+
+	public function test_an_entry_asks_once_whether_the_site_requests_itself_and_its_driver_and_request_rest_on_that_answer(): void {
+		$this->mysql_only();
+		// Before, the driver and the sending of the request each asked again: where the record of
+		// an arrival changed between the two, the entry went into maintenance under loopback and
+		// sent nothing.
+		$asked    = new \ArrayObject();
+		$given    = new \ArrayObject();
+		$sent     = new \ArrayObject();
+		$services = $this->services(
+			admitted: static fn ( string $job ): bool => false,
+			requests: static function ( Job $job ) use ( $asked ): ?bool {
+				$asked[] = $job->id;
+				// The record of an arrival is gone a moment after the first answer.
+				return 1 === count( $asked );
+			},
+			driver: static function ( Job $job, bool $requests ) use ( $given ): ?string {
+				$given[] = $requests;
+				return $requests ? 'loopback' : null;
+			},
+			chain: static function ( Job $job ) use ( $sent ): ?string {
+				$sent[] = $job->id;
+				return self::CHAIN;
+			}
+		);
+		$job      = self::in_maintenance( $services );
+		self::assertCount( 1, $asked, 'The entry asked once.' );
+		self::assertSame( [ true ], $given->getArrayCopy() );
+		self::assertSame( [ $job->id ], $sent->getArrayCopy(), 'The request that the entry counted on was sent.' );
+		self::assertSame( self::CHAIN, $job->data['database_chain'] ?? null );
+	}
+
+	public function test_an_entry_under_loopback_whose_request_was_not_sent_leaves_maintenance_at_once_and_waits(): void {
+		$this->mysql_only();
+		// The filter pointed the request away, or WordPress answered with an error: nothing is on
+		// its way. Before, the site stayed in maintenance for the window, and the job failed.
+		$services = $this->services( admitted: static fn ( string $job ): bool => false, chain: static fn ( Job $job ): ?string => null );
+		$job      = self::advance( $services['runner'], self::before_swap( $services ), static fn ( Job $job ): bool => isset( $job->data['database_waiting_since'] ) || isset( $job->data['database_maintenance'] ) );
+		self::assertSame( JobState::Running, $job->state, $job->error?->message ?? '' );
+		self::assertArrayNotHasKey( 'database_maintenance', $job->data );
+		self::assertArrayNotHasKey( 'database_chain', $job->data );
+		self::assertArrayHasKey( 'database_waiting_since', $job->data );
+		self::assertFileDoesNotExist( $services['site'] . '/.maintenance' );
+		self::assertSame( 'waiting', DatabaseChanges::exchange( $job ) );
+		$messages = array_column( $services['jobs']->log( $job )->read( 50 ), 'message' );
+		self::assertContains( 'The request that the site sends to itself for the database exchange could not be sent, so the site left maintenance at once.', $messages );
+		self::assertSame( 'live-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
 	}
 
 	public function test_the_admitted_request_saves_that_it_began_the_attempt_before_it_waits(): void {

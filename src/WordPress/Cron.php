@@ -184,7 +184,10 @@ final class Cron {
 	 * after the current event, as WordPress intends. The request goes through the cron_request
 	 * filter as WordPress's own spawn does, so that it reaches wp-cron.php wherever the spawn
 	 * does; where the filter points it away from this site's wp-cron.php, nothing is sent
-	 * (SelfRequests::accepted()).
+	 * (SelfRequests::accepted()). Nor is anything where WordPress answers with an error, as for a
+	 * request that a filter refused or a connection that failed at once. Either is recorded as a
+	 * request that did not come: until one arrives again, no tick counts on one
+	 * (requests_itself()).
 	 *
 	 * With advanced.loopback_chaining off this does nothing, wherever it is called from: after
 	 * a tick, and after a job was created. The heartbeat and the polling of an open admin page
@@ -221,12 +224,21 @@ final class Cron {
 			$key,
 			$cron
 		);
+		$requests = self::requests();
 		if ( null === $request ) {
+			$requests->unsent( null, microtime( true ) );
 			return null;
 		}
 		set_transient( 'doing_cron', $key );
-		self::requests()->sent( $key );
-		wp_remote_post( $request['url'], $request['args'] );
+		$requests->sent( $key );
+		if ( is_wp_error( wp_remote_post( $request['url'], $request['args'] ) ) ) {
+			$requests->unsent( $key, microtime( true ) );
+			if ( get_transient( 'doing_cron' ) === $key ) {
+				// The lock would keep WordPress's own spawn out for a minute for a request that did not go.
+				delete_transient( 'doing_cron' );
+			}
+			return null;
+		}
 		return $key;
 	}
 
