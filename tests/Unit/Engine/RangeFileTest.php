@@ -231,9 +231,11 @@ final class RangeFileTest extends TestCase {
 	}
 
 	public function test_without_free_space_for_the_range_nothing_is_downloaded(): void {
-		$file  = new RangeFile( $this->path, static fn (): float => 49999.0 );
+		// The range twice, as a chunked answer is decoded into a copy beside it, and its framing.
+		self::assertSame( 2 * 50000 + 781 + 4097, RangeFile::room( 50000 ) );
+		$file  = new RangeFile( $this->path, static fn (): float => (float) ( RangeFile::room( 50000 ) - 1 ) );
 		$error = self::assert_refused( fn () => $file->load( $this->backend, $this->pack_name(), 0, 50000 ), 'The private working directory has no free space for the next range of the pack.' );
-		self::assertSame( 50000, $error->context()['bytes'] ?? null );
+		self::assertSame( RangeFile::room( 50000 ), $error->context()['bytes'] ?? null );
 		self::assertSame( 0, $this->backend->requests, 'Nothing was asked of the server.' );
 		self::assertFileDoesNotExist( $this->path );
 		// Free space that the host does not report, or reports as no number, is not a refusal.
@@ -243,9 +245,10 @@ final class RangeFileTest extends TestCase {
 			self::assertSame( 50000, filesize( $this->path ) );
 			$unknown->remove();
 		}
-		$enough = new RangeFile( $this->path, static fn (): float => 50000.0 );
+		$enough = new RangeFile( $this->path, static fn (): float => (float) RangeFile::room( 50000 ) );
 		$enough->load( $this->backend, $this->pack_name(), 0, 50000 );
 		self::assertSame( substr( $this->pack, 0, 50000 ), $enough->read( 0, 50000 ) );
+		self::assertSame( PHP_INT_MAX, RangeFile::room( PHP_INT_MAX >> 1 ), 'No more than PHP counts.' );
 	}
 
 	/**

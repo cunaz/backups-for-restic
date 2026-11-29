@@ -1018,9 +1018,12 @@ that hold much memory, or restore the snapshot with restic and the recovery kit 
 computer (Scenario B, steps 1 to 3).
 
 `download_write` means that a group that a restore downloaded, or a piece of a pack that a check
-downloaded, could not be written to the private file in the working directory: the disk is full,
-the account is over its quota, or PHP may not write there. A restore needs up to 16 MiB free there
-for its group, a check about 8 MiB for its piece, beside what the restore stages. Free disk space,
+downloaded, could not be written to the private file in the working directory, or not read back
+from it: the disk is full, the account is over its quota, or PHP may not write or read there. A
+restore needs up to 16 MiB free there for its group, a check about 8 MiB for its piece, or one blob
+of up to 64 MiB where a blob is larger, beside what the restore stages; while an answer that the
+server sent in chunks is decoded (WordPress' fsockopen transport), a part takes about twice its
+size for a moment, and the free space is asked for that before the download. Free disk space,
 ask the host about the quota, check the working directory on the Environment tab, and start the
 job again.
 

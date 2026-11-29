@@ -370,7 +370,9 @@ All notable changes are documented here. The format follows
   restore with restic on another computer. A range that cannot be written to the private file,
   for want of free space or because the disk refuses the write, or that cannot be read back from
   it, ends the job with the new code `download_write`; a check reports no blob as damaged for it.
-  Under 128 MiB beside WordPress, measured in steps of 2 MiB of memory in use,
+  The free space is asked for twice the range before it is downloaded, as an answer that the server
+  sends in chunks is decoded into a copy beside it. Under 128 MiB beside WordPress, measured in
+  steps of 2 MiB of memory in use,
   a file of full chunks is restored up to 100 MiB in use (98 MiB in a compressed repository;
   before: 102 and 92 MiB), of chunks that compress up to 104 MiB (before: 88 MiB), of small
   blobs up to 122 MiB (before: 112 or 120 MiB) and of 128 blobs of 100 KiB up to 122 MiB

@@ -86,15 +86,16 @@ final class RangeFile {
 	public function load( Backend $backend, string $pack, int $offset, int $length ): void {
 		$this->close();
 		self::discard( $this->path );
-		$free = ( $this->free_space )( dirname( $this->path ) );
+		$free   = ( $this->free_space )( dirname( $this->path ) );
+		$needed = self::room( $length );
 		// Free space that the host does not report, or reports as no number, is unknown, as for the
 		// restore's staging (Restore\RestoreRun): every write is checked all the same.
-		if ( false !== $free && is_finite( $free ) && $free >= 0 && $free < $length ) {
+		if ( false !== $free && is_finite( $free ) && $free >= 0 && $free < $needed ) {
 			StorageFailed::raise(
 				'The private working directory has no free space for the next range of the pack.',
 				[
 					'code'  => self::WRITE_FAILED,
-					'bytes' => $length,
+					'bytes' => $needed,
 				]
 			);
 		}
@@ -160,6 +161,18 @@ final class RangeFile {
 	public function remove(): void {
 		$this->close();
 		self::discard( $this->path );
+	}
+
+	/**
+	 * The free space that downloading a range takes at most: the range, and once more while a
+	 * chunked answer is decoded into a copy beside it (Backend\Http\StreamedBody), whose framing
+	 * the client allows for up to 4 KiB and a 64th of the range (WordPress\WpHttpClient).
+	 *
+	 * @param int $length Bytes of the range.
+	 * @return int Bytes.
+	 */
+	public static function room( int $length ): int {
+		return $length > intdiv( PHP_INT_MAX - 4097, 3 ) ? PHP_INT_MAX : 2 * $length + intdiv( $length, 64 ) + 4097;
 	}
 
 	/**

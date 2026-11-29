@@ -167,32 +167,45 @@ Final-head CI remains the merge gate.
     `list_to_file()`. `RestBackend` sends the ranged request through `HttpClient::request()`
     with the file, as for a listing: the client empties the file before each attempt, also a
     retried one, and WordPress' transports, cURL and fsockopen, write the answer into it in
-    pieces of 1,160 bytes as it arrives (`WpHttpClient` with `stream` and `filename`). An
-    answer that is not exactly the range is refused, a short one, one byte more and the whole
-    object of a server that ignores the range alike (`BackendException`), and so are a status
-    that is not a success and a write that the disk refuses (`StorageFailed`). Every test
+    pieces of 1,160 bytes as it arrives (`WpHttpClient` with `stream` and `filename`). The
+    client reads no more than the range, a byte, 4 KiB and a 64th of the range, room for the
+    framing of a chunked answer (for a range of 16 MiB, 17,043,457 bytes). An answer that is
+    not exactly the range is refused, a short one, a longer one and the whole object of a server
+    that ignores the range alike (`BackendException`), and so are a status that is not a
+    success and a write that the disk refuses (`StorageFailed`). Every test
     double implements it, the in-memory backend in the pieces that WordPress writes.
     Measured through the integration site with both transports: a range of 16 MiB takes no
     memory that grows with it (`HttpStreamingTest`).
   - `RangeFile` is that file: `pack-range` in the run's working directory, which is
     owner-only like the run's other files (a restore's working directory, a check's work
     directory). One file serves every range of a request and is made anew for each: what
-    stands at its path is removed first, a link too, which is removed and never followed; the
-    file is created exclusively (`fopen( 'x+b' )` under `umask( 0077 )`) and made `0600`. It
-    holds sealed bytes only, never a plaintext. It is read only once the download returned and
-    the file is a regular file with one name, the one that was created, that holds exactly the
-    range (`lstat()` and `fstat()` compared); nothing is read from a file shorter or longer
-    than asked. A blob is read with `fread()` without PHP's read buffer, one string of its
+    stands at its path is removed first, a link too, which is removed and not followed, and the
+    copy that a chunked answer is decoded into; the file is created exclusively
+    (`fopen( 'x+b' )` under `umask( 0077 )`) and made `0600`. It holds sealed bytes only, never
+    a plaintext. The download then opens the path by name, as WordPress' transports take a
+    file's name: `WpHttpClient` empties it, and the transport opens it to write, for each
+    attempt. A link put at the path in that moment is followed by the transport, which writes
+    the range into the file the link names (shown by the fourth review); only the site's own
+    user can write the run's directory, and that user can write such a file anyway, so this
+    grants nothing, but it is what lies between the removal and the read. The read refuses it:
+    the file is read only once the download returned and the path is a regular file, not a link,
+    with one name, that holds exactly the range (its type told from `lstat()` before it is
+    opened, so that a FIFO is refused without waiting for a writer, and `lstat()` and `fstat()`
+    compared after); nothing is read from a file shorter or longer than asked. A blob is read
+    with `fread()` without PHP's read buffer, one string of its
     stored length; a check adds a piece to the pack's hash from the file
     (`hash_update_stream()`), without a string of it. The run removes the file when its
     request ends, complete or failed, and when it is cancelled; what a killed request left is
     removed by the next download, by the end of the next request, or by the cancellation.
-  - Free space that the host reports as less than the range refuses the download before it
-    starts; free space that it does not report, or reports as no number, is unknown, as for
-    staging. A range that cannot be written, or a file that is not the one written, ends the
-    step with `StorageFailed` and the code `download_write` (`RangeFile::WRITE_FAILED`), with a
-    text of its own that names the disk, the quota and the working directory: a problem of
-    the site's disk, not of the repository.
+  - Free space that the host reports as less than twice the range, its framing beside, refuses
+    the download before it starts (`RangeFile::room()`): through the fsockopen transport a
+    chunked answer is decoded into a copy beside the downloaded file, so a range takes about
+    twice its size for a moment. Free space that the host does not report, or reports as no
+    number, is unknown, as for staging. A range that cannot be written, a file that is not the
+    one written, and a file that cannot be read back end the step with `StorageFailed` and the
+    code `download_write` (`RangeFile::WRITE_FAILED`), with a text of its own that names the
+    disk, the quota and the working directory: a problem of the site's disk, not of the
+    repository, also in a check, which reports no blob as damaged for it.
 
 - What memory decides is whether one blob can be opened (`MemoryBudget::blob()`), measured
   right before the blob (`MemoryBudget::measure()`). The bound is the count and the block kept
