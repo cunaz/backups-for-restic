@@ -211,7 +211,7 @@ final class RestBackendTest extends TestCase {
 			self::assertSame( 'GET', $log[0][0] );
 			self::assertSame( 'https://repo.example.com/site/data/' . self::NAME, $log[0][1] );
 			self::assertSame( 'bytes=4096-4195', $log[0][2]['Range'] );
-			self::assertSame( 100, $log[0][4], 'The client reads no more than one byte beyond the range.' );
+			self::assertSame( 100, $log[0][4], 'The client is given the range as its limit.' );
 			// From the first byte as well.
 			[ $backend, $log ] = $this->backend( [ new HttpResponse( 206, [], 'abc' ) ] );
 			$backend->load_to_file( ObjectType::Data, self::NAME, 0, 3, $file );

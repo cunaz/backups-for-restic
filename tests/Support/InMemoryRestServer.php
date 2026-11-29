@@ -51,7 +51,7 @@ final class InMemoryRestServer implements HttpClient {
 		$answer ??= $this->answer( $method, $path, $query, $headers, $body );
 		$replaced = null === $this->after ? null : ( $this->after )( $method, $path );
 		$answer   = $replaced ?? $answer;
-		// As a client has to: nothing beyond one byte more than the caller accepts.
+		// As a client that counts no framing: nothing beyond one byte more than the caller accepts.
 		$answer = $limit > 0 && strlen( $answer->body ) > $limit + 1 ? new HttpResponse( $answer->status, $answer->headers, substr( $answer->body, 0, $limit + 1 ) ) : $answer;
 		if ( null !== $file ) {
 			// As WordPress' client does (StreamedBody::verify()): a write that the disk refuses fails.
