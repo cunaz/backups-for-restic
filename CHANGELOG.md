@@ -243,7 +243,9 @@ All notable changes are documented here. The format follows
   request boots before the exchange and reads the earlier generation. Where the marker lapsed while that request was held up, or
   the request stopped in its attempt, the site leaves maintenance without the exchange and the
   job tries again (`database_exchange_lapsed`); where the request does not come, the next tick
-  leaves maintenance and stops the job before it changes a table. The maintenance gate decides when WordPress boots a
+  leaves maintenance and stops the job before it changes a table. While a database apply or
+  undo waits for its exchange, another job is refused with a text that names it and what it
+  waits for, not as if a backup were running. The maintenance gate decides when WordPress boots a
   request: a later look at the marker, as WordPress's fatal error handler takes at the end of
   every request, admits nothing. A session that stays still ends the job after five attempts,
   and the wait for earlier requests has its whole minute however late in the window the
