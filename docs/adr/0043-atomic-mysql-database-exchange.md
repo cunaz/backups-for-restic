@@ -449,7 +449,17 @@ maintenance, a counted attempt at the next tick after the lease, and 3.14 at the
 a host that drops the site's requests to itself that do not wait, where the probe still passed:
 the first job never took the site into maintenance (none of 15 looks), waited and ended before
 it changed a table, the next review said that the site does not request itself, and the tab that
-confirmed the next job ran its exchange in 3.13 seconds. During an import every tick chains the
+confirmed the next job ran its exchange in 3.13 seconds. Measured again after the third reviews,
+these cases took 3.15 to 3.18 seconds where they exchanged, and the lapses went as before; the new
+ones took: a site where only the route of WordPress's spawn reaches `wp-cron.php`, whose entry
+sent its request through `cron_request` as the spawn is sent, 3.16 seconds, that request running
+the exchange; the same site dropping the plugin's request all the same, no maintenance (none of
+43 looks), the spawn that arrived not counted, and a job that waited with the site up and ended
+before it changed a table; the heartbeat as the tick that entered maintenance, with a notifier of
+seven seconds after its tick, 3.16 seconds, the notifier left to a later heartbeat; and the
+admitted command held up for 75 seconds between its reading of the marker and the renewal, 58
+seconds of maintenance, the site up from 59, no exchange after the lapse and a counted attempt,
+and 3.16 at the next entry. During an import every tick chains the
 next one while the request before it is still finishing, so several requests to `wp-cron.php`
 run at once, each a session that the wait sees: on the local site five of them began within a
 second around the entry, and all but the one that ran the exchange ended within the grace. Where
