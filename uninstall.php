@@ -84,9 +84,17 @@ if ( ! $backups_for_restic_clean ) {
 		wp_die( $backups_for_restic_shown( sprintf( __( 'Backups for restic cannot be deleted yet: this version cannot read the stored job %s. A newer version of the plugin may have written it: install that version, let it finish the job\'s cleanup, then retry deletion. If no version reads it, its document is damaged: once the job cannot be running any more, move its folder out of jobs/ in the private working directory, keep that copy, then retry deletion.', 'backups-for-restic' ), $backups_for_restic_job ) ) );
 	}
 	// A record of private tables that the plugin can neither remove nor name: deleting it would leave them unnamed.
-	if ( '' !== $backups_for_restic_job && in_array( $backups_for_restic_why, [ 'database_binding_unreadable', 'database_cleanup_unreadable' ], true ) ) {
+	if ( '' !== $backups_for_restic_job && 'database_binding_unreadable' === $backups_for_restic_why ) {
 		/* translators: %s: job ID, which is also the name of the job's folder. */
 		wp_die( $backups_for_restic_shown( sprintf( __( 'Backups for restic cannot be deleted yet: the record of the private tables of the database restore %s cannot be read, so the plugin cannot remove those tables, and once it is deleted no record would name them. If you have an unchanged copy of that job\'s document, put it back and activate the plugin again: its heartbeat then removes the tables. Otherwise the warnings of that job say how to find them: a database administrator drops by hand only those that they have verified to be this restore\'s. Then move the job\'s folder, which has its ID as its name, out of jobs/ in the private working directory, keep that copy, and retry deletion.', 'backups-for-restic' ), $backups_for_restic_job ) ) );
+	}
+	// A record of how far the cleanup got that cannot be read or no longer matches its tables, as
+	// the warning of the job says: the plugin cannot go on removing them, and deleting it would
+	// leave them unnamed. Until 2026-11-30 this said that the record could not be read, also where
+	// it could be read and its witness named another owner.
+	if ( '' !== $backups_for_restic_job && 'database_cleanup_unreadable' === $backups_for_restic_why ) {
+		/* translators: %s: job ID, which is also the name of the job's folder. */
+		wp_die( $backups_for_restic_shown( sprintf( __( 'Backups for restic cannot be deleted yet: the record of the cleanup of the private tables of the database restore %s cannot be read or no longer matches those tables, so the plugin cannot go on removing them, and once it is deleted no record would name them. If you have an unchanged copy of that job\'s document, put it back, or if the witness of its exchange, the table whose name ends in _p, _a or _u, was converted to another engine, convert it back to InnoDB, and activate the plugin again: its heartbeat then removes the tables. Otherwise the warnings of that job name them: a database administrator drops by hand only those that exist and that they have verified to be this restore\'s. Then move the job\'s folder, which has its ID as its name, out of jobs/ in the private working directory, keep that copy, and retry deletion.', 'backups-for-restic' ), $backups_for_restic_job ) ) );
 	}
 	// Private tables that a cleanup left and that a job names: deleting the plugin would leave them unnamed.
 	if ( '' !== $backups_for_restic_job && 'database_tables_left' === $backups_for_restic_why ) {

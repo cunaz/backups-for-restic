@@ -1523,7 +1523,7 @@ final readonly class DatabaseChanges implements StepProvider {
 			$owner->data['database_unreadable'] = $this->clock->now()[0];
 			$owner->warn_kept( $this->unreadable_warning( $owner, $code ) );
 			$this->jobs->save( $owner );
-			$this->jobs->log( $owner )->write( 'warning', 'The cleanup of the database restore cannot go on: its record cannot be read.', [ 'code' => $code ] );
+			$this->jobs->log( $owner )->write( 'warning', 'database_cleanup_unreadable' === $code ? 'The cleanup of the database restore cannot go on: its record cannot be read or no longer matches its tables.' : 'The cleanup of the database restore cannot go on: its record cannot be read.', [ 'code' => $code ] );
 		} elseif ( $pending ) {
 			$this->jobs->save( $owner );
 		}

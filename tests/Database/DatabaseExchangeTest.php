@@ -3427,6 +3427,17 @@ final class DatabaseExchangeTest extends TestCase {
 	}
 
 	/**
+	 * What the log of a job says where its cleanup cannot go on from its record.
+	 *
+	 * @param array{jobs:JobStore} $services Job services.
+	 * @return list<string> Messages of the entries with the code of such a record.
+	 */
+	private static function unreadable_entries( array $services, Job $job ): array {
+		$entries = array_filter( $services['jobs']->log( $job )->read(), static fn ( array $entry ): bool => in_array( $entry['context']['code'] ?? null, [ 'database_binding_unreadable', 'database_cleanup_unreadable' ], true ) );
+		return array_values( array_column( $entries, 'message' ) );
+	}
+
+	/**
 	 * Records of an applied exchange that the plugin refuses after its window, and how its
 	 * warning lets a database administrator find the tables: by the token that it names, or by
 	 * the names that it lists.
@@ -3513,6 +3524,9 @@ final class DatabaseExchangeTest extends TestCase {
 		$warning = $marked->warnings[ count( $marked->warnings ) - 1 ];
 		self::assertStringContainsString( 'If you have an unchanged copy of this job\'s document', $warning );
 		self::assertStringContainsString( 'only the tables that they have verified to be this restore\'s', $warning );
+		// The log entry says what the warning says. Before, it said that the record of the cleanup
+		// could not be read, also where it could be read and no longer matched its tables.
+		self::assertSame( [ 'token' === $finder ? 'The cleanup of the database restore cannot go on: its record cannot be read.' : 'The cleanup of the database restore cannot go on: its record cannot be read or no longer matches its tables.' ], self::unreadable_entries( $services, $marked ) );
 		if ( 'token' === $finder ) {
 			// docs/06: the names with the token that the warning names. Before, it found the tables
 			// by their comment, which the earlier tables that the exchange kept do not carry, and
@@ -3929,6 +3943,7 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertArrayNotHasKey( 'database_cleanup_pending', $saved->result );
 		self::assertSame( $own, $this->tables_of( $token ), 'Nothing is dropped.' );
 		self::assertSame( [ 'database_cleanup_unreadable' ], array_column( array_column( $services['jobs']->log( $saved )->read(), 'context' ), 'code' ) );
+		self::assertSame( [ 'The cleanup of the database restore cannot go on: its record cannot be read or no longer matches its tables.' ], self::unreadable_entries( $services, $saved ) );
 		$warning = $saved->warnings[ count( $saved->warnings ) - 1 ];
 		self::assertStringStartsWith( 'The record of the cleanup of the private tables of this database restore cannot be read or no longer matches those tables', $warning );
 		self::assertStringContainsString( 'converted to another engine', $warning );

@@ -136,6 +136,54 @@ final class UninstallTest extends TestCase {
 		}
 	}
 
+	public function test_deleting_the_plugin_beside_a_cleanup_record_that_cannot_be_read_says_what_the_warning_says(): void {
+		// Newer than every other job of the site, so that the uninstall meets it first: a binding
+		// of the site's own server whose cursor is past its count, as after a change outside the
+		// plugin, which the cleanup refuses as a record that cannot go on.
+		$id = '20361126T150000Z-0c3003';
+		TestSite::database_binding( $id, false, [ 'database_cleanup' => 3 ] );
+		try {
+			// By AJAX, as the Plugins page deletes, whose answer is the plain text.
+			$refusal = TestSite::last_line(
+				TestSite::php(
+					'
+					require_once ABSPATH . "wp-admin/includes/plugin.php";
+					add_filter( "wp_doing_ajax", "__return_true" );
+					add_filter( "wp_die_ajax_handler", static fn () => static function ( $message ) {
+						throw new RuntimeException( "refused: " . ( is_string( $message ) ? $message : "" ) );
+					} );
+					try {
+						uninstall_plugin( $arguments[0] );
+						echo "\nreturned";
+					} catch ( RuntimeException $e ) {
+						echo "\n", $e->getMessage();
+					}
+					',
+					[ TestSite::PLUGIN ]
+				)
+			);
+			// Before: "the record of the private tables of the database restore … cannot be read",
+			// the text of a binding that cannot be read, also for a record that can be read and no
+			// longer matches its tables.
+			self::assertSame( 'refused: Backups for restic cannot be deleted yet: the record of the cleanup of the private tables of the database restore ' . $id . " cannot be read or no longer matches those tables, so the plugin cannot go on removing them, and once it is deleted no record would name them. If you have an unchanged copy of that job's document, put it back, or if the witness of its exchange, the table whose name ends in _p, _a or _u, was converted to another engine, convert it back to InnoDB, and activate the plugin again: its heartbeat then removes the tables. Otherwise the warnings of that job name them: a database administrator drops by hand only those that exist and that they have verified to be this restore's. Then move the job's folder, which has its ID as its name, out of jobs/ in the private working directory, keep that copy, and retry deletion.", $refusal );
+			$logged = TestSite::last_line(
+				TestSite::php(
+					'
+					$container = new BackupsForRestic\WordPress\Container( WP_PLUGIN_DIR . "/backups-for-restic/backups-for-restic.php" );
+					$job       = $container->jobs()->get( $arguments[0] );
+					$entries   = null === $job ? [] : array_filter( $container->jobs()->log( $job )->read(), static fn ( array $entry ): bool => "database_cleanup_unreadable" === ( $entry["context"]["code"] ?? null ) );
+					echo "\n", json_encode( array_values( array_column( $entries, "message" ) ) );
+					',
+					[ $id ]
+				)
+			);
+			// Before: "its record cannot be read".
+			self::assertSame( [ 'The cleanup of the database restore cannot go on: its record cannot be read or no longer matches its tables.' ], json_decode( $logged, true ) );
+		} finally {
+			TempDir::remove( TestSite::private_dir() . '/jobs/' . $id );
+		}
+	}
+
 	#[DependsExternal( WordPressSiteTest::class, 'test_setup_and_backup_through_wp_cron_restore_with_restic' )]
 	public function test_deleting_the_plugin_on_an_older_php_is_refused_and_removes_nothing(): void {
 		$copy = TempDir::create( 'uninstall-older-php' );
