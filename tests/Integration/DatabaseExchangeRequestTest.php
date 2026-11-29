@@ -875,6 +875,11 @@ final class DatabaseExchangeRequestTest extends TestCase {
 		TestSite::drop_background_loopback( true );
 		try {
 			self::assertSame( 'true', TestSite::last_line( TestSite::php( 'echo "\n", var_export( BackupsForRestic\WordPress\Cron::loopback_works( true ), true );' ) ), 'The probe finds that the site answers its own requests.' );
+			// The last request that the site sent to itself for the job before, which arrived early in
+			// the second in which this job is confirmed, says nothing of this one's. Before, the
+			// decision compared it with the job's creation in whole seconds and counted it.
+			time_sleep_until( floor( microtime( true ) ) + 1.02 );
+			TestSite::php( 'set_transient( "backups_for_restic_chained", sprintf( "%.6F", microtime( true ) ), DAY_IN_SECONDS );' );
 			[ $apply ] = self::confirm( '/restores/' . $setup['restore'] . '/database/apply', '/restores/' . $setup['restore'] . '/database/plan' );
 			$deadline  = time() + 600;
 			do {

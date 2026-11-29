@@ -486,7 +486,7 @@ final class Container {
 		if ( CliCommand::drives_exchange() ) {
 			return 'command';
 		}
-		return true === Cron::requests_itself( $this, (float) $job->created_at ) ? 'loopback' : null;
+		return true === Cron::requests_itself( $this, DatabaseChanges::since( $job ) ) ? 'loopback' : null;
 	}
 
 	/**
@@ -514,7 +514,7 @@ final class Container {
 	 * @return bool Whether it sent one.
 	 */
 	private function chain_exchange( Job $job ): bool {
-		if ( true !== Cron::requests_itself( $this, (float) $job->created_at ) ) {
+		if ( true !== Cron::requests_itself( $this, DatabaseChanges::since( $job ) ) ) {
 			return false;
 		}
 		Cron::chain( $this );

@@ -3925,4 +3925,30 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertSame( 'database_exchange_unadmitted', $stopped->error?->code );
 		self::assertSame( [ (float) $stopped->created_at ], $missed->getArrayCopy() );
 	}
+
+	public function test_a_confirmed_apply_and_undo_record_the_moment_of_their_confirmation(): void {
+		$this->mysql_only();
+		// A request that the site sent to itself counts for a job only from its confirmation on,
+		// to the microsecond: one that arrived earlier in the same second was another job's.
+		// Before, the decision compared with the job's creation in whole seconds.
+		$services = $this->services();
+		$preview  = $services['changes']->preview( $services['source']->id, 1 );
+		$before   = microtime( true );
+		$apply    = $services['changes']->start_apply( $services['source']->id, 1, $preview['digest'] );
+		$after    = microtime( true );
+		$since    = $apply->data['database_since'] ?? null;
+		self::assertIsFloat( $since );
+		self::assertGreaterThanOrEqual( $before, $since );
+		self::assertLessThanOrEqual( $after, $since );
+		self::assertSame( $since, DatabaseChanges::since( $apply ) );
+		$applied = self::advance( $services['runner'], $apply );
+		self::assertSame( JobState::Succeeded, $applied->state, $applied->error?->message ?? '' );
+		$services['clock']->seconds += 10;
+		$review                      = $services['changes']->preview_undo( $applied->id, 1 );
+		$before                      = microtime( true );
+		$undo                        = $services['changes']->start_undo( $applied->id, 1, $review['digest'] );
+		$after                       = microtime( true );
+		self::assertGreaterThanOrEqual( $before, DatabaseChanges::since( $undo ) );
+		self::assertLessThanOrEqual( $after, DatabaseChanges::since( $undo ) );
+	}
 }

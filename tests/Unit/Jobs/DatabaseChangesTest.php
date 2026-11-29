@@ -163,6 +163,18 @@ final class DatabaseChangesTest extends TestCase {
 		self::assertNull( DatabaseChanges::exchange( $job( JobType::DatabaseUndo, $waiting, JobState::Running, 'recording' ) ) );
 	}
 
+	public function test_a_request_that_the_site_sent_to_itself_counts_for_a_job_from_its_confirmation_on(): void {
+		$job = new Job( '20260101T000000Z-abcdef', JobType::DatabaseApply, 'manual', 1767225600 );
+		// A job that an earlier version confirmed: from the second after its creation.
+		self::assertSame( 1767225601.0, DatabaseChanges::since( $job ) );
+		$job->data['database_since'] = 1767225600.731248;
+		self::assertSame( 1767225600.731248, DatabaseChanges::since( $job ) );
+		$job->data['database_since'] = 1767225600;
+		self::assertSame( 1767225600.0, DatabaseChanges::since( $job ) );
+		$job->data['database_since'] = '1767225600.5';
+		self::assertSame( 1767225601.0, DatabaseChanges::since( $job ), 'A value that is no number counts as none.' );
+	}
+
 	public function test_a_database_job_whose_admitted_request_began_the_attempt_of_its_maintenance_is_exchanging(): void {
 		$job         = static function ( JobType $type, array $data, JobState $state = JobState::Running, string $step = 'swapping_database' ): Job {
 			$job        = new Job( '20260101T000000Z-' . substr( hash( 'sha256', $type->value . $state->value . $step . json_encode( $data ) ), 0, 6 ), $type, 'manual', 1 );

@@ -1964,7 +1964,7 @@ final class RestRoutes {
 			// For the page's advice on a database change: whether a request that the site sent to
 			// itself arrived during the job (null where none did and none went missing), and
 			// whether this request carries the job's control token, whose tab can run its exchange.
-			'requests_itself'  => $database ? Cron::requests_itself( $this->container, (float) $job->created_at ) : null,
+			'requests_itself'  => $database ? Cron::requests_itself( $this->container, DatabaseChanges::since( $job ) ) : null,
 			'control'          => $database ? $this->container->controls( $job ) : null,
 			'created_at'       => $job->created_at,
 			'started_at'       => $job->started_at,

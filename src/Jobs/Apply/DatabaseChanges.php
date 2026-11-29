@@ -259,6 +259,7 @@ final readonly class DatabaseChanges implements StepProvider {
 						'user'              => $user,
 						'digest'            => $digest,
 						'maintenance_grant' => $grant,
+						'database_since'    => microtime( true ),
 					]
 				);
 			}
@@ -320,6 +321,7 @@ final readonly class DatabaseChanges implements StepProvider {
 						'user'              => $user,
 						'digest'            => $digest,
 						'maintenance_grant' => $grant,
+						'database_since'    => microtime( true ),
 					]
 				);
 			}
@@ -1290,7 +1292,7 @@ final readonly class DatabaseChanges implements StepProvider {
 			unset( $job->data['database_waiting_since'] );
 			// None of the requests that the site sent to itself for the job arrived, or the last
 			// that it sent for an exchange did not: the next review says so.
-			( $this->site->missed )( (float) $job->created_at );
+			( $this->site->missed )( self::since( $job ) );
 			JobConflict::raise( 'No request that could run the database exchange came in time; the site was not in maintenance for it.', [ 'code' => 'database_exchange_unadmitted' ] );
 		}
 		return false;
@@ -1314,6 +1316,21 @@ final readonly class DatabaseChanges implements StepProvider {
 			return self::begun( $job ) ? 'exchanging' : 'maintenance';
 		}
 		return isset( $job->data['database_waiting_since'] ) ? 'waiting' : null;
+	}
+
+	/**
+	 * From when on a request that the site sent to itself counts for a database apply or undo
+	 * (Cron::requests_itself()): the moment of its confirmation, to the microsecond and on the
+	 * clock of those requests, since one that arrived earlier in the same second, for an earlier
+	 * job, says nothing of this one's; for a job that an earlier version confirmed, the second
+	 * after the one in which it was created.
+	 *
+	 * @param Job $job Database apply or undo.
+	 * @return float Unix time.
+	 */
+	public static function since( Job $job ): float {
+		$since = $job->data['database_since'] ?? null;
+		return is_float( $since ) || is_int( $since ) ? (float) $since : (float) $job->created_at + 1.0;
 	}
 
 	/**
