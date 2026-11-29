@@ -482,11 +482,12 @@ final class Cron {
 	 * plugin's own requests only (SelfRequests): not from the probe (loopback_works()), whose
 	 * request waits for its answer and is answered where a host drops one that does not wait, nor
 	 * from WordPress's own spawn, whose route a cron_request filter can give what the plugin's
-	 * request would lack. True where this request is the last one that the plugin sent, or one of
-	 * them arrived since the given time, at most a day ago (note_chain()), and none that the
-	 * plugin sent for a database exchange went missing since (missed()). False where chaining is
-	 * switched off or the last that the plugin sent for an exchange went missing. Null where
-	 * neither is known: none arrived since the given time.
+	 * request would lack. True where one of them arrived since the given time, at most a day ago,
+	 * this request among them where it is one, which note_chain() recorded when its tick began,
+	 * and none went missing since (missed()). False where chaining is switched off or the last
+	 * that went missing did so after the last arrival. Null where neither is known: none arrived
+	 * since the given time, as for a request that arrived before the job was confirmed and ticks it
+	 * now.
 	 *
 	 * @param Container $container Services.
 	 * @param float     $since Unix time from which on an arrival counts, as the start of a job; by default a day ago.
@@ -495,9 +496,6 @@ final class Cron {
 	public static function requests_itself( Container $container, float $since = 0.0 ): ?bool {
 		if ( 'off' === $container->settings()->string( 'advanced.loopback_chaining' ) ) {
 			return false;
-		}
-		if ( self::chained_here() ) {
-			return true;
 		}
 		return self::requests()->requests_itself( $since );
 	}
@@ -531,17 +529,6 @@ final class Cron {
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Only compared with the key of the plugin's last request to the site itself.
 		$key = isset( $_GET['doing_wp_cron'] ) && is_string( $_GET['doing_wp_cron'] ) ? sanitize_text_field( wp_unslash( $_GET['doing_wp_cron'] ) ) : '';
 		return wp_doing_cron() ? $key : '';
-	}
-
-	/**
-	 * Whether this request is the last one that the plugin sent to the site itself: a request to
-	 * wp-cron.php with its key.
-	 *
-	 * @return bool Whether it is.
-	 */
-	private static function chained_here(): bool {
-		$key = self::key_here();
-		return '' !== $key && get_transient( SelfRequests::SENT ) === $key;
 	}
 
 	/**

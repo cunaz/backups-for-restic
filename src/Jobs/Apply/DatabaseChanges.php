@@ -1119,7 +1119,7 @@ final readonly class DatabaseChanges implements StepProvider {
 			$driver   = ( $this->site->driver )( $job, true === $requests );
 			if ( ! in_array( $driver, self::DRIVERS, true ) ) {
 				// Nothing that the plugin starts would come to run the exchange: the site stays up.
-				return $this->wait_for_driver( $job );
+				return $this->wait_for_driver( $job, $requests );
 			}
 			// On the private target only; the live tables are neither locked nor written.
 			$exchange->activate( $plan, $undo, $this->continuity( $job ), $this->site->copies( ... ) );
@@ -1143,7 +1143,7 @@ final readonly class DatabaseChanges implements StepProvider {
 				self::leave( $job );
 				$this->maintenance->release( $job->id, $directory );
 				$this->jobs->log( $job )->write( 'info', 'The request that the site sends to itself for the database exchange could not be sent, so the site left maintenance at once.', [ 'driver' => $driver ] );
-				return $this->wait_for_driver( $job );
+				return $this->wait_for_driver( $job, false );
 			}
 			$this->jobs->log( $job )->write(
 				'info',
@@ -1297,19 +1297,28 @@ final readonly class DatabaseChanges implements StepProvider {
 	/**
 	 * Waits before the exchange for a request that starts the one that runs it, where this
 	 * request starts none: a cron service's request to a site that does not request itself, for
-	 * example. The site does not go into maintenance for it. The job says so once, and ends after
-	 * WAIT seconds without one.
+	 * example, or to one whose requests to itself have not been seen to arrive during the job yet.
+	 * The site does not go into maintenance for it. The job says so once, with what is known of the
+	 * site's requests to itself, and ends after WAIT seconds without one. Where one of those requests
+	 * arrives meanwhile, the next tick takes the site into maintenance (swap()).
 	 *
-	 * @param Job $job Active apply or undo, in the step of its exchange.
+	 * @param Job       $job Active apply or undo, in the step of its exchange.
+	 * @param bool|null $requests What the entry found of the site's requests to itself: false where it does not request itself, null where none arrived during the job yet.
 	 * @return bool Always false: the swap has not finished.
 	 * @throws JobConflict With the code database_exchange_unadmitted once the wait is over.
 	 */
-	private function wait_for_driver( Job $job ): bool {
+	private function wait_for_driver( Job $job, ?bool $requests ): bool {
 		$now   = $this->clock->now()[0];
 		$since = $job->data['database_waiting_since'] ?? null;
 		if ( ! is_int( $since ) || $since > $now ) {
 			$job->data['database_waiting_since'] = $now;
-			$this->jobs->log( $job )->write( 'info', 'The database exchange waits for the Restores tab, open in the browser that confirmed it, or for "wp backups-for-restic tick" at a terminal: the site does not request itself, and no other request starts the one that runs the exchange. The site stays up meanwhile.', [ 'until' => $now + self::WAIT ] );
+			$this->jobs->log( $job )->write(
+				'info',
+				false === $requests
+					? 'The database exchange waits for the Restores tab, open in the browser that confirmed it, or for "wp backups-for-restic tick" at a terminal: the site does not request itself, and no other request starts the one that runs the exchange. The site stays up meanwhile.'
+					: 'The database exchange waits for the Restores tab, open in the browser that confirmed it, or for "wp backups-for-restic tick" at a terminal: no request that the site sent to itself has arrived during the job yet, and no other request starts the one that runs the exchange. The site stays up meanwhile.',
+				[ 'until' => $now + self::WAIT ]
+			);
 			return false;
 		}
 		if ( $now - $since >= self::WAIT ) {

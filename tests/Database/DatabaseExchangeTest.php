@@ -3286,6 +3286,44 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertSame( $private, $this->private_tables(), 'The cleanup removed the import.' );
 	}
 
+	public function test_a_job_whose_tick_finds_no_request_of_the_site_to_itself_since_its_confirmation_waits_one_tick_and_says_so(): void {
+		$this->mysql_only();
+		// Its first tick ran in a request that arrived before the job was confirmed, which says
+		// nothing of this job. The next request that the site sends to itself, which that tick
+		// chains, arrives after the confirmation, and its tick takes the site into maintenance.
+		// Before, the request counted for itself whenever it arrived, and the line of a job that
+		// waited said that the site did not request itself.
+		$asked    = new \ArrayObject();
+		$services = $this->services(
+			admitted: static fn ( string $job ): bool => false,
+			requests: static function ( Job $job ) use ( $asked ): ?bool {
+				$asked[] = $job->id;
+				return 1 === count( $asked ) ? null : true;
+			},
+			driver: static fn ( Job $job, bool $requests ): ?string => $requests ? 'loopback' : null
+		);
+		$preview  = $services['changes']->preview( $services['source']->id, 1 );
+		$queued   = $services['changes']->start_apply( $services['source']->id, 1, $preview['digest'] );
+		$job      = self::advance( $services['runner'], $queued, static fn ( Job $job ): bool => isset( $job->data['database_waiting_since'] ) || isset( $job->data['database_maintenance'] ) );
+		self::assertSame( 'waiting', DatabaseChanges::exchange( $job ) );
+		self::assertFileDoesNotExist( $services['site'] . '/.maintenance' );
+		$waits = array_values( array_filter( array_column( $services['jobs']->log( $job )->read( 50 ), 'message' ), static fn ( string $message ): bool => str_starts_with( $message, 'The database exchange waits for the Restores tab' ) ) );
+		self::assertSame( [ 'The database exchange waits for the Restores tab, open in the browser that confirmed it, or for "wp backups-for-restic tick" at a terminal: no request that the site sent to itself has arrived during the job yet, and no other request starts the one that runs the exchange. The site stays up meanwhile.' ], $waits );
+		$job = $services['runner']->tick( 0.08 )->job;
+		self::assertNotNull( $job );
+		self::assertSame( 'maintenance', DatabaseChanges::exchange( $job ), 'The next tick, in a request that arrived after the confirmation, entered.' );
+		self::assertArrayNotHasKey( 'database_waiting_since', $job->data );
+		self::assertSame( self::CHAIN, $job->data['database_chain'] ?? null );
+	}
+
+	public function test_a_job_on_a_site_that_does_not_request_itself_says_so_while_it_waits(): void {
+		$this->mysql_only();
+		$services = $this->services( requests: static fn ( Job $job ): ?bool => false, driver: static fn ( Job $job, bool $requests ): ?string => $requests ? 'loopback' : null );
+		$job      = self::advance( $services['runner'], self::before_swap( $services ), static fn ( Job $job ): bool => isset( $job->data['database_waiting_since'] ) );
+		$waits    = array_values( array_filter( array_column( $services['jobs']->log( $job )->read( 50 ), 'message' ), static fn ( string $message ): bool => str_starts_with( $message, 'The database exchange waits for the Restores tab' ) ) );
+		self::assertSame( [ 'The database exchange waits for the Restores tab, open in the browser that confirmed it, or for "wp backups-for-restic tick" at a terminal: the site does not request itself, and no other request starts the one that runs the exchange. The site stays up meanwhile.' ], $waits );
+	}
+
 	public function test_a_request_that_the_plugin_starts_ends_the_wait_and_takes_the_site_into_maintenance(): void {
 		$this->mysql_only();
 		$driver   = new \ArrayObject( [ 'now' => null ] );

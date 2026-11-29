@@ -1213,4 +1213,31 @@ final class DatabaseExchangeRequestTest extends TestCase {
 		self::assertSame( 1, preg_match( '/The database exchange ran in a request that WordPress started in maintenance\.".*"seconds":([0-9.]+)/', $log, $ran ), $log );
 		self::assertLessThan( 10.0, (float) $ran[1], 'The site was in maintenance for seconds, not a minute.' );
 	}
+
+	/**
+	 * A request to wp-cron.php that carries the key of the plugin's last request to the site itself
+	 * shows that the site requests itself, for a job, only where it arrived after the job was
+	 * confirmed, as every other arrival: one that arrived before and ticks a job confirmed since
+	 * says nothing of that job, which then waits one tick for the next. Before, such a request
+	 * counted for whatever job it ticked.
+	 */
+	#[DependsExternal( WordPressSiteTest::class, self::SETUP )]
+	public function test_a_request_of_the_site_to_itself_counts_for_a_job_only_where_it_arrived_after_the_jobs_confirmation(): void {
+		$printed = TestSite::php(
+			'$container = new BackupsForRestic\WordPress\Container( WP_PLUGIN_DIR . "/" . $arguments[0] );
+			$arrived = microtime( true ) - 2;
+			$key     = sprintf( "%.22F", $arrived );
+			set_transient( "doing_cron", $key );
+			set_transient( "backups_for_restic_chain", $key, DAY_IN_SECONDS );
+			set_transient( "backups_for_restic_chained", sprintf( "%.6F", $arrived ) . " " . $key, DAY_IN_SECONDS );
+			delete_transient( "backups_for_restic_unchained" );
+			// This request is that one, and it ticks a job confirmed after it arrived, or one confirmed before.
+			$_GET["doing_wp_cron"] = $key;
+			add_filter( "wp_doing_cron", "__return_true" );
+			echo "\n", json_encode( [ BackupsForRestic\WordPress\Cron::requests_itself( $container, $arrived + 1 ), BackupsForRestic\WordPress\Cron::requests_itself( $container, $arrived - 1 ) ] );
+			delete_transient( "doing_cron" );',
+			[ TestSite::PLUGIN ]
+		);
+		self::assertSame( [ null, true ], json_decode( TestSite::last_line( $printed ), true ), $printed );
+	}
 }
