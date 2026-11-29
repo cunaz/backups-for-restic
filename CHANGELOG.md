@@ -355,52 +355,52 @@ All notable changes are documented here. The format follows
   said that the repository contained data that the plugin could not read.
 
 ### Fixed
-- A restore and a check read large blobs beside a large index within the memory that PHP has
-  left, and keep one block of 2 MiB free beyond what they count. Beside WordPress and an
-  index of 1,000,000 blobs under 128 MiB, a restore of chunks of nearly 8 MiB ended with
-  PHP's fatal error, a restore of full chunks in a compressed repository refused them with
-  `decompression_limit` after the download, and a check ended with the fatal error on a pack
-  of full chunks. A restore now reads a file in groups no larger than the memory left can
-  take, down to one blob at a time, and counts every blob before the last of a group beside
-  the whole group; a blob is let go once it is written, and a group once its last blob is
-  taken out of it. A blob that does not fit by itself ends the restore with
-  `restore_blob_memory` and its own text before it is downloaded, which says to raise the
-  memory limit or to restore with restic on another computer. Once a group has arrived,
-  memory that other code kept meanwhile is noticed before a blob is opened and ends the
-  restore the same way instead of with PHP's fatal error; memory that other code takes while
-  a response itself arrives can still exhaust PHP's limit. Under 128 MiB beside WordPress,
-  measured in steps of 2 MiB of memory in use, a file of full chunks is restored up to 100
-  MiB in use (98 MiB in a compressed repository; before: 102 and 92 MiB), of chunks that
-  compress up to 104 MiB (before: 88 MiB) and of small blobs up to 120 or 122 MiB (before:
-  112 or 120 MiB); above that the restore stops with `restore_blob_memory` where it ended
-  with PHP's fatal error or `decompression_limit`. The block kept free costs the last 2 MiB:
-  a file of full chunks that the version before restored with 102 MiB in use, and the small
-  files of a repository that restic wrote with 124 MiB, now stop with `restore_blob_memory`.
-  With memory enough, a restore and a check send the requests they sent before, and staged
-  files are unchanged.
+- A restore and a check no longer hold a range of a pack in memory. A restore downloads each
+  group of blobs of a file, up to 16 MiB and 128 blobs of one pack, into a private file in its
+  working directory in one request, a check each piece of a sampled pack, and both open one blob
+  at a time from that file. Memory decides only whether a blob can be opened: what opening it
+  takes, counted at most as PHP reserves it, beside one block of 2 MiB kept free. Beside
+  WordPress and an index of 1,000,000 blobs under 128 MiB, a restore of chunks of nearly 8 MiB
+  ended with PHP's fatal error, a restore of full chunks in a compressed repository refused them
+  with `decompression_limit` after the download, and a check ended with the fatal error on a
+  pack of full chunks. With memory short, a restore and a check now send the requests that they
+  send with memory enough, and staged files are unchanged. A blob that does not fit ends the
+  restore with `restore_blob_memory` and its own text, before its group is downloaded, or once
+  it is when other code took memory meanwhile; the text says to raise the memory limit or to
+  restore with restic on another computer. A range that cannot be written to the private file,
+  for want of free space or because the disk refuses the write, ends the job with the new code
+  `download_write`. Under 128 MiB beside WordPress, measured in steps of 2 MiB of memory in use,
+  a file of full chunks is restored up to 100 MiB in use (98 MiB in a compressed repository;
+  before: 102 and 92 MiB), of chunks that compress up to 104 MiB (before: 88 MiB), of small
+  blobs up to 122 MiB (before: 112 or 120 MiB) and of 128 blobs of 100 KiB up to 122 MiB
+  (before: 114 MiB); above that the restore stops with `restore_blob_memory` where it ended with
+  PHP's fatal error or `decompression_limit`. The block kept free costs the last 2 MiB: a file
+  of full chunks that the version before restored with 102 MiB in use, and the small files of a
+  repository that restic wrote with 124 MiB, now stop with `restore_blob_memory`.
 - A check reads every sampled pack whole and reports its damage whatever memory is left. It
-  reads in pieces that fit into the memory left, down to 512 KiB, and leaves only the blobs
-  that do not fit unopened: a pack whose name and header are right reports them as the
-  warning `pack_memory`, which says how many blobs were not verified (they may still be
-  damaged), and a pack of which not even the smallest piece fits is the warning
-  `pack_unread`, beside the damage found before. Both say to raise PHP's memory limit and
-  check again, or to verify the pack with restic on another computer. A pack header that
-  gives a compressed blob another content length than the index is the error `pack_header`,
-  as restic reports it; the check compared offset and stored length only.
-- What the memory budget lets a restore or a check read is no longer refused for memory once
-  it is downloaded, unless other code took memory while it arrived. The budget counted the
-  lengths of the copies, and a blob read with that much left could end a restore with
-  `decompression_limit` after the download or with PHP's fatal error, and a check reported it
-  as damaged (`blob_corrupt`). The budget now counts what PHP reserves for each copy: whole
-  pages of the system for a string larger than a block of 2 MiB, a share of a new block for
-  a smaller one, or nothing where PHP has free pages for it in the blocks it holds; and it
-  keeps one block free beside them. A refusal that the decoder still makes, for a frame
-  without a declared size and with a large window, ends a restore with `restore_blob_memory`
-  and leaves the blob unverified in a check (`pack_memory`); an index file, a snapshot or a
-  tree that a check cannot decode in the memory left stops it with `decompression_limit`
-  instead of being reported as unreadable or its blobs as missing. A backup that cannot
-  decode a folder of the parent snapshot in the memory left says so, instead of calling the
-  parent snapshot incomplete, and reads the folder's files again as before.
+  downloads the pack into its private file in pieces of 8 MiB, compares the content with the
+  pack's name from that file, and leaves only the blobs that cannot be opened in the memory left
+  unopened: a pack whose name and header are right reports them as the warning `pack_memory`,
+  which says how many blobs were not verified (they may still be damaged), and to raise PHP's
+  memory limit and check again or to verify the pack with restic on another computer. The header
+  of a pack and its entries are still read outside the memory budget. A pack header that gives a
+  compressed blob another content length than the index is the error `pack_header`, as restic
+  reports it; the check compared offset and stored length only.
+- What the memory budget lets a restore or a check open is no longer refused for memory once it
+  is downloaded, unless other code took memory meanwhile. The budget counted lengths, and a blob
+  read with that much left could end a restore with `decompression_limit` after the download or
+  with PHP's fatal error, and a check reported it as damaged (`blob_corrupt`). The budget now
+  counts each string of opening a blob at most as PHP reserves it: whole pages of the system for
+  a string larger than a block of 2 MiB, a share of a new block for a smaller one, or nothing
+  where PHP has free pages for it in the blocks it holds; for a compressed blob, what the decoder
+  requires or what the buffers of PHP's zstd extension take, three times the content with
+  version 0.15 of the extension. A refusal that the decoder still makes, for a frame without a
+  declared size and with a large window, ends a restore with `restore_blob_memory` and leaves the
+  blob unverified in a check (`pack_memory`); an index file, a snapshot or a tree that a check
+  cannot decode in the memory left stops it with `decompression_limit` instead of being reported
+  as unreadable or its blobs as missing. A backup that cannot decode a folder of the parent
+  snapshot in the memory left says so, instead of calling the parent snapshot incomplete, and
+  reads the folder's files again as before.
 - The check that an apply reviewed in the background makes before maintenance counts the space
   of each entry once when its job document no longer says how far the check went, or says that
   it is at the first entry. It begins again with the first entry, and before, it added the

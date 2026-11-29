@@ -985,55 +985,59 @@ check and restore the repository. Do not prune or repair it merely because of th
 The index measurements and their limits are documented in
 [ADR 0031](adr/0031-compact-index-and-memory-budget.md).
 
-A restore reads a file in parts of up to 8 MiB. Reading one takes, beside the index, three
-copies of its stored size while it arrives and while it is decrypted, and for a part that
-restic stored compressed also twice its decoded size and 2 MiB that the decompressor keeps
-free. Counted as PHP reserves memory, a full part that is not compressed takes 24.0 MiB, and
-a full part of 8 MiB that restic stored compressed in 2.5 MiB takes 20.5 MiB, most of it for
-the decoded size. PHP takes memory for smaller strings in blocks of 2 MiB, so even a part of
-a few kilobytes can need 2 MiB, or 4 MiB when it is compressed, unless PHP has room in the
-blocks it already holds. Beside what it counts, the restore keeps one block of 2 MiB free,
-for what PHP and other code take meanwhile. With little memory left the restore reads the
-parts one at a time. Under 128 MiB, with every response held as WordPress holds it, a file
-of full chunks is restored while up to 100 MiB are in use when the restore starts reading
-(98 MiB in a compressed repository), a file of chunks that compress up to 104 MiB, and a file
-of small blobs up to 120 or 122 MiB; above these figures the restore stops with
-`restore_blob_memory`, where the version before ended with PHP's fatal error or refused with
-`decompression_limit`. In the last 2 MiB below what that version completed, which the
-restore keeps free, it stops with `restore_blob_memory` where that version completed: a file
-of full chunks at 102 MiB, and the small files of a repository that restic wrote at 124 MiB
+A restore reads a file in parts of up to 8 MiB. It downloads a group of parts, up to 16 MiB and
+128 parts of one pack, into a private file in its working directory in one request, and opens one
+part at a time from there, so no group is held in memory. Opening a part takes, beside the index,
+its stored bytes, its ciphertext and its plaintext at once, and for a part that restic stored
+compressed also its frame beside twice its decoded size and 2 MiB that the decompressor keeps
+free (three times the decoded size with version 0.15 of PHP's zstd extension). Counted at most as
+PHP reserves memory, a full part that is not compressed takes 26.0 MiB, and a full part of 8 MiB
+that restic stored compressed in 2.5 MiB takes 22.5 MiB, most of it for the decoded size. PHP
+takes memory for smaller strings in blocks of 2 MiB, so even a part of a few kilobytes can need
+2 MiB, or about 4 MiB when it is compressed, unless PHP has room in the blocks it already holds.
+Beside what it counts, the restore keeps one block of 2 MiB free, for what PHP and other code
+take meanwhile. Under 128 MiB, with every other response held as WordPress holds it, a file of
+full chunks is restored while up to 100 MiB are in use when the restore starts reading (98 MiB in
+a compressed repository), a file of chunks that compress up to 104 MiB, and a file of small blobs
+up to 122 MiB, in the requests that it sends with memory enough; above these figures the restore
+stops with `restore_blob_memory`, where the version before ended with PHP's fatal error or refused
+with `decompression_limit`. In the last 2 MiB below what that version completed, which the restore
+keeps free, it stops with `restore_blob_memory` where that version completed: a file of full
+chunks at 102 MiB, and the small files of a repository that restic wrote at 124 MiB
 ([ADR 0036](adr/0036-selected-file-staging.md) has the measurements).
 
-`restore_blob_memory` means that not even one part fits into what PHP has left; the restore
-stops before that part is downloaded and keeps no files. The same code can come once a part
-is downloaded: when the memory left no longer takes what opening the part takes, because
-other code took memory while the part arrived, or when the decompressor finds that a part
-needs more than its size says (a frame without a declared size that decodes through a
-larger window; restic declares the size of every part of 256 bytes or more). The restore
-then stops in the same way. Memory that other code takes while the response itself
-arrives cannot be measured in time: if it leaves less than the last copy of the response
-needs, PHP ends the request with its fatal error, for a compressed part as for one that is
-not compressed. It is the same capacity limit as `index_too_large`, not damage, and the
-same guidance applies: raise the memory limit for WordPress (`WP_MAX_MEMORY_LIMIT`) or
-PHP's `memory_limit`, deactivate plugins that hold much memory, or restore the snapshot
-with restic and the recovery kit on another computer (Scenario B, steps 1 to 3).
+`restore_blob_memory` means that a part does not fit into what PHP has left; the restore stops
+before the group of that part is downloaded and keeps no files. The same code can come once a
+group is downloaded: when the memory left no longer takes what opening a part takes, because
+other code took memory meanwhile, or when the decompressor finds that a part needs more than its
+size says (a frame without a declared size that decodes through a larger window; restic declares
+the size of every part of 256 bytes or more). The restore then stops in the same way. It is the
+same capacity limit as `index_too_large`, not damage, and the same guidance applies: raise the
+memory limit for WordPress (`WP_MAX_MEMORY_LIMIT`) or PHP's `memory_limit`, deactivate plugins
+that hold much memory, or restore the snapshot with restic and the recovery kit on another
+computer (Scenario B, steps 1 to 3).
 
-A check downloads every sampled pack completely, in pieces that fit into the memory left, down
-to 512 KiB, and compares its content with its name and its header with the index, the content
-length of every compressed blob included, whatever memory is left; damage is reported as
-errors, as before. Memory keeps the check only from opening a blob. When blobs of a pack whose
-name and header are right could not be opened, the check reports the warning `pack_memory`:
-those blobs were not verified, and they may still be damaged. When not even the smallest piece
-fits, the read of the pack ends there and the check reports the warning `pack_unread`, beside
-any damage it found before; the pack was not verified. Raise the memory limit for WordPress or
+`download_write` means that a group that a restore downloaded, or a piece of a pack that a check
+downloaded, could not be written to the private file in the working directory: the disk is full,
+the account is over its quota, or PHP may not write there. A restore needs up to 16 MiB free there
+for its group, a check about 8 MiB for its piece, beside what the restore stages. Free disk space,
+ask the host about the quota, check the working directory on the Environment tab, and start the
+job again.
+
+A check downloads every sampled pack completely into its private file, in pieces of 8 MiB that
+never split a blob, whatever memory is left, and compares its content with its name and its
+header with the index, the content length of every compressed blob included; damage is reported
+as errors, as before. Memory keeps the check only from opening a blob. When blobs of a pack whose
+name and header are right could not be opened, the check reports the warning `pack_memory`: those
+blobs were not verified, and they may still be damaged. Raise the memory limit for WordPress or
 PHP's `memory_limit` and check again; or verify such a pack with `restic check --read-data` on
-another computer ([ADR 0036](adr/0036-selected-file-staging.md)). PHP can keep a block of
-memory that it has emptied in a cache of its own, which counts against its limit; with only a
-few MiB left, a check can then end a sound pack as `pack_unread` where more room would have
-read it. An index file, a snapshot or a tree that the check cannot decode in the memory left
-stops the check with `decompression_limit`, since it cannot go on without them; the same
-guidance applies: raise the memory limit, or check the repository with restic on another
-computer.
+another computer ([ADR 0036](adr/0036-selected-file-staging.md)). The pack's header and its
+entries are read outside this budget, about 280 bytes an entry: a pack of 100,000 small blobs
+takes 33 MiB while its header is read, and with less left PHP ends the request; after three such
+requests the pack is the warning `pack_unverified`. An index file, a snapshot or a tree that the
+check cannot decode in the memory left stops the check with `decompression_limit`, since it cannot
+go on without them; the same guidance applies: raise the memory limit, or check the repository
+with restic on another computer.
 
 ## Scenario J — the plugin is inactive after a downgrade
 
