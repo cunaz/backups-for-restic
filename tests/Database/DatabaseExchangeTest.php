@@ -3740,6 +3740,11 @@ final class DatabaseExchangeTest extends TestCase {
 		$waits = array_values( array_filter( $entries, static fn ( array $entry ): bool => str_starts_with( $entry['message'], 'The database exchange waits for the Restores tab' ) ) );
 		self::assertCount( 1, $waits, (string) json_encode( $entries ) );
 		self::assertStringContainsString( ': the site does not request itself, and no other request starts the one that runs the exchange.', $waits[0]['message'] );
+		// The wait begins in the tick whose sending failed, and nothing says that the site is in
+		// maintenance.
+		$messages = array_column( $entries, 'message' );
+		self::assertSame( $waits[0]['message'], $messages[ (int) array_search( $unsent[0]['message'], $messages, true ) + 1 ] ?? null );
+		self::assertNotContains( 'The site is in maintenance; the database exchange waits for a request that WordPress starts in it, which loads only this plugin.', $messages );
 		self::assertSame( 'live-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
 	}
 
