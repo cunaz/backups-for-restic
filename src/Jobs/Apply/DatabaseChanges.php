@@ -731,6 +731,12 @@ final readonly class DatabaseChanges implements StepProvider {
 		} catch ( DatabaseFailed $error ) {
 			$code = $error->context()['code'] ?? null;
 			if ( 'database_exchange_foreign' === $code ) {
+				// Offered whatever the record says of how far the cleanup got: no cleanup runs here
+				// for tables of another server, and the names that the review lists and the discard
+				// records come from the binding's prefix, token and count alone (names()), never
+				// from the cursor or the cleanup's generation. So it names every table that the
+				// binding can own and loses nothing that means anything on another server. A
+				// refusal would leave only uninstall, which forgets such a binding and names nothing.
 				return [ $owner, $this->discard_summary( $owner, $user, $connection, $facts ) ];
 			}
 			if ( 'database_binding_unreadable' === $code ) {

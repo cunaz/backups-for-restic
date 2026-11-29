@@ -1618,6 +1618,44 @@ final class DatabaseChangesTest extends TestCase {
 		];
 	}
 
+	public function test_a_binding_of_another_server_whose_cleanup_record_cannot_be_read_is_discarded_with_the_names_of_an_intact_one(): void {
+		$token = str_repeat( 'c', 32 );
+		foreach ( [
+			'without a plan' => [],
+			'with a plan'    => [
+				'exchange_plan'       => self::plan( 'wp_' ),
+				'database_generation' => 'applied',
+				'retained_until'      => $this->clock->seconds - 1,
+			],
+		] as $case => $plan ) {
+			$intact = $this->owner( '20260101T000001Z-aaaaaa', [ 'database_owner' => array_replace( self::binding( $token, self::OTHER ), [ 'count' => 3 ] ) ] + $plan );
+			$review = $this->changes( $this->server() )->discard_review( $intact->id, 7 );
+			self::assertCount( 9, $review['tables'], $case );
+			// No cleanup runs here for tables of another server: what its record says of how far
+			// the cleanup got, which the plugin would refuse on the tables' own server, changes
+			// neither the names nor the digest, and the discard records every one of them.
+			foreach ( [
+				'a cursor past the count'           => [ 'database_cleanup' => 4 ],
+				'a cursor that is not a number'     => [ 'database_cleanup' => 'unreadable' ],
+				'a generation that no exchange has' => [ 'database_cleanup_generation' => 'swapped' ],
+			] as $record => $cleanup ) {
+				$damaged       = clone $intact;
+				$damaged->data = $cleanup + $intact->data;
+				$this->jobs->save( $damaged );
+				self::assertFalse( DatabaseGeneration::cleanable( $damaged ), $case . ', ' . $record );
+				self::assertContains( $intact->id, array_column( $this->changes( $this->server() )->foreign_bindings()['jobs'], 'job' ), $case . ', ' . $record );
+				self::assertSame( $review, $this->changes( $this->server() )->discard_review( $intact->id, 7 ), $case . ', ' . $record );
+			}
+			$discarded = $this->changes( $this->server() )->discard( $intact->id, 7, 'rest', $review['digest'] );
+			self::assertSame( $review['tables'], $discarded['tables'], $case );
+			$saved = $this->jobs->get( $intact->id );
+			self::assertNotNull( $saved );
+			self::assertArrayNotHasKey( 'database_owner', $saved->data, $case );
+			self::assertSame( $review['tables'], $saved->data['database_discarded']['tables'] ?? null, $case );
+			TempDir::remove( $this->jobs->directory( $saved ) );
+		}
+	}
+
 	public function test_a_binding_whose_saved_plan_names_another_table_prefix_than_its_owner_is_not_offered_for_a_discard(): void {
 		$token = str_repeat( 'c', 32 );
 		// An exchange on another server as the plugin saves it: the owner and its plan name one prefix.
