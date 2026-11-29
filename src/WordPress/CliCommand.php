@@ -306,7 +306,7 @@ final class CliCommand {
 		}
 		self::$ticking = true;
 		try {
-			$report = Cron::tick( $this->container, null, false );
+			$report = Cron::tick( $this->container, null, false, self::waiting( ... ) );
 		} finally {
 			self::$ticking = false;
 		}
@@ -314,6 +314,14 @@ final class CliCommand {
 		if ( null !== $report->job && $this->container->database_changes()->awaits_admission( $report->job ) ) {
 			$this->exchange_elsewhere( $report->job );
 		}
+	}
+
+	/**
+	 * Says that this run, which WordPress started in the maintenance of a database exchange,
+	 * waits for another tick that holds the runner (Cron::run()).
+	 */
+	private static function waiting(): void {
+		\WP_CLI::line( __( 'Another tick holds the runner. This run, which WordPress started in the maintenance for the database exchange, waits for it while the maintenance lasts, and then runs the exchange.', 'backups-for-restic' ) );
 	}
 
 	/**
@@ -1057,7 +1065,7 @@ final class CliCommand {
 		do {
 			self::$ticking = true;
 			try {
-				$report = Cron::run( $this->container, $budget );
+				$report = Cron::run( $this->container, $budget, self::waiting( ... ) );
 			} finally {
 				self::$ticking = false;
 			}

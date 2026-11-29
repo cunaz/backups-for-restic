@@ -39,6 +39,7 @@ use BackupsForRestic\Exception\BackendException;
 use BackupsForRestic\Exception\InvalidArgument;
 use BackupsForRestic\Exception\PluginException;
 use BackupsForRestic\Exception\SecretsUndecryptable;
+use BackupsForRestic\Exception\StorageFailed;
 use BackupsForRestic\Exception\Unauthorized;
 use BackupsForRestic\Exception\ValidationFailed;
 use BackupsForRestic\Format\Config;
@@ -489,6 +490,18 @@ final class Container {
 			return 'command';
 		}
 		return $requests ? 'loopback' : null;
+	}
+
+	/**
+	 * Whether the maintenance of a job's database exchange holds the site now, as the gate of a
+	 * request that boots now finds it (FileMaintenance::holds()).
+	 *
+	 * @param Job $job Database apply or undo.
+	 * @return bool Whether it does.
+	 * @throws StorageFailed If another marker took the place of the job's.
+	 */
+	public function maintenance_holds( Job $job ): bool {
+		return $this->file_maintenance()->holds( $job->id, $this->jobs()->directory( $job ), DatabaseChanges::WINDOW );
 	}
 
 	/**

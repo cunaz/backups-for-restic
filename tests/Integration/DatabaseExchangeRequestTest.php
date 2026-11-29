@@ -371,6 +371,41 @@ final class DatabaseExchangeRequestTest extends TestCase {
 		self::assertSame( 'true', TestSite::last_line( TestSite::php( 'delete_transient( "doing_cron" ); echo "\n", var_export( spawn_cron(), true );' ) ), 'WordPress spawned WP-Cron.' );
 	}
 
+	/**
+	 * Reads what a process of background() printed until it printed the given text, it ended, or
+	 * the time is up.
+	 *
+	 * @param resource $output Its output.
+	 * @return string What it printed so far.
+	 */
+	private static function read_until( $output, string $text, int $timeout ): string {
+		stream_set_blocking( $output, false );
+		$read     = '';
+		$deadline = microtime( true ) + $timeout;
+		while ( ! str_contains( $read, $text ) && ! feof( $output ) && microtime( true ) < $deadline ) {
+			$read .= (string) fread( $output, 8192 );
+			usleep( 100000 );
+		}
+		stream_set_blocking( $output, true );
+		return $read;
+	}
+
+	/**
+	 * Ends a process of background() that a test that failed left running or stopped, and reaps it,
+	 * so that it holds neither the runner lock nor a session of the site's database.
+	 *
+	 * @param resource|null $process Process, or null where none is left.
+	 */
+	private static function reap( $process ): void {
+		if ( ! is_resource( $process ) ) {
+			return;
+		}
+		if ( proc_get_status( $process )['running'] ) {
+			proc_terminate( $process, 9 );
+		}
+		proc_close( $process );
+	}
+
 	/** Waits until the marker of a test that ended early is gone, and the site answers visitors again. */
 	private static function marker_gone(): void {
 		$deadline = time() + 150;
@@ -745,16 +780,20 @@ final class DatabaseExchangeRequestTest extends TestCase {
 	}
 
 	/**
-	 * A request that the maintenance admitted, which finds another tick holding the runner, as
-	 * the tick that entered maintenance does until it ends, waits for it while no attempt of the
-	 * exchange has begun, and runs the exchange. Before, it found the runner busy and ended, and
-	 * nothing else came.
+	 * A request that the maintenance admitted, which finds another tick holding the runner for
+	 * longer than five seconds, as the tick that entered maintenance does until it ends, or work
+	 * after a tick under the runner lock, waits for it as long as the marker holds the site, and
+	 * runs the exchange within seconds of its end. The test holds the lock until the run says that
+	 * it waits, and six seconds longer. Before, the run asked for five seconds, ended with busy,
+	 * and nothing else came.
 	 *
 	 * @param array{snapshot:string,restore:string} $setup Backup and rehearsal.
 	 */
 	#[Depends( 'test_a_backup_and_its_rehearsal_without_the_plugin_of_the_earlier_site' )]
 	#[Depends( 'test_a_tab_without_the_jobs_token_on_a_site_that_requests_itself_gets_the_exchange_within_seconds' )]
 	public function test_a_request_that_the_maintenance_admitted_waits_for_a_tick_that_holds_the_runner( array $setup ): void {
+		$apply   = null;
+		$process = null;
 		try {
 			$apply = self::entered_by_terminal( $setup['restore'] );
 			$lock  = fopen( TestSite::private_dir() . '/runner.lock', 'c' );
@@ -762,14 +801,19 @@ final class DatabaseExchangeRequestTest extends TestCase {
 			self::assertTrue( flock( $lock, LOCK_EX ) );
 			try {
 				[ $process, $output ] = self::background( [ 'tick' ] );
-				usleep( 1500000 );
+				$said                 = self::read_until( $output, 'Another tick holds the runner.', 30 );
+				sleep( 6 );
 			} finally {
 				flock( $lock, LOCK_UN );
 				fclose( $lock );
 			}
-			[ $exit, $printed ] = self::finish( $process, $output );
+			[ $exit, $printed, $seconds ] = self::finish( $process, $output );
+			$process                      = null;
+			$printed                      = $said . $printed;
 			self::assertSame( 0, $exit, $printed );
 			self::assertStringNotContainsString( 'busy', $printed );
+			self::assertStringContainsString( 'Another tick holds the runner.', $said, 'The run said that it waits before the lock was released.' );
+			self::assertLessThan( 15.0, $seconds, 'The exchange ran within seconds of the release.' );
 			$document = TestSite::job_document( $apply );
 			self::assertStringContainsString( 'The database exchange ran in a request that WordPress started in maintenance.', self::messages( $apply ), $printed . json_encode( $document ) );
 			if ( 'running' === $document['state'] ) {
@@ -778,8 +822,47 @@ final class DatabaseExchangeRequestTest extends TestCase {
 			}
 			self::assertSame( 'succeeded', $document['state'], $printed );
 		} finally {
+			self::reap( $process );
+			self::recover( $apply );
 			self::settings( self::$chaining );
-			self::marker_gone();
+		}
+	}
+
+	/**
+	 * A request that the maintenance admitted, which waits for the runner, ends as soon as the
+	 * marker is gone, as at the end of the window: no attempt could begin any more.
+	 *
+	 * @param array{snapshot:string,restore:string} $setup Backup and rehearsal.
+	 */
+	#[Depends( 'test_a_backup_and_its_rehearsal_without_the_plugin_of_the_earlier_site' )]
+	#[Depends( 'test_a_request_that_the_maintenance_admitted_waits_for_a_tick_that_holds_the_runner' )]
+	public function test_a_request_that_waits_for_the_runner_ends_once_the_maintenance_is_gone( array $setup ): void {
+		$apply   = null;
+		$process = null;
+		try {
+			$apply = self::entered_by_terminal( $setup['restore'] );
+			$lock  = fopen( TestSite::private_dir() . '/runner.lock', 'c' );
+			self::assertIsResource( $lock );
+			self::assertTrue( flock( $lock, LOCK_EX ) );
+			try {
+				[ $process, $output ]         = self::background( [ 'tick' ] );
+				$said                         = self::read_until( $output, 'Another tick holds the runner.', 30 );
+				$gone                         = unlink( TestSite::root() . '/.maintenance' );
+				[ $exit, $printed, $seconds ] = self::finish( $process, $output, 30 );
+				$process                      = null;
+			} finally {
+				flock( $lock, LOCK_UN );
+				fclose( $lock );
+			}
+			self::assertStringContainsString( 'Another tick holds the runner.', $said );
+			self::assertTrue( $gone );
+			self::assertSame( 0, $exit, $said . $printed );
+			self::assertLessThan( 3.0, $seconds, 'The run ended once the marker was gone. ' . $said . $printed );
+			self::assertStringContainsString( 'busy', $printed );
+		} finally {
+			self::reap( $process );
+			self::recover( $apply );
+			self::settings( self::$chaining );
 		}
 	}
 
@@ -792,7 +875,7 @@ final class DatabaseExchangeRequestTest extends TestCase {
 	 * @param array{snapshot:string,restore:string} $setup Backup and rehearsal.
 	 */
 	#[Depends( 'test_a_backup_and_its_rehearsal_without_the_plugin_of_the_earlier_site' )]
-	#[Depends( 'test_a_request_that_the_maintenance_admitted_waits_for_a_tick_that_holds_the_runner' )]
+	#[Depends( 'test_a_request_that_waits_for_the_runner_ends_once_the_maintenance_is_gone' )]
 	public function test_a_second_run_that_the_maintenance_admitted_ends_at_once_while_the_first_runs_the_attempt( array $setup ): void {
 		try {
 			$apply   = self::entered_by_terminal( $setup['restore'] );

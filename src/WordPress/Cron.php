@@ -41,13 +41,6 @@ final class Cron {
 	private const float STAGING_SECONDS = 5.0;
 
 	/**
-	 * Seconds for which a request that the maintenance of a database exchange admitted asks for
-	 * the runner again while another tick holds it and no attempt of the exchange has begun
-	 * (run()).
-	 */
-	public const float PATIENCE = 5.0;
-
-	/**
 	 * Registers the hooks.
 	 *
 	 * @param Container $container Services.
@@ -127,21 +120,22 @@ final class Cron {
 	 * for a database exchange, no tick chains: the tick that entered it sent the one request that
 	 * WordPress starts in it for the exchange (DatabaseChanges::swap()), whatever this caller asks.
 	 *
-	 * @param Container  $container Services.
-	 * @param float|null $budget    Shorter budget, for example for admin polling.
-	 * @param bool       $chain     Whether to start the next tick with a loopback request.
+	 * @param Container              $container Services.
+	 * @param float|null             $budget    Shorter budget, for example for admin polling.
+	 * @param bool                   $chain     Whether to start the next tick with a loopback request.
+	 * @param (\Closure():void)|null $waiting   Called once where this request, which the maintenance of a database exchange admitted, waits for the runner (run()).
 	 * @return TickReport What happened.
 	 */
-	public static function tick( Container $container, ?float $budget = null, bool $chain = true ): TickReport {
+	public static function tick( Container $container, ?float $budget = null, bool $chain = true, ?\Closure $waiting = null ): TickReport {
 		self::note_chain();
 		wp_raise_memory_limit( 'backups_for_restic' );
 		ignore_user_abort( true );
 		$budget = $container->tick_budget( $budget );
 		if ( function_exists( 'set_time_limit' ) ) {
-			// phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged -- A worker needs a bounded grace period to checkpoint and release its lock after the tick budget expires.
-			set_time_limit( (int) ceil( $budget + self::PATIENCE ) + 30 );
+			// phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged -- A worker needs a bounded grace period to checkpoint and release its lock after the tick budget expires; an admitted request may wait for the runner for the window of its maintenance first.
+			set_time_limit( (int) ceil( $budget ) + ( null === FileMaintenanceGate::admitted_for() ? 0 : DatabaseChanges::WINDOW ) + 30 );
 		}
-		$report = self::run( $container, $budget );
+		$report = self::run( $container, $budget, $waiting );
 		if ( $chain && $report->should_chain() && ! in_array( null === $report->job ? null : DatabaseChanges::exchange( $report->job ), [ 'maintenance', 'exchanging' ], true ) ) {
 			self::chain( $container );
 		}
@@ -151,30 +145,60 @@ final class Cron {
 	/**
 	 * Runs one tick of the runner. A request that the maintenance of a job's database exchange
 	 * admitted (FileMaintenanceGate::admitted_for()) is there to run its attempt, and it may be
-	 * the only one that comes: where another tick holds the runner, as the tick that entered
-	 * maintenance does until it ends, or a tick of a request from before maintenance, it asks
-	 * again every 50 milliseconds for up to PATIENCE seconds, as long as no admitted request has
-	 * begun the attempt (DatabaseChanges::awaits_attempt()). No attempt runs while it waits, so
-	 * its session holds nothing up; once one has begun, it ends at once, and its session does not
-	 * keep that attempt's wait for earlier requests going.
+	 * the only one that comes. Another tick can hold the runner meanwhile: the tick that entered
+	 * maintenance until it ends, a tick of a request from before maintenance, which finds the job
+	 * in maintenance and ends, or work under the runner lock after a tick, as the heartbeat's
+	 * notifier and cleanup of previews. So the admitted request asks again every 50 milliseconds for as
+	 * long as the job awaits an attempt (DatabaseChanges::awaits_attempt()) and its marker holds
+	 * the site: at most the window of the maintenance, after which no attempt could begin. No
+	 * attempt runs while it waits, so its session holds nothing up; its time limit covers the
+	 * wait (tick()). Once an attempt has begun or the marker is gone, it ends within the next of
+	 * those 50 milliseconds, and its session does not keep that attempt's wait for earlier
+	 * requests going.
 	 *
-	 * @param Container $container Services.
-	 * @param float     $budget    Seconds of the tick.
+	 * @param Container              $container Services.
+	 * @param float                  $budget    Seconds of the tick.
+	 * @param (\Closure():void)|null $waiting   Called once where this request begins to wait for the runner.
 	 * @return TickReport What happened.
 	 */
-	public static function run( Container $container, float $budget ): TickReport {
+	public static function run( Container $container, float $budget, ?\Closure $waiting = null ): TickReport {
 		$runner   = $container->runner();
 		$report   = $runner->tick( $budget );
 		$admitted = FileMaintenanceGate::admitted_for();
 		if ( null === $admitted ) {
 			return $report;
 		}
-		$until = microtime( true ) + self::PATIENCE;
-		while ( 'busy' === $report->status && microtime( true ) < $until && DatabaseChanges::awaits_attempt( $container->jobs()->get( $admitted ) ) ) {
+		$told = false;
+		while ( 'busy' === $report->status && self::awaited( $container, $admitted ) ) {
+			if ( ! $told && null !== $waiting ) {
+				$waiting();
+				$told = true;
+			}
 			usleep( 50000 );
 			$report = $runner->tick( $budget );
 		}
 		return $report;
+	}
+
+	/**
+	 * Whether the job that this request's maintenance admitted it for awaits an attempt of its
+	 * exchange, and its marker holds the site.
+	 *
+	 * @param Container $container Services.
+	 * @param string    $id The job.
+	 * @return bool Whether an attempt can still begin.
+	 */
+	private static function awaited( Container $container, string $id ): bool {
+		$job = $container->jobs()->get( $id );
+		if ( null === $job || ! DatabaseChanges::awaits_attempt( $job ) ) {
+			return false;
+		}
+		try {
+			return $container->maintenance_holds( $job );
+		} catch ( PluginException ) {
+			// Another marker took the place of the job's: the tick that the request runs says so.
+			return false;
+		}
 	}
 
 	/**
