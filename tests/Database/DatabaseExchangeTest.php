@@ -3699,8 +3699,9 @@ final class DatabaseExchangeTest extends TestCase {
 	 *
 	 * @param array{changes:DatabaseChanges,runner:Runner,jobs:JobStore,clock:FrozenClock,site:string} $services Job services.
 	 * @param \ArrayObject<string,mixed>                                                               $held What the hold-up did: lapsed, whether the marker held then.
+	 * @param string                                                                                   $where What ended the attempt: the look of the wait for earlier requests, or the one under the write barrier.
 	 */
-	private function lapsed_and_tried_again( array $services, Job $job, \ArrayObject $held ): void {
+	private function lapsed_and_tried_again( array $services, Job $job, \ArrayObject $held, string $where ): void {
 		$after = $services['runner']->tick( 5.0 )->job;
 		self::assertNotNull( $after );
 		self::assertFalse( $held['held'] ?? null, 'The marker no longer held the site after the hold-up.' );
@@ -3714,6 +3715,11 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertArrayNotHasKey( 'database_maintenance', $after->data );
 		$errors = array_values( array_filter( $services['jobs']->log( $after )->read( 50 ), static fn ( array $entry ): bool => 'error' === $entry['level'] ) );
 		self::assertSame( 'database_exchange_lapsed', $errors[0]['context']['code'] ?? null, (string) json_encode( $errors ) );
+		self::assertSame(
+			'wait' === $where ? 'The maintenance for the database exchange ended while this request waited for earlier requests: it was held up for longer than the maintenance lasts.' : 'The maintenance for the database exchange ended before the exchange: this request was held up for longer than the maintenance lasts.',
+			$errors[0]['message'] ?? null,
+			'The first look after the hold-up ended the attempt, and no renewal hid the lapse from it.'
+		);
 		self::assertNotContains( 'The database exchange ran in a request that WordPress started in maintenance.', array_column( $services['jobs']->log( $after )->read( 50 ), 'message' ) );
 		// After the back-off the job enters maintenance again, and the next admitted request runs it.
 		$services['clock']->seconds = $after->not_before + 1;
@@ -3785,7 +3791,7 @@ final class DatabaseExchangeTest extends TestCase {
 		// after it, within the quiet interval. Before, the wait accepted the interval without a
 		// look at the marker, and the exchange ran after the lapse.
 		[ $services, $job, $held ] = $this->held_up( 0.05, static fn ( \ArrayObject $held ): bool => true === ( $held['armed'] ?? false ) && $held['looks'] > 0 );
-		$this->lapsed_and_tried_again( $services, $job, $held );
+		$this->lapsed_and_tried_again( $services, $job, $held, 'wait' );
 	}
 
 	public function test_a_hold_up_in_the_grace_before_the_first_look_ends_the_attempt_and_the_job_tries_again(): void {
@@ -3793,7 +3799,7 @@ final class DatabaseExchangeTest extends TestCase {
 		// Path (b): the process is held up after it renewed the marker and before the wait's first
 		// look, in the grace. Before, the keeper renewed the lapsed marker a second later.
 		[ $services, $job, $held ] = $this->held_up( 1.0, static fn ( \ArrayObject $held ): bool => true === ( $held['armed'] ?? false ) && 0 === $held['looks'] );
-		$this->lapsed_and_tried_again( $services, $job, $held );
+		$this->lapsed_and_tried_again( $services, $job, $held, 'wait' );
 	}
 
 	public function test_a_hold_up_after_the_wait_and_before_the_rename_ends_the_attempt_and_the_job_tries_again(): void {
@@ -3813,7 +3819,7 @@ final class DatabaseExchangeTest extends TestCase {
 			}
 		);
 		$barrier['held']           = $held;
-		$this->lapsed_and_tried_again( $services, $job, $held );
+		$this->lapsed_and_tried_again( $services, $job, $held, 'barrier' );
 	}
 
 	public function test_an_admitted_request_killed_in_its_wait_is_a_failed_attempt_and_the_job_tries_again(): void {
