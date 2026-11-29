@@ -1383,6 +1383,48 @@ test( 'the review of a discard on a site that allows no changes to its files say
 	}
 } );
 
+test( 'the tables that a cleanup left are listed on the Restores tab until they are marked as taken care of', async ( { page } ) => {
+	const job = '20261126T140000Z-0d1704';
+	const table = '_bfr_r_' + 'c'.repeat( 32 ) + '_b1';
+	const entry = page.locator( '.bfr-left-tables' ).filter( { has: page.getByRole( 'heading', { name: job, exact: true } ) } );
+	try {
+		// Kept by a cleanup on a server that the site no longer uses, where the heartbeat cannot see it gone.
+		wordpress( siteRoot(), '$container = new BackupsForRestic\\WordPress\\Container( WP_PLUGIN_DIR . "/backups-for-restic/backups-for-restic.php" ); $apply = new BackupsForRestic\\Jobs\\Job( $argv[2], BackupsForRestic\\Jobs\\JobType::DatabaseApply, "manual", time() - 120 ); $apply->state = BackupsForRestic\\Jobs\\JobState::Succeeded; $apply->finished_at = time() - 60; $apply->data = [ "restore" => "20261126T130000Z-0d16ff", "user" => 1, "database_rebuilt" => [ $argv[3] ], "database_left_on" => [ "database" => "bfr_moved", "server" => "7c4dd2a2-d1b4-11f1-9b6f-0242ac120002" ] ]; $container->jobs()->save( $apply );', [ job, table ] );
+		await page.route( '**/*', ( route ) => route.fallback() );
+		// An account that may not change the database is told which command can.
+		await page.route( isList, async ( route ) => {
+			const response = await route.fetch();
+			await route.fulfill( { response, json: { ...( await response.json() ), ...FILE_MODS_REFUSED } } );
+		}, { times: 1 } );
+		await openBackups( page, 'restores' );
+		await expect( page.getByRole( 'heading', { name: 'Private tables left by a cleanup', exact: true } ) ).toBeVisible();
+		await expect( entry.locator( '.bfr-left-tables-names code' ) ).toHaveText( [ table ] );
+		await expect( entry ).toContainText( 'bfr_moved' );
+		await expect( entry ).toContainText( '7c4dd2a2-d1b4-11f1-9b6f-0242ac120002' );
+		await expect( entry ).toContainText( 'so this page cannot mark these tables as taken care of here. On the command line, "wp backups-for-restic database-left ' + job + ' --done" can, run without --user.' );
+		await expect( entry.getByRole( 'button', { name: 'Mark these tables as taken care of' } ) ).toHaveCount( 0 );
+		// With the capabilities, the mark ends the listing; a heartbeat that holds the runner lock
+		// meanwhile refuses it as busy, and it is sent again.
+		await page.reload();
+		for ( let attempt = 1; ; ++attempt ) {
+			const answer = page.waitForResponse( ( response ) => /\/database-changes\/[^/?&]+\/left-done(?:[?&]|$)/.test( decodeURIComponent( response.url() ) ) );
+			await entry.getByRole( 'button', { name: 'Mark these tables as taken care of' } ).click();
+			const status = ( await answer ).status();
+			if ( 200 === status ) {
+				break;
+			}
+			expect( [ status, await ( await answer ).json() ] ).toMatchObject( [ 409, { code: 'backups_for_restic_database_discarded_busy' } ] );
+			expect( attempt ).toBeLessThan( 20 );
+			await page.waitForTimeout( 500 );
+		}
+		await expect( entry ).toHaveCount( 0 );
+		await expect( page.getByRole( 'heading', { name: 'Private tables left by a cleanup', exact: true } ) ).toHaveCount( 0 );
+		expect( storedJob( job ).data.database_left_done ).toMatchObject( { user: 1, via: 'rest' } );
+	} finally {
+		removeJobs( [ job ] );
+	}
+} );
+
 /**
  * Counts in the page the requests to a route whose answer the page has not handled yet, and
  * those that it has: a request leaves the first count one task after its answer settled, when the

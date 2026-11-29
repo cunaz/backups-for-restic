@@ -61,6 +61,7 @@ final class AccessTest extends TestCase {
 			[ 'POST', '/database-changes/' . self::JOB . '/discard-review' ],
 			[ 'POST', '/database-changes/' . self::JOB . '/discard' ],
 			[ 'POST', '/database-changes/' . self::JOB . '/discarded-done' ],
+			[ 'POST', '/database-changes/' . self::JOB . '/left-done' ],
 			[ 'GET', '/undo' ],
 			[ 'POST', '/undo/' . self::JOB . '/plan' ],
 			[ 'POST', '/undo/' . self::JOB ],
@@ -155,13 +156,13 @@ final class AccessTest extends TestCase {
 				$caps["update_core"] = false;
 				return $caps;
 			} );
-			foreach ( [ "/restores/" . $arguments[0] . "/database/apply", "/database-changes/" . $arguments[0] . "/undo", "/database-changes/" . $arguments[0] . "/discard", "/database-changes/" . $arguments[0] . "/discarded-done" ] as $route ) {
+			foreach ( [ "/restores/" . $arguments[0] . "/database/apply", "/database-changes/" . $arguments[0] . "/undo", "/database-changes/" . $arguments[0] . "/discard", "/database-changes/" . $arguments[0] . "/discarded-done", "/database-changes/" . $arguments[0] . "/left-done" ] as $route ) {
 				echo rest_do_request( new WP_REST_Request( "POST", "/backups-for-restic/v1" . $route ) )->get_status(), "\n";
 			}
 			',
 			[ self::JOB ]
 		);
-		self::assertSame( [ '403', '403', '403', '403' ], explode( "\n", trim( $output ) ) );
+		self::assertSame( [ '403', '403', '403', '403', '403' ], explode( "\n", trim( $output ) ) );
 	}
 
 	public function test_database_writes_require_explicit_confirmation_in_the_json_body(): void {
@@ -573,6 +574,70 @@ final class AccessTest extends TestCase {
 			[ $status, $done, $raw ] = self::unless_busy( static fn (): array => TestSite::api( 'POST', $route, [] ), 'database_discarded_busy' );
 			self::assertSame( 200, $status, $raw );
 			self::assertSame( $job, $done['done']['job'] ?? null );
+		} finally {
+			TempDir::remove( TestSite::private_dir() . '/jobs/' . $job );
+		}
+	}
+
+	public function test_the_tables_that_a_cleanup_left_are_listed_and_marked_as_taken_care_of_under_the_runner_lock(): void {
+		$job   = '20261126T120000Z-0d1507';
+		$table = '_bfr_r_' . str_repeat( 'c', 32 ) . '_b1';
+		// Kept by a cleanup on a server that the site no longer uses: the heartbeat cannot see it gone.
+		TestSite::database_binding(
+			$job,
+			true,
+			[
+				'database_owner'   => null,
+				'database_rebuilt' => [ $table ],
+				'database_left_on' => [
+					'database' => 'elsewhere',
+					'server'   => '7c4dd2a2-d1b4-11f1-9b6f-0242ac120002',
+				],
+			],
+			'succeeded'
+		);
+		$route  = '/database-changes/' . $job . '/left-done';
+		$listed = static function () use ( $job ): array {
+			[ $status, $listed, $raw ] = TestSite::api( 'GET', '/database-changes/foreign' );
+			self::assertSame( 200, $status, $raw );
+			self::assertIsArray( $listed['left'] ?? null, $raw );
+			return array_values( array_filter( $listed['left'], static fn ( array $entry ): bool => $job === ( $entry['job'] ?? null ) ) );
+		};
+		try {
+			self::assertSame(
+				[
+					[
+						'job'      => $job,
+						'restore'  => '20261120T000000Z-0d0e01',
+						'database' => 'elsewhere',
+						'server'   => '7c4dd2a2-d1b4-11f1-9b6f-0242ac120002',
+						'tables'   => [ $table ],
+					],
+				],
+				$listed()
+			);
+			// Another request holds the runner lock, as the pruning of the job history does.
+			$lock = fopen( TestSite::private_dir() . '/runner.lock', 'c' );
+			self::assertIsResource( $lock );
+			self::assertTrue( flock( $lock, LOCK_EX ) );
+			try {
+				[ $status, $error ] = TestSite::api( 'POST', $route, [] );
+				self::assertSame( [ 409, 'backups_for_restic_database_discarded_busy' ], [ $status, $error['code'] ?? null ] );
+				self::assertArrayNotHasKey( 'database_left_done', TestSite::job_document( $job )['data'] ?? [] );
+			} finally {
+				flock( $lock, LOCK_UN );
+				fclose( $lock );
+			}
+			// Once the test lets go of the lock, a heartbeat may hold it for a moment.
+			$mark                    = static fn (): array => TestSite::api( 'POST', $route, [] );
+			[ $status, $done, $raw ] = self::unless_busy( $mark, 'database_discarded_busy' );
+			self::assertSame( 200, $status, $raw );
+			self::assertSame( [ $job, [ $table ] ], [ $done['done']['job'] ?? null, $done['done']['tables'] ?? null ] );
+			self::assertSame( [ 1, 'rest' ], [ TestSite::job_document( $job )['data']['database_left_done']['user'] ?? null, TestSite::job_document( $job )['data']['database_left_done']['via'] ?? null ] );
+			self::assertSame( [], $listed() );
+			[ $status, $error ] = self::unless_busy( $mark, 'database_discarded_busy' );
+			self::assertSame( [ 409, 'backups_for_restic_database_left_missing' ], [ $status, $error['code'] ?? null ] );
+			self::assertSame( 'This database restore lists no private tables that its cleanup left.', $error['message'] ?? null );
 		} finally {
 			TempDir::remove( TestSite::private_dir() . '/jobs/' . $job );
 		}

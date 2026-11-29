@@ -493,7 +493,8 @@ and comment survive a rebuild; `TRUNCATE` also removes the rows.
 - A rebuilt retained table or shadow cannot be proven to be this operation's copy. The undo
   review refuses with `database_exchange_rebuilt`. Expiry keeps such a table, records its
   name on the job (`database_rebuilt`) with a warning, and drops the tables it can prove as
-  before. It looks when it starts and again after its last DROP, before it forgets the
+  before; the job keeps the name until the table is seen gone or marked as taken care of (see
+  "Tables that the expiry cannot prove"). It looks when it starts and again after its last DROP, before it forgets the
   binding, so a table rebuilt while expiry runs over several ticks is named as well.
 - An apply still binds to the live identities confirmed at its review: a live table rebuilt
   during the import makes the apply refuse, and the administrator reviews it again.
@@ -760,12 +761,44 @@ whose ownership comment names that token, and for a binding with a plan those th
 tables of the plan. The tokens of the other records that hold private tables, another apply's
 binding or a rehearsal's, are left out; the fingerprint alone does not count, since a rehearsal
 and a second apply of the same backup carry it too. It names what it finds on the job
-(`database_left`) with a warning that the limit of warnings keeps, as for rebuilt tables, and
-drops none of it. Uninstall keeps such a binding and refuses with `database_tables_left`, whose
-text says to drop the tables by hand and try again; once they are gone, it goes on. Until
-2026-11-28, and on every version before, the binding was forgotten and the tables stayed on the
-server named nowhere. A record whose token and fingerprint were both changed names other tables
-altogether, which nothing can link to it.
+(`database_left`) with a warning that the limit of warnings keeps, as for rebuilt tables, records
+with the names the database and the server UUID of the binding (`database_left_on`), drops none
+of it, and forgets the binding. Until 2026-11-28, and on every version before, the binding was
+forgotten and the tables stayed on the server named nowhere. A record whose token and
+fingerprint were both changed names other tables altogether, which nothing can link to it.
+
+The names live as long as the tables may (since 2026-11-29). `JobStore::left_tables()` gives
+the names of `database_left` and of `database_rebuilt`. While a job has any:
+
+- `JobStore::prune()` keeps the job, with its warnings and its log;
+- the Restores tab lists them under "Private tables left by a cleanup", from the answer of
+  `GET /database-changes/foreign` (`left`), and `wp backups-for-restic database-left` prints
+  them;
+- uninstall asks once, with one query for the names of every such job, whether one of them is
+  in the connected database, and refuses with `database_tables_left` and the job while one is,
+  whether or not the binding is still there. Where none is, it goes on, also where the site uses
+  another database or server than the one that held them, where it cannot see them: the names
+  are then deleted with the plugin's files.
+
+The names are let go (`database_left_done`) only when the heartbeat, connected to the database
+and the server that held them, sees none of them there, or when the administrator marks them as
+taken care of (`POST /database-changes/{id}/left-done`,
+`wp backups-for-restic database-left <apply-job> --done`, under the runner lock, as the mark of
+a discarded binding). Absence from another server proves nothing: after a migration or a
+failover only the mark lets them go. A later cleanup that names more tables lists the job again.
+Names that an earlier version recorded without their place have the place of the binding while
+it is there, and none after it: only the mark lets those go.
+
+They have a list and a mark of their own and are not shown among the discarded bindings, for
+two reasons. The entries of that list are what tells the page that a discard whose answer was
+lost was recorded, and a job that left tables was not discarded. And
+a discarded binding's tables are on a server that the site no longer uses, where the plugin can
+never see them gone, so they are listed for 90 days; these are listed with no end, because the
+plugin can look where they were left. Until 2026-11-29 the expiry named them and forgot the
+binding in the same save. Uninstall, which looked only at bindings, then went on, and the job
+history pruned the job with the names after `keep_jobs` later jobs; rebuilt tables had the same
+gap since they were first named. Uninstall's own cleanup kept the binding of such tables for its
+refusal, which held only where uninstall reached the end of the cleanup before the heartbeat.
 
 ### Roles, active plugins and scheduled events
 

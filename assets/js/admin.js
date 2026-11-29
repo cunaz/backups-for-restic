@@ -2034,7 +2034,7 @@
 			database_binding_unverified: __( 'The database server that this site uses does not say which server it is, so the plugin cannot tell whether it holds the private tables of an earlier database restore. Connect the site to a server that reports its server UUID (server_uuid), as MySQL does.', 'backups-for-restic' ),
 			database_exchange_cleanup: __( 'An earlier database restore was interrupted and keeps private tables on this database server, which the heartbeat removes first. Review again once it has; the job of that restore says so if it cannot.', 'backups-for-restic' ),
 			database_binding_unreadable: __( 'The record of the private tables of an earlier database restore cannot be read, so the plugin cannot tell where they are, on this database server or on another one. Its job document in the private working directory was changed outside the plugin. A database administrator can find those tables by their names, which begin with _bfr_r_ or bfr_r_, and by their comment, which begins with backups-for-restic-restore/1:. Until that document is restored, or those of the restore are dropped and the folder of its job is moved out of jobs/ in the private working directory, no other database restore can start.', 'backups-for-restic' ),
-			database_tables_left: __( 'Private tables of an earlier database restore are still on this database server after its cleanup, and the plugin cannot prove them to be its copies, so it does not drop them. The warnings of the job of that restore name them: check them and drop them by hand.', 'backups-for-restic' ),
+			database_tables_left: __( 'Private tables that the cleanup of an earlier database restore left are still on this database server, and the plugin cannot prove them to be its copies, so it does not drop them. “Private tables left by a cleanup” on this tab lists them: drop by hand only those that you have verified to be that restore’s copies.', 'backups-for-restic' ),
 			database_cleanup_unreadable: __( 'The record of how far the cleanup of the private tables of an earlier database restore got cannot be read, so the plugin can neither remove those tables nor discard their binding. Its job document in the private working directory was changed outside the plugin; the warnings of that job name the tables. Until a database administrator has dropped those of them that exist and the folder of the job is moved out of jobs/ in the private working directory, no other database restore can start.', 'backups-for-restic' ),
 		};
 	}
@@ -2566,6 +2566,67 @@
 		] );
 	}
 
+	/**
+	 * Why this page cannot mark the private tables that a cleanup left as taken care of, from the
+	 * answer of the list (`write_lacking`, `file_mods_disallowed`), with the WP-CLI command that
+	 * can: it needs neither capability when it runs without --user.
+	 *
+	 * @param {Object} answer List.
+	 * @param {string} id     Database apply job.
+	 * @return {string} Text.
+	 */
+	function leftRefused( answer, id ) {
+		const lacking = answer.write_lacking || [];
+		if ( answer.file_mods_disallowed && lacking.includes( 'update_core' ) ) {
+			return sprintf(
+				/* translators: %s: ID of the database apply job. */
+				__( 'This site does not allow changes to its files (DISALLOW_FILE_MODS, or a filter of file_mod_allowed). WordPress then gives no account the capability update_core, which a change of the database needs, so this page cannot mark these tables as taken care of here. On the command line, "wp backups-for-restic database-left %s --done" can, run without --user.', 'backups-for-restic' ),
+				id,
+			);
+		}
+		return sprintf(
+			/* translators: 1: capabilities, 2: ID of the database apply job. */
+			__( 'This account lacks the capabilities %1$s, which a change of the database needs, so it cannot mark these tables as taken care of. An administrator who has them can, and so can "wp backups-for-restic database-left %2$s --done" on the command line, run without --user.', 'backups-for-restic' ),
+			lacking.join( ', ' ),
+			id,
+		);
+	}
+
+	/**
+	 * The card of a database restore whose cleanup left private tables that its job still names:
+	 * where they are, their names, the log of the job and the control that ends the listing.
+	 *
+	 * @param {Object}     entry    Entry of the list of tables that cleanups left, with the list's `write_allowed`, `write_lacking` and `file_mods_disallowed`.
+	 * @param {() => void} reloaded Called when the listing ended, or may have: the page reads the lists again.
+	 * @return {Element} Card.
+	 */
+	function leftCard( entry, reloaded ) {
+		const message = el( 'div', { role: 'status' } );
+		const done = entry.write_allowed ? button( __( 'Mark these tables as taken care of', 'backups-for-restic' ), function () {
+			done.disabled = true;
+			api( '/database-changes/' + encodeURIComponent( entry.job ) + '/left-done', { method: 'POST' } ).then( reloaded ).catch( function ( error ) {
+				done.disabled = false;
+				const lost = ! error || ! error.data || 'number' !== typeof error.data.status;
+				replace( message, [ notice( 'error', lost ? __( 'The answer did not arrive, so the tables may or may not be marked as taken care of. This tab asks the server again: if they were, this restore is no longer listed; if not, mark them again.', 'backups-for-restic' ) : errorText( error ), false ) ] );
+				// A lost answer, or an end that another request or the heartbeat made: the lists say what is the case.
+				if ( lost || 'backups_for_restic_database_left_missing' === error.code ) {
+					reloaded();
+				}
+			} );
+		} ) : notice( 'info', leftRefused( entry, entry.job ), false );
+		return el( 'section', { className: 'bfr-card bfr-left-tables' }, [
+			el( 'h3', {}, [ entry.job ] ),
+			el( 'p', {}, [ __( 'Its cleanup kept these tables: it could not prove them to be its copies, or they were rebuilt after the exchange. The plugin drops none of them. They are listed until the heartbeat sees them gone from the database that held them, or until they are marked as taken care of.', 'backups-for-restic' ) ] ),
+			detailTable( 'bfr-left-tables', [
+				[ __( 'Database of the private tables', 'backups-for-restic' ), entry.database ? untrusted( entry.database ) : '–' ],
+				[ __( 'Server of the private tables (UUID)', 'backups-for-restic' ), entry.server ? untrusted( entry.server ) : '–' ],
+			] ),
+			databaseTables( 'bfr-left-tables-names', [ __( 'Private table to check', 'backups-for-restic' ) ], entry.tables, ( name ) => [ el( 'code', {}, [ untrusted( name ) ] ) ] ),
+			jobLogButton( entry.job ),
+			done, message,
+		] );
+	}
+
 	function stagedRestore( staged, render ) {
 		const endpoint = '/restores/' + encodeURIComponent( staged.job );
 		// The field holds the stored name; a name with what does not print is shown escaped beside it.
@@ -2661,6 +2722,7 @@
 		const history = el( 'div' );
 		const databaseHistory = el( 'div' );
 		const foreignHistory = el( 'div' );
+		const leftHistory = el( 'div' );
 		const discarded = el( 'div' );
 		// The cards of the three lists by job ID. A list read again keeps a card whose entry is
 		// unchanged, with its open review and what was typed into it: only a card whose job
@@ -2670,6 +2732,7 @@
 		const databaseCards = new Map();
 		const foreignCards = new Map();
 		const discardedCards = new Map();
+		const leftCards = new Map();
 		// The discards whose answer did not arrive, by job ID: how many readings of the lists have
 		// answered since, and how to offer each review that waits for it again. An ID leaves when
 		// an answer or a list shows what became of the binding, or when the page stops asking.
@@ -2686,6 +2749,8 @@
 		const databaseHeading = el( 'h2', {}, [ __( 'Undo live database changes', 'backups-for-restic' ) ] );
 		const foreignHeading = el( 'h2', {}, [ __( 'Private tables on another database server', 'backups-for-restic' ) ] );
 		const foreignIntro = el( 'p', {}, [ __( 'These database restores keep private tables on a database server or in a database that this site does not use now, for example after a migration or a failover. Backups go on, but no other database restore can start until each binding is discarded.', 'backups-for-restic' ) ] );
+		const leftHeading = el( 'h2', {}, [ __( 'Private tables left by a cleanup', 'backups-for-restic' ) ] );
+		const leftIntro = el( 'p', {}, [ __( 'The cleanups of these database restores kept private tables that they could not prove to be their copies, or that were rebuilt after the exchange. The plugin cannot be deleted while one of them is in the database. Drop by hand only those that you have verified to be the restore’s copies; a table with one of these names may be another one.', 'backups-for-restic' ) ] );
 		const discardedHeading = el( 'h3', {}, [ __( 'Discarded bindings', 'backups-for-restic' ) ] );
 		const discardedIntro = el( 'p', {}, [
 			sprintf(
@@ -2846,11 +2911,15 @@
 					...( cards.length || partial.length ? [ foreignIntro, ...partial, ...cards ] : [] ),
 					...( forgotten.length ? [ discardedHeading, discardedIntro, ...forgotten ] : [] ),
 				] : [] );
+				const kept = keyedCards( leftCards, ( response.left || [] ).map( ( entry ) => ( { ...entry, ...allowed } ) ), ( entry ) => leftCard( entry, load ) );
+				place( leftHistory, kept.length ? [ leftHeading, leftIntro, ...kept ] : [] );
 				settle( response );
 				return null;
 			} ).catch( function ( error ) {
 				if ( take( 'bindings' ) ) {
+					// One answer holds both lists: the error stands for both.
 					place( foreignHistory, [ notice( 'error', errorText( error ) ) ] );
+					place( leftHistory, [] );
 				}
 				return error || {};
 			} );
@@ -2894,7 +2963,7 @@
 		replace( root, [
 			el( 'h2', {}, [ __( 'Staged restores', 'backups-for-restic' ) ] ),
 			el( 'p', {}, [ el( 'a', { className: 'button', href: config.pageUrl + '&tab=restores&import=1' }, [ __( 'Restore from an existing site snapshot', 'backups-for-restic' ) ] ) ] ),
-			progress, list, history, databaseHistory, discarded, foreignHistory,
+			progress, list, history, databaseHistory, discarded, foreignHistory, leftHistory,
 		] );
 		load();
 		const job = new URL( window.location.href ).searchParams.get( 'job' );

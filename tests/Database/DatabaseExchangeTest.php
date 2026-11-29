@@ -2302,6 +2302,7 @@ final class DatabaseExchangeTest extends TestCase {
 				'jobs'      => [],
 				'complete'  => true,
 				'discarded' => [],
+				'left'      => [],
 			],
 			$services['changes']->foreign_bindings()
 		);

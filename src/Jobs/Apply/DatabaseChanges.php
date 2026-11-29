@@ -52,6 +52,7 @@ defined( 'ABSPATH' ) || exit;
  * @phpstan-type Forgotten array{job:string,database:string,server:string,tables:list<string>,until:int}
  * @phpstan-type Discarded array{job:string,restore:string,at:int,via:string,database:string,server:string,tables:list<string>,until:int}
  * @phpstan-type Foreign array{job:string,restore:string,generation:'applied'|'undone'|null,retained_until:int|null}
+ * @phpstan-type Left array{job:string,restore:string,database:string,server:string,tables:list<string>}
  * @phpstan-type DiscardReview array{job:string,restore:string,database:string,server:string,connected:array{database:string,server:string},tables:list<string>,generation:'applied'|'undone'|null,retained_until:int|null,undo_until:int|null,kept:list<string>,digest:string,applicable:true}
  */
 final readonly class DatabaseChanges implements StepProvider {
@@ -64,7 +65,7 @@ final readonly class DatabaseChanges implements StepProvider {
 	public const array DISCARD_KEPT = [ 'live_database', 'private_tables', 'job_record' ];
 
 	/** Codes of a refused review or discard of a binding, or of the end of its listing, which say what is the case. */
-	public const array DISCARD_REFUSALS = [ 'database_binding_missing', 'database_binding_discarded', 'database_binding_verified', 'database_binding_unverified', 'database_binding_busy', 'database_discard_changed', 'database_discarded_missing', 'job_unreadable', 'job_inaccessible' ];
+	public const array DISCARD_REFUSALS = [ 'database_binding_missing', 'database_binding_discarded', 'database_binding_verified', 'database_binding_unverified', 'database_binding_busy', 'database_discard_changed', 'database_discarded_missing', 'database_left_missing', 'job_unreadable', 'job_inaccessible' ];
 
 	/**
 	 * Codes of a review or discard of a binding that failed, which say what failed: any other
@@ -307,20 +308,26 @@ final readonly class DatabaseChanges implements StepProvider {
 	 *
 	 * The discarded bindings whose tables are still listed (discarded_bindings()) come from the
 	 * same reading of each job, which is made before the server is asked: a discard that another
-	 * request records meanwhile leaves its binding in one of the two lists, never in neither.
+	 * request records meanwhile leaves its binding in one of the two lists, never in neither. So
+	 * do the tables that cleanups left (left_listed()).
 	 *
-	 * @return array{jobs:list<Foreign>,complete:bool,discarded:list<Discarded>} The bindings, whether every one could be asked about, and the discarded ones.
+	 * @return array{jobs:list<Foreign>,complete:bool,discarded:list<Discarded>,left:list<Left>} The bindings, whether every one could be asked about, the discarded ones, and the tables that cleanups left.
 	 * @throws StorageFailed With the code database_discard_storage if the jobs could not be read.
 	 */
 	public function foreign_bindings(): array {
 		$now       = $this->clock->now()[0];
 		$owners    = [];
 		$discarded = [];
+		$left      = [];
 		try {
 			foreach ( $this->jobs->file_changes() as $job ) {
 				$entry = self::listed( $job, $now );
 				if ( null !== $entry ) {
 					$discarded[] = $entry;
+				}
+				$kept = self::left_entry( $job );
+				if ( null !== $kept ) {
+					$left[] = $kept;
 				}
 				if ( JobType::DatabaseApply === $job->type && isset( $job->data['database_owner'] ) && $job->state->is_terminal() ) {
 					$owners[] = $job;
@@ -336,6 +343,7 @@ final readonly class DatabaseChanges implements StepProvider {
 				'jobs'      => $listed,
 				'complete'  => $complete,
 				'discarded' => $discarded,
+				'left'      => $left,
 			];
 		}
 		try {
@@ -371,6 +379,7 @@ final readonly class DatabaseChanges implements StepProvider {
 			'jobs'      => $listed,
 			'complete'  => $complete,
 			'discarded' => $discarded,
+			'left'      => $left,
 		];
 	}
 
@@ -580,6 +589,101 @@ final readonly class DatabaseChanges implements StepProvider {
 			'server'   => $record['server'],
 			'tables'   => $tables,
 			'until'    => $until,
+		];
+	}
+
+	/**
+	 * The private tables that cleanups left on the server and that their jobs still name
+	 * (JobStore::left_tables()), newest first: the Restores tab and WP-CLI list them until the
+	 * heartbeat has seen them gone from the database and the server that held them, or until
+	 * the administrator marks them as taken care of (left_done()). Unlike the tables of a
+	 * discarded binding, which are on a server that the site no longer uses, they have no
+	 * period: the plugin can see whether they are there where they were left, and where the site
+	 * has moved to another server, only the administrator can tell.
+	 *
+	 * @return list<Left> The tables, by job.
+	 * @throws StorageFailed With the code database_discard_storage if the jobs could not be read.
+	 */
+	public function left_listed(): array {
+		$listed = [];
+		try {
+			foreach ( $this->jobs->file_changes() as $job ) {
+				$entry = self::left_entry( $job );
+				if ( null !== $entry ) {
+					$listed[] = $entry;
+				}
+			}
+		} catch ( StorageFailed $error ) {
+			self::storage_failed( $error );
+		}
+		return $listed;
+	}
+
+	/**
+	 * Ends the listing of the private tables that the cleanup of a database apply left: the
+	 * administrator says that they are taken care of, for example dropped by hand on a server
+	 * that the site no longer uses. The job records who said so and when, and the job history
+	 * prunes it as any other; a later cleanup that names more tables lists them again. The
+	 * caller holds the runner lock, as for discarded_done().
+	 *
+	 * @param string $apply Database apply whose cleanup left the tables.
+	 * @param int    $user Confirming WordPress user, 0 from WP-CLI without a user.
+	 * @param string $via Where it was confirmed: rest or wp-cli.
+	 * @return Left The entry that is no longer listed.
+	 * @throws JobConflict With the code database_left_missing if the job lists no such tables.
+	 * @throws StorageFailed With the code database_discard_storage if the jobs could not be read or the decision could not be recorded.
+	 */
+	public function left_done( string $apply, int $user, string $via ): array {
+		try {
+			return $this->staging->guard(
+				function () use ( $apply, $user, $via ): array {
+					$job   = $this->jobs->get( $apply );
+					$entry = null === $job ? null : self::left_entry( $job );
+					if ( null === $job || null === $entry ) {
+						JobConflict::raise( 'This job lists no private tables that its cleanup left.', [ 'code' => 'database_left_missing' ] );
+					}
+					$job->data['database_left_done'] = [
+						'at'   => $this->clock->now()[0],
+						'user' => $user,
+						'via'  => $via,
+					];
+					$this->jobs->save( $job );
+					$this->jobs->log( $job )->write(
+						'info',
+						'The private tables that the cleanup left were marked as taken care of.',
+						[
+							'user' => $user,
+							'via'  => $via,
+						]
+					);
+					return $entry;
+				}
+			);
+		} catch ( StorageFailed $error ) {
+			self::storage_failed( $error );
+		}
+	}
+
+	/**
+	 * The entry of a database apply in the list of tables that cleanups left: while its job
+	 * names any (JobStore::left_tables()), with the database and the server that held them, or
+	 * empty strings where no record says (DatabaseGeneration::left_place()).
+	 *
+	 * @param Job $job Job.
+	 * @return Left|null The entry, or null if the job lists no such tables.
+	 */
+	private static function left_entry( Job $job ): ?array {
+		$tables = JobStore::left_tables( $job );
+		if ( [] === $tables ) {
+			return null;
+		}
+		$place = DatabaseGeneration::left_place( $job );
+		return [
+			'job'      => $job->id,
+			'restore'  => self::text( $job, 'restore' ),
+			'database' => $place['database'] ?? '',
+			'server'   => $place['server'] ?? '',
+			'tables'   => $tables,
 		];
 	}
 

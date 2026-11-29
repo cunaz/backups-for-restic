@@ -730,6 +730,94 @@ final class CliCommand {
 	}
 
 	/**
+	 * Lists the private tables that the cleanups of database restores left on the server because
+	 * they could not prove them to be their copies, or because they were rebuilt after the
+	 * exchange, or marks those of one restore as taken care of. The plugin drops none of them,
+	 * and it cannot be deleted while one of them is in the database. They are listed until the
+	 * heartbeat sees them gone from the database that held them, or until they are marked so; the
+	 * job history keeps the job and its log until then.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [<apply-job>]
+	 * : ID of the database apply job whose cleanup left the tables. Without it, every job that
+	 * lists tables is printed.
+	 *
+	 * [--done]
+	 * : Mark the tables of this job as taken care of, for example after you dropped them on a
+	 * database server that the site no longer uses. They are no longer listed, and the job
+	 * history prunes the job as any other, with its log.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp backups-for-restic database-left
+	 *     wp backups-for-restic database-left 20261120T000000Z-0a0b0c --done
+	 *
+	 * @subcommand database-left
+	 * @param list<string>              $args Apply job.
+	 * @param array<string,string|bool> $assoc_args Options.
+	 */
+	public function database_left( array $args, array $assoc_args ): void {
+		$service = $this->container->database_changes();
+		$id      = $args[0] ?? null;
+		if ( isset( $assoc_args['done'] ) ) {
+			if ( null === $id ) {
+				\WP_CLI::error( __( '--done needs the ID of the database apply job whose tables are taken care of. Nothing was changed.', 'backups-for-restic' ) );
+			}
+			$user = get_current_user_id();
+			if ( $user > 0 && ! RestRoutes::database_writes_allowed() ) {
+				\WP_CLI::error( __( 'The selected WordPress user may not change the database of this site.', 'backups-for-restic' ) );
+			}
+			$lock = $this->container->runner_lock();
+			if ( ! $lock->acquire() ) {
+				$texts = Messages::job_error( 'database_discarded_busy' );
+				\WP_CLI::error( $texts['message'] . ' ' . $texts['hint'] );
+			}
+			try {
+				$entry = $service->left_done( $id, $user, 'wp-cli' );
+			} catch ( PluginException $refused ) {
+				self::discard_refused( $refused );
+			} finally {
+				$lock->release();
+			}
+			/* translators: 1: number of private table names, 2: ID of the database apply job. */
+			\WP_CLI::success( sprintf( __( 'The %1$d private tables that the cleanup of %2$s left are no longer listed.', 'backups-for-restic' ), count( $entry['tables'] ), $entry['job'] ) );
+			return;
+		}
+		try {
+			$listed = $service->left_listed();
+		} catch ( PluginException $refused ) {
+			self::discard_refused( $refused );
+		}
+		if ( null !== $id ) {
+			$listed = array_values( array_filter( $listed, static fn ( array $entry ): bool => $id === $entry['job'] ) );
+			if ( [] === $listed ) {
+				$texts = Messages::job_error( 'database_left_missing' );
+				\WP_CLI::error( $texts['message'] . ' ' . $texts['hint'] );
+			}
+		}
+		if ( [] === $listed ) {
+			\WP_CLI::line( __( 'No cleanup left private tables to check by hand.', 'backups-for-restic' ) );
+			return;
+		}
+		foreach ( $listed as $entry ) {
+			/* translators: %s: ID of the database apply job. */
+			\WP_CLI::line( sprintf( __( 'Database restore %s', 'backups-for-restic' ), $entry['job'] ) );
+			\WP_CLI::line(
+				sprintf(
+					/* translators: 1: database name, 2: MySQL server UUID. */
+					__( 'Private tables that its cleanup kept, in the database %1$s on the server %2$s. Drop by hand only those that you have verified to be this restore\'s copies; they are listed until the heartbeat sees them gone from that database, or until they are marked as taken care of:', 'backups-for-restic' ),
+					'' === $entry['database'] ? '–' : SnapshotBrowser::printable( $entry['database'] ),
+					'' === $entry['server'] ? '–' : SnapshotBrowser::printable( $entry['server'] )
+				)
+			);
+			foreach ( $entry['tables'] as $table ) {
+				\WP_CLI::line( '  ' . SnapshotBrowser::printable( $table ) );
+			}
+		}
+	}
+
+	/**
 	 * Prints the review of a discard: what it forgets, what stays and its digest. The names come
 	 * from another database or server and are printed with what does not print quoted.
 	 *

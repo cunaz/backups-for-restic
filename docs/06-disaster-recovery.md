@@ -627,8 +627,8 @@ those private copies. Uninstall also removes them.
 `TRUNCATE TABLE` give a table a new internal identity. An undo still works after live
 tables were rebuilt; the review binds to the tables it finds. If a retained copy of the
 original generation was rebuilt, the undo review refuses with a note about a rebuilt
-table, and expiry keeps that table and names it on the apply job. Check it and drop it by
-hand when you no longer need it.
+table, and expiry keeps that table and names it on the apply job. It is listed as a table
+that the cleanup leaves, below.
 
 **When the record of a database restore cannot be read.** The job document of a database
 restore in the private working directory names its private tables. Where it was changed or
@@ -654,9 +654,22 @@ putting it back lets the heartbeat remove the tables itself.
 **Tables that the cleanup leaves.** The heartbeat drops only the private tables that it can
 prove to be a restore's. Where tables carry the restore's token in their names or their comment,
 or are tables of its saved exchange plan, but the record no longer gives that proof, for
-example after the job document or a table's comment was changed, the heartbeat keeps them and
-names them in a warning on the job. Check them and drop them by hand. Deleting the plugin is
-refused while they are there, since afterwards no record would name them.
+example after the job document or a table's comment was changed, and where a retained table was
+rebuilt, the heartbeat keeps them and names them in a warning on the job. The Restores tab lists
+them under **Private tables left by a cleanup**, with the database and the server UUID that held
+them, and `wp backups-for-restic database-left` prints them; the job history keeps the job, with
+its warnings and its log, as long as they are listed. Drop by hand only those that you have
+verified to be the restore's copies: a table with one of these names may be another one. The
+listing ends by itself once the heartbeat sees none of them in that database on that server any
+more. Choose **Mark these tables as taken care of**, or run
+`wp backups-for-restic database-left <apply-job-id> --done`, for tables that you keep, and for
+those that you dropped on a server that the site no longer uses: the plugin cannot see them gone
+there, and their absence from the server that the site uses now proves nothing. Deleting the
+plugin is refused while one of them is in the database that the site uses, also after the
+heartbeat has forgotten their binding, since afterwards no record would name them: drop them, or
+mark those that you keep, then retry. Where the site uses another database server than the one
+that holds them, uninstall cannot see them and goes on, and their names are deleted with the
+plugin's files: drop them on that server first.
 
 **After the database moved to another server.** A migration, a failover to a replica or a
 restore of the database server's data directory gives the server a new identity, and a site

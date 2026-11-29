@@ -288,7 +288,17 @@ All notable changes are documented here. The format follows
   changed, or a cleanup cursor skipped tables, and the tables stayed on the server named
   nowhere. Before it forgets a binding, it now looks for the tables whose names or ownership
   comments carry the binding's token, and for those of its saved plan, and names what it finds on
-  the job; it drops none of them. Uninstall refuses while such tables are there.
+  the job; it drops none of them. A binding without a plan whose token was changed names other
+  tables than its own, and those stay unnamed.
+- The names of private tables that a cleanup kept, because it could not prove them or because
+  they were rebuilt after the exchange, were lost: the job history pruned the job that named
+  them after `keep_jobs` later jobs, and deleting the plugin went on once the heartbeat had
+  forgotten their binding. The job is now kept while it names such tables, the Restores tab
+  lists them under "Private tables left by a cleanup" and `wp backups-for-restic database-left`
+  prints them, and deleting the plugin is refused while one of them is in the database. The
+  names are let go once the heartbeat sees the tables gone from the database and the server that
+  held them, or once the administrator marks them as taken care of; their absence from another
+  server proves nothing.
 - A live database restore brings back the roles, the active plugins and the scheduled events
   of the backup. Before, it kept those of the running site, so a change made after the
   backup survived the restore: a capability given to a role reached every restored account,

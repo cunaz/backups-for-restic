@@ -847,6 +847,69 @@ final class CliTest extends TestCase {
 		}
 	}
 
+	public function test_database_left_lists_the_tables_that_a_cleanup_left_until_they_are_marked_as_taken_care_of(): void {
+		$job   = '20261126T130000Z-0d1609';
+		$table = '_bfr_r_' . str_repeat( 'c', 32 ) . '_b1';
+		try {
+			[ $status, $output ] = self::command( [ 'database-left' ] );
+			self::assertSame( 0, $status, $output );
+			self::assertStringNotContainsString( $job, $output );
+			// Kept by a cleanup on a server that the site no longer uses: the heartbeat cannot see it gone.
+			TestSite::database_binding(
+				$job,
+				true,
+				[
+					'database_owner'   => null,
+					'database_rebuilt' => [ $table ],
+					'database_left_on' => [
+						'database' => 'bfr_moved',
+						'server'   => '7c4dd2a2-d1b4-11f1-9b6f-0242ac120002',
+					],
+				],
+				'succeeded'
+			);
+			$listed              = 'Database restore ' . $job . "\nPrivate tables that its cleanup kept, in the database bfr_moved on the server 7c4dd2a2-d1b4-11f1-9b6f-0242ac120002. Drop by hand only those that you have verified to be this restore's copies; they are listed until the heartbeat sees them gone from that database, or until they are marked as taken care of:\n  " . $table;
+			[ $status, $output ] = self::command( [ 'database-left' ] );
+			self::assertSame( 0, $status, $output );
+			self::assertStringContainsString( $listed, $output );
+			[ $status, $output ] = self::command( [ 'database-left', $job ] );
+			self::assertSame( [ 0, $listed ], [ $status, $output ] );
+			[ $status, $output ] = self::command( [ 'database-left', '--done' ] );
+			self::assertSame( 1, $status, $output );
+			self::assertStringContainsString( 'Error: --done needs the ID of the database apply job whose tables are taken care of. Nothing was changed.', $output );
+			TestSite::user( 'bfr-cli-editor', 'editor' );
+			[ $status, $output ] = self::command( [ 'database-left', $job, '--done', '--user=bfr-cli-editor' ] );
+			self::assertSame( 1, $status, $output );
+			self::assertStringContainsString( 'Error: The selected WordPress user may not change the database of this site.', $output );
+			// Another request holds the runner lock, as the pruning of the job history does.
+			$lock = fopen( TestSite::private_dir() . '/runner.lock', 'c' );
+			self::assertIsResource( $lock );
+			self::assertTrue( flock( $lock, LOCK_EX ) );
+			try {
+				[ $status, $output ] = self::command( [ 'database-left', $job, '--done' ] );
+				self::assertSame( 1, $status, $output );
+				self::assertStringContainsString( 'Error: Another request is working on the jobs of the plugin right now, so the tables were not marked as taken care of.', $output );
+				self::assertArrayNotHasKey( 'database_left_done', TestSite::job_document( $job )['data'] ?? [] );
+			} finally {
+				flock( $lock, LOCK_UN );
+				fclose( $lock );
+			}
+			// Once the test lets go of the lock, a heartbeat may hold it for a moment.
+			[ $status, $output ] = self::unless_busy( [ 'database-left', $job, '--done' ] );
+			self::assertSame( 0, $status, $output );
+			self::assertStringContainsString( 'Success: The 1 private tables that the cleanup of ' . $job . ' left are no longer listed.', $output );
+			self::assertSame( [ 0, 'wp-cli' ], [ TestSite::job_document( $job )['data']['database_left_done']['user'] ?? null, TestSite::job_document( $job )['data']['database_left_done']['via'] ?? null ] );
+			foreach ( [ [ 'database-left', $job ], [ 'database-left', $job, '--done' ] ] as $arguments ) {
+				[ $status, $output ] = self::unless_busy( $arguments );
+				self::assertSame( 1, $status, $output );
+				self::assertStringContainsString( 'Error: This database restore lists no private tables that its cleanup left.', $output );
+			}
+		} finally {
+			TempDir::remove( TestSite::private_dir() . '/jobs/' . $job );
+			TestSite::wp( [ 'user', 'delete', 'bfr-cli-editor', '--yes' ] );
+		}
+	}
+
 	public function test_database_discarded_lists_the_tables_of_a_discarded_binding_until_they_are_taken_care_of(): void {
 		$job = '20261126T130000Z-0d1604';
 		TestSite::database_binding( $job, true );

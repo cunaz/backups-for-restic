@@ -877,6 +877,7 @@ final class DatabaseChangesTest extends TestCase {
 				'jobs'      => [],
 				'complete'  => true,
 				'discarded' => [],
+				'left'      => [],
 			],
 			$this->changes_through( static fn (): Connection => throw new \LogicException( 'The connection was asked for without a binding.' ) )->foreign_bindings()
 		);
@@ -911,6 +912,7 @@ final class DatabaseChangesTest extends TestCase {
 				'jobs'      => $listed,
 				'complete'  => true,
 				'discarded' => [],
+				'left'      => [],
 			],
 			$this->changes( $this->server() )->foreign_bindings()
 		);
@@ -923,6 +925,7 @@ final class DatabaseChangesTest extends TestCase {
 			'jobs'      => [ $listed[0] ],
 			'complete'  => false,
 			'discarded' => [],
+			'left'      => [],
 		];
 		self::assertSame( $unknown, $this->changes( $this->server( '' ) )->foreign_bindings() );
 		self::assertSame( $unknown, $this->changes( $this->lost( new \ArrayObject() ) )->foreign_bindings() );
@@ -1125,6 +1128,187 @@ final class DatabaseChangesTest extends TestCase {
 		self::assertSame( [], $changes->foreign_bindings()['discarded'] );
 		self::refused( 'database_discarded_missing', fn () => $changes->discarded_done( $older->id, 9, 'rest' ) );
 		self::assertSame( 1, $this->jobs->prune( 30, $this->clock->seconds ) );
+	}
+
+	/**
+	 * A MySQL server that answers who it is and which of the tables asked about it holds, and
+	 * records the names that it was asked about.
+	 *
+	 * @param list<string>              $present Tables that it holds.
+	 * @param \ArrayObject<int, string> $asked Names asked about, in order.
+	 */
+	private function holding( array $present, \ArrayObject $asked ): Connection {
+		$identity = $this->server();
+		return new class( $identity, $present, $asked ) implements Connection {
+			/**
+			 * @param list<string>              $present Tables.
+			 * @param \ArrayObject<int, string> $asked Names asked about.
+			 */
+			public function __construct( private Connection $identity, private array $present, private \ArrayObject $asked ) {}
+
+			public function rows( string $sql ): array {
+				if ( 1 === preg_match( '/\ASELECT TABLE_NAME FROM information_schema\.TABLES WHERE TABLE_SCHEMA = DATABASE\(\) AND TABLE_NAME IN \(([^)]*)\)\z/', $sql, $in ) ) {
+					$names = array_map( static fn ( string $literal ): string => (string) hex2bin( substr( trim( $literal ), 2 ) ), explode( ',', $in[1] ) );
+					foreach ( $names as $name ) {
+						$this->asked[] = $name;
+					}
+					return array_map( static fn ( string $name ): array => [ 'TABLE_NAME' => $name ], array_values( array_intersect( $names, $this->present ) ) );
+				}
+				return $this->identity->rows( $sql );
+			}
+
+			public function execute( string $sql ): int {
+				throw new \LogicException( 'No statement may change this server: ' . $sql );
+			}
+		};
+	}
+
+	public function test_the_tables_that_a_cleanup_left_are_listed_until_they_are_marked_or_seen_gone_where_they_were(): void {
+		$here  = '_bfr_r_' . str_repeat( 'a', 32 ) . '_t0';
+		$also  = '_bfr_r_' . str_repeat( 'a', 32 ) . '_p';
+		$moved = 'bfr_r_' . str_repeat( 'b', 32 ) . '_b1';
+		// A cleanup that left two tables on the server that the site uses, and one that kept a
+		// rebuilt table on a server that it no longer uses, after a failover.
+		$left      = $this->owner(
+			'20260101T000002Z-bbbbbb',
+			[
+				'database_left'    => [ $here, $also ],
+				'database_left_on' => [
+					'database' => 'site',
+					'server'   => self::UUID,
+				],
+			]
+		);
+		$elsewhere = $this->owner(
+			'20260101T000001Z-aaaaaa',
+			[
+				'database_rebuilt' => [ $moved ],
+				'database_left_on' => [
+					'database' => 'site',
+					'server'   => self::OTHER,
+				],
+			],
+			JobState::Succeeded
+		);
+		$asked     = new \ArrayObject();
+		$changes   = $this->changes( $this->holding( [ $also, $moved ], $asked ) );
+		$entries   = [
+			[
+				'job'      => $left->id,
+				'restore'  => '20251231T000000Z-000000',
+				'database' => 'site',
+				'server'   => self::UUID,
+				'tables'   => [ $here, $also ],
+			],
+			[
+				'job'      => $elsewhere->id,
+				'restore'  => '20251231T000000Z-000000',
+				'database' => 'site',
+				'server'   => self::OTHER,
+				'tables'   => [ $moved ],
+			],
+		];
+		self::assertSame( $entries, $changes->left_listed() );
+		self::assertSame( $entries, $changes->foreign_bindings()['left'], 'The Restores tab reads them with the bindings.' );
+		// One table is still there: the heartbeat keeps the names. It asks only about the tables
+		// of the server that it is connected to: absence elsewhere would prove nothing.
+		self::assertTrue( $changes->expire( false, microtime( true ) + 5 ) );
+		self::assertSame( [ $here, $also ], $asked->getArrayCopy() );
+		self::assertSame( $entries, $changes->left_listed() );
+		// Uninstall asks about every name, wherever it was left, and refuses while one is there.
+		$asked->exchangeArray( [] );
+		self::refused( 'database_tables_left', fn () => $changes->expire( true, microtime( true ) + 5 ) );
+		self::assertSame( [ $here, $also, $moved ], $asked->getArrayCopy() );
+		// Once the heartbeat sees both gone from where they were, it lets their names go.
+		$gone = $this->changes( $this->holding( [ $moved ], new \ArrayObject() ) );
+		self::assertTrue( $gone->expire( false, microtime( true ) + 5 ) );
+		self::assertSame(
+			[
+				'at'   => $this->clock->seconds,
+				'user' => 0,
+				'via'  => 'heartbeat',
+			],
+			$this->jobs->get( $left->id )?->data['database_left_done'] ?? null
+		);
+		self::assertSame( [ $entries[1] ], $gone->left_listed() );
+		self::refused( 'database_left_missing', fn () => $gone->left_done( $left->id, 9, 'rest' ) );
+		// The other only an administrator can let go, as after dropping it on the other server.
+		self::assertSame( $entries[1], $gone->left_done( $elsewhere->id, 9, 'wp-cli' ) );
+		self::assertSame(
+			[
+				'at'   => $this->clock->seconds,
+				'user' => 9,
+				'via'  => 'wp-cli',
+			],
+			$this->jobs->get( $elsewhere->id )?->data['database_left_done'] ?? null
+		);
+		$logged = $this->jobs->log( $elsewhere )->read();
+		self::assertSame(
+			[
+				'The private tables that the cleanup left were marked as taken care of.',
+				[
+					'user' => 9,
+					'via'  => 'wp-cli',
+				],
+			],
+			[ end( $logged )['message'] ?? null, end( $logged )['context'] ?? null ]
+		);
+		self::assertSame( [], $gone->left_listed() );
+		self::refused( 'database_left_missing', fn () => $gone->left_done( $elsewhere->id, 9, 'rest' ) );
+		self::refused( 'database_left_missing', fn () => $gone->left_done( '20991231T235959Z-ffffff', 9, 'rest' ) );
+		self::assertTrue( $gone->expire( true, microtime( true ) + 5 ), 'Uninstall goes on.' );
+		// The job history prunes both as any other.
+		$backup        = new Job( '20260102T000000Z-cccccc', JobType::Backup, 'schedule', $this->clock->seconds );
+		$backup->state = JobState::Succeeded;
+		$this->jobs->save( $backup );
+		self::assertSame( 2, $this->jobs->prune( 1, $this->clock->seconds ) );
+	}
+
+	public function test_names_of_left_tables_without_a_place_are_let_go_only_by_a_mark_and_one_that_cannot_be_asked_changes_nothing(): void {
+		$table = '_bfr_r_' . str_repeat( 'a', 32 ) . '_t0';
+		// Names that an earlier version recorded without the place, whose binding is forgotten.
+		$job = $this->owner( '20260101T000001Z-aaaaaa', [ 'database_rebuilt' => [ $table ] ] );
+		self::assertNull( DatabaseGeneration::left_place( $job ) );
+		self::assertSame( [ '', '' ], [ $this->changes( $this->server() )->left_listed()[0]['database'], $this->changes( $this->server() )->left_listed()[0]['server'] ] );
+		$asked = new \ArrayObject();
+		self::assertTrue( $this->changes( $this->holding( [], $asked ) )->expire( false, microtime( true ) + 5 ) );
+		self::assertSame( [], $asked->getArrayCopy(), 'Nothing says where they are, so nothing is asked.' );
+		self::assertArrayNotHasKey( 'database_left_done', $this->jobs->get( $job->id )?->data ?? [] );
+		// While the binding is still there, its place is the binding's.
+		$job->data['database_owner'] = self::binding( str_repeat( 'a', 32 ) );
+		self::assertSame(
+			[
+				'database' => 'site',
+				'server'   => self::UUID,
+			],
+			DatabaseGeneration::left_place( $job )
+		);
+		// A place of another form is no place.
+		$job->data['database_left_on'] = [
+			'database' => 'site/',
+			'server'   => self::UUID,
+		];
+		unset( $job->data['database_owner'] );
+		self::assertNull( DatabaseGeneration::left_place( $job ) );
+		// A server that cannot be asked changes nothing for the heartbeat, and refuses uninstall.
+		$recorded = $this->owner(
+			'20260101T000002Z-bbbbbb',
+			[
+				'database_left'    => [ $table ],
+				'database_left_on' => [
+					'database' => 'site',
+					'server'   => self::UUID,
+				],
+			]
+		);
+		self::assertTrue( $this->changes( $this->refusing() )->expire( false, microtime( true ) + 5 ) );
+		self::assertArrayNotHasKey( 'database_left_done', $this->jobs->get( $recorded->id )?->data ?? [] );
+		try {
+			$this->changes( $this->refusing() )->expire( true, microtime( true ) + 5 );
+			self::fail( 'Uninstall went on although the server could not say whether the tables are there.' );
+		} catch ( DatabaseFailed $failed ) {
+			self::assertSame( 1142, $failed->context()['code'] ?? null );
+		}
 	}
 
 	public function test_a_discard_recorded_without_its_listing_time_is_listed_from_the_time_it_records(): void {
