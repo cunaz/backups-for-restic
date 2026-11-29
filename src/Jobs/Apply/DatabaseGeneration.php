@@ -468,17 +468,23 @@ final readonly class DatabaseGeneration {
 	 * which one is retained, and without it nothing can be dropped or told apart. Asked after a
 	 * database failure of the cleanup, whatever it said: a witness of another owner keeps every
 	 * later cleanup from going on. A binding without a plan, and one whose witness cannot be asked
-	 * about, answer no, and the failure stays what it was. Until 2026-11-29 such a binding was
-	 * deferred on every expiry as a database failure, with texts that sent the administrator to the
-	 * database connection, and uninstall refused with the text of a cleanup that could not finish.
+	 * about, answer no, and the failure stays what it was: also where the connection cannot be
+	 * opened again, which is the state in which a cleanup fails, so the session is opened here,
+	 * under the same guard. Until 2026-11-30 the caller opened it, and a connection that could not
+	 * be opened ended the expiry's run: the job was not deferred, the run's first failure was
+	 * lost, and the older bindings waited for the next heartbeat. Until 2026-11-29 such a binding
+	 * was deferred on every expiry as a database failure, with texts that sent the administrator
+	 * to the database connection, and uninstall refused with the text of a cleanup that could not
+	 * finish.
 	 *
-	 * @param Connection $connection Current SQL session.
-	 * @param Job        $job Owning apply, whose cleanup failed.
+	 * @param \Closure():Connection $connection Opens the current SQL session.
+	 * @param Job                   $job Owning apply, whose cleanup failed.
 	 * @return bool Whether the witness names another owner.
 	 */
-	public static function disowned( Connection $connection, Job $job ): bool {
+	public static function disowned( \Closure $connection, Job $job ): bool {
 		try {
-			return ( new TableExchange( $connection ) )->disowned( self::load( $connection, $job )->exchange() );
+			$session = $connection();
+			return ( new TableExchange( $session ) )->disowned( self::load( $session, $job )->exchange() );
 		} catch ( PluginException ) {
 			return false;
 		}

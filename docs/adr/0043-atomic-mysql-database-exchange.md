@@ -775,7 +775,10 @@ ownership comment of the original fingerprint, and the exchange refuses every st
 database failure, the expiry asks once whether one of its witness names holds a table that the
 binding does not own (`DatabaseGeneration::disowned()`, `TableExchange::disowned()`); where one
 does, it records the binding as one whose cleanup record cannot be read
-(`database_cleanup_unreadable`), as above. The cleanup does not skip the
+(`database_cleanup_unreadable`), as above. Where the question cannot be asked, also because the
+connection cannot be opened again, which is the state in which a cleanup fails, the ownership is
+unknown: the binding is deferred with the run's first failure, and the expiry goes on with the
+older bindings. The cleanup does not skip the
 witness as the cleanup of an import skips a table of another owner: the witness says which
 generation is live and which one is retained, and without it nothing can be dropped or told
 apart. The binding is kept with every name that it can own, and an unchanged copy of the job

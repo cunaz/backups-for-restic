@@ -3959,4 +3959,57 @@ final class DatabaseExchangeTest extends TestCase {
 		self::expire_all( $services, $job );
 		self::assertSame( [], $this->tables_of( $token ) );
 	}
+
+	public function test_an_expiry_whose_connections_cannot_be_opened_defers_the_binding_keeps_the_first_failure_and_goes_on(): void {
+		$this->mysql_only();
+		$calls    = new \ArrayObject(
+			[
+				'opened' => 0,
+				'armed'  => false,
+			]
+		);
+		$direct   = $this->direct;
+		$services = $this->services(
+			null,
+			null,
+			static function () use ( $calls, $direct ): Direct {
+				++$calls['opened'];
+				// The first two openings while armed: the newer binding's cleanup, then the question
+				// whether its witness names another owner. A lost handle that cannot be opened again
+				// is the state in which a cleanup fails.
+				if ( $calls['armed'] && $calls['opened'] <= 2 ) {
+					DatabaseFailed::raise( 'Opening ' . $calls['opened'] . ' failed.', [ 'code' => 'database_restore_busy' ] );
+				}
+				return $direct;
+			}
+		);
+		// An older interrupted import, due, whose cleanup drops its tables, and a newer binding.
+		$seconds                    = $services['clock']->seconds;
+		$services['clock']->seconds = $seconds - 1000;
+		$older                      = $this->import_binding( $services );
+		$services['clock']->seconds = $seconds;
+		$newer                      = $this->import_binding( $services, [ 'token' => str_repeat( '8', 32 ) ] );
+		$token                      = $older->data['database_owner']['token'];
+		self::assertNotSame( [], $this->tables_of( $token ) );
+		$calls['armed'] = true;
+		try {
+			$services['changes']->expire( false, microtime( true ) + 30 );
+			self::fail( 'The expiry hid the failure of a cleanup.' );
+		} catch ( DatabaseFailed $failed ) {
+			// Before, the second opening's failure left the catch and ended the run.
+			self::assertSame( 'Opening 1 failed.', $failed->getMessage() );
+		}
+		self::assertGreaterThan( 2, $calls['opened'] );
+		$deferred = $services['jobs']->get( $newer->id );
+		self::assertNotNull( $deferred );
+		self::assertArrayHasKey( 'database_owner', $deferred->data );
+		self::assertArrayNotHasKey( 'database_unreadable', $deferred->data );
+		self::assertTrue( $deferred->result['database_cleanup_pending'] ?? false );
+		self::assertSame( 'Database generation cleanup is overdue. Restore the original database connection and permissions so that the heartbeat can finish.', $deferred->warnings[ count( $deferred->warnings ) - 1 ] ?? null );
+		// The loop went on to the older binding in the same run.
+		$cleaned = $services['jobs']->get( $older->id );
+		self::assertNotNull( $cleaned );
+		self::assertArrayNotHasKey( 'database_owner', $cleaned->data );
+		self::assertSame( [], $this->tables_of( $token ) );
+	}
 }
