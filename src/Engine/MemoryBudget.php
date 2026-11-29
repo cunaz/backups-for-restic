@@ -46,8 +46,8 @@ defined( 'ABSPATH' ) || exit;
  * block that it emptied counted in its reserved memory; and beside that one block free
  * (MARGIN). A reader measures before each blob, so the blocks that earlier blobs left are in
  * what it measures. Small allocations, which PHP serves from the slots of its bins of up to
- * 3 KiB, are not counted: the nonce and tag of a blob, Poly1305's key, objects, and the entry of
- * three words in which PHP lists each allocation with memory of its own. A bin without a free
+ * 3 KiB, are not counted: the nonce and tag of a blob, Poly1305's key, objects, and the small
+ * allocation in which PHP lists each allocation with memory of its own. A bin without a free
  * slot takes a run of up to seven pages; that, the engine's code compiled while it reads with
  * opcache off, and other code are what the block kept free is for.
  */

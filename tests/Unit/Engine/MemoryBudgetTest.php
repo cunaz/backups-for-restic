@@ -607,14 +607,20 @@ final class MemoryBudgetTest extends TestCase {
 		// A plaintext counts as a string one byte longer than its ciphertext.
 		$counted_as = 'openssl_decrypt' === $way ? $length + 1 : $length;
 		$make();
-		$used   = memory_get_usage();
-		$string = $make();
-		$taken  = memory_get_usage() - $used;
+		$used     = memory_get_usage();
+		$reserved = memory_get_usage( true );
+		$string   = $make();
+		$taken    = memory_get_usage() - $used;
+		$grown    = memory_get_usage( true ) - $reserved;
 		self::assertSame( $length, strlen( $string ) );
-		// PHP lists memory of its own in an entry of three words in one of its bins, a small
-		// allocation that the count leaves to the block a read keeps free (MemoryBudget::MARGIN).
-		$counted = MemoryBudget::in_block( $counted_as ) ? MemoryBudget::pages( $counted_as ) * MemoryBudget::BLOCK_PAGE : MemoryBudget::own( $counted_as ) + 3 * PHP_INT_SIZE;
-		self::assertLessThanOrEqual( $counted, $taken, 'What PHP took for the string.' );
+		if ( MemoryBudget::in_block( $counted_as ) ) {
+			self::assertLessThanOrEqual( MemoryBudget::pages( $counted_as ) * MemoryBudget::BLOCK_PAGE, $taken, 'The pages of a block that the string took.' );
+			return;
+		}
+		// With memory of its own, what PHP holds its limit against grows by that memory. PHP also
+		// lists such memory in a small allocation of one of its bins, whose size changes with PHP's
+		// version; the count leaves it to the block a read keeps free (MemoryBudget::MARGIN).
+		self::assertLessThanOrEqual( MemoryBudget::own( $counted_as ), $grown, 'The memory of its own that PHP reserved for the string.' );
 	}
 
 	public function test_a_space_of_new_blocks_puts_strings_together_where_they_fit(): void {

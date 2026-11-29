@@ -243,8 +243,9 @@ Final-head CI remains the merge gate.
   2026-11-28, as the index budget and `Compression::RESERVE` keep 2 MiB): room for what the
   count leaves out, not for errors of the count: the engine's own code compiled while it
   reads with opcache off, the small allocations of a blob (its nonce and tag, Poly1305's key,
-  objects, the entry of three words in which PHP lists each allocation with memory of its
-  own) and the runs of up to seven pages that PHP takes for them when a bin has no free slot,
+  objects, the small allocation in which PHP lists each allocation with memory of its own,
+  24 bytes on PHP 8.3 to 8.5 and 32 on 8.6) and the runs of up to seven pages that PHP takes
+  for them when a bin has no free slot,
   and other code. Without it, any of them at the boundary ends the request with PHP's fatal
   error and no message. The price is the last block below the limit, in the windows below.
 
