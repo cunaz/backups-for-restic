@@ -12,6 +12,7 @@ use BackupsForRestic\Exception\StorageFailed;
 use BackupsForRestic\Jobs\JobError;
 use BackupsForRestic\Tests\Support\InMemoryBackend;
 use BackupsForRestic\Tests\Support\TempDir;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -311,6 +312,62 @@ final class RangeFileTest extends TestCase {
 		} finally {
 			umask( $umask );
 		}
+	}
+
+	/**
+	 * An error handler that throws, as some plugins install one, turns the warning of a file that
+	 * cannot be made into an exception inside the creation: the mask of the process is the one
+	 * before all the same.
+	 */
+	public function test_the_process_keeps_its_mask_when_an_error_handler_throws_at_the_creation(): void {
+		$umask = umask( 0022 );
+		set_error_handler(
+			static function ( int $severity, string $message ): never {
+				throw new \ErrorException( $message, 0, $severity );
+			}
+		);
+		try {
+			$file = new RangeFile( $this->directory . '/missing/pack-range', static fn (): float => 1000000.0 );
+			try {
+				$file->load( $this->backend, $this->pack_name(), 0, 10 );
+				self::fail( 'The file cannot be made in a directory that does not exist.' );
+			} catch ( \ErrorException $error ) {
+				self::assertStringContainsString( 'fopen', $error->getMessage() );
+			}
+			self::assertSame( 0022, umask(), 'The mask of the process is the one before.' );
+		} finally {
+			restore_error_handler();
+			umask( $umask );
+		}
+	}
+
+	/**
+	 * A host that lists disk_free_space() in disable_functions: the function counts as undefined
+	 * and is not called, and the range is downloaded without the check of the free space, as
+	 * every write is checked all the same.
+	 */
+	#[RunInSeparateProcess]
+	public function test_where_disk_free_space_is_disabled_the_range_is_read_without_the_check(): void {
+		require dirname( __DIR__, 2 ) . '/Fixtures/disabled-functions.php';
+		$file = new RangeFile( $this->path );
+		$file->load( $this->backend, $this->pack_name(), 100, 50 );
+		self::assertSame( substr( $this->pack, 100, 50 ), $file->read( 0, 50 ) );
+		self::assertSame( 1, $this->backend->requests );
+	}
+
+	/**
+	 * The file is read without PHP's read buffer: reading a few bytes takes no more than their
+	 * string, not the 8 KiB that PHP otherwise reads ahead into a buffer of the stream.
+	 */
+	#[RunInSeparateProcess]
+	public function test_reading_a_few_bytes_takes_no_buffer_of_the_stream(): void {
+		$file = new RangeFile( $this->path, static fn (): float => 1000000.0 );
+		$file->load( $this->backend, $this->pack_name(), 0, 20000 );
+		$before = memory_get_usage();
+		$bytes  = $file->read( 300, 100 );
+		$grown  = memory_get_usage() - $before;
+		self::assertSame( substr( $this->pack, 300, 100 ), $bytes );
+		self::assertLessThan( 1024, $grown, 'The string of 100 bytes, and no buffer of 8 KiB.' );
 	}
 
 	public function test_after_a_download_that_fails_nothing_of_the_range_before_is_read(): void {
