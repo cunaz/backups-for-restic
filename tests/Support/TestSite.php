@@ -969,9 +969,11 @@ final class TestSite {
 	 *
 	 * It grants PROCESS to each account of bin/test-site.sh (the site's user at localhost and at
 	 * %) that does not hold it, and afterwards takes back exactly what it granted, so that a site
-	 * installed with the grant keeps it. A global privilege reaches only the connections that
-	 * open after the grant, and every request of api() and php() opens its own. Needs
-	 * BFR_TEST_MYSQL_* for an account that may grant.
+	 * that was given the grant keeps it. A run that is killed meanwhile cannot take it back; the
+	 * next `bin/test-site.sh install` does, as it takes PROCESS from the site's accounts, which a
+	 * reset keeps. A global privilege reaches only the connections that open after the grant, and
+	 * every request of api() and php() opens its own. Needs BFR_TEST_MYSQL_* for an account that
+	 * may grant.
 	 *
 	 * @template T
 	 * @param \Closure(): T $work Work.

@@ -116,6 +116,16 @@ install_site() {
 		GRANT ALL PRIVILEGES ON \`$DB_NAME\`.* TO '$DB_USER'@'localhost';
 		GRANT ALL PRIVILEGES ON \`$DB_NAME\`.* TO '$DB_USER'@'%';
 		FLUSH PRIVILEGES;"
+	# The site's accounts without PROCESS, as CI's integration jobs use them and most shared hosts
+	# give them, also after a run that was killed while TestSite::with_process_privilege() held its
+	# grant: reset drops the databases and keeps the accounts with their global privileges, and
+	# until 2026-11-29 such a site kept the grant, so that local runs passed where CI failed. CI's
+	# browser job grants PROCESS after the install. Taken back only where it is held.
+	local granted
+	granted="$(admin_sql "SELECT GROUP_CONCAT(CONCAT(QUOTE(User), '@', QUOTE(Host))) FROM mysql.user WHERE User = '$DB_USER' AND Process_priv = 'Y';" | tail -n 1)"
+	if [ -n "$granted" ] && [ "$granted" != "NULL" ]; then
+		admin_sql "REVOKE PROCESS ON *.* FROM $granted; FLUSH PRIVILEGES;"
+	fi
 
 	php -r '
 		[ , $site, $host, $name, $user, $password, $url, $memory_limit ] = $argv;
