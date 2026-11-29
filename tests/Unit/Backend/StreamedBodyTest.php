@@ -52,6 +52,18 @@ final class StreamedBodyTest extends TestCase {
 		self::assertSame( 0600, fileperms( $this->directory . '/body' ) & 0777 );
 	}
 
+	/**
+	 * A request killed while it decoded leaves the decoded copy beside the file; the next chunked
+	 * answer at that path is decoded all the same, and no copy is left.
+	 */
+	public function test_a_decoded_copy_that_a_killed_request_left_does_not_stop_the_next_decoding(): void {
+		file_put_contents( $this->directory . '/body.decoded', 'left by a killed request' );
+		file_put_contents( $this->directory . '/body', "2\r\n[]\r\n0\r\n\r\n" );
+		StreamedBody::decode_chunked( $this->directory . '/body', 100 );
+		self::assertSame( '[]', file_get_contents( $this->directory . '/body' ) );
+		self::assertFileDoesNotExist( $this->directory . '/body.decoded' );
+	}
+
 	public function test_oversized_decoded_body_retains_one_byte_beyond_the_callers_limit(): void {
 		file_put_contents( $this->directory . '/body', "10000\r\n" . str_repeat( 'x', 65536 ) );
 		StreamedBody::decode_chunked( $this->directory . '/body', 100 );

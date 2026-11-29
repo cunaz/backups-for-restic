@@ -22,6 +22,9 @@ defined( 'ABSPATH' ) || exit;
  */
 final class StreamedBody {
 
+	/** What the name of a chunked answer's decoded copy adds to the name of the downloaded file. */
+	public const string DECODED = '.decoded';
+
 	/**
 	 * Digest of the bytes the transport promised to write.
 	 *
@@ -68,10 +71,15 @@ final class StreamedBody {
 	 * @throws StorageFailed If local file operations fail.
 	 */
 	public static function decode_chunked( string $path, int $limit ): void {
-		$temporary = $path . '.decoded';
-		$input     = new WorkFile( $path );
-		$output    = new WorkFile( $temporary, true );
+		$temporary = $path . self::DECODED;
+		// What a request that was killed while it decoded left in its place.
+		clearstatcache( true, $temporary );
+		if ( ( is_link( $temporary ) || is_file( $temporary ) ) && ! unlink( $temporary ) ) {
+			StorageFailed::raise( 'An incomplete decoded answer could not be removed.' );
+		}
+		$input = new WorkFile( $path );
 		try {
+			$output  = new WorkFile( $temporary, true );
 			$written = 0;
 			while ( true ) {
 				$line = self::line( $input );
@@ -157,6 +165,6 @@ final class StreamedBody {
 	 * @throws BackendException Always.
 	 */
 	private static function invalid(): never {
-		BackendException::raise( 'The server returned an incomplete or invalid chunked listing.' );
+		BackendException::raise( 'The server returned an incomplete or invalid chunked answer.' );
 	}
 }

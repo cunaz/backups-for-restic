@@ -10,6 +10,7 @@ declare( strict_types=1 );
 namespace BackupsForRestic\Engine;
 
 use BackupsForRestic\Backend\Backend;
+use BackupsForRestic\Backend\Http\StreamedBody;
 use BackupsForRestic\Backend\ObjectType;
 use BackupsForRestic\Exception\InvalidArgument;
 use BackupsForRestic\Exception\StorageFailed;
@@ -162,18 +163,21 @@ final class RangeFile {
 	}
 
 	/**
-	 * Removes what stands at the path: a file, or a link, which is removed and not followed.
+	 * Removes what stands at the path: a file, or a link, which is removed and not followed; and
+	 * the copy that a chunked answer was decoded into, which a request killed meanwhile leaves.
 	 *
 	 * @param string $path Path of the file.
 	 * @throws StorageFailed With the code WRITE_FAILED if something else stands there or it cannot be removed.
 	 */
 	public static function discard( string $path ): void {
-		clearstatcache( true, $path );
-		if ( ! is_link( $path ) && ! file_exists( $path ) ) {
-			return;
-		}
-		if ( ( is_dir( $path ) && ! is_link( $path ) ) || ! unlink( $path ) ) {
-			self::failed( 'The file of an earlier range of a pack cannot be removed.' );
+		foreach ( [ $path, $path . StreamedBody::DECODED ] as $name ) {
+			clearstatcache( true, $name );
+			if ( ! is_link( $name ) && ! file_exists( $name ) ) {
+				continue;
+			}
+			if ( ( is_dir( $name ) && ! is_link( $name ) ) || ! unlink( $name ) ) {
+				self::failed( 'The file of an earlier range of a pack cannot be removed.' );
+			}
 		}
 	}
 
