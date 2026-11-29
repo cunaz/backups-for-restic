@@ -4189,26 +4189,28 @@ final class DatabaseExchangeTest extends TestCase {
 		$this->mysql_only();
 		// None of the requests that the site sent to itself during the job arrived, so no tick
 		// counted on one, and the job waited with the site up: the next review says so.
-		$missed   = new \ArrayObject();
-		$services = $this->services(
+		$missed    = new \ArrayObject();
+		$services  = $this->services(
 			driver: static fn ( Job $job ): ?string => null,
 			missed: static function ( ?string $key, float $since ) use ( $missed ): bool {
 				$missed[] = [ $key, $since ];
 				return true;
 			}
 		);
-		$job      = self::before_swap( $services );
-		$job      = $services['runner']->tick( 0.08 )->job;
-		$since    = $job?->data['database_waiting_since'] ?? null;
+		$job       = self::before_swap( $services );
+		$confirmed = $job->data['database_since'] ?? null;
+		self::assertIsFloat( $confirmed, 'The confirmation saved its moment.' );
+		$job   = $services['runner']->tick( 0.08 )->job;
+		$since = $job?->data['database_waiting_since'] ?? null;
 		self::assertNotNull( $job );
 		self::assertIsInt( $since );
 		self::assertSame( [], $missed->getArrayCopy() );
 		$services['clock']->seconds = $since + DatabaseChanges::WAIT;
 		$stopped                    = self::advance( $services['runner'], $job );
 		self::assertSame( 'database_exchange_unadmitted', $stopped->error?->code );
-		// Since its confirmation: one that arrived before it, for another job, says nothing.
-		self::assertSame( [ [ null, DatabaseChanges::since( $stopped ) ] ], $missed->getArrayCopy() );
-		self::assertGreaterThan( (float) $stopped->created_at, DatabaseChanges::since( $stopped ) + 1.0 );
+		// Since its confirmation, the moment that it saved: one that arrived before it, for another
+		// job, says nothing.
+		self::assertSame( [ [ null, $confirmed ] ], $missed->getArrayCopy() );
 	}
 
 	public function test_a_confirmed_apply_and_undo_record_the_moment_of_their_confirmation(): void {
