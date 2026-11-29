@@ -178,27 +178,27 @@ Final-head CI remains the merge gate.
     double implements it, the in-memory backend in the pieces that WordPress writes.
     Measured through the integration site with both transports: a range of 16 MiB takes no
     memory that grows with it (`HttpStreamingTest`).
-  - `RangeFile` is that file: `pack-range` in the run's working directory, which is
-    owner-only like the run's other files (a restore's working directory, a check's work
-    directory). One file serves every range of a request and is made anew for each: what
-    stands at its path is removed first, a link too, which is removed and not followed, and the
-    copy that a chunked answer is decoded into; the file is created exclusively
-    (`fopen( 'x+b' )` under `umask( 0077 )`) and made `0600`. It holds sealed bytes only, never
-    a plaintext. The download then opens the path by name, as WordPress' transports take a
-    file's name: `WpHttpClient` empties it, and the transport opens it to write, for each
-    attempt. A link put at the path in that moment is followed by the transport, which writes
-    the range into the file the link names (shown by the fourth review); only the site's own
-    user can write the run's directory, and that user can write such a file anyway, so this
-    grants nothing, but it is what lies between the removal and the read. The read refuses it:
-    the file is read only once the download returned and the path is a regular file, not a link,
-    with one name, that holds exactly the range (its type told from `lstat()` before it is
-    opened, so that a FIFO is refused without waiting for a writer, and `lstat()` and `fstat()`
-    compared after); nothing is read from a file shorter or longer than asked. A blob is read
-    with `fread()` without PHP's read buffer, one string of its
-    stored length; a check adds a piece to the pack's hash from the file
-    (`hash_update_stream()`), without a string of it. The run removes the file when its
-    request ends, complete or failed, and when it is cancelled; what a killed request left is
-    removed by the next download, by the end of the next request, or by the cancellation.
+  - `RangeFile` is that file: `pack-range` in the run's working directory, which is owner-only
+    like the run's other files (a restore's working directory, a check's work directory). One
+    file serves every range of a request and is made anew for each: what stands at its path is
+    removed first, a link too, which is removed and not followed, and the copy that a chunked
+    answer is decoded into; the file is created exclusively (`fopen( 'x+b' )` under
+    `umask( 0077 )`) and made `0600`. It holds sealed bytes only, never a plaintext. The
+    download then opens the path by name, as WordPress' transports take a file's name:
+    `WpHttpClient` empties it, and the transport opens it to write, for each attempt. A link put
+    at the path in that moment is followed by the transport, which writes the range into the
+    file the link names (shown by the fourth review); only the site's own user can write the
+    run's directory, and that user can write such a file anyway, so this grants nothing, but it
+    is what lies between the removal and the read. The read refuses it: the file is read only
+    once the download returned and the path is a regular file, not a link, with one name, that
+    holds exactly the range (its type told from `lstat()` before it is opened, so that a FIFO is
+    refused without waiting for a writer, and `lstat()` and `fstat()` compared after); nothing
+    is read from a file shorter or longer than asked. A blob is read with `fread()` without
+    PHP's read buffer, one string of its stored length; a check adds a piece to the pack's hash
+    from the file (`hash_update_stream()`), without a string of it. The run removes the file
+    when its request ends, complete or failed, and when it is cancelled; what a killed request
+    left is removed by the next download, by the end of the next request, or by the
+    cancellation.
   - Free space that the host reports as less than twice the range, its framing beside, refuses
     the download before it starts (`RangeFile::room()`): through the fsockopen transport a
     chunked answer is decoded into a copy beside the downloaded file, so a range takes about
@@ -249,8 +249,9 @@ Final-head CI remains the merge gate.
   - with less room than that but at least a block, PHP is asked whether the free pages of its
     blocks take the blob's strings: they are made in the order opening makes them and at
     least as long, Poly1305's three as one run of their pages, and let go again, and the asking
-    stops at the first one for which PHP takes a block, which the room has. The strings made before that take no new block; the others
-    count as before. Asking costs a few allocations, and only when the count does not fit.
+    stops at the first one for which PHP takes a block, which the room has. The strings made
+    before that take no new block; the others count as before. Asking costs a few allocations,
+    and only when the count does not fit.
 
   So counted, a full chunk stored uncompressed takes 26.0 MiB (three copies of 2,049 pages
   and the block of Poly1305's pages), a full chunk that restic stored compressed in 2.5 MiB
@@ -309,10 +310,11 @@ Final-head CI remains the merge gate.
   - a bin without a free slot takes a run of up to seven pages, which cuts the free runs.
   A count that holds for a range needs a model of PHP's page allocator to be believed, and it
   cost another block or two where `main` completes a restore. A range in a file needs neither:
-  what memory holds is one blob, and its count is the upper bound above. Replaced with it:
-  `RangePlan`, the copies of a response (`MemoryBudget::RESPONSE_COPIES`, `RESPONSE_HEAD`), the
-  measure of what arrived with a range (`arrived_alone()`, `rest()`, `slice()`), the pieces
-  of a check by memory (`CheckRun::SMALLEST_PIECE`) and the warning `pack_unread`.
+  what memory holds is one blob, bounded by its count and the block kept free above. Replaced
+  with it: `RangePlan`, the copies of a response (`MemoryBudget::RESPONSE_COPIES`,
+  `RESPONSE_HEAD`), the measure of what arrived with a range (`arrived_alone()`, `rest()`,
+  `slice()`), the pieces of a check by memory (`CheckRun::SMALLEST_PIECE`) and the warning
+  `pack_unread`.
 
 - A restore with memory enough sends the requests it sent before, and with memory short the
   same while every blob fits: a group is as large as the transfer allows. With a budget each
