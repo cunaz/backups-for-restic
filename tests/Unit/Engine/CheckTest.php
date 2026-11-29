@@ -1760,6 +1760,58 @@ final class CheckTest extends TestCase {
 	 * full for a moment: the check ends with the storage error of the file, not with a finding
 	 * about the pack's header, and the next request reads the pack.
 	 */
+	/**
+	 * The private file cannot be read back once its piece was hashed, here because it is cut
+	 * short meanwhile, as a disk that fails or another process can do it. That is the storage
+	 * error of the file, not damage of the pack's blobs: the request ends with it, and no blob
+	 * is reported as damaged. The file is cut when the first blob does not fit and PHP is asked
+	 * to give back what it keeps, which here lets go of memory that other code held.
+	 */
+	public function test_a_piece_that_cannot_be_read_back_after_its_hash_ends_the_request_as_a_storage_error(): void {
+		$work       = $this->work_dir();
+		$range      = $work . '/' . CheckRun::RANGE_FILE;
+		$held       = str_repeat( 'h', 16 * 1048576 );
+		$cut        = false;
+		$budget     = static function () use ( &$held, &$cut, $range ): MemoryBudget {
+			return new MemoryBudget(
+				memory_get_usage( true ) - 16 * 1048576 + 12 * 1048576 + MemoryBudget::MARGIN,
+				static function () use ( &$held, &$cut, $range ): void {
+					if ( ! $cut ) {
+						$cut    = true;
+						$held   = null;
+						$handle = fopen( $range, 'r+b' );
+						self::assertNotFalse( $handle );
+						self::assertTrue( ftruncate( $handle, 0 ) );
+						fclose( $handle );
+					}
+				}
+			);
+		};
+		$repository = null;
+		$counted    = new HookedBackend(
+			$this->backend,
+			static function ( string $method, ?ObjectType $type ) use ( &$repository, $budget ): void {
+				if ( 'size' === $method && ObjectType::Data === $type ) {
+					$repository?->limit_memory( $budget() );
+				}
+			}
+		);
+		$repository = Repository::open( $counted, $this->repository->master_key(), new SystemRandom() );
+		$run        = CheckRun::start( $repository, $work, $this->identity, new SystemClock(), new SystemRandom(), 100 );
+		try {
+			while ( ! $run->advance( INF ) ) {
+				continue;
+			}
+			self::fail( 'The piece cannot be read back.' );
+		} catch ( StorageFailed $error ) {
+			self::assertSame( RangeFile::WRITE_FAILED, JobError::from_throwable( $error )->code, 'The disk of the site, not damage of the pack.' );
+			self::assertSame( 'The downloaded range cannot be read back.', $error->getMessage() );
+		}
+		self::assertTrue( $cut );
+		self::assertSame( [], $run->result()['findings'], 'No blob is reported as damaged.' );
+		self::assertFileDoesNotExist( $range );
+	}
+
 	public function test_a_header_that_cannot_be_written_to_the_private_file_ends_the_request_as_a_storage_error(): void {
 		$full     = true;
 		$unstable = Repository::open(

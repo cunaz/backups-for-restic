@@ -835,7 +835,8 @@ final class CheckRun {
 						// The stored bytes are a temporary value: open_blob() lets them go before it decodes.
 						PackReader::open_blob( $this->repository->cipher(), $entry, $file->read( $entry->offset - $offset, $entry->length ) );
 						++$verified;
-					} catch ( UnsupportedRepository $exception ) {
+					} catch ( UnsupportedRepository | StorageFailed $exception ) {
+						// A file that cannot be read back is the site's disk, not damage of the blob.
 						throw $exception;
 					} catch ( InsufficientDecodingMemory ) {
 						// Not damage: decoding the blob takes more than the memory left, as for a
