@@ -49,7 +49,7 @@ The [release-candidate report](benchmarks/2026-11-20-release-candidate.md) recor
 | Composer 2 | Installs the development dependencies and checks for native Sodium, which the unit suite uses outside WordPress. The release package omits `vendor/`. |
 | `wp-coding-standards/wpcs` 3, PHP_CodeSniffer | WordPress Coding Standards |
 | `phpstan/phpstan` 2 + `szepeviktor/phpstan-wordpress` + strict rules | static analysis at level `max`, with three rules of the project: the WordPress-free core, the dependencies of the engine and the `reveal()` allow-list (§4) |
-| `phpunit/phpunit` 12 | unit, database, conformance and integration tests |
+| `phpunit/phpunit` 12, from 12.5.25 | unit, database, conformance and integration tests; the floor is the release from which a suite's own bootstrap is loaded in the process of a single test (§5.1) |
 | Node.js 22 with npm | runs ESLint; `node --check assets/js/admin.js` stays as a syntax check that needs no packages |
 | ESLint 10 with `@wordpress/eslint-plugin` 28 (two packages with exact versions in `package.json`; `package-lock.json` pins the about 400 packages they bring) | lints `assets/js` with the rulesets `esnext`, `custom` and `i18n` (§3); development only, nothing from npm ships |
 | Infection 0.35 (PHAR, pinned and checksum-verified by `bin/install-test-tools.sh`) with pcov | mutation testing in six gates (§5.6): `Crypto`, `Format`, `Engine\Forget` and the database import filter as the merge gate ([ADR 0024](adr/0024-governance-and-quality-assurance.md)), the file restore code, ZIP downloads and, with a database, the import and exchange |
@@ -199,9 +199,13 @@ ten thousand tables or an index of 200,000 blobs, ended in PHP's fatal error on 
 and nowhere else, in branches that had not touched them: the process itself had outgrown the
 limit. Since then the unit suite has a bootstrap of its own (`tests/bootstrap-unit.php`, the
 `bootstrap` attribute of its `<testsuite>`), which gives its process, and the process of each
-of its tests that runs by itself, 256 MiB. The database and the conformance suite, whose
-processes hold little besides their tests, keep 128 MiB. Tests about a limit set one of their
-own, relative to the memory in use or in a process of their own.
+of its tests that runs by itself, 256 MiB (`Tooling\UnitSuiteRoomTest`). PHPUnit loads a
+suite's bootstrap in the process of a single test from 12.5.25 on, which is therefore the floor
+in `composer.json`. The database and the conformance suite, whose processes hold little
+besides their tests, keep 128 MiB where a suite runs by itself, which is how CI and the
+scripts of `composer.json` run them; `phpunit` with no suite chosen runs all three in one
+process, and that process has the room of the unit suite throughout. Tests about a limit set
+one of their own, relative to the memory in use or in a process of their own.
 
 ### 5.2 Conformance suite (restic CLI + rest-server)
 

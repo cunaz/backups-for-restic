@@ -16,7 +16,7 @@
         "dealerdirect/phpcodesniffer-composer-installer": "^1.0",
         "phpstan/phpstan": "^2",
         "phpstan/phpstan-strict-rules": "^2",
-        "phpunit/phpunit": "^12",
+        "phpunit/phpunit": "^12.5.25",
         "szepeviktor/phpstan-wordpress": "^2",
         "wp-coding-standards/wpcs": "^3.1"
     },

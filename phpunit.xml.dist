@@ -15,7 +15,7 @@
     <testsuites>
         <!-- Pure PHP, no WordPress, no network: runs everywhere in seconds. Its process holds the
              compiled code of every test class, so its own bootstrap gives it more room than the
-             128M above, which the other suites keep (docs/04 §5.1). -->
+             128M above, which the other suites keep where they run by themselves (docs/04 §5.1). -->
         <testsuite name="unit" bootstrap="tests/bootstrap-unit.php">
             <directory>tests/Unit</directory>
         </testsuite>
