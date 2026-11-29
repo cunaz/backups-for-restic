@@ -3518,4 +3518,79 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertArrayNotHasKey( 'database_left', $cleaned->data );
 		self::assertSame( $others, array_values( array_diff( $this->private_tables(), $own ) ) );
 	}
+
+	/**
+	 * When the cleanup of an applied exchange whose recorded fingerprint was changed finds its
+	 * witness: before its cleanup began, or after it began.
+	 *
+	 * @return iterable<string,array{array<string,mixed>}>
+	 */
+	public static function fingerprints(): iterable {
+		yield 'before its cleanup began' => [ [] ];
+		yield 'after its cleanup began' => [
+			[
+				'database_cleanup_generation' => 'applied',
+				'database_cleanup'            => 1,
+			],
+		];
+	}
+
+	/**
+	 * @param array<string,mixed> $cleanup How far its cleanup got.
+	 */
+	#[DataProvider( 'fingerprints' )]
+	public function test_an_exchange_whose_fingerprint_was_changed_is_a_cleanup_that_cannot_go_on_and_says_so( array $cleanup ): void {
+		$this->mysql_only();
+		$services                     = $this->services();
+		[ $job, $copy, $token, $own ] = $this->stuck_exchange(
+			$services,
+			static function ( Job $job ) use ( $cleanup ): void {
+				$job->data                                  = $cleanup + $job->data;
+				$job->data['database_owner']['fingerprint'] = str_repeat( 'c', 64 );
+			}
+		);
+		// The witness under the binding's name carries the comment of the original fingerprint.
+		// Before, every expiry was refused as a database failure ("A database restore name is
+		// occupied by a table that this import does not own"), deferred with a warning that sent
+		// the administrator to the database connection, and uninstall refused with the text of a
+		// cleanup that could not finish.
+		for ( $expiry = 0; $expiry < 3; ++$expiry ) {
+			self::assertTrue( $services['changes']->expire( false, microtime( true ) + 30 ), (string) $expiry );
+		}
+		$saved = $services['jobs']->get( $job->id );
+		self::assertNotNull( $saved );
+		self::assertArrayHasKey( 'database_owner', $saved->data, 'Nothing is forgotten.' );
+		self::assertIsInt( $saved->data['database_unreadable'] ?? null );
+		self::assertArrayNotHasKey( 'database_cleanup_pending', $saved->result );
+		self::assertSame( $own, $this->tables_of( $token ), 'Nothing is dropped.' );
+		self::assertSame( [ 'database_cleanup_unreadable' ], array_column( array_column( $services['jobs']->log( $saved )->read(), 'context' ), 'code' ) );
+		$warning = $saved->warnings[ count( $saved->warnings ) - 1 ];
+		self::assertStringStartsWith( 'The record of the cleanup of the private tables of this database restore cannot be read or no longer matches those tables', $warning );
+		self::assertStringNotContainsString( 'database connection', $warning );
+		foreach ( $own as $table ) {
+			self::assertStringContainsString( $table, $warning );
+		}
+		// Every other job starts; a new database apply and the discard say what is the case.
+		$backup        = $services['jobs']->create( JobType::Backup, 'schedule', $services['clock']->seconds );
+		$backup->state = JobState::Succeeded;
+		$services['jobs']->save( $backup );
+		self::assertContains( 'database_cleanup_unreadable', $services['changes']->preview( $services['source']->id, 1 )['blockers'] );
+		self::not_discarded( 'database_cleanup_unreadable', fn () => $services['changes']->discard_review( $job->id, 1 ) );
+		try {
+			$services['changes']->expire( true, microtime( true ) + 30 );
+			self::fail( 'Uninstall forgot a binding whose tables it cannot remove.' );
+		} catch ( JobConflict $refused ) {
+			self::assertSame(
+				[
+					'job'  => $job->id,
+					'code' => 'database_cleanup_unreadable',
+				],
+				$refused->context()
+			);
+		}
+		// The way that drops nothing by hand: the unchanged document, put back.
+		$services['jobs']->save( $copy );
+		self::expire_all( $services, $job );
+		self::assertSame( [], $this->tables_of( $token ) );
+	}
 }

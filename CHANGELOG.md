@@ -283,6 +283,11 @@ All notable changes are documented here. The format follows
   hand, then move the job's folder out of `jobs/` and keep that copy. From then on backups and
   other jobs go on; a new database restore waits, the review of the discard and uninstall say
   what is the case, and uninstall refuses with a text that says what to do.
+- The cleanup of an applied database restore whose recorded fingerprint was changed failed on
+  every heartbeat as a database failure, with texts that sent the administrator to the database
+  connection, and deleting the plugin was refused with the text of a cleanup that could not
+  finish. Its witness carries the comment of another owner than the record names; the heartbeat
+  now records it once as a cleanup that cannot go on from its record, as above.
 - The expiry of a database restore forgot its binding when it could not prove the tables that
   were still there to be the binding's, for example after its fingerprint or its token was
   changed, or a cleanup cursor skipped tables, and the tables stayed on the server named

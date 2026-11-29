@@ -234,6 +234,27 @@ final readonly class TableExchange {
 	}
 
 	/**
+	 * Whether a table under one of the three witness names of the plan's import is not the
+	 * import's own: its ownership comment, type or engine is not the one that the binding gives
+	 * (OwnedTables::exists()). The witness then names another owner than the record, as after
+	 * the record's fingerprint was changed outside the plugin, and every status read refuses it.
+	 * Asked only after such a refusal (DatabaseGeneration::clean()); nothing is changed.
+	 *
+	 * @param ExchangePlan $plan Persisted plan.
+	 * @return bool Whether a witness name holds a table that the binding does not own.
+	 * @throws DatabaseFailed If the server cannot be asked.
+	 */
+	public function disowned( ExchangePlan $plan ): bool {
+		$names = array_map( $plan->owned->marker( ... ), [ 'prepared', 'applied', 'undone' ] );
+		foreach ( array_keys( $this->catalog->identities( $this->destination( $plan ), $names ) ) as $name ) {
+			if ( ! $plan->owned->exists( $name, true ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
 	 * Recognises this operation's witness after a rebuild gave it a new identity.
 	 *
 	 * @param ExchangePlan $plan Persisted plan.

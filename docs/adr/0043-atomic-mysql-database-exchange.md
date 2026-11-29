@@ -755,6 +755,21 @@ connection, and nothing in the plugin ended it. A discard of a record that canno
 would name every table that its token and its ownership comment give, would end it inside the
 plugin; it would need a review, a confirmation and texts of its own and is not built.
 
+An applied exchange whose recorded fingerprint was changed is such a record too (since
+2026-11-29): its witness, under the binding's name and with the plan's identity, carries the
+ownership comment of the original fingerprint, and the exchange refuses every status read of it
+("occupied by a table that this import does not own"). A refusal of the exchange's cleanup that
+names no cause is checked once against the witness names (`TableExchange::disowned()`); where one
+of them holds a table that the binding does not own, the refusal is raised as
+`database_cleanup_unreadable`, and the expiry records it as above. The cleanup does not skip the
+witness as the cleanup of an import skips a table of another owner: the witness says which
+generation is live and which one is retained, and without it nothing can be dropped or told
+apart. The binding is kept with every name that it can own, and an unchanged copy of the job
+document, put back, lets the cleanup go on. Until then each expiry of such a binding was deferred
+as a database failure, with the texts of the database connection, on `main` as well. An exchange
+whose token was changed before its cleanup began finds no witness under the binding's names; it
+is still deferred as a database failure.
+
 ### Tables that the expiry cannot prove
 
 The cleanup drops only what it can prove to be the binding's: the shadows of an import by their
