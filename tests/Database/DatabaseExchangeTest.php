@@ -2862,18 +2862,23 @@ final class DatabaseExchangeTest extends TestCase {
 	 * Interrupted imports whose record this plugin refuses since 2026-11-28 and that it can
 	 * neither clean up nor discard: their tables stay, every other job starts again once the
 	 * heartbeat has found them, a new database apply waits with the code that names them, and
-	 * uninstall refuses with that code and the job.
+	 * uninstall refuses with that code and the job. A backup of all tables goes on: it excludes
+	 * the tables that still carry the proof of a binding that can be read, as those of any import,
+	 * since they are private copies and no data of the site, and none of a binding that cannot be
+	 * read, which proves nothing.
 	 *
-	 * @return iterable<string,array{string,\Closure(self,array<string,mixed>):Job}>
+	 * @return iterable<string,array{string,\Closure(self,array<string,mixed>):Job,bool}>
 	 */
 	public static function refused_records(): iterable {
 		yield 'a cleanup cursor past the count' => [
 			'database_cleanup_unreadable',
 			static fn ( self $test, array $services ): Job => $test->import_binding( $services, [], [ 'database_cleanup' => count( $test->manifest->tables ) + 1 ] ),
+			true,
 		];
 		yield 'a saved database name of another form' => [
 			'database_binding_unreadable',
 			static fn ( self $test, array $services ): Job => $test->import_binding( $services, [ 'database' => $test->database . '/' ] ),
+			false,
 		];
 		yield 'another server, with a plan of another prefix' => [
 			'database_binding_unreadable',
@@ -2889,6 +2894,7 @@ final class DatabaseExchangeTest extends TestCase {
 				$services['jobs']->save( $moved );
 				return $moved;
 			},
+			false,
 		];
 	}
 
@@ -2896,7 +2902,7 @@ final class DatabaseExchangeTest extends TestCase {
 	 * @param \Closure(self,array<string,mixed>):Job $record The record.
 	 */
 	#[DataProvider( 'refused_records' )]
-	public function test_an_interrupted_import_whose_record_the_plugin_refuses_holds_no_other_job_and_uninstall_says_why( string $code, \Closure $record ): void {
+	public function test_an_interrupted_import_whose_record_the_plugin_refuses_holds_no_other_job_and_uninstall_says_why( string $code, \Closure $record, bool $excluded ): void {
 		$this->mysql_only();
 		$services = $this->services();
 		$job      = $record( $this, $services );
@@ -2924,7 +2930,13 @@ final class DatabaseExchangeTest extends TestCase {
 		$backup->state = JobState::Succeeded;
 		$services['jobs']->save( $backup );
 		self::assertContains( $code, $services['changes']->preview( $services['source']->id, 1 )['blockers'] );
-		self::assertSame( [], array_values( array_diff( DatabaseGeneration::exclusions( $this->direct, $saved ), $private ) ), 'A backup of all tables goes on.' );
+		// Exactly these, without subtracting the binding's tables first: a table excluded that is
+		// not to be would no longer pass unseen.
+		$exclusions = DatabaseGeneration::exclusions( $this->direct, $saved );
+		$own        = $this->tables_of( $saved->data['database_owner']['token'] );
+		sort( $exclusions, SORT_STRING );
+		sort( $own, SORT_STRING );
+		self::assertSame( $excluded ? $own : [], $exclusions, 'A backup of all tables goes on.' );
 		self::not_discarded( $code, fn () => $services['changes']->discard_review( $job->id, 1 ) );
 		// Uninstall refuses with the job and the code, which its text names.
 		try {
@@ -2986,7 +2998,9 @@ final class DatabaseExchangeTest extends TestCase {
 	/**
 	 * Records whose cleanup reaches its end and drops nothing, or less than the binding's tables
 	 * that are there: their tables carry the binding's token in their names, or are the
-	 * physical tables of its plan, but not the proof that the cleanup requires.
+	 * physical tables of its plan, but not the proof that the cleanup requires. Each names the
+	 * tables that must survive the expiry, apart from those that the cleanup may remove, such as
+	 * the ledger at a cursor that points to it.
 	 *
 	 * @return iterable<string,array{\Closure(self,array<string,mixed>):array{Job,list<string>}}>
 	 */
@@ -3000,7 +3014,8 @@ final class DatabaseExchangeTest extends TestCase {
 		yield 'an import whose cursor skipped its tables' => [
 			static function ( self $test, array $services ): array {
 				$job = $test->import_binding( $services, [], [ 'database_cleanup' => count( $test->manifest->tables ) ] );
-				return [ $job, $test->tables_of( $job->data['database_owner']['token'] ) ];
+				// The cursor points to the ledger, which the cleanup drops; the shadows it skipped stay.
+				return [ $job, array_values( preg_grep( '/_t[0-9]+\z/', $test->tables_of( $job->data['database_owner']['token'] ) ) ) ];
 			},
 		];
 		yield 'an exchange whose token was changed after its cleanup began' => [
@@ -3041,20 +3056,22 @@ final class DatabaseExchangeTest extends TestCase {
 	}
 
 	/**
-	 * @param \Closure(self,array<string,mixed>):array{Job,list<string>} $record The record and the tables of its binding that are there.
+	 * @param \Closure(self,array<string,mixed>):array{Job,list<string>} $record The record and the tables of its binding that must survive.
 	 */
 	#[DataProvider( 'unproven_tables' )]
 	public function test_an_expiry_names_the_tables_that_carry_its_binding_and_that_it_could_not_prove( \Closure $record ): void {
 		$this->mysql_only();
-		$services      = $this->services();
-		[ $job, $own ] = $record( $this, $services );
-		self::assertNotSame( [], $own );
+		$services       = $this->services();
+		[ $job, $left ] = $record( $this, $services );
+		sort( $left, SORT_STRING );
+		self::assertNotSame( [], $left );
 		self::assertTrue( $services['changes']->expire( false, microtime( true ) + 30 ) );
 		$saved = $services['jobs']->get( $job->id );
 		self::assertNotNull( $saved );
-		$left = array_values( array_intersect( $own, $this->private_tables() ) );
-		sort( $left, SORT_STRING );
-		self::assertNotSame( [], $left, 'The cleanup cannot prove these tables to be the binding\'s and leaves them.' );
+		// Checked against the database and against the record, apart from what the cleanup may
+		// remove. Before, the test took the tables to name from those that survived, so that a
+		// cleanup that dropped one of them passed as long as another stayed.
+		self::assertSame( $left, array_values( array_intersect( $left, $this->private_tables() ) ), 'The cleanup cannot prove these tables to be the binding\'s and leaves them.' );
 		// Before, the binding was forgotten and the tables stayed on the server named nowhere.
 		self::assertArrayNotHasKey( 'database_owner', $saved->data );
 		self::assertSame( $left, $saved->data['database_left'] ?? null );
