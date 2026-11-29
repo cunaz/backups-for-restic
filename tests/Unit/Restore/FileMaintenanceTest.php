@@ -397,10 +397,10 @@ final class FileMaintenanceTest extends TestCase {
 			$marker = $root . '/.maintenance';
 			$offset = new \ArrayObject( [ 'readings' => 0 ] );
 			// The clock of a process that is held up between its look at the marker and the renewal:
-			// the second reading in the step comes as much later as it says.
+			// the reading that the test names comes at the time it says.
 			$clock   = static function () use ( $offset ): int {
 				$offset['readings'] = $offset['readings'] + 1;
-				return time() + ( $offset['readings'] === ( $offset['late'] ?? 0 ) ? 70 : 0 );
+				return $offset['readings'] === ( $offset['late'] ?? 0 ) ? (int) $offset['then'] : time();
 			};
 			$service = new FileMaintenance( $root, clock: $clock );
 			self::assertTrue( touch( $marker, time() - 55 ) );
@@ -410,7 +410,18 @@ final class FileMaintenanceTest extends TestCase {
 			// Held up between the look and the renewal for longer than the expiry: renewed, but the
 			// renewal came too late, and the call says so.
 			$offset['late'] = $offset['readings'] + 2;
+			$offset['then'] = time() + 70;
 			self::assertFalse( $service->renews( self::ID, $dir, 60 ) );
+			// Renewed exactly as the window ends: a request that boots then found the marker lapsed.
+			self::assertTrue( touch( $marker, time() - 55 ) );
+			clearstatcache( true );
+			$offset['late'] = $offset['readings'] + 2;
+			$offset['then'] = (int) filemtime( $marker ) + 60;
+			self::assertFalse( $service->renews( self::ID, $dir, 60 ) );
+			clearstatcache( true );
+			$offset['then'] = (int) filemtime( $marker ) + 59;
+			$offset['late'] = $offset['readings'] + 2;
+			self::assertTrue( $service->renews( self::ID, $dir, 60 ), 'A second before, it held.' );
 			unset( $offset['late'] );
 			// A marker that has lapsed already is not renewed.
 			self::assertTrue( touch( $marker, time() - 60 ) );
