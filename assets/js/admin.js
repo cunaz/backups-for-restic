@@ -1710,10 +1710,12 @@
 					// confirmation could meet the first one still at work. Where the page cannot find
 					// out, it offers the form again with a text that says what to do.
 					replace( message, [ notice( 'warning', options.lost, false ) ] );
+					// Whether the review is still on the page: a list that failed takes the card away.
 					const offer = function ( text ) {
 						options.busy( false );
 						submit.disabled = false;
 						replace( message, [ notice( 'warning', text, false ) ] );
+						return message.isConnected;
 					};
 					if ( options.recheck ) {
 						options.recheck( offer );
@@ -2271,11 +2273,11 @@
 	 * The review of an undo whose earlier tables are on another database server or in another
 	 * database offers the discard of that binding in their place.
 	 *
-	 * @param {string}                                              id        Restore or original database apply.
-	 * @param {boolean}                                             undo      Whether to bring back retained originals.
-	 * @param {(binding: Object) => void}                           [discard] For an undo: called with the binding that a discard of its binding forgot.
-	 * @param {(id: string, offer: (text: string) => void) => void} [lost]    For an undo: called as the discard's `recheck` when the answer to the confirmation of that discard is lost.
-	 * @param {() => void}                                          [changed] For an undo: called when an answer says that the reviewed exchange, or the binding of the discard offered in its place, is no longer as the list showed it: the tab reads its lists again.
+	 * @param {string}                                                                                   id        Restore or original database apply.
+	 * @param {boolean}                                                                                  undo      Whether to bring back retained originals.
+	 * @param {(binding: Object) => void}                                                                [discard] For an undo: called with the binding that a discard of its binding forgot.
+	 * @param {(id: string, offer: (text: string) => boolean, close: (text: string) => boolean) => void} [lost]    For an undo: called as the discard's `recheck` when the answer to the confirmation of that discard is lost.
+	 * @param {() => void}                                                                               [changed] For an undo: called when an answer says that the reviewed exchange, or the binding of the discard offered in its place, is no longer as the list showed it: the tab reads its lists again.
 	 * @return {Element} Reviewed exchange.
 	 */
 	function databaseChange( id, undo, discard, lost, changed ) {
@@ -2343,10 +2345,10 @@
 	 * the tables to remove by hand and what stays. The confirmation is that of an undo. Every
 	 * name comes from another database or server and is shown as text.
 	 *
-	 * @param {string}                                              id        Database apply job that holds the binding.
-	 * @param {(binding: Object) => void}                           finished  Called with the binding that a confirmed discard forgot.
-	 * @param {(id: string, offer: (text: string) => void) => void} recheck   Called with the job ID when the answer to a confirmation is lost: the page reads the lists again until they show what became of the binding, and otherwise calls `offer` with what to do.
-	 * @param {() => void}                                          [changed] Called when a refusal says that the binding is gone or no longer as the list showed it (BINDING_CHANGED): the tab reads its lists again.
+	 * @param {string}                                                                                   id        Database apply job that holds the binding.
+	 * @param {(binding: Object) => void}                                                                finished  Called with the binding that a confirmed discard forgot.
+	 * @param {(id: string, offer: (text: string) => boolean, close: (text: string) => boolean) => void} recheck   Called with the job ID when the answer to a confirmation is lost: the page reads the lists again until they show what became of the binding, and otherwise calls `offer` with what to do, which offers the confirmation again, or `close`, which ends the review with what to do next; each says whether the review is still on the page.
+	 * @param {() => void}                                                                               [changed] Called when a refusal says that the binding is gone or no longer as the list showed it (BINDING_CHANGED): the tab reads its lists again.
 	 * @return {Element} Review.
 	 */
 	function databaseDiscard( id, finished, recheck, changed ) {
@@ -2383,7 +2385,13 @@
 					},
 					lost: __( 'The answer to the confirmation did not arrive, so the binding may or may not have been discarded. This tab asks the server again until it knows, and this review offers nothing meanwhile: if the binding was discarded, “Discarded bindings” lists it with its tables.', 'backups-for-restic' ),
 					recheck( offer ) {
-						recheck( id, offer );
+						recheck( id, offer, function ( text ) {
+							// The binding is no longer one to discard: its confirmation is not offered again.
+							busy( false );
+							replace( body, [ notice( 'info', text, false ) ] );
+							status.textContent = text;
+							return body.isConnected;
+						} );
 					},
 					stale( error ) {
 						showError( error );
@@ -2751,9 +2759,19 @@
 		const discardedCards = new Map();
 		const leftCards = new Map();
 		// The discards whose answer did not arrive, by job ID: how many readings of the lists have
-		// answered since, and how to offer each review that waits for it again. An ID leaves when
-		// an answer or a list shows what became of the binding, or when the page stops asking.
+		// answered since, and how to offer each review that waits for it again or to close it. An
+		// ID leaves when an answer or a list shows what became of the binding, or when the page
+		// stops asking.
 		const pendingDiscards = new Map();
+		// What became of each discard that an answer or a list showed, by job ID: each stays on the
+		// page, also where one answer showed two.
+		const outcomes = new Map();
+		// The jobs whose binding an answer showed as discarded. A discard is final: no answer of
+		// another list that was read before puts an undo card for one of them on the page, while
+		// the other jobs of that answer are shown.
+		const forgotten = new Set();
+		// The jobs of the latest answer of the list of undoable database changes that was shown.
+		let changes = null;
 		// The readings of the lists, numbered: the newest one, the first one sent after the latest
 		// load(), and for each list the reading whose answer it shows.
 		let readings = 0;
@@ -2816,20 +2834,49 @@
 		function discardDone( binding ) {
 			// This answer arrived. The discards of other bindings whose answers were lost stay pending.
 			pendingDiscards.delete( binding.job );
-			show( discardedBinding( binding ) );
+			show( binding.job, discardedBinding( binding ) );
 			load();
 		}
-		function discardLost( id, offer ) {
-			const pending = pendingDiscards.get( id ) || { asked: 0, offers: [] };
+		function discardLost( id, offer, close ) {
+			const pending = pendingDiscards.get( id ) || { asked: 0, offers: [], closes: [] };
 			// Only the lists read from now on count: an answer sent before cannot show this discard.
 			pending.asked = 0;
 			pending.offers.push( offer );
+			pending.closes.push( close );
 			pendingDiscards.set( id, pending );
 			load();
 		}
-		function show( result ) {
-			replace( discarded, [ result ] );
+		// The outcome of a discard, beside those of the others: one answer can show two. Where it is
+		// what became of the binding, the binding was discarded.
+		function show( id, result, final = true ) {
+			outcomes.set( id, result );
+			if ( final ) {
+				forget( id );
+			}
+			replace( discarded, [ ...outcomes.values() ] );
 			result.focus();
+		}
+		// What the page says of a discard whose answer was lost and whose outcome it does not know,
+		// where no review of it waits on the page any more: a list that failed took its card away,
+		// or the binding left the list of those to discard.
+		function unknown( id, text, shown ) {
+			if ( ! shown.some( Boolean ) ) {
+				show( id, el( 'div', { className: 'bfr-discard-unknown', tabIndex: -1 }, [ el( 'h3', {}, [ id ] ), notice( 'warning', text, false ), jobLogButton( id ) ] ), false );
+			}
+		}
+		// A job whose binding was discarded has no undo any more: its card leaves, if it is there.
+		function forget( id ) {
+			if ( ! forgotten.has( id ) ) {
+				forgotten.add( id );
+				if ( changes ) {
+					showChanges( changes );
+				}
+			}
+		}
+		function showChanges( jobs ) {
+			changes = jobs;
+			const cards = keyedCards( databaseCards, jobs.filter( ( job ) => ! forgotten.has( job.job ) ), databaseCard );
+			place( databaseHistory, cards.length ? [ databaseHeading, ...cards ] : [] );
 		}
 		// What a list of bindings that answered shows of the discards whose answer was lost: one
 		// among the discarded bindings was discarded, and one that left a complete list is no
@@ -2843,12 +2890,17 @@
 				const entry = response.discarded.find( ( listed ) => listed.job === id );
 				if ( entry ) {
 					pendingDiscards.delete( id );
-					show( discardedBinding( entry, true ) );
+					show( id, discardedBinding( entry, true ) );
 				} else if ( response.complete && ! response.jobs.some( ( listed ) => listed.job === id ) ) {
+					// Neither to discard nor discarded: the site may use the database that holds its
+					// tables again. The review of the discard closes and offers nothing more.
 					pendingDiscards.delete( id );
+					const text = __( 'The answer to the confirmation did not arrive, and the lists that this tab read again list this binding neither to discard nor among the discarded bindings: this site may use the database that holds its tables again, or another session discarded it and its listing ended. Its discard is not offered any more. Preview the undo of this database restore again, if the tab lists it: its review says what is the case now. “Show the log of this job” names the discard where it was recorded.', 'backups-for-restic' );
+					unknown( id, text, pending.closes.map( ( close ) => close( text ) ) );
 				} else if ( ++pending.asked >= DISCARD_READINGS ) {
 					pendingDiscards.delete( id );
-					pending.offers.forEach( ( offer ) => offer( __( 'The answer to the confirmation did not arrive, and the lists that this tab read again since do not show that this binding was discarded: its discard may not have reached the server, or may not have ended. Open the review of the discard again: it says whether the binding was discarded. “Show the log of this job” names the discard where it was recorded.', 'backups-for-restic' ) ) );
+					const text = __( 'The answer to the confirmation did not arrive, and the lists that this tab read again since do not show that this binding was discarded: its discard may not have reached the server, or may not have ended. Open the review of the discard again: it says whether the binding was discarded. “Show the log of this job” names the discard where it was recorded.', 'backups-for-restic' );
+					unknown( id, text, pending.offers.map( ( offer ) => offer( text ) ) );
 				}
 			} );
 			if ( ! pendingDiscards.size ) {
@@ -2906,11 +2958,11 @@
 			} );
 			const changesAnswer = api( '/database-changes' ).then( function ( response ) {
 				if ( take( 'changes' ) ) {
-					const cards = keyedCards( databaseCards, response.jobs, databaseCard );
-					place( databaseHistory, cards.length ? [ databaseHeading, ...cards ] : [] );
+					showChanges( response.jobs );
 				}
 			} ).catch( function ( error ) {
 				if ( take( 'changes' ) ) {
+					changes = null;
 					place( databaseHistory, [ notice( 'error', errorText( error ) ) ] );
 				}
 			} );
@@ -2918,15 +2970,16 @@
 				if ( ! take( 'bindings' ) ) {
 					return null;
 				}
+				response.discarded.forEach( ( entry ) => forget( entry.job ) );
 				const cards = keyedCards( foreignCards, response.jobs, foreignCard );
 				const partial = response.complete ? [] : [ notice( 'warning', __( 'The database server could not be asked about every database restore that keeps private tables, so this list may be incomplete. Reload the page to ask again.', 'backups-for-restic' ), false ) ];
 				// What the account may do is part of each entry, so that a card is built anew when it changes.
 				const allowed = { write_allowed: response.write_allowed, write_lacking: response.write_lacking, file_mods_disallowed: response.file_mods_disallowed };
-				const forgotten = keyedCards( discardedCards, response.discarded.map( ( entry ) => ( { ...entry, ...allowed } ) ), ( entry ) => discardedCard( entry, load ) );
-				place( foreignHistory, cards.length || partial.length || forgotten.length ? [
+				const discards = keyedCards( discardedCards, response.discarded.map( ( entry ) => ( { ...entry, ...allowed } ) ), ( entry ) => discardedCard( entry, load ) );
+				place( foreignHistory, cards.length || partial.length || discards.length ? [
 					foreignHeading,
 					...( cards.length || partial.length ? [ foreignIntro, ...partial, ...cards ] : [] ),
-					...( forgotten.length ? [ discardedHeading, discardedIntro, ...forgotten ] : [] ),
+					...( discards.length ? [ discardedHeading, discardedIntro, ...discards ] : [] ),
 				] : [] );
 				const kept = keyedCards( leftCards, ( response.left || [] ).map( ( entry ) => ( { ...entry, ...allowed } ) ), ( entry ) => leftCard( entry, load ) );
 				place( leftHistory, kept.length ? [ leftHeading, leftIntro, ...kept ] : [] );

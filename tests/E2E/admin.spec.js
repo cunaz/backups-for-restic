@@ -1063,15 +1063,16 @@ function removeJobs( ids ) {
 
 /**
  * Writes a finished database restore whose binding keeps its private tables on a database
- * server that the site no longer uses, as after a failover. With the token "c" it keeps the
- * earlier tables for its undo; with any other it has no undo left.
+ * server that the site no longer uses, as after a failover. With `undo`, by default for the
+ * token "c", it keeps the earlier tables for its undo; otherwise it has no undo left.
  *
- * @param {string} id       Job ID.
- * @param {string} database The database that the binding names.
- * @param {string} token    The character that its token repeats, which names its private tables.
+ * @param {string}  id       Job ID.
+ * @param {string}  database The database that the binding names.
+ * @param {string}  token    The character that its token repeats, which names its private tables.
+ * @param {boolean} [undo]   Whether its undo window is open.
  */
-function foreignBinding( id, database, token ) {
-	wordpress( siteRoot(), 'global $wpdb; $container = new BackupsForRestic\\WordPress\\Container( WP_PLUGIN_DIR . "/backups-for-restic/backups-for-restic.php" ); $apply = new BackupsForRestic\\Jobs\\Job( $argv[2], BackupsForRestic\\Jobs\\JobType::DatabaseApply, "manual", time() - 120 ); $apply->state = BackupsForRestic\\Jobs\\JobState::Succeeded; $apply->finished_at = time() - 60; $apply->data = [ "restore" => "20261126T130000Z-0d16ff", "user" => 1, "digest" => str_repeat( "d", 64 ), "database_owner" => [ "version" => 1, "prefix" => $wpdb->prefix, "fingerprint" => str_repeat( "f", 64 ), "count" => 2, "token" => str_repeat( $argv[4], 32 ), "database" => $argv[3], "uuid" => "7c4dd2a2-d1b4-11f1-9b6f-0242ac120002" ] ] + ( "c" === $argv[4] ? [ "database_generation" => "applied", "retained_until" => time() + 3600 ] : [] ); $container->jobs()->save( $apply );', [ id, database, token ] );
+function foreignBinding( id, database, token, undo = 'c' === token ) {
+	wordpress( siteRoot(), 'global $wpdb; $container = new BackupsForRestic\\WordPress\\Container( WP_PLUGIN_DIR . "/backups-for-restic/backups-for-restic.php" ); $apply = new BackupsForRestic\\Jobs\\Job( $argv[2], BackupsForRestic\\Jobs\\JobType::DatabaseApply, "manual", time() - 120 ); $apply->state = BackupsForRestic\\Jobs\\JobState::Succeeded; $apply->finished_at = time() - 60; $apply->data = [ "restore" => "20261126T130000Z-0d16ff", "user" => 1, "digest" => str_repeat( "d", 64 ), "database_owner" => [ "version" => 1, "prefix" => $wpdb->prefix, "fingerprint" => str_repeat( "f", 64 ), "count" => 2, "token" => str_repeat( $argv[4], 32 ), "database" => $argv[3], "uuid" => "7c4dd2a2-d1b4-11f1-9b6f-0242ac120002" ] ] + ( "1" === $argv[5] ? [ "database_generation" => "applied", "retained_until" => time() + 3600 ] : [] ); $container->jobs()->save( $apply );', [ id, database, token, undo ? '1' : '0' ] );
 }
 
 /**
@@ -1275,7 +1276,8 @@ test( 'a binding to private tables on another database server is reviewed and di
 			await route.fulfill( { response, json: { ...( await response.json() ), ...FILE_MODS_REFUSED } } );
 		}, { times: 1 } );
 		await confirm( job, url, ADMIN.password );
-		const result = page.locator( '.bfr-discarded' );
+		// The outcome of each discard stays on the page, beside those of the others.
+		const result = page.locator( '.bfr-discarded' ).filter( { hasText: job } );
 		await expect( result ).toContainText( 'The binding was discarded. Nothing was dropped.' );
 		await expect( result ).toBeFocused();
 		await expect( result.locator( 'bdi' ).filter( { hasText: /^bfr_failover$/ } ) ).toBeVisible();
@@ -1306,9 +1308,11 @@ test( 'a binding to private tables on another database server is reviewed and di
 			await route.abort( 'connectionreset' );
 		}, { times: 1 } );
 		await confirm( other, url, ADMIN.password );
-		await expect( result ).toContainText( 'The answer to the confirmation was lost, but the binding was discarded. Nothing was dropped.' );
-		await expect( result ).toBeFocused();
-		await expect( result.locator( '.bfr-database-discarded-tables code' ).first() ).toHaveText( '_bfr_r_' + 'e'.repeat( 32 ) + '_p' );
+		const recovered = page.locator( '.bfr-discarded' ).filter( { hasText: other } );
+		await expect( recovered ).toContainText( 'The answer to the confirmation was lost, but the binding was discarded. Nothing was dropped.' );
+		await expect( recovered ).toBeFocused();
+		await expect( recovered.locator( '.bfr-database-discarded-tables code' ).first() ).toHaveText( '_bfr_r_' + 'e'.repeat( 32 ) + '_p' );
+		await expect( result ).toContainText( 'The binding was discarded. Nothing was dropped.' );
 		await expect( foreign( other ) ).toHaveCount( 0 );
 		await expect( listed( other ).locator( '.bfr-discarded-binding-tables code' ) ).toHaveCount( 7 );
 		expect( storedJob( other ).data ).not.toHaveProperty( 'database_owner' );
@@ -1345,7 +1349,7 @@ test( 'the log of a discarded binding that cannot be read is announced, and it o
 		await bindingToDiscard( page, job ).getByRole( 'button', { name: 'Review the discard of this binding' } ).click();
 		await expect( bindingToDiscard( page, job ).locator( '.bfr-database-discard-tables code' ) ).toHaveCount( 7 );
 		await confirmDiscard( page, job, url, ADMIN.password );
-		await expect( page.locator( '.bfr-discarded' ) ).toContainText( 'The binding was discarded. Nothing was dropped.' );
+		await expect( page.locator( '.bfr-discarded' ).filter( { hasText: job } ) ).toContainText( 'The binding was discarded. Nothing was dropped.' );
 		await expect( listed.locator( '.bfr-discarded-binding-tables code' ) ).toHaveCount( 7 );
 		// A log that cannot be read is announced: the focus stays on the button. Before, its
 		// notice had no role, and a screen reader said nothing.
@@ -1985,6 +1989,30 @@ async function loseRecordedDiscard( page ) {
 }
 
 /**
+ * Sends a confirmation of a discard that the browser sent and that never reached the server, as
+ * a request that arrives late; again while WP-Cron's heartbeat holds the runner lock, at most ten
+ * times, and fails at once on any other refusal. Before, it was sent once, and a heartbeat that
+ * held the lock then made the test fail.
+ *
+ * @param {import('@playwright/test').Page}    page    Page.
+ * @param {import('@playwright/test').Request} request The confirmation as the browser sent it.
+ */
+async function replayDiscard( page, request ) {
+	for ( let attempt = 1; ; attempt++ ) {
+		const answered = await page.request.post( request.url(), {
+			headers: { 'content-type': 'application/json', 'x-wp-nonce': request.headers()[ 'x-wp-nonce' ] },
+			data: request.postData(),
+		} );
+		const answer = await answered.json();
+		if ( 'backups_for_restic_database_discard_busy' !== answer.code || attempt >= 10 ) {
+			expect( [ answered.status(), answer.code ] ).toEqual( [ 200, undefined ] );
+			return;
+		}
+		await new Promise( ( resolve ) => setTimeout( resolve, 1000 ) );
+	}
+}
+
+/**
  * Records in the page, on the page's clock, when each request for the list of bindings started,
  * and counts the page's REST requests whose answers have not settled yet. Both are updated as the
  * requests start and settle, without a timer, so that they hold where the page's clock is paused.
@@ -2011,6 +2039,15 @@ async function listCalls( page ) {
 		}, send );
 	} );
 	return () => page.evaluate( () => ( { open: globalThis.bfrListCalls.open, starts: [ ...globalThis.bfrListCalls.starts ] } ) );
+}
+
+/**
+ * Pauses the page's clock, which page.clock.install() made controllable, where it stands.
+ *
+ * @param {import('@playwright/test').Page} page Page.
+ */
+async function pauseClock( page ) {
+	await page.clock.pauseAt( await page.evaluate( () => Date.now() ) + 1 );
 }
 
 test( 'a reading of the lists that never answers keeps the Restores tab from asking for ten times POLL_MS at most', async ( { page } ) => {
@@ -2070,6 +2107,19 @@ test( 'a reading of the lists that never answers keeps the Restores tab from ask
 	}
 } );
 
+const isChanges = ( requestURL ) => /\/database-changes(?:[?&]|$)/.test( decodeURIComponent( requestURL.href ) );
+
+/**
+ * The undo card of a database restore on the Restores tab.
+ *
+ * @param {import('@playwright/test').Page} page Page.
+ * @param {string}                          id   Job ID.
+ * @return {import('@playwright/test').Locator} Card.
+ */
+function databaseUndoCard( page, id ) {
+	return card( page, id ).filter( { has: page.getByRole( 'button', { name: 'Preview database undo' } ) } );
+}
+
 test( 'a confirmation refused because the record of its binding cannot be read ends its review and reads the lists, and a busy refusal keeps the form', async ( { page } ) => {
 	const id = '20261128T160000Z-0d3064';
 	try {
@@ -2101,3 +2151,141 @@ test( 'a confirmation refused because the record of its binding cannot be read e
 	}
 } );
 
+test( 'one answer of the lists shows the outcomes of two discards whose answers were lost', async ( { page } ) => {
+	// Both discards are recorded and both answers lost, and the lists answer only after both:
+	// the newest reading shows both. Before, the second outcome took the place of the first.
+	const first = '20261128T160000Z-0d3065';
+	const second = '20261128T160000Z-0d3066';
+	try {
+		foreignBinding( first, 'bfr_moved', 'a' );
+		foreignBinding( second, 'bfr_moved', 'b' );
+		await page.route( '**/*', ( route ) => route.fallback() );
+		await openBackups( page, 'restores' );
+		const url = new URL( page.url() ).origin;
+		for ( const id of [ first, second ] ) {
+			await bindingToDiscard( page, id ).getByRole( 'button', { name: 'Review the discard of this binding' } ).click();
+			await expect( bindingToDiscard( page, id ).locator( '.bfr-database-discard-tables code' ) ).toHaveCount( 7 );
+		}
+		let release;
+		const held = new Promise( ( resolve ) => {
+			release = resolve;
+		} );
+		await page.route( isList, async ( route ) => {
+			await held;
+			await route.fallback();
+		} );
+		for ( const id of [ first, second ] ) {
+			await loseRecordedDiscard( page );
+			await confirmDiscard( page, id, url, ADMIN.password );
+			await expect( bindingToDiscard( page, id ) ).toContainText( 'The answer to the confirmation did not arrive, so the binding may or may not have been discarded.' );
+		}
+		release();
+		const results = page.locator( '.bfr-discarded' );
+		for ( const id of [ first, second ] ) {
+			await expect( results.filter( { hasText: id } ) ).toContainText( 'The answer to the confirmation was lost, but the binding was discarded. Nothing was dropped.' );
+		}
+		await expect( results ).toHaveCount( 2 );
+	} finally {
+		removeJobs( [ first, second ] );
+	}
+} );
+
+test( 'a pending discard whose binding turns out to be this database’s closes its review and offers no confirmation', async ( { page } ) => {
+	// The discard is opened from the undo card, its answer is lost before it reaches the server,
+	// and the site is connected to the database that holds the tables: the complete list of
+	// bindings to discard leaves the binding out, while the list of undoable changes still has the
+	// job. Before, the review kept saying that it waited and kept its confirmation.
+	const id = '20261128T160000Z-0d3067';
+	try {
+		foreignBinding( id, 'bfr_moved', 'c' );
+		await page.route( '**/*', ( route ) => route.fallback() );
+		await openBackups( page, 'restores' );
+		const url = new URL( page.url() ).origin;
+		const undo = databaseUndoCard( page, id );
+		await undo.getByRole( 'button', { name: 'Preview database undo' } ).click();
+		const review = undo.locator( '.bfr-database-discard-review' );
+		await review.getByRole( 'button', { name: 'Review the discard of this binding' } ).click();
+		await expect( review.locator( '.bfr-database-discard-tables code' ) ).toHaveCount( 7 );
+		await page.route( isDiscard, ( route ) => route.abort( 'connectionreset' ), { times: 1 } );
+		await page.route( isList, async ( route ) => {
+			const response = await route.fetch();
+			const answer = await response.json();
+			await route.fulfill( { response, json: { ...answer, complete: true, jobs: answer.jobs.filter( ( entry ) => entry.job !== id ) } } );
+		} );
+		await review.getByLabel( 'I have reviewed what this discard forgets and noted the table names.' ).check();
+		await review.getByLabel( 'Type the site address to confirm' ).fill( url );
+		await review.getByLabel( 'Your WordPress password' ).fill( ADMIN.password );
+		await review.getByRole( 'button', { name: 'Discard binding', exact: true } ).click();
+		await expect( review ).toContainText( 'the lists that this tab read again list this binding neither to discard nor among the discarded bindings: this site may use the database that holds its tables again' );
+		await expect( review.getByRole( 'button', { name: 'Discard binding', exact: true } ) ).toHaveCount( 0 );
+		await expect( undo.getByRole( 'button', { name: 'Preview database undo' } ) ).toHaveAttribute( 'aria-disabled', 'false' );
+		expect( storedJob( id ).data ).toHaveProperty( 'database_owner' );
+	} finally {
+		removeJobs( [ id ] );
+	}
+} );
+
+test( 'once an answer has shown a binding as discarded, an older answer of the undo list puts no undo card for it on the page', async ( { page } ) => {
+	// The confirmation reaches the server only after the reading that follows its lost answer was
+	// sent, and the list of undoable changes of that reading answers late, after the next reading
+	// showed the discard; the next reading's own list of changes stalls. Before, the older answer
+	// put back the undo card of the discarded binding beside the other's.
+	const id = '20261128T160000Z-0d3068';
+	const other = '20261128T160000Z-0d3069';
+	let releaseNewer = () => {};
+	try {
+		foreignBinding( id, 'bfr_moved', 'c' );
+		foreignBinding( other, 'bfr_moved', 'e', true );
+		await page.clock.install();
+		await page.route( '**/*', ( route ) => route.fallback() );
+		await openBackups( page, 'restores' );
+		const url = new URL( page.url() ).origin;
+		for ( const job of [ id, other ] ) {
+			await expect( databaseUndoCard( page, job ) ).toHaveCount( 1 );
+		}
+		await bindingToDiscard( page, id ).getByRole( 'button', { name: 'Review the discard of this binding' } ).click();
+		await expect( bindingToDiscard( page, id ).locator( '.bfr-database-discard-tables code' ) ).toHaveCount( 7 );
+		const calls = await listCalls( page );
+		let request = null;
+		await page.route( isDiscard, async ( route ) => {
+			request = route.request();
+			await route.abort( 'connectionreset' );
+		}, { times: 1 } );
+		let releaseOlder;
+		const older = new Promise( ( resolve ) => {
+			releaseOlder = resolve;
+		} );
+		const newer = new Promise( ( resolve ) => {
+			releaseNewer = resolve;
+		} );
+		let changes = 0;
+		await page.route( isChanges, async ( route ) => {
+			++changes;
+			if ( 1 === changes ) {
+				const response = await route.fetch();
+				await older;
+				await route.fulfill( { response } );
+			} else {
+				await newer;
+				await route.fallback();
+			}
+		} );
+		await pauseClock( page );
+		await confirmDiscard( page, id, url, ADMIN.password );
+		await expect.poll( () => changes ).toBe( 1 );
+		await expect.poll( async () => ( await calls() ).starts.length ).toBe( 1 );
+		await replayDiscard( page, request );
+		// That reading has not answered: at the bound the next one starts and shows the discard. The
+		// clock runs past the bound by POLL_MS, where the next reading started before 2026-11-29 too.
+		await page.clock.runFor( 11 * 3000 );
+		await expect( page.locator( '.bfr-discarded' ).filter( { hasText: id } ) ).toContainText( 'The answer to the confirmation was lost, but the binding was discarded. Nothing was dropped.' );
+		releaseOlder();
+		// Only the stalled list of changes is open now.
+		await expect.poll( async () => ( await calls() ).open ).toBe( 1 );
+		await expect( databaseUndoCard( page, id ) ).toHaveCount( 0 );
+		await expect( databaseUndoCard( page, other ) ).toHaveCount( 1 );
+	} finally {
+		releaseNewer();
+		removeJobs( [ id, other ] );
+	}
+} );
