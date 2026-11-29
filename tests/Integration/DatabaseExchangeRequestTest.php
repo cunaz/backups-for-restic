@@ -910,7 +910,7 @@ final class DatabaseExchangeRequestTest extends TestCase {
 			// the second in which this job is confirmed, says nothing of this one's. Before, the
 			// decision compared it with the job's creation in whole seconds and counted it.
 			time_sleep_until( floor( microtime( true ) ) + 1.02 );
-			TestSite::php( 'set_transient( "backups_for_restic_chained", sprintf( "%.6F", microtime( true ) ), DAY_IN_SECONDS );' );
+			TestSite::php( '$key = sprintf( "%.22F", microtime( true ) - 5 ); set_transient( BackupsForRestic\\Jobs\\SelfRequests::SENT, $key, DAY_IN_SECONDS ); set_transient( BackupsForRestic\\Jobs\\SelfRequests::ARRIVED, sprintf( "%.6F", microtime( true ) ) . " " . $key, DAY_IN_SECONDS );' );
 			[ $apply ] = self::confirm( '/restores/' . $setup['restore'] . '/database/apply', '/restores/' . $setup['restore'] . '/database/plan' );
 			$deadline  = time() + 600;
 			do {
@@ -1017,5 +1017,79 @@ final class DatabaseExchangeRequestTest extends TestCase {
 		self::assertLessThan( 10, $down, 'Visitors got the maintenance page for seconds.' );
 		self::assertSame( [], array_values( array_filter( $requests, static fn ( array $request ): bool => 'dropped' === $request[1] && 'plugin' === $request[3] ) ), 'The plugin\'s requests took the route of the spawn. ' . json_encode( $requests ) );
 		self::assertNotSame( [], array_filter( $requests, static fn ( array $request ): bool => 'arrived' === $request[1] && 'maintenance' === $request[2] && 'plugin' === $request[3] ), 'The request that the entry sent arrived in the maintenance. ' . json_encode( $requests ) );
+	}
+
+	/**
+	 * The same site, where the plugin's requests are dropped on their way all the same, as by a host
+	 * that lets WordPress's spawn through and not them. The spawn arrives and runs the job's tick,
+	 * but shows nothing of the plugin's requests: no tick counts on one, the site never enters
+	 * maintenance for it, and the job waits for the tab that confirmed it or the command. Where the
+	 * wait ends without either, the request that went missing is recorded although the spawn
+	 * arrived, and the next review says that the site does not request itself. Before, the spawn
+	 * counted for the plugin's requests: its tick entered maintenance for a request that never
+	 * came, and nothing recorded that it did not.
+	 *
+	 * @param array{snapshot:string,restore:string} $setup Backup and rehearsal.
+	 */
+	#[Depends( 'test_a_backup_and_its_rehearsal_without_the_plugin_of_the_earlier_site' )]
+	#[Depends( 'test_a_site_whose_requests_to_itself_arrive_only_by_the_route_of_wordpress_spawn_gets_the_exchange_within_seconds' )]
+	public function test_wordpress_spawn_that_arrives_where_the_plugins_request_does_not_never_takes_the_site_into_maintenance( array $setup ): void {
+		self::settings( 'auto' );
+		self::heartbeat_away();
+		$marker = TestSite::root() . '/.maintenance';
+		TestSite::record_background_loopback( true );
+		TestSite::spawn_route_only( true );
+		TestSite::drop_plugin_loopback( true );
+		$apply = null;
+		try {
+			[ $apply ] = self::confirm( '/restores/' . $setup['restore'] . '/database/apply', '/restores/' . $setup['restore'] . '/database/plan' );
+			$deadline  = time() + 600;
+			do {
+				// Another browser's tab, without the job's token.
+				self::assertSame( 200, self::poll( $apply, null ) );
+				self::assertFileDoesNotExist( $marker, 'The site was never in maintenance for a request that did not come.' );
+				$document = TestSite::job_document( $apply );
+				sleep( 2 );
+			} while ( ! isset( $document['data']['database_waiting_since'] ) && 'running' === ( $document['state'] ?? 'running' ) && time() < $deadline );
+			self::assertSame( 'swapping_database', $document['step'], (string) json_encode( $document['error'] ?? null ) );
+			// A visitor's request spawns WP-Cron; the spawn arrives and runs the job's tick.
+			$ticks = (int) ( $document['ticks'] ?? 0 );
+			self::spawn();
+			$deadline = time() + 60;
+			while ( (int) ( TestSite::job_document( $apply )['ticks'] ?? 0 ) <= $ticks && time() < $deadline ) {
+				usleep( 200000 );
+			}
+			self::assertGreaterThan( $ticks, (int) ( TestSite::job_document( $apply )['ticks'] ?? 0 ), 'The spawned request ticked the job.' );
+			self::assertFileDoesNotExist( $marker, 'The spawn did not take the site into maintenance.' );
+			[ $status, $listed, $raw ] = TestSite::api( 'GET', '/jobs/' . $apply );
+			self::assertSame( 200, $status, $raw );
+			self::assertSame( 'waiting', $listed['job']['exchange'] ?? null, $raw );
+			self::assertArrayHasKey( 'requests_itself', $listed['job'], $raw );
+			self::assertNull( $listed['job']['requests_itself'], 'No request that the plugin sent arrived during the job.' );
+			// The wait ends without a request that could run the exchange.
+			TestSite::php( '$container = new BackupsForRestic\WordPress\Container( WP_PLUGIN_DIR . "/" . $arguments[0] ); $jobs = $container->jobs(); $job = $jobs->get( $arguments[1] ); $job->data["database_waiting_since"] = time() - BackupsForRestic\Jobs\Apply\DatabaseChanges::WAIT; $jobs->save( $job );', [ TestSite::PLUGIN, $apply ] );
+			do {
+				sleep( 2 );
+				self::assertSame( 200, self::poll( $apply, null ) );
+				$document = TestSite::job_document( $apply );
+			} while ( 'running' === ( $document['state'] ?? 'running' ) && time() < $deadline + 120 );
+			self::assertSame( 'database_exchange_unadmitted', $document['error']['code'] ?? null );
+			[ $status, $plan, $raw ] = TestSite::api( 'POST', '/restores/' . $setup['restore'] . '/database/plan' );
+			self::assertSame( 200, $status, $raw );
+			self::assertFalse( $plan['requests_itself'] ?? null, 'The next review says that the site does not request itself, although the spawn arrived.' );
+			$requests = TestSite::background_loopback();
+		} finally {
+			TestSite::drop_plugin_loopback( false );
+			TestSite::spawn_route_only( false );
+			TestSite::record_background_loopback( false );
+			self::recover( $apply );
+			self::settings( self::$chaining );
+			// The next request that the site sends to itself would show it again; the classes after
+			// this one find the site as it was.
+			TestSite::php( 'delete_transient( "backups_for_restic_unchained" );' );
+		}
+		self::assertStringNotContainsString( 'The site is in maintenance', self::messages( $apply ) );
+		self::assertNotSame( [], array_filter( $requests, static fn ( array $request ): bool => 'arrived' === $request[1] && 'other' === $request[3] ), 'WordPress\'s spawn arrived. ' . json_encode( $requests ) );
+		self::assertSame( [], array_values( array_filter( $requests, static fn ( array $request ): bool => 'arrived' === $request[1] && 'plugin' === $request[3] ) ), 'None of the plugin\'s requests arrived. ' . json_encode( $requests ) );
 	}
 }

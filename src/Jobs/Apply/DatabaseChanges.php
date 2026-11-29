@@ -1131,14 +1131,17 @@ final readonly class DatabaseChanges implements StepProvider {
 			// in this maintenance is on its way also when the page is closed in this second or the
 			// command is not run again. No other tick sends one while the site is in maintenance
 			// (Cron::tick()), and the request that finds the runner busy waits for it (Cron::run()).
-			$chained                       = ( $this->site->chain )( $job );
-			$job->data['database_chained'] = $chained;
+			$chain = ( $this->site->chain )( $job );
+			if ( null !== $chain ) {
+				// Whether that request came is known by its key alone (Cron::missed()).
+				$job->data['database_chain'] = $chain;
+			}
 			$this->jobs->log( $job )->write(
 				'info',
 				'The site is in maintenance; the database exchange waits for a request that WordPress starts in it, which loads only this plugin.',
 				[
 					'driver'  => $driver,
-					'chained' => $chained,
+					'chained' => null !== $chain,
 				]
 			);
 			return false;
@@ -1148,8 +1151,8 @@ final readonly class DatabaseChanges implements StepProvider {
 			// The marker no longer holds the site, nor admits a request. An admitted request that
 			// finds so booted under it, but ordinary requests may have booted with every plugin
 			// since it stopped: the marker is not renewed for them.
-			$begun   = self::begun( $job );
-			$chained = true === ( $job->data['database_chained'] ?? null );
+			$begun = self::begun( $job );
+			$chain = $job->data['database_chain'] ?? null;
 			self::leave( $job );
 			$this->maintenance->release( $job->id, $directory );
 			if ( $begun ) {
@@ -1159,10 +1162,10 @@ final readonly class DatabaseChanges implements StepProvider {
 				self::counted( $job );
 				DatabaseFailed::raise( 'The request that began the database exchange stopped, or was held up, before it ran the exchange, and the maintenance for it ended.', [ 'code' => 'database_exchange_lapsed' ] );
 			}
-			if ( $chained ) {
+			if ( is_string( $chain ) ) {
 				// Where the request that the entry sent to the site itself has not arrived, no later
 				// entry counts on one until one arrives again, and the next review says so.
-				( $this->site->missed )( (float) $entered );
+				( $this->site->missed )( $chain, (float) $entered );
 			}
 			JobConflict::raise( $admitted ? 'The request that was to run the database exchange came when the maintenance for it had ended.' : 'No request that WordPress started in maintenance came to run the database exchange in time.', [ 'code' => 'database_exchange_unadmitted' ] );
 		}
@@ -1260,13 +1263,13 @@ final readonly class DatabaseChanges implements StepProvider {
 
 	/**
 	 * Forgets the maintenance of the job's exchange, as it ends: its entry, whether an admitted
-	 * request began its attempt, and whether the entry sent the request that the site sends to
+	 * request began its attempt, and the key of the request that the entry sent to the site
 	 * itself.
 	 *
 	 * @param Job $job Database apply or undo.
 	 */
 	private static function leave( Job $job ): void {
-		unset( $job->data['database_maintenance'], $job->data['database_admitted'], $job->data['database_chained'] );
+		unset( $job->data['database_maintenance'], $job->data['database_admitted'], $job->data['database_chain'] );
 	}
 
 	/**
@@ -1304,7 +1307,7 @@ final readonly class DatabaseChanges implements StepProvider {
 			unset( $job->data['database_waiting_since'] );
 			// None of the requests that the site sent to itself for the job arrived, or the last
 			// that it sent for an exchange did not: the next review says so.
-			( $this->site->missed )( self::since( $job ) );
+			( $this->site->missed )( null, self::since( $job ) );
 			JobConflict::raise( 'No request that could run the database exchange came in time; the site was not in maintenance for it.', [ 'code' => 'database_exchange_unadmitted' ] );
 		}
 		return false;

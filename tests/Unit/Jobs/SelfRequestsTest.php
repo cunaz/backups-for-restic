@@ -141,4 +141,100 @@ final class SelfRequestsTest extends TestCase {
 			self::assertNotNull( SelfRequests::accepted( [ 'url' => $cron . '?doing_wp_cron=' . self::KEY ], self::KEY, self::CRON ), $cron );
 		}
 	}
+
+	/**
+	 * A record over an array, as the site's transients keep it.
+	 *
+	 * @param \ArrayObject<string,string> $store Values.
+	 */
+	private static function record( \ArrayObject $store ): SelfRequests {
+		return new SelfRequests(
+			static fn ( string $name ): mixed => $store[ $name ] ?? false,
+			static function ( string $name, ?string $value ) use ( $store ): void {
+				if ( null === $value ) {
+					unset( $store[ $name ] );
+					return;
+				}
+				$store[ $name ] = $value;
+			}
+		);
+	}
+
+	public function test_only_the_last_request_that_the_plugin_sent_shows_that_the_site_requests_itself(): void {
+		// WordPress's own spawn carries a key of WordPress's, whose route a filter can give what
+		// the plugin's request lacks; a cron service's request carries none. Before, every request
+		// with the key of WordPress's lock counted, the spawn's as much as the plugin's.
+		$store   = new \ArrayObject();
+		$record  = self::record( $store );
+		$spawn   = '1795979650.1000000000000000000000';
+		$earlier = '1795979640.1000000000000000000000';
+		self::assertNull( $record->requests_itself( 100.0 ) );
+		$record->sent( $earlier );
+		$record->sent( self::KEY );
+		self::assertFalse( $record->arrived( $spawn, 200.0 ), 'WordPress\'s spawn is not the plugin\'s request.' );
+		self::assertFalse( $record->arrived( '', 200.0 ), 'A cron service\'s request carries no key.' );
+		self::assertFalse( $record->arrived( $earlier, 200.0 ), 'Only the last request that the plugin sent counts.' );
+		self::assertArrayNotHasKey( SelfRequests::ARRIVED, $store->getArrayCopy() );
+		self::assertNull( $record->requests_itself( 100.0 ) );
+		self::assertTrue( $record->arrived( self::KEY, 200.5 ) );
+		self::assertSame( '200.500000 ' . self::KEY, $store[ SelfRequests::ARRIVED ] );
+		self::assertTrue( $record->requests_itself( 100.0 ) );
+		self::assertTrue( $record->requests_itself( 200.5 ) );
+		self::assertNull( $record->requests_itself( 200.6 ), 'An arrival before the given time says nothing of what came after.' );
+	}
+
+	public function test_the_request_that_the_entry_sent_goes_missing_where_its_key_did_not_arrive_whatever_else_arrived(): void {
+		$store  = new \ArrayObject();
+		$record = self::record( $store );
+		$entry  = '1795979660.1000000000000000000000';
+		$record->sent( self::KEY );
+		self::assertTrue( $record->arrived( self::KEY, 200.0 ) );
+		$record->sent( $entry );
+		// WordPress's spawn arrives meanwhile, through a route that the plugin's request lacks.
+		self::assertFalse( $record->arrived( '1795979661.1000000000000000000000', 230.0 ) );
+		self::assertTrue( $record->missed( $entry, 220.0, 290.0 ) );
+		self::assertSame( '290.000000', $store[ SelfRequests::MISSED ] );
+		self::assertFalse( $record->requests_itself( 100.0 ), 'The site does not request itself until one arrives again.' );
+		$record->sent( '1795979700.1000000000000000000000' );
+		self::assertTrue( $record->arrived( '1795979700.1000000000000000000000', 300.0 ) );
+		self::assertTrue( $record->requests_itself( 100.0 ) );
+	}
+
+	public function test_the_request_that_the_entry_sent_and_that_arrived_did_not_go_missing(): void {
+		$store  = new \ArrayObject();
+		$record = self::record( $store );
+		$record->sent( self::KEY );
+		self::assertTrue( $record->arrived( self::KEY, 200.0 ) );
+		self::assertFalse( $record->missed( self::KEY, 300.0, 310.0 ), 'It came, earlier than the time given.' );
+		self::assertArrayNotHasKey( SelfRequests::MISSED, $store->getArrayCopy() );
+		self::assertTrue( $record->requests_itself( 100.0 ) );
+	}
+
+	public function test_without_a_key_the_requests_since_a_time_go_missing_where_none_arrived_since(): void {
+		$store  = new \ArrayObject();
+		$record = self::record( $store );
+		self::assertTrue( $record->missed( null, 100.0, 150.0 ), 'None arrived at all.' );
+		$record->sent( self::KEY );
+		self::assertTrue( $record->arrived( self::KEY, 200.0 ) );
+		self::assertTrue( $record->requests_itself( 100.0 ) );
+		self::assertFalse( $record->missed( null, 200.0, 250.0 ) );
+		self::assertTrue( $record->missed( null, 200.1, 260.0 ) );
+		self::assertSame( '260.000000', $store[ SelfRequests::MISSED ] );
+		self::assertFalse( $record->requests_itself( 100.0 ) );
+	}
+
+	public function test_values_that_the_record_does_not_write_count_for_nothing(): void {
+		$store  = new \ArrayObject(
+			[
+				SelfRequests::SENT    => self::KEY,
+				SelfRequests::ARRIVED => '200.000000',
+				SelfRequests::MISSED  => 'soon',
+			]
+		);
+		$record = self::record( $store );
+		self::assertNull( $record->requests_itself( 0.0 ) );
+		self::assertTrue( $record->missed( self::KEY, 0.0, 300.0 ) );
+		$store[ SelfRequests::ARRIVED ] = '400.000000 ' . self::KEY;
+		self::assertTrue( $record->requests_itself( 0.0 ) );
+	}
 }

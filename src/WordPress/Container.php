@@ -458,8 +458,8 @@ final class Container {
 				static fn ( string $job ): bool => FileMaintenanceGate::admitted_for() === $job,
 				$this->exchange_driver( ... ),
 				$this->chain_exchange( ... ),
-				function ( float $since ): void {
-					Cron::missed( $this, $since );
+				function ( ?string $key, float $since ): void {
+					Cron::missed( $this, $key, $since );
 				}
 			)
 		);
@@ -506,18 +506,18 @@ final class Container {
 
 	/**
 	 * Sends the request that the site sends to itself for the tick after the one that put the
-	 * site into maintenance for a job's exchange (ExchangeSite::$chain), where one that it sent
-	 * arrived since the job began (Cron::requests_itself()). WordPress starts it in that
+	 * site into maintenance for a job's exchange (ExchangeSite::$chain), where one that the plugin
+	 * sent arrived since the job began (Cron::requests_itself()). WordPress starts it in that
 	 * maintenance, and the gate admits it as a WP-Cron request.
 	 *
 	 * @param Job $job Database apply or undo, whose tick has put the site into maintenance.
-	 * @return bool Whether it sent one.
+	 * @return string|null The key of the request that it sent, or null if it sent none.
 	 */
-	private function chain_exchange( Job $job ): bool {
+	private function chain_exchange( Job $job ): ?string {
 		if ( true !== Cron::requests_itself( $this, DatabaseChanges::since( $job ) ) ) {
-			return false;
+			return null;
 		}
-		return null !== Cron::chain( $this );
+		return Cron::chain( $this );
 	}
 
 	/**

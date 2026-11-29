@@ -54,8 +54,8 @@ $changes = new DatabaseChanges(
 		static fn ( string $path ): bool => false,
 		static fn ( string $job ): bool => true,
 		static fn ( Job $job ): ?string => 'loopback',
-		static fn ( Job $job ): bool => true,
-		static function ( float $since ): void {}
+		static fn ( Job $job ): ?string => '1795979648.5361869335174560546875',
+		static function ( ?string $key, float $since ): void {}
 	),
 	new SessionDrain(
 		0.05,

@@ -17,11 +17,121 @@ defined( 'ABSPATH' ) || exit;
  * cron_request filter, so that what makes WordPress's spawn arrive on a site makes this one
  * arrive too, such as the credentials of HTTP authentication that a filter adds, an address of
  * the server that the host lets the site reach, or a longer timeout.
+ *
+ * And what is known of their arrival, which only the plugin's own requests show: the key of the
+ * last one that it sent, when that one, or an earlier one, arrived (a tick of a request to
+ * wp-cron.php that carries the key), and when one that it sent for a database exchange went
+ * missing. WordPress's own spawn, whose route a filter can give credentials or an address that
+ * the plugin's request would lack, carries a key of WordPress's and shows nothing of the
+ * plugin's; a cron service's request carries none.
  */
-final class SelfRequests {
+final readonly class SelfRequests {
 
 	/** Longest timeout of the request, in seconds, that the plugin takes from the filter. */
 	public const float TIMEOUT = 5.0;
+
+	/** Transient with the key of the last request that the plugin sent to the site itself. */
+	public const string SENT = 'backups_for_restic_chain';
+
+	/** Transient with the time at which a request that the plugin sent arrived last, and its key. */
+	public const string ARRIVED = 'backups_for_restic_chained';
+
+	/** Transient with the time at which one that it sent for a database exchange was last found missing. */
+	public const string MISSED = 'backups_for_restic_unchained';
+
+	/**
+	 * Keeps the record in the given store, the site's transients.
+	 *
+	 * @param \Closure(string):mixed        $read Reads a value, false where there is none.
+	 * @param \Closure(string,?string):void $write Keeps a value for a day, or removes it for null.
+	 */
+	public function __construct( private \Closure $read, private \Closure $write ) {
+	}
+
+	/**
+	 * Remembers the key of the request that the plugin sends now, before it is sent: it can
+	 * arrive before the sending returns.
+	 *
+	 * @param string $key Its key.
+	 */
+	public function sent( string $key ): void {
+		( $this->write )( self::SENT, $key );
+	}
+
+	/**
+	 * Records the arrival of a request to wp-cron.php whose tick runs now, where it carries the
+	 * key of the last request that the plugin sent.
+	 *
+	 * @param string $key The key that the request carries, empty for none.
+	 * @param float  $now Unix time of its tick.
+	 * @return bool Whether it was the plugin's request.
+	 */
+	public function arrived( string $key, float $now ): bool {
+		if ( '' === $key || ( $this->read )( self::SENT ) !== $key ) {
+			return false;
+		}
+		( $this->write )( self::ARRIVED, sprintf( '%.6F', $now ) . ' ' . $key );
+		return true;
+	}
+
+	/**
+	 * Whether the plugin's requests to the site itself arrive. True where one arrived at or after
+	 * the given time and none went missing since; false where the last that went missing did so
+	 * after the last arrival; null where neither is known.
+	 *
+	 * @param float $since Unix time from which on an arrival counts.
+	 * @return bool|null What is known.
+	 */
+	public function requests_itself( float $since ): ?bool {
+		[ $arrived ] = $this->arrival();
+		$missed      = self::moment( ( $this->read )( self::MISSED ) );
+		if ( null !== $missed && ( null === $arrived || $missed >= $arrived ) ) {
+			return false;
+		}
+		return null !== $arrived && $arrived >= $since ? true : null;
+	}
+
+	/**
+	 * Records that a request that the plugin sent did not come where that is so: the one with the
+	 * given key, where it is not the one that arrived last, whatever else arrived meanwhile; or,
+	 * without a key, those that it sent since the given time, where none arrived since.
+	 *
+	 * @param string|null $key The key of the request, or null for every one since the time.
+	 * @param float       $since Unix time from which on an arrival counts without a key.
+	 * @param float       $now Unix time.
+	 * @return bool Whether it recorded that one went missing.
+	 */
+	public function missed( ?string $key, float $since, float $now ): bool {
+		[ $arrived, $which ] = $this->arrival();
+		if ( null === $key ? null !== $arrived && $arrived >= $since : $which === $key ) {
+			return false;
+		}
+		( $this->write )( self::MISSED, sprintf( '%.6F', $now ) );
+		return true;
+	}
+
+	/**
+	 * The last arrival that arrived() recorded.
+	 *
+	 * @return array{0:float|null,1:string|null} Its time and key, or nulls for none.
+	 */
+	private function arrival(): array {
+		$stored = ( $this->read )( self::ARRIVED );
+		if ( ! is_string( $stored ) || 1 !== preg_match( '/\A([0-9]{1,12}\.[0-9]{6}) ([0-9]{1,12}\.[0-9]{1,22})\z/', $stored, $parts ) ) {
+			return [ null, null ];
+		}
+		return [ (float) $parts[1], $parts[2] ];
+	}
+
+	/**
+	 * A time that missed() stored.
+	 *
+	 * @param mixed $stored Stored value.
+	 * @return float|null Unix time, or null for none.
+	 */
+	private static function moment( mixed $stored ): ?float {
+		return is_string( $stored ) && 1 === preg_match( '/\A[0-9]{1,12}\.[0-9]{6}\z/', $stored ) ? (float) $stored : null;
+	}
 
 	/**
 	 * The request to send, from what the cron_request filter returned for the plugin's request,

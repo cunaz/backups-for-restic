@@ -57,6 +57,9 @@ final class DatabaseExchangeTest extends TestCase {
 	/** A plugin activated on the site after the backup. */
 	private const string LATER_PLUGIN = 'activated-later/activated-later.php';
 
+	/** The key of the request that an entry into maintenance sends to the site itself, unless a test says. */
+	private const string CHAIN = '1795979648.5361869335174560546875';
+
 	private MysqliConnection $admin;
 	private MysqliConnection $db;
 	private string $database  = '';
@@ -539,7 +542,7 @@ final class DatabaseExchangeTest extends TestCase {
 			// WordPress booted in it and that the maintenance gate admitted, and every tick that
 			// may enter it for one whose driver the plugin starts at once, on a site that requests
 			// itself, unless a test says.
-			new ExchangeSite( self::OWN, $capabilities ?? static fn (): array => [ 'manage_options', ...WordPressRoles::DATABASE ], $installed ?? static fn ( string $plugin ): bool => self::LATER_PLUGIN === $plugin, $copy ?? static fn ( string $path ): bool => false, $admitted ?? static fn ( string $job ): bool => true, $driver ?? static fn ( Job $job ): ?string => 'loopback', $chain ?? static fn ( Job $job ): bool => true, $missed ?? static function ( float $since ): void {} ),
+			new ExchangeSite( self::OWN, $capabilities ?? static fn (): array => [ 'manage_options', ...WordPressRoles::DATABASE ], $installed ?? static fn ( string $plugin ): bool => self::LATER_PLUGIN === $plugin, $copy ?? static fn ( string $path ): bool => false, $admitted ?? static fn ( string $job ): bool => true, $driver ?? static fn ( Job $job ): ?string => 'loopback', $chain ?? static fn ( Job $job ): ?string => self::CHAIN, $missed ?? static function ( ?string $key, float $since ): void {} ),
 			$drain ?? new SessionDrain( 0.05, 10.0, 5.0, 0.02, 0.1 )
 		);
 		return [
@@ -3577,10 +3580,10 @@ final class DatabaseExchangeTest extends TestCase {
 		$services      = $this->services(
 			admitted: static fn ( string $job ): bool => $admitted['job'] === $job,
 			driver: static fn ( Job $job ): ?string => $driver,
-			chain: static function ( Job $job ) use ( $store, $sent ): bool {
+			chain: static function ( Job $job ) use ( $store, $sent ): ?string {
 				// The request reads the job when it arrives: the entry is saved before it is sent.
 				$sent[] = $store['jobs']->get( $job->id )?->data['database_maintenance'] ?? null;
-				return true;
+				return self::CHAIN;
 			}
 		);
 		$store['jobs'] = $services['jobs'];
@@ -3595,12 +3598,12 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertCount( 1, $sent );
 		self::assertIsFloat( $sent[0], 'The entry was saved when its request was sent.' );
 		self::assertSame( $job->data['database_maintenance'] ?? null, $sent[0] );
-		self::assertTrue( $job->data['database_chained'] ?? null );
+		self::assertSame( self::CHAIN, $job->data['database_chain'] ?? null, 'The entry remembers the key of the request that it sent.' );
 		$admitted['job'] = $job->id;
 		$applied         = self::advance( $services['runner'], $job );
 		self::assertSame( JobState::Succeeded, $applied->state, $applied->error?->message ?? '' );
 		self::assertCount( 1, $sent, 'The admitted request sent none.' );
-		self::assertArrayNotHasKey( 'database_chained', $applied->data );
+		self::assertArrayNotHasKey( 'database_chain', $applied->data );
 		$entries = array_values( array_filter( $services['jobs']->log( $applied )->read( 50 ), static fn ( array $entry ): bool => str_starts_with( $entry['message'], 'The site is in maintenance' ) ) );
 		self::assertSame(
 			[
@@ -3615,9 +3618,9 @@ final class DatabaseExchangeTest extends TestCase {
 
 	public function test_an_entry_on_a_site_that_does_not_request_itself_says_that_it_sent_no_request(): void {
 		$this->mysql_only();
-		$services = $this->services( driver: static fn ( Job $job ): ?string => 'page', chain: static fn ( Job $job ): bool => false );
+		$services = $this->services( driver: static fn ( Job $job ): ?string => 'page', chain: static fn ( Job $job ): ?string => null );
 		$job      = self::in_maintenance( $services );
-		self::assertFalse( $job->data['database_chained'] ?? null );
+		self::assertArrayNotHasKey( 'database_chain', $job->data );
 		$entries = array_values( array_filter( $services['jobs']->log( $job )->read( 50 ), static fn ( array $entry ): bool => str_starts_with( $entry['message'], 'The site is in maintenance' ) ) );
 		self::assertSame(
 			[
@@ -3878,8 +3881,8 @@ final class DatabaseExchangeTest extends TestCase {
 		$missed   = new \ArrayObject();
 		$services = $this->services(
 			admitted: static fn ( string $job ): bool => false,
-			missed: static function ( float $since ) use ( $missed ): void {
-				$missed[] = $since;
+			missed: static function ( ?string $key, float $since ) use ( $missed ): void {
+				$missed[] = [ $key, $since ];
 			}
 		);
 		$job      = self::in_maintenance( $services );
@@ -3888,7 +3891,7 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertTrue( touch( $services['site'] . '/.maintenance', time() - DatabaseChanges::WINDOW ) );
 		$stopped = self::advance( $services['runner'], $job );
 		self::assertSame( 'database_exchange_unadmitted', $stopped->error?->code );
-		self::assertSame( [ $entered ], $missed->getArrayCopy(), 'The entry whose request did not come.' );
+		self::assertSame( [ [ self::CHAIN, $entered ] ], $missed->getArrayCopy(), 'The key of the request that the entry sent, which did not come.' );
 	}
 
 	public function test_an_entry_that_sent_no_request_to_the_site_records_none_that_went_missing(): void {
@@ -3897,9 +3900,9 @@ final class DatabaseExchangeTest extends TestCase {
 		$services = $this->services(
 			admitted: static fn ( string $job ): bool => false,
 			driver: static fn ( Job $job ): ?string => 'page',
-			chain: static fn ( Job $job ): bool => false,
-			missed: static function ( float $since ) use ( $missed ): void {
-				$missed[] = $since;
+			chain: static fn ( Job $job ): ?string => null,
+			missed: static function ( ?string $key, float $since ) use ( $missed ): void {
+				$missed[] = [ $key, $since ];
 			}
 		);
 		$job      = self::in_maintenance( $services );
@@ -3916,8 +3919,8 @@ final class DatabaseExchangeTest extends TestCase {
 		$missed   = new \ArrayObject();
 		$services = $this->services(
 			driver: static fn ( Job $job ): ?string => null,
-			missed: static function ( float $since ) use ( $missed ): void {
-				$missed[] = $since;
+			missed: static function ( ?string $key, float $since ) use ( $missed ): void {
+				$missed[] = [ $key, $since ];
 			}
 		);
 		$job      = self::before_swap( $services );
@@ -3930,7 +3933,7 @@ final class DatabaseExchangeTest extends TestCase {
 		$stopped                    = self::advance( $services['runner'], $job );
 		self::assertSame( 'database_exchange_unadmitted', $stopped->error?->code );
 		// Since its confirmation: one that arrived before it, for another job, says nothing.
-		self::assertSame( [ DatabaseChanges::since( $stopped ) ], $missed->getArrayCopy() );
+		self::assertSame( [ [ null, DatabaseChanges::since( $stopped ) ] ], $missed->getArrayCopy() );
 		self::assertGreaterThan( (float) $stopped->created_at, DatabaseChanges::since( $stopped ) + 1.0 );
 	}
 

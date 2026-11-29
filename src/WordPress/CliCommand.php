@@ -329,7 +329,7 @@ final class CliCommand {
 	 * @param Job $job The job, as its tick left it.
 	 */
 	private function exchange_elsewhere( Job $job ): void {
-		if ( true === ( $job->data['database_chained'] ?? null ) ) {
+		if ( is_string( $job->data['database_chain'] ?? null ) ) {
 			\WP_CLI::line(
 				sprintf(
 					/* translators: %d: seconds after which the site leaves maintenance without the exchange. */
