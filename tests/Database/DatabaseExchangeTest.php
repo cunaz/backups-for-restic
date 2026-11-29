@@ -3799,4 +3799,33 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertTrue( $saved->result['database_cleanup_pending'] ?? false );
 		self::assertSame( $own, $this->tables_of( $token ) );
 	}
+
+	public function test_an_older_exchange_whose_witness_names_another_owner_keeps_the_first_failure_of_the_expiry(): void {
+		$this->mysql_only();
+		$services  = $this->services();
+		[ $older ] = $this->stuck_exchange(
+			$services,
+			static function ( Job $job ): void {
+				$job->data['database_owner']['fingerprint'] = str_repeat( 'c', 64 );
+			}
+		);
+		// A newer import whose tables another session has locked: the expiry meets its failure
+		// first, and then the exchange, which it records as a cleanup that cannot go on.
+		$newer = $this->import_binding( $services );
+		self::assertGreaterThan( 0, strcmp( $newer->id, $older->id ) );
+		$other = MysqliConnection::connect( $this->database );
+		self::assertNotNull( $other );
+		$lock = substr( 'bfr-restore-' . hash( 'sha256', '_bfr_r_' . $newer->data['database_owner']['token'] . '_p' ), 0, 64 );
+		self::assertSame( '1', $other->rows( "SELECT GET_LOCK('" . $lock . "', 0) AS acquired" )[0]['acquired'] ?? null );
+		try {
+			$services['changes']->expire( false, microtime( true ) + 30 );
+			self::fail( 'The first failure of the expiry was not raised.' );
+		} catch ( JobConflict $first ) {
+			self::assertSame( 'database_restore_busy', $first->context()['code'] ?? null );
+		} finally {
+			$other->rows( "SELECT RELEASE_LOCK('" . $lock . "') AS released" );
+		}
+		self::assertTrue( $services['jobs']->get( $newer->id )?->result['database_cleanup_pending'] ?? false );
+		self::assertIsInt( $services['jobs']->get( $older->id )?->data['database_unreadable'] ?? null );
+	}
 }
