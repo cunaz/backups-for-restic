@@ -116,10 +116,22 @@ final class UninstallTest extends TestCase {
 			);
 			self::assertSame( 'refused: Backups for restic cannot be deleted yet: this version cannot read the stored job ' . $unreadable . ". A newer version of the plugin may have written it: install that version, let it finish the job's cleanup, then retry deletion. If no version reads it, its document is damaged: once the job cannot be running any more, move its folder out of jobs/ in the private working directory, keep that copy, then retry deletion.", $by_ajax );
 			self::assertSame( $stored, self::stored(), 'Options, transients and cron events stay.' );
+			// WP-CLI prints the answer as text: its wp_die() handler strips tags and decodes double
+			// quotes, not apostrophes. Before, `wp plugin uninstall` printed "the job&#039;s cleanup".
+			// Without deleting the files, in case the uninstall went on.
+			$deactivated          = true;
+			[ $status, $printed ] = TestSite::wp( [ 'plugin', 'uninstall', 'backups-for-restic', '--deactivate', '--skip-delete' ] );
+			self::assertSame( 1, $status, $printed );
+			self::assertStringContainsString( 'Error: Backups for restic cannot be deleted yet: this version cannot read the stored job ' . $unreadable . ". A newer version of the plugin may have written it: install that version, let it finish the job's cleanup, then retry deletion.", $printed );
+			self::assertStringNotContainsString( '&#039;', $printed );
 		} finally {
 			chmod( $folder, 0700 );
 			foreach ( [ $inaccessible, $unreadable ] as $id ) {
 				TempDir::remove( TestSite::private_dir() . '/jobs/' . $id );
+			}
+			if ( $deactivated ?? false ) {
+				[ $status, $printed ] = TestSite::wp( [ 'plugin', 'activate', 'backups-for-restic' ] );
+				self::assertSame( 0, $status, $printed );
 			}
 		}
 	}

@@ -15,12 +15,14 @@
 defined( 'WP_UNINSTALL_PLUGIN' ) || exit;
 
 // Every refusal below stops the deletion with wp_die(), with its text as the request shows it:
-// the Plugins page deletes by AJAX and shows the answer as text, which it escapes itself, while
-// any other request shows an HTML page. Escaped for both, apostrophes showed on the Plugins page
-// as &#039; until 2026-11-29. A closure, so that this file declares nothing in PHP's global
-// function table.
+// the Plugins page deletes by AJAX and shows the answer as text, which it escapes itself, and
+// WP-CLI prints it as text, while any other request shows an HTML page. Escaped for all of them,
+// apostrophes showed on the Plugins page as &#039; until 2026-11-29, and in what
+// `wp plugin uninstall` printed until 2026-11-30: the wp_die() handler of WP-CLI strips tags and
+// decodes double quotes, not apostrophes. A closure, so that this file declares nothing in PHP's
+// global function table.
 $backups_for_restic_shown = static function ( string $text ): string {
-	return wp_doing_ajax() ? wp_strip_all_tags( $text ) : esc_html( $text );
+	return wp_doing_ajax() || ( defined( 'WP_CLI' ) && true === WP_CLI ) ? wp_strip_all_tags( $text ) : esc_html( $text );
 };
 // phpcs:disable WordPress.Security.EscapeOutput.OutputNotEscaped -- Every text that wp_die() gets below comes from $backups_for_restic_shown(), which escapes it for where it is shown.
 

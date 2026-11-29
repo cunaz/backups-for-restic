@@ -470,6 +470,10 @@ All notable changes are documented here. The format follows
   `TypeError`, the refusal to delete a staging that an undo still needs was answered as a
   restore that is still running, the list of applies to undo gave no date, and a database
   window could neither be offered nor expire.
+- A refused deletion of the plugin showed each apostrophe of its text as `&#039;` on the
+  Plugins page, which deletes by AJAX and escapes the answer itself, and in what
+  `wp plugin uninstall` prints, whose handler decodes double quotes and not apostrophes. Both
+  now get the text as it is; a page that shows the refusal as HTML gets it escaped, as before.
 - The review and the discard of a database binding ask the server who it is once. Before, they
   asked once for the answer and the check of the binding asked again, so a connection that
   answered the first time and failed the second ended the review with `database_discard_failed`,
