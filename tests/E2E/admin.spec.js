@@ -989,6 +989,36 @@ test( 'a running backup is cancelled from the dashboard', async ( { page } ) => 
 	}
 } );
 
+test( 'the advice of the tab that confirmed a database change goes back once the site is known to request itself', async ( { page } ) => {
+	// The tab follows a job whose answers say first that nothing is known of the site's requests to
+	// itself, and then that one arrived, as for a database change in the tab that confirmed it
+	// whose first answer came before the confirmation's request did. A backup stands in for it.
+	// Before, the advice stayed on the tab and on the command.
+	addUpload( 'advice.bin', 1024 );
+	let answers = 0;
+	const isFollowed = ( requestURL ) => /backups-for-restic\/v1\/jobs\/[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}(?:[?&]|$)/.test( decodeURIComponent( requestURL.href ) );
+	try {
+		await page.route( isFollowed, async ( route ) => {
+			const response = await route.fetch();
+			const answer = await response.json();
+			answers++;
+			await route.fulfill( { response, json: answer.job ? { ...answer, job: { ...answer.job, control: true, requests_itself: answers < 3 ? null : true } } : answer } );
+		} );
+		await openBackups( page );
+		await page.getByRole( 'button', { name: 'Back up now' } ).click();
+		const running = page.locator( '.bfr-running' );
+		await expect( running.getByText( 'Keep this tab open until the database exchange has run: no request that this site sent to itself has arrived during the job' ) ).toBeVisible( { timeout: 60 * 1000 } );
+		await expect( running.getByText( 'Keep this tab open to speed up the job on slow hosts.' ) ).toBeVisible( { timeout: 60 * 1000 } );
+		await expect( running.getByText( 'Keep this tab open until the database exchange has run' ) ).toHaveCount( 0 );
+		await page.unroute( isFollowed );
+		await running.getByRole( 'button', { name: 'Cancel' } ).click();
+		const jobs = page.locator( 'table' ).filter( { has: page.getByRole( 'columnheader', { name: 'Result' } ) } );
+		await expect( jobs.locator( 'tbody tr' ).first() ).toContainText( 'Cancelled', { timeout: 3 * 60 * 1000 } );
+	} finally {
+		removeUpload( 'advice.bin' );
+	}
+} );
+
 test( 'a files-only snapshot still restores individual files', async ( { page } ) => {
 	await openBackups( page, 'settings' );
 	await page.getByLabel( 'Back up the database', { exact: true } ).uncheck();

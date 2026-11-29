@@ -548,7 +548,8 @@
 				replace( feedback, [ notice( 'error', errorText( error ) ) ] );
 			} );
 		} );
-		const advice = el( 'p', { className: 'description' }, [ __( 'Keep this tab open to speed up the job on slow hosts.', 'backups-for-restic' ) ] );
+		const slow = __( 'Keep this tab open to speed up the job on slow hosts.', 'backups-for-restic' );
+		const advice = el( 'p', { className: 'description' }, [ slow ] );
 		let maintenance = false;
 		pending.hidden = true;
 		pending.append( advice, cancel );
@@ -563,11 +564,14 @@
 						if ( job.cancel_requested ) {
 							cancel.setAttribute( 'aria-disabled', 'true' );
 						}
-						// Only a tab with the job's control token can run its exchange.
+						// Only a tab with the job's control token can run its exchange; once a request that
+						// the site sent to itself has arrived, it needs neither the tab nor the command.
 						if ( true === job.control && false === job.requests_itself ) {
 							advice.textContent = __( 'Keep this tab open until the database exchange has run: this site does not request itself, so the exchange runs in a tick of this tab, or of "wp backups-for-restic tick" at a terminal.', 'backups-for-restic' );
 						} else if ( true === job.control && null === job.requests_itself ) {
 							advice.textContent = __( 'Keep this tab open until the database exchange has run: no request that this site sent to itself has arrived during the job, so the exchange may run only in a tick of this tab, or of "wp backups-for-restic tick" at a terminal.', 'backups-for-restic' );
+						} else {
+							advice.textContent = slow;
 						}
 						const entered = 'maintenance' === job.exchange;
 						if ( entered && ! maintenance ) {
