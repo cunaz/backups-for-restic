@@ -259,30 +259,44 @@ final class RestoreRun {
 
 	/**
 	 * Ends the run and releases even a lock left by a killed acquire/refresh. No index needed.
+	 * The private file of the ranges goes before the lock, so that a release that fails leaves
+	 * no range of sealed bytes behind.
 	 *
-	 * @throws \Throwable Preserves a failed abort checkpoint even if lock cleanup fails too.
+	 * @throws \Throwable A failed abort checkpoint first, even if lock cleanup fails too; then a
+	 *                    release that fails; then a removal of the private file that fails.
 	 */
 	public function abort(): void {
 		Files::verify( $this->state->work );
 		$handle = Files::lock( $this->state->work['path'] );
 		try {
 			$this->reload();
+			$checkpoint = null;
 			try {
 				if ( 'complete' !== $this->state->phase ) {
 					$this->state->phase = 'aborted';
 					Files::persist( $this->state );
 				}
 			} catch ( \Throwable $error ) {
-				try {
-					$this->release();
-				} catch ( \Throwable ) {
-					// Preserve the failed abort checkpoint; ownership cleanup can be retried.
-					throw $error;
-				}
-				throw $error;
+				// Preserve the failed abort checkpoint; ownership cleanup can be retried.
+				$checkpoint = $error;
 			}
-			$this->release();
-			RangeFile::discard( $this->state->work['path'] . '/' . self::RANGE_FILE );
+			$removal = null;
+			try {
+				RangeFile::discard( $this->state->work['path'] . '/' . self::RANGE_FILE );
+			} catch ( \Throwable $error ) {
+				$removal = $error;
+			}
+			try {
+				$this->release();
+			} catch ( \Throwable $error ) {
+				throw $checkpoint ?? $error;
+			}
+			if ( null !== $checkpoint ) {
+				throw $checkpoint;
+			}
+			if ( null !== $removal ) {
+				throw $removal;
+			}
 		} finally {
 			Files::close( $handle );
 		}

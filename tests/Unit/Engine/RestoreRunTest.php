@@ -530,6 +530,58 @@ final class RestoreRunTest extends TestCase {
 		self::assertSame( [], $this->backend->list( ObjectType::Locks ) );
 	}
 
+	/**
+	 * A cancelled restore removes the private file before it releases its lock: where the release
+	 * fails, no range of sealed bytes stays behind, and the release's error is the one raised.
+	 */
+	public function test_a_cancelled_restore_removes_the_range_file_before_it_releases_its_lock(): void {
+		$range    = $this->work . '/' . RestoreRun::RANGE_FILE;
+		$refuse   = false;
+		$unstable = Repository::open(
+			new HookedBackend(
+				$this->backend,
+				static function ( string $method, ?ObjectType $type ) use ( &$refuse ): void {
+					if ( $refuse && 'delete' === $method && ObjectType::Locks === $type ) {
+						throw new BackendException( 'The server answered 503.' );
+					}
+				}
+			),
+			$this->repository->master_key(),
+			new SystemRandom()
+		);
+		$run      = $this->start( $this->snapshot( [ $this->file( 'a.bin', random_bytes( 3000 ) ) ] ), repository: $unstable );
+		$this->plan( $run );
+		file_put_contents( $range, 'sealed bytes of a killed request' );
+		$refuse = true;
+		try {
+			$run->abort();
+			self::fail( 'The lock cannot be released.' );
+		} catch ( BackendException $error ) {
+			self::assertSame( 'The server answered 503.', $error->getMessage() );
+		}
+		self::assertFileDoesNotExist( $range, 'Removed before the lock was released.' );
+		self::assertCount( 1, $this->backend->list( ObjectType::Locks ), 'The lock stays for the next attempt.' );
+	}
+
+	/**
+	 * A cancelled restore whose private file cannot be removed, as a directory in its place, still
+	 * releases its lock, and then raises the removal's error.
+	 */
+	public function test_a_cancelled_restore_whose_range_file_cannot_be_removed_releases_its_lock_and_says_so(): void {
+		$range = $this->work . '/' . RestoreRun::RANGE_FILE;
+		$run   = $this->start( $this->snapshot( [ $this->file( 'a.bin', random_bytes( 3000 ) ) ] ) );
+		$this->plan( $run );
+		mkdir( $range, 0700 );
+		try {
+			$run->abort();
+			self::fail( 'A directory in place of the file cannot be removed.' );
+		} catch ( StorageFailed $error ) {
+			self::assertSame( RangeFile::WRITE_FAILED, JobError::from_throwable( $error )->code );
+		}
+		self::assertSame( [], $this->backend->list( ObjectType::Locks ), 'The lock is released.' );
+		self::assertDirectoryExists( $range );
+	}
+
 	public function test_nonempty_target_is_refused_without_changing_existing_content(): void {
 		$snapshot = $this->repeated_file();
 		file_put_contents( $this->target . '/owned-by-someone-else', 'keep' );
