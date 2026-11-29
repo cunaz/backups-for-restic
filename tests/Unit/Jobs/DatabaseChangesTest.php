@@ -1134,19 +1134,22 @@ final class DatabaseChangesTest extends TestCase {
 	/**
 	 * A MySQL server that answers who it is and which of the tables asked about it holds, at most
 	 * as many as the query's limit, and records the names that it was asked about. A query of a
-	 * table that it does not hold fails as the site's connection reports a table that is not there.
+	 * table that it does not hold fails as the site's connection reports a table that is not there;
+	 * the names of the tables queried so are recorded too, where the caller asks.
 	 *
-	 * @param list<string>              $present Tables that it holds.
-	 * @param \ArrayObject<int, string> $asked Names asked about, in order.
+	 * @param list<string>                   $present Tables that it holds.
+	 * @param \ArrayObject<int, string>      $asked Names asked about, in order.
+	 * @param \ArrayObject<int, string>|null $queried Names of the tables queried one by one, in order.
 	 */
-	private function holding( array $present, \ArrayObject $asked ): Connection {
+	private function holding( array $present, \ArrayObject $asked, ?\ArrayObject $queried = null ): Connection {
 		$identity = $this->server();
-		return new class( $identity, $present, $asked ) implements Connection {
+		return new class( $identity, $present, $asked, $queried ?? new \ArrayObject() ) implements Connection {
 			/**
 			 * @param list<string>              $present Tables.
 			 * @param \ArrayObject<int, string> $asked Names asked about.
+			 * @param \ArrayObject<int, string> $queried Tables queried.
 			 */
-			public function __construct( private Connection $identity, private array $present, private \ArrayObject $asked ) {}
+			public function __construct( private Connection $identity, private array $present, private \ArrayObject $asked, private \ArrayObject $queried ) {}
 
 			public function rows( string $sql ): array {
 				if ( 1 === preg_match( '/\ASELECT TABLE_NAME FROM information_schema\.TABLES WHERE TABLE_SCHEMA = DATABASE\(\) AND TABLE_NAME IN \(([^)]*)\) LIMIT ([0-9]+)\z/', $sql, $in ) ) {
@@ -1157,6 +1160,7 @@ final class DatabaseChangesTest extends TestCase {
 					return array_slice( array_map( static fn ( string $name ): array => [ 'TABLE_NAME' => $name ], array_values( array_intersect( $names, $this->present ) ) ), 0, (int) $in[2] );
 				}
 				if ( 1 === preg_match( '/\ASELECT 1 FROM `([^`]+)` LIMIT 0\z/', $sql, $probe ) ) {
+					$this->queried[] = $probe[1];
 					if ( in_array( $probe[1], $this->present, true ) ) {
 						return [];
 					}
@@ -1416,6 +1420,37 @@ final class DatabaseChangesTest extends TestCase {
 				$refused->context()
 			);
 		}
+	}
+
+	public function test_only_the_tables_that_the_listing_does_not_show_are_queried_one_by_one(): void {
+		$name  = static fn ( string $character ): string => '_bfr_r_' . str_repeat( $character, 32 ) . '_t0';
+		$place = [
+			'database' => 'site',
+			'server'   => self::UUID,
+		];
+		// Newest first: two jobs whose tables are there, and between them one whose table is gone.
+		foreach ( [
+			'20260101T000003Z-cccccc' => 'c',
+			'20260101T000002Z-bbbbbb' => 'b',
+			'20260101T000001Z-aaaaaa' => 'a',
+		] as $id => $character ) {
+			$this->owner(
+				$id,
+				[
+					'database_left'    => [ $name( $character ) ],
+					'database_left_on' => $place,
+				]
+			);
+		}
+		$queried = new \ArrayObject();
+		$changes = $this->changes( $this->holding( [ $name( 'c' ), $name( 'a' ) ], new \ArrayObject(), $queried ) );
+		// A table that the listing shows is there: querying it would add a query for each such
+		// table on every heartbeat, and one that waits where another session holds a lock on it.
+		self::refused( 'database_tables_left', fn () => $changes->expire( true, microtime( true ) + 5 ) );
+		self::assertSame( [], $queried->getArrayCopy(), 'Uninstall refuses for the newest job, whose table the listing shows.' );
+		self::assertTrue( $changes->expire( false, microtime( true ) + 5 ) );
+		self::assertSame( [ $name( 'b' ) ], $queried->getArrayCopy() );
+		self::assertSame( [ '20260101T000003Z-cccccc', '20260101T000001Z-aaaaaa' ], array_column( $changes->left_listed(), 'job' ) );
 	}
 
 	public function test_each_job_that_names_left_tables_is_let_go_or_refuses_uninstall_by_its_own_tables(): void {
