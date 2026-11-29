@@ -699,6 +699,42 @@ final class MemoryBudgetTest extends TestCase {
 		self::assertTrue( $new, 'PHP reserved a new block before the room for the strings ran out.' );
 	}
 
+	/**
+	 * In a process of its own: every run of 16 free pages filled, and a block emptied five times
+	 * at the same count of blocks, after which PHP keeps the next block that is emptied in its
+	 * cache, counted in its reserved memory. That block is what kept() reports, and its pages take
+	 * a blob's strings that go into blocks: with less than a block of room, PHP is asked about
+	 * them once it holds such a block, and not otherwise.
+	 */
+	#[RunInSeparateProcess]
+	public function test_a_block_that_php_keeps_free_since_a_read_began_takes_the_next_blobs_strings(): void {
+		self::warm();
+		$small = new PackEntry( BlobType::Data, Id::of( 'small' ), 0, self::filling( 100 ) );
+		$fill  = array_fill( 0, 4096, '' );
+		self::assertTrue( self::fill_runs( $fill ), 'PHP reserved a new block before the room for the strings ran out.' );
+		$rest   = str_repeat( 'r', self::filling( 495 ) );
+		$budget = new MemoryBudget( memory_get_usage( true ) + 64 * self::MIB );
+		for ( $i = 0; $i < 5; ++$i ) {
+			$emptied = str_repeat( 'e', self::filling( 500 ) );
+			unset( $emptied );
+		}
+		$since = MemoryBudget::mark();
+		self::assertSame( 0, $budget->kept( $since ), 'Nothing reserved since.' );
+		self::assertSame( self::BLOCK, MemoryBudget::blob( $small, 0 ), 'Less than a block of room and no block kept: PHP is not asked.' );
+		$emptied = str_repeat( 'e', self::filling( 500 ) );
+		unset( $emptied );
+		self::assertSame( self::BLOCK, memory_get_usage( true ) - $since['reserved'], 'PHP keeps the block it emptied.' );
+		self::assertSame( self::BLOCK, $budget->kept( $since ) );
+		self::assertSame( 0, MemoryBudget::blob( $small, 0, $budget->kept( $since ) ), 'The kept block takes the stored bytes, the ciphertext, Poly1305\'s pages and the plaintext.' );
+		self::assertSame( self::BLOCK, memory_get_usage( true ) - $since['reserved'], 'Asking took no block.' );
+		$tight = new MemoryBudget( memory_get_usage( true ) + self::BLOCK - 1 );
+		self::assertSame( 0, $tight->kept( $since ), 'Less than a block below the limit: PHP may have to take one when it is asked.' );
+		$held = str_repeat( 'h', 2 * self::MIB );
+		self::assertSame( 0, $budget->kept( $since ), 'Memory in use grew by a block: other code holds it.' );
+		self::assertSame( strlen( $rest ), self::filling( 495 ) );
+		unset( $held );
+	}
+
 	public function test_decoding_takes_what_the_decoder_requires_or_what_its_buffers_take(): void {
 		$raw = static fn ( int $bytes ): int => intdiv( $bytes + MemoryBudget::page() - 1, MemoryBudget::page() ) * MemoryBudget::page();
 		// ext-zstd 0.16 to 0.18: the first output buffer in a block, the output of the content and the

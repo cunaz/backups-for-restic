@@ -19,6 +19,10 @@
  * - full: right before the read, strings of as many pages as the ciphertext of the longest blob
  *   takes fill PHP's blocks, so that none has a free run of that many pages left and every copy
  *   of a blob that size needs room in a new block;
+ * - kept: right before the read, strings of 16 pages fill every run of free pages, and a block is
+ *   emptied five times at the same count of blocks, after which PHP keeps the next block that is
+ *   emptied in its cache, counted in its reserved memory: the block of the group's first blob,
+ *   whose strings then take a new block;
  * - probed: the limit leaves only what the blob takes when PHP's free pages take its strings, at
  *   least a block, so that the budget asks PHP whether they do (MemoryBudget::blob());
  * - taken: once a range has been downloaded, other code keeps 4 MiB, or the MiB that the request
@@ -259,6 +263,17 @@ $shape = static function () use ( $request, $entries, &$held ): void {
 		}
 		for ( $i = 1; $i < intdiv( 511, $pages ); ++$i ) {
 			$held[] = str_repeat( 'f', $pages * 4096 - 32 );
+		}
+	} elseif ( 'kept' === $request['state'] ) {
+		$before = memory_get_usage( true );
+		while ( memory_get_usage( true ) === $before ) {
+			$held[] = str_repeat( 'f', 16 * 4096 - 32 );
+		}
+		// The rest of the block that the last string took.
+		$held[] = str_repeat( 'f', 495 * 4096 - 32 );
+		for ( $i = 0; $i < 5; ++$i ) {
+			$block = str_repeat( 'k', 500 * 4096 - 32 );
+			unset( $block );
 		}
 	}
 };

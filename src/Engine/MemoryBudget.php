@@ -356,19 +356,23 @@ final class MemoryBudget {
 	 * (Format\Pack\PackReader::open_blob()). The strings that go into blocks count in new
 	 * blocks, which stay counted while the blob is decoded; a buffer of the decoder that goes into
 	 * a block takes the pages that the stored bytes or the ciphertext left where they are as many,
-	 * since PHP then has a free run of them. With less room than that but at least a block, PHP
-	 * is asked whether the free pages of its blocks take the blob's strings: they are made in the
-	 * order opening makes them and at least as long, Poly1305's three as one run of their pages,
-	 * and let go again, and the asking stops at the first block PHP takes, which the room has;
-	 * the strings made before that take no new block, the others count as before.
+	 * since PHP then has a free run of them. With less room than that but at least a block, or
+	 * less where PHP holds whole blocks free that it reserved while the read went on (kept()),
+	 * PHP is asked whether the free pages of its blocks take the blob's strings: they are made in
+	 * the order opening makes them and at least as long, Poly1305's three as one run of their
+	 * pages, and let go again, and the asking stops at the first block PHP takes, which the room
+	 * or, with less room, the block kept free has (MARGIN); the strings made before that take no
+	 * new block, the others count as before. A string with memory of its own is never taken to
+	 * fit: PHP's free pages do not hold it.
 	 *
 	 * @param PackEntry $entry Index or header entry of the blob.
 	 * @param int       $room  What may be taken (measure()).
+	 * @param int       $kept  Whole blocks that PHP holds free since the read began (kept()).
 	 * @return int Bytes.
 	 */
-	public static function blob( PackEntry $entry, int $room = PHP_INT_MAX ): int {
+	public static function blob( PackEntry $entry, int $room = PHP_INT_MAX, int $kept = 0 ): int {
 		$need = self::blob_with( $entry, 0 );
-		if ( $need > $room && $room >= self::BLOCK ) {
+		if ( $need > $room && ( $room >= self::BLOCK || $kept >= self::BLOCK ) ) {
 			$free = self::placed( $entry, memory_get_usage( true ) );
 			if ( $free > 0 ) {
 				$need = self::blob_with( $entry, $free );
@@ -392,6 +396,38 @@ final class MemoryBudget {
 			( $this->give_back )();
 		}
 		return max( 0, $this->limit - memory_get_usage( true ) - self::MARGIN );
+	}
+
+	/**
+	 * The memory now, as a read begins (kept()).
+	 *
+	 * @return array{reserved: int, used: int} What PHP has reserved, and what of it is in use.
+	 */
+	public static function mark(): array {
+		return [
+			'reserved' => memory_get_usage( true ),
+			'used'     => memory_get_usage(),
+		];
+	}
+
+	/**
+	 * The whole blocks that PHP has reserved since a read began and holds free: its reserved
+	 * memory grew by them, and the memory in use by less than a block. That is what a block looks
+	 * like that one of the read's own blobs emptied and that PHP keeps in its cache, counted in its
+	 * reserved memory, where it takes the next blob's strings that go into blocks (blob() asks PHP
+	 * about them); memory that other code took and keeps is in use. 0 where less than a block is
+	 * left below PHP's limit beside them, as asking PHP can take a block where it has none free.
+	 *
+	 * @param array{reserved: int, used: int} $since The memory when the read began (mark()).
+	 * @return int Bytes.
+	 */
+	public function kept( array $since ): int {
+		$reserved = memory_get_usage( true );
+		$grown    = $reserved - $since['reserved'];
+		if ( $grown < self::BLOCK || memory_get_usage() - $since['used'] >= self::BLOCK || $this->limit - $reserved < self::BLOCK ) {
+			return 0;
+		}
+		return intdiv( $grown, self::BLOCK ) * self::BLOCK;
 	}
 
 	/**

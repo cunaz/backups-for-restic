@@ -61,8 +61,9 @@ final class BlobBatch {
 	 * left, measured right before: a first blob that does not fit is refused before anything is
 	 * downloaded, and a later one that does not fit ends the group before it, so that it is the
 	 * first of the next group. Once the group has arrived, each blob is counted again before it is
-	 * opened, beside the memory that the blobs before it and other code left, and a blob that no
-	 * longer fits is refused. Only when a blob would not fit does PHP first give back what it keeps
+	 * opened: a block that the blobs before it emptied and that PHP keeps takes its strings that go
+	 * into blocks (still_fits()), and a blob that no longer fits, because other code took memory
+	 * meanwhile, is refused. Only when a blob would not fit does PHP first give back what it keeps
 	 * for reuse. A blob's bytes are let go once the writer returns.
 	 *
 	 * @param Repository                  $repository Locked repository.
@@ -81,6 +82,7 @@ final class BlobBatch {
 			throw new FormatException( 'The restore blob cursor is outside its file.' );
 		}
 		$memory    = $repository->memory();
+		$since     = MemoryBudget::mark();
 		$room      = null === $memory ? PHP_INT_MAX : $memory->measure();
 		$given     = false;
 		$locations = [];
@@ -135,7 +137,7 @@ final class BlobBatch {
 		}
 		$file->load( $repository->backend(), $pack->hex(), $offset, $length );
 		foreach ( $locations as $number => $entry ) {
-			$opening = null === $memory ? 0 : self::still_fits( $memory, $entry );
+			$opening = null === $memory ? 0 : self::still_fits( $memory, $entry, $since );
 			try {
 				// The stored bytes are a temporary value: open_blob() lets them go before it decodes.
 				$plain = PackReader::open_blob( $repository->cipher(), $entry, $file->read( $entry->offset - $offset, $entry->length ) );
@@ -154,20 +156,24 @@ final class BlobBatch {
 
 	/**
 	 * Measures again, once the group has arrived, whether opening the next blob fits into the
-	 * memory left (MemoryBudget::blob()): the blobs before it may have left blocks that PHP keeps,
-	 * and other code may have taken memory.
+	 * memory left (MemoryBudget::blob()). A block that the blobs before it emptied and that PHP
+	 * keeps in its cache is counted in the reserved memory, but takes this blob's strings that go
+	 * into blocks: PHP is asked about its free pages where it holds such blocks
+	 * (MemoryBudget::kept()), so that the group the plan let through is read. What is refused is
+	 * a blob for which other code took memory meanwhile.
 	 *
-	 * @param MemoryBudget $memory The job's budget.
-	 * @param PackEntry    $entry  The blob.
+	 * @param MemoryBudget                    $memory The job's budget.
+	 * @param PackEntry                       $entry  The blob.
+	 * @param array{reserved: int, used: int} $since  The memory when the group was planned.
 	 * @return int What opening the blob takes.
 	 * @throws IndexTooLarge With the code restore_blob_memory if it no longer fits.
 	 */
-	private static function still_fits( MemoryBudget $memory, PackEntry $entry ): int {
+	private static function still_fits( MemoryBudget $memory, PackEntry $entry, array $since ): int {
 		$room = $memory->measure();
-		$need = MemoryBudget::blob( $entry, $room );
+		$need = MemoryBudget::blob( $entry, $room, $memory->kept( $since ) );
 		if ( $need > $room ) {
 			$room = $memory->measure( true );
-			$need = MemoryBudget::blob( $entry, $room );
+			$need = MemoryBudget::blob( $entry, $room, $memory->kept( $since ) );
 			if ( $need > $room ) {
 				MemoryBudget::refuse_blob(
 					[

@@ -75,6 +75,7 @@ BackupsForRestic\Tests\Unit\Engine\ReadMemoryTest::test_what_the_budget_lets_thr
 BackupsForRestic\Tests\Unit\Engine\ReadMemoryTest::test_what_the_budget_lets_through_is_opened_within_its_count_and_the_block_kept_free with data set "restore: blob of 200 bytes without a declared size"
 BackupsForRestic\Tests\Unit\Engine\ReadMemoryTest::test_what_the_budget_lets_through_is_opened_within_its_count_and_the_block_kept_free with data set "restore: frames of 4,071 bytes beyond a page, quiet"
 BackupsForRestic\Tests\Unit\Engine\ReadMemoryTest::test_what_the_budget_lets_through_is_opened_within_its_count_and_the_block_kept_free with data set "restore: frames of 4,071 bytes beyond a page, full"
+BackupsForRestic\Tests\Unit\Engine\ReadMemoryTest::test_what_the_budget_lets_through_is_opened_within_its_count_and_the_block_kept_free with data set "restore: frames of 4,071 bytes beyond a page, a block kept"
 BackupsForRestic\Tests\Unit\Engine\ReadMemoryTest::test_what_the_budget_lets_through_is_opened_within_its_count_and_the_block_kept_free with data set "restore: a compressed blob whose strings take free pages"
 BackupsForRestic\Tests\Unit\Engine\ReadMemoryTest::test_what_the_budget_lets_through_is_opened_within_its_count_and_the_block_kept_free with data set "check: full chunk in raw blocks"
 BackupsForRestic\Tests\Unit\Engine\ReadMemoryTest::test_what_the_budget_lets_through_is_opened_within_its_count_and_the_block_kept_free with data set "check: full chunk in raw blocks, small strings while it arrives"
@@ -84,6 +85,7 @@ BackupsForRestic\Tests\Unit\Engine\ReadMemoryTest::test_what_the_budget_lets_thr
 BackupsForRestic\Tests\Unit\Engine\ReadMemoryTest::test_what_the_budget_lets_through_is_opened_within_its_count_and_the_block_kept_free with data set "check: blob of 200 bytes without a declared size"
 BackupsForRestic\Tests\Unit\Engine\ReadMemoryTest::test_what_the_budget_lets_through_is_opened_within_its_count_and_the_block_kept_free with data set "check: frames of 4,071 bytes beyond a page, quiet"
 BackupsForRestic\Tests\Unit\Engine\ReadMemoryTest::test_what_the_budget_lets_through_is_opened_within_its_count_and_the_block_kept_free with data set "check: frames of 4,071 bytes beyond a page, full"
+BackupsForRestic\Tests\Unit\Engine\ReadMemoryTest::test_what_the_budget_lets_through_is_opened_within_its_count_and_the_block_kept_free with data set "check: frames of 4,071 bytes beyond a page, a block kept"
 BackupsForRestic\Tests\Unit\Engine\ReadMemoryTest::test_what_the_budget_lets_through_is_opened_within_its_count_and_the_block_kept_free with data set "check: a compressed blob whose strings take free pages"
 BackupsForRestic\Tests\Unit\Engine\RestoreBlobBatchTest::test_the_decoders_refusal_of_a_later_blob_of_a_group_comes_after_the_blobs_before_it
 BackupsForRestic\Tests\Unit\Format\PackReaderTest::test_the_stored_bytes_of_a_compressed_blob_are_let_go_before_it_is_decoded

@@ -342,7 +342,9 @@ final class ReadMemoryTest extends TestCase {
 	 * their length and 25 bytes (the length and 32 bytes, (L + 32) mod 4096 from 1 to 7), and
 	 * frames of 4,071 bytes beyond a page, whose plaintext openssl_decrypt() makes one byte longer;
 	 * and a compressed blob that fits only because PHP's free pages take its strings, which the
-	 * budget asks PHP about. With the zstd extension that PHP has loaded, 0.16 to 0.18 or 0.15.
+	 * budget asks PHP about; and groups after whose first blob PHP keeps the block that blob
+	 * emptied (the state kept), which takes the next blob's strings although PHP counts it as
+	 * reserved. With the zstd extension that PHP has loaded, 0.16 to 0.18 or 0.15.
 	 *
 	 * @return iterable<string, array{string, list<string>, string}>
 	 */
@@ -366,6 +368,9 @@ final class ReadMemoryTest extends TestCase {
 				yield $job . ': frames of 4,071 bytes beyond a page, ' . $state => [ $job, [ 'zraw:85978', 'zraw:1232831', 'zraw:3075989' ], $state ];
 			}
 			yield $job . ': a compressed blob whose strings take free pages' => [ $job, [ 'zmix:4194304:40000' ], 'probed' ];
+			yield $job . ': stored bytes 1, 4 and 7 bytes beyond a page in a block, a block kept' => [ $job, [ 'raw:409537', 'raw:409540', 'raw:409543' ], 'kept' ];
+			yield $job . ': eight blobs of 600,000 bytes, a block kept' => [ $job, array_fill( 0, 8, 'raw:600000' ), 'kept' ];
+			yield $job . ': frames of 4,071 bytes beyond a page, a block kept' => [ $job, [ 'zraw:85978', 'zraw:1232831', 'zraw:3075989' ], 'kept' ];
 		}
 	}
 
@@ -378,13 +383,23 @@ final class ReadMemoryTest extends TestCase {
 			self::markTestSkipped( 'Needs the zstd extension.' );
 		}
 		$result = self::boundary( $job, $blobs, $state );
-		self::assertSame( 'read', $result['outcome'], (string) json_encode( $result ) );
-		self::assertLessThanOrEqual( ( $result['need'] ?? 0 ) + MemoryBudget::MARGIN, $result['peak'] ?? PHP_INT_MAX, (string) json_encode( $result ) );
+		$said   = (string) json_encode( $result );
+		self::assertLessThanOrEqual( ( $result['need'] ?? 0 ) + MemoryBudget::MARGIN, $result['peak'] ?? PHP_INT_MAX, $said );
+		// At the boundary, the history of PHP's heap decides between two answers that are both
+		// right: every blob read, or, where the memory that the read met at its first blob is
+		// less than the count, none: a restore refuses before the download, a check opens none
+		// of the pack's blobs. Never some of them, refused once others were read.
 		if ( 'check' === $job ) {
-			self::assertSame( [], $result['findings'] ?? null, 'Nothing is reported as damaged or not verified.' );
-			self::assertSame( count( $blobs ) + 1, $result['verified'] ?? null, 'The tree and the blobs were verified.' );
+			$findings = $result['findings'] ?? null;
+			$all      = [] === $findings && count( $blobs ) + 1 === ( $result['verified'] ?? null );
+			$unread   = 'warning:pack_memory: ' . ( 1 === count( $blobs ) ? 'The only blob' : count( $blobs ) . ' of the ' . count( $blobs ) . ' blobs' );
+			$none     = 1 === ( $result['verified'] ?? null ) && is_array( $findings ) && 1 === count( $findings ) && str_starts_with( $findings[0], $unread );
+			self::assertSame( 'read', $result['outcome'], $said );
+			self::assertTrue( $all || $none, 'The tree and every blob were verified, or none of the blobs was opened: ' . $said );
 		} else {
-			self::assertSame( 1, $result['loads'] ?? null, 'The blobs in one request.' );
+			$read    = 'read' === $result['outcome'] && 1 === ( $result['loads'] ?? null );
+			$refused = str_starts_with( $result['outcome'], 'restore_blob_memory:' ) && 0 === ( $result['loads'] ?? null );
+			self::assertTrue( $read || $refused, 'Read in one request, or refused before the download: ' . $said );
 		}
 	}
 

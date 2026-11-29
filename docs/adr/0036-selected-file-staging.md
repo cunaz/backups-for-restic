@@ -286,9 +286,21 @@ Final-head CI remains the merge gate.
   `restore_blob_memory`, and a later one that does not fit ends the group before it, so that it
   is the first of the next group, which is then refused before its download unless memory was
   freed meanwhile. Once a group has arrived, each blob is counted again before it is opened,
-  beside the memory that the blobs before it and other code left, and a blob that no longer
-  fits is refused the same way, after the download, instead of running into PHP's limit, also
-  when other code took memory while the group arrived. The decoder still measures before it
+  and a blob that no longer fits, because other code took memory while the group arrived or
+  while the blobs before it were written, is refused the same way, after the download, instead
+  of running into PHP's limit. A block that the group's own earlier blobs emptied is not such
+  memory: PHP keeps an emptied block in its cache, counted in its reserved memory, and takes it
+  for the next blob's strings that go into blocks, never for one with memory of its own. Where
+  PHP's reserved memory grew by whole blocks since the plan and the memory in use by less than a
+  block (`MemoryBudget::kept()`), the budget asks PHP whether its free pages take the blob's
+  strings (`MemoryBudget::blob()`) also with less than a block of room: the strings that PHP
+  places without reserving more count no block, and the asking stops at the first one for which
+  it takes a block, which the block kept free then holds, below PHP's limit. Until 2026-11-29 a
+  group at the boundary of its largest blob could be refused after its download because of that
+  block: the fourth review measured it in heaps whose free pages were used up (8 blobs of
+  600,000 bytes, 16 of 300,000), and on some builds of PHP 8.4 to 8.6 in this repository's own
+  boundary case; a check left those blobs unverified. A check measures each blob the same way
+  (`CheckRun::fits()`). The decoder still measures before it
   decodes, and its refusal is `restore_blob_memory` as well: for a frame without a declared
   size whose window takes more than its content, which restic writes only below 256 bytes,
   with a window of 1 KiB. Only when a blob would not fit does PHP first give back the pages

@@ -817,6 +817,7 @@ final class CheckRun {
 			$verified = 0;
 			$offset   = 0;
 			$next     = 0;
+			$since    = MemoryBudget::mark();
 			while ( $offset < $size ) {
 				[ $end, $last ] = self::piece( $entries, $next, $offset, $size, $this->state['piece'] );
 				$file->load( $backend, $pack, $offset, $end - $offset );
@@ -827,7 +828,7 @@ final class CheckRun {
 						continue;
 					}
 					$entry = $entries[ $position ];
-					if ( null !== $memory && ! self::fits( $memory, $entry, $given ) ) {
+					if ( null !== $memory && ! self::fits( $memory, $entry, $given, $since ) ) {
 						$skipped[ $position ] = true;
 						continue;
 					}
@@ -923,16 +924,19 @@ final class CheckRun {
 	 * Whether opening a blob fits into the memory left, measured now (MemoryBudget::blob()). When
 	 * it would not, PHP first gives back what it keeps for reuse, once for each piece: that walks
 	 * every free slot of the heap, and a piece of thousands of blobs that do not fit would ask for
-	 * it thousands of times.
+	 * it thousands of times. A block that the pack's blobs before it emptied and that PHP keeps in
+	 * its cache takes this blob's strings that go into blocks: PHP is asked about its free pages
+	 * where it holds such blocks (MemoryBudget::kept()).
 	 *
-	 * @param MemoryBudget $memory The job's budget.
-	 * @param PackEntry    $entry  The blob.
-	 * @param bool         $given  Whether PHP gave back for this piece already; set when it does.
+	 * @param MemoryBudget                    $memory The job's budget.
+	 * @param PackEntry                       $entry  The blob.
+	 * @param bool                            $given  Whether PHP gave back for this piece already; set when it does.
+	 * @param array{reserved: int, used: int} $since  The memory before the pack's first piece.
 	 * @return bool Whether it fits.
 	 */
-	private static function fits( MemoryBudget $memory, PackEntry $entry, bool &$given ): bool {
+	private static function fits( MemoryBudget $memory, PackEntry $entry, bool &$given, array $since ): bool {
 		$room = $memory->measure();
-		if ( MemoryBudget::blob( $entry, $room ) <= $room ) {
+		if ( MemoryBudget::blob( $entry, $room, $memory->kept( $since ) ) <= $room ) {
 			return true;
 		}
 		if ( $given ) {
@@ -940,7 +944,7 @@ final class CheckRun {
 		}
 		$given = true;
 		$room  = $memory->measure( true );
-		return MemoryBudget::blob( $entry, $room ) <= $room;
+		return MemoryBudget::blob( $entry, $room, $memory->kept( $since ) ) <= $room;
 	}
 
 	/**
