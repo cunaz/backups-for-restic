@@ -936,7 +936,7 @@ final class CheckRun {
 	 */
 	private static function fits( MemoryBudget $memory, PackEntry $entry, bool &$given, array $since ): bool {
 		$room = $memory->measure();
-		if ( MemoryBudget::blob( $entry, $room, $memory->kept( $since ) ) <= $room ) {
+		if ( MemoryBudget::plainly_fits( $entry, $room ) || MemoryBudget::blob( $entry, $room, $memory->kept( $since ) ) <= $room ) {
 			return true;
 		}
 		if ( $given ) {

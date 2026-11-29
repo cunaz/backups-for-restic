@@ -392,6 +392,37 @@ final class MemoryBudget {
 	}
 
 	/**
+	 * Whether the room holds a plain bound of what opening a blob takes, so that neither its count
+	 * nor asking PHP is needed (blob()): four times the memory of its stored bytes, at least a
+	 * block each, for the stored bytes, the ciphertext, the plaintext and Poly1305's pages; and for
+	 * a compressed blob four times the memory of its content and a page, at least a block each,
+	 * for the decoder's buffers (at most four, of 0.15), beside the reserve that the decoder keeps
+	 * free. Each string and buffer that the count counts is at most one of these, so the count is
+	 * never more. With memory enough a read of thousands of small blobs counts none of them.
+	 *
+	 * @param PackEntry $entry Index or header entry of the blob.
+	 * @param int       $room  What may be taken (measure()).
+	 * @return bool Whether it plainly fits.
+	 */
+	public static function plainly_fits( PackEntry $entry, int $room ): bool {
+		return self::plain( $entry ) <= $room;
+	}
+
+	/**
+	 * The plain bound of plainly_fits().
+	 *
+	 * @param PackEntry $entry Index or header entry of the blob.
+	 * @return int Bytes.
+	 */
+	private static function plain( PackEntry $entry ): int {
+		$bound = 4 * max( self::rounded( self::string_size( $entry->length ) ), self::BLOCK );
+		if ( self::decoded( $entry ) ) {
+			$bound += 4 * max( self::rounded( self::string_size( $entry->uncompressed_length ) + self::BLOCK_PAGE ), self::BLOCK ) + Compression::RESERVE;
+		}
+		return $bound;
+	}
+
+	/**
 	 * The bytes that reading blobs may take now: what the limit leaves beside the reserved
 	 * memory and the block that a read keeps free (MARGIN). With $give_back PHP first gives back
 	 * the pages that freed strings keep for reuse and the blocks that are free altogether, as it

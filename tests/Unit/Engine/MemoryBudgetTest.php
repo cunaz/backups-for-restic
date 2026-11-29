@@ -735,6 +735,24 @@ final class MemoryBudgetTest extends TestCase {
 		unset( $held );
 	}
 
+	/**
+	 * Where a plain bound fits, a reader neither counts nor asks PHP (plainly_fits()), so the bound
+	 * must never be less than the count: over stored lengths at the edges of a page, of what a
+	 * block shares, of a block and of memory of its own, uncompressed and compressed with contents
+	 * at the edges of the decoder's buffers, a room a byte below the count never plainly fits.
+	 */
+	public function test_a_plain_bound_is_never_below_the_count(): void {
+		$id = Id::of( 'plain' );
+		foreach ( [ 33, 4064, 4065, 409537, 659424, 659425, 1978369, 2093023, 2093056, 2093057, 4194304, 8388640, 8388842 ] as $length ) {
+			foreach ( [ 0, 200, 40000, 131072, 131073, 1929217, 2093056, 2093057, 3 * $length, Compression::MAX_DECOMPRESSED_SIZE, Compression::MAX_DECOMPRESSED_SIZE + 1 ] as $content ) {
+				$entry = new PackEntry( BlobType::Data, $id, 0, $length, $content );
+				$count = MemoryBudget::blob( $entry );
+				self::assertFalse( MemoryBudget::plainly_fits( $entry, $count - 1 ), $length . ' stored bytes, ' . $content . ' of content: counted ' . $count );
+				self::assertTrue( MemoryBudget::plainly_fits( $entry, 4 * $count + 64 * self::MIB ), 'Memory enough holds the bound.' );
+			}
+		}
+	}
+
 	public function test_decoding_takes_what_the_decoder_requires_or_what_its_buffers_take(): void {
 		$raw = static fn ( int $bytes ): int => intdiv( $bytes + MemoryBudget::page() - 1, MemoryBudget::page() ) * MemoryBudget::page();
 		// ext-zstd 0.16 to 0.18: the first output buffer in a block, the output of the content and the

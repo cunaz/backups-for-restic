@@ -105,7 +105,8 @@ final class BlobBatch {
 			if ( null !== $pack && ( ! $pack->equals( $location->pack ) || $entry->offset !== $offset + $length || $entry->length > self::MAX_BYTES - $length ) ) {
 				break;
 			}
-			if ( null !== $memory ) {
+			// With memory enough, a plain bound fits and the blob is not counted.
+			if ( null !== $memory && ! MemoryBudget::plainly_fits( $entry, $room ) ) {
 				$need = MemoryBudget::blob( $entry, $room );
 				if ( $need > $room && ! $given ) {
 					$given = true;
@@ -137,14 +138,16 @@ final class BlobBatch {
 		}
 		$file->load( $repository->backend(), $pack->hex(), $offset, $length );
 		foreach ( $locations as $number => $entry ) {
-			$opening = null === $memory ? 0 : self::still_fits( $memory, $entry, $since );
+			if ( null !== $memory ) {
+				self::still_fits( $memory, $entry, $since );
+			}
 			try {
 				// The stored bytes are a temporary value: open_blob() lets them go before it decodes.
 				$plain = PackReader::open_blob( $repository->cipher(), $entry, $file->read( $entry->offset - $offset, $entry->length ) );
 			} catch ( InsufficientDecodingMemory $error ) {
 				// Not damage: decoding takes more than the budget counted for the blob's entry, as for
 				// a frame without a declared size and with a large window, or other code took memory.
-				MemoryBudget::refuse_blob( [ 'blob_bytes' => $opening ], $error );
+				MemoryBudget::refuse_blob( [ 'blob_bytes' => null === $memory ? 0 : MemoryBudget::blob( $entry ) ], $error );
 			}
 			if ( strlen( $plain ) > RabinChunker::MAX_SIZE ) {
 				throw new FormatException( 'A restored data blob exceeds the chunk size limit.' );
@@ -165,11 +168,13 @@ final class BlobBatch {
 	 * @param MemoryBudget                    $memory The job's budget.
 	 * @param PackEntry                       $entry  The blob.
 	 * @param array{reserved: int, used: int} $since  The memory when the group was planned.
-	 * @return int What opening the blob takes.
 	 * @throws IndexTooLarge With the code restore_blob_memory if it no longer fits.
 	 */
-	private static function still_fits( MemoryBudget $memory, PackEntry $entry, array $since ): int {
+	private static function still_fits( MemoryBudget $memory, PackEntry $entry, array $since ): void {
 		$room = $memory->measure();
+		if ( MemoryBudget::plainly_fits( $entry, $room ) ) {
+			return;
+		}
 		$need = MemoryBudget::blob( $entry, $room, $memory->kept( $since ) );
 		if ( $need > $room ) {
 			$room = $memory->measure( true );
@@ -184,6 +189,5 @@ final class BlobBatch {
 				);
 			}
 		}
-		return $need;
 	}
 }
