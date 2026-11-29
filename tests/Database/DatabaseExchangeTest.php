@@ -3923,7 +3923,9 @@ final class DatabaseExchangeTest extends TestCase {
 		$services['clock']->seconds = $since + DatabaseChanges::WAIT;
 		$stopped                    = self::advance( $services['runner'], $job );
 		self::assertSame( 'database_exchange_unadmitted', $stopped->error?->code );
-		self::assertSame( [ (float) $stopped->created_at ], $missed->getArrayCopy() );
+		// Since its confirmation: one that arrived before it, for another job, says nothing.
+		self::assertSame( [ DatabaseChanges::since( $stopped ) ], $missed->getArrayCopy() );
+		self::assertGreaterThan( (float) $stopped->created_at, DatabaseChanges::since( $stopped ) + 1.0 );
 	}
 
 	public function test_a_confirmed_apply_and_undo_record_the_moment_of_their_confirmation(): void {
