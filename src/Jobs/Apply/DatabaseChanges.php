@@ -79,11 +79,12 @@ final readonly class DatabaseChanges implements StepProvider {
 	 * in maintenance, nor admits a request (FileMaintenanceGate::stamp()). The tick that enters
 	 * maintenance renews it, and the admitted request renews it when it begins and about once a
 	 * second while it waits for the requests from before maintenance (SessionDrain::wait()), so
-	 * that only the arrival of that request has to fit in it. Each renewal comes after a look
-	 * that finds the marker still holding the site (FileMaintenance::holds()), as does the end of
-	 * the wait, and the marker is asked once more under the write barrier before the RENAME: an
-	 * admitted request held up for longer than the window, whose marker lapsed meanwhile, ends
-	 * its attempt there without an exchange (database_exchange_lapsed), and the job tries again.
+	 * that only the arrival of that request has to fit in it. Each renewal is one step with a look
+	 * at the marker, which answers that it held only where the renewal came within the window
+	 * of the last (FileMaintenance::renews()); the same step comes before the wait accepts a
+	 * quiet interval and under the write barrier right before the RENAME. An admitted request held
+	 * up for longer than the window, whose marker lapsed meanwhile, ends its attempt at the first
+	 * of them without an exchange (database_exchange_lapsed), and the job tries again.
 	 * The plugin brings that request at once (DRIVERS); a minute leaves room for a host whose few
 	 * PHP workers are still busy with the requests before it. Where it never comes, the site
 	 * leaves maintenance a minute after the entry, and the next tick of the job ends it with
@@ -1156,10 +1157,13 @@ final readonly class DatabaseChanges implements StepProvider {
 			return false;
 		}
 		$admitted = ( $this->site->admitted )( $job->id );
-		if ( ! $this->maintenance->holds( $job->id, $directory, self::WINDOW ) ) {
-			// The marker no longer holds the site, nor admits a request. An admitted request that
-			// finds so booted under it, but ordinary requests may have booted with every plugin
-			// since it stopped: the marker is not renewed for them.
+		if ( ! $admitted ) {
+			if ( $this->maintenance->holds( $job->id, $directory, self::WINDOW ) ) {
+				// This request holds the plugins of the generation that is live now.
+				return false;
+			}
+			// The marker no longer holds the site, nor admits a request: ordinary requests may have
+			// booted with every plugin since it stopped, and it is not renewed for them.
 			$begun = self::begun( $job );
 			$chain = $job->data['database_chain'] ?? null;
 			self::leave( $job );
@@ -1176,22 +1180,32 @@ final readonly class DatabaseChanges implements StepProvider {
 				// entry counts on one until one arrives again, and the next review says so.
 				( $this->site->missed )( $chain, (float) $entered );
 			}
-			JobConflict::raise( $admitted ? 'The request that was to run the database exchange came when the maintenance for it had ended.' : 'No request that WordPress started in maintenance came to run the database exchange in time.', [ 'code' => 'database_exchange_unadmitted' ] );
+			JobConflict::raise( 'No request that WordPress started in maintenance came to run the database exchange in time.', [ 'code' => 'database_exchange_unadmitted' ] );
 		}
-		if ( ! $admitted ) {
-			// This request holds the plugins of the generation that is live now.
-			return false;
+		// The attempt renews the marker only in one step with a look at it (kept()): first now, then
+		// about once a second while it waits for earlier requests and once more before the wait
+		// accepts a quiet interval (SessionDrain::wait()), and last under the write barrier right
+		// before the RENAME.
+		// Where a renewal comes too late, as after a hold-up of this request for longer than the
+		// window, requests may have booted with every plugin meanwhile: the attempt ends there,
+		// without the exchange, and the job tries again.
+		$keep = fn (): bool => $this->kept( $job, $directory, (float) $entered );
+		if ( ! $keep() ) {
+			$begun = self::begun( $job );
+			self::leave( $job );
+			$this->maintenance->release( $job->id, $directory );
+			self::counted( $job );
+			DatabaseFailed::raise( $begun ? 'The request that began the database exchange stopped, or was held up, before it ran the exchange, and the maintenance for it ended.' : 'The maintenance for the database exchange had ended when the request that WordPress started in it was to begin the exchange: it came, or was held up, too late.', [ 'code' => 'database_exchange_lapsed' ] );
 		}
-		$this->maintenance->enter( $job->id, $directory, self::grant( $job ), self::WINDOW );
 		$attempted = false;
 		$refreshed = false;
 		try {
-			$this->permitted( $plan, $user );
 			$job->data['database_swapping_at'] = $this->clock->now()[0];
 			// The attempt of this maintenance has begun: another request that the maintenance
 			// admitted ends instead of waiting for the runner (Cron::run()).
 			$job->data['database_admitted'] = $entered;
 			$this->jobs->save( $job );
+			$this->permitted( $plan, $user );
 			if ( $undo ) {
 				// The heartbeat can then recognise a committed undo after a lost reply, and
 				// every later step works with the identities that the undo moves.
@@ -1202,25 +1216,8 @@ final readonly class DatabaseChanges implements StepProvider {
 				];
 				$this->jobs->save( $owner );
 			}
-			// Each renewal comes only after a look at the marker: where this request was held up
-			// for longer than the window, requests may have booted with every plugin since the
-			// last one, and a renewal would hide that. The marker is asked once more under the
-			// write barrier, right before the RENAME.
-			$holds = fn (): bool => $this->maintenance->holds( $job->id, $directory, self::WINDOW );
 			// Only a few statements separate the quiet interval from the table locks.
-			$this->drain->wait(
-				$connection,
-				$plan->document['database'],
-				(float) $entered,
-				$deadline,
-				function () use ( $job, $directory, $holds ): bool {
-					if ( ! $holds() ) {
-						return false;
-					}
-					$this->maintenance->enter( $job->id, $directory, self::grant( $job ), self::WINDOW );
-					return true;
-				}
-			);
+			$this->drain->wait( $connection, $plan->document['database'], (float) $entered, $deadline, $keep );
 			$attempted = true;
 			$exchange->run(
 				$plan,
@@ -1229,8 +1226,10 @@ final readonly class DatabaseChanges implements StepProvider {
 				$this->continuity( $job ),
 				$this->site->copies( ... ),
 				self::field( $job, 'authority' ),
-				static function () use ( $holds ): void {
-					if ( ! $holds() ) {
+				static function () use ( $keep ): void {
+					// The same step: where it holds, the stretch to the RENAME and the flush of the
+					// caches after it has a whole window.
+					if ( ! $keep() ) {
 						DatabaseFailed::raise( 'The maintenance for the database exchange ended before the exchange: this request was held up for longer than the maintenance lasts.', [ 'code' => 'database_exchange_lapsed' ] );
 					}
 				}
@@ -1254,6 +1253,19 @@ final readonly class DatabaseChanges implements StepProvider {
 			$this->maintenance->release( $job->id, $directory );
 		}
 		return true;
+	}
+
+	/**
+	 * Renews the marker of the job's maintenance in one step with the look at it
+	 * (FileMaintenance::renews()).
+	 *
+	 * @param Job    $job Database apply or undo.
+	 * @param string $directory Private job directory.
+	 * @param float  $entered The entry that the attempt began in.
+	 * @return bool Whether the marker held the site without a gap until this renewal.
+	 */
+	private function kept( Job $job, string $directory, float $entered ): bool {
+		return $this->maintenance->renews( $job->id, $directory, self::WINDOW );
 	}
 
 	/**

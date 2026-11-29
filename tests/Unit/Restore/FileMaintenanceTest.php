@@ -390,6 +390,51 @@ final class FileMaintenanceTest extends TestCase {
 		}
 	}
 
+	public function test_a_renewal_holds_only_where_the_marker_held_until_it_and_never_renews_a_lapsed_one(): void {
+		$root = TempDir::create( 'maintenance' );
+		try {
+			$dir    = $this->enter( $root, '', 60 );
+			$marker = $root . '/.maintenance';
+			$offset = new \ArrayObject( [ 'readings' => 0 ] );
+			// The clock of a process that is held up between its look at the marker and the renewal:
+			// the second reading in the step comes as much later as it says.
+			$clock   = static function () use ( $offset ): int {
+				$offset['readings'] = $offset['readings'] + 1;
+				return time() + ( $offset['readings'] === ( $offset['late'] ?? 0 ) ? 70 : 0 );
+			};
+			$service = new FileMaintenance( $root, clock: $clock );
+			self::assertTrue( touch( $marker, time() - 55 ) );
+			self::assertTrue( $service->renews( self::ID, $dir, 60 ), 'The marker held until the renewal.' );
+			clearstatcache( true );
+			self::assertGreaterThanOrEqual( time() - 1, filemtime( $marker ), 'And it is renewed.' );
+			// Held up between the look and the renewal for longer than the expiry: renewed, but the
+			// renewal came too late, and the call says so.
+			$offset['late'] = $offset['readings'] + 2;
+			self::assertFalse( $service->renews( self::ID, $dir, 60 ) );
+			unset( $offset['late'] );
+			// A marker that has lapsed already is not renewed.
+			self::assertTrue( touch( $marker, time() - 60 ) );
+			self::assertFalse( $service->renews( self::ID, $dir, 60 ) );
+			clearstatcache( true );
+			self::assertLessThanOrEqual( time() - 60, filemtime( $marker ), 'The lapsed marker was not renewed.' );
+			self::assertFalse( $service->holds( self::ID, $dir, 60 ) );
+			// Another marker in its place is refused, and without a marker nothing is renewed.
+			self::assertTrue( unlink( $marker ) );
+			self::assertFalse( $service->renews( self::ID, $dir, 60 ) );
+			self::assertNotFalse( file_put_contents( $marker, '<?php $upgrading = ' . time() . ';' ) );
+			try {
+				$service->renews( self::ID, $dir, 60 );
+				self::fail( 'Another updater\'s marker was renewed for this job.' );
+			} catch ( StorageFailed $refused ) {
+				self::assertSame( 'maintenance_failed', $refused->context()['code'] ?? null );
+			}
+			self::assertTrue( unlink( $marker ) );
+			$service->release( self::ID, $dir );
+		} finally {
+			TempDir::remove( $root );
+		}
+	}
+
 	public function test_marker_remains_the_same_inode_between_ticks_and_expires_after_interruption(): void {
 		$root = TempDir::create( 'maintenance' );
 		try {

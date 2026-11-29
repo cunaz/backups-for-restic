@@ -29,14 +29,24 @@ final readonly class FileMaintenance {
 	private const int MAX_STALE_SECONDS = 5;
 
 	/**
+	 * The current Unix time in whole seconds, as the maintenance gate of a request that boots now
+	 * compares it with the marker's.
+	 *
+	 * @var \Closure():int
+	 */
+	private \Closure $clock;
+
+	/**
 	 * Names the live WordPress root.
 	 *
-	 * @param string $root WordPress installation directory.
-	 * @param string $plugin Plugin basename.
-	 * @param string $api Namespace URL of this installation.
-	 * @param string $admin Admin page URL.
+	 * @param string                $root WordPress installation directory.
+	 * @param string                $plugin Plugin basename.
+	 * @param string                $api Namespace URL of this installation.
+	 * @param string                $admin Admin page URL.
+	 * @param (\Closure():int)|null $clock Current time; time() unless a test sets one.
 	 */
-	public function __construct( private string $root, private string $plugin = 'backups-for-restic/backups-for-restic.php', private string $api = '', private string $admin = '' ) {
+	public function __construct( private string $root, private string $plugin = 'backups-for-restic/backups-for-restic.php', private string $api = '', private string $admin = '', ?\Closure $clock = null ) {
+		$this->clock = $clock ?? static fn (): int => time();
 	}
 
 	/**
@@ -104,10 +114,8 @@ final readonly class FileMaintenance {
 	/**
 	 * Whether this job's marker holds the site in maintenance now, as the maintenance gate finds
 	 * it for a request that boots now (FileMaintenanceGate::stamp()): the active marker is this
-	 * job's own, and its last renewal is less than the expiry ago. A renewal only moves that time
-	 * on, so a request that the marker admitted when WordPress booted it, and that finds it
-	 * holding now, booted in a maintenance that has held the site ever since: no request has
-	 * booted without it meanwhile.
+	 * job's own, and its last renewal is less than the expiry ago. This says nothing of the time
+	 * before the last renewal; renews() does, for a renewal that follows it.
 	 *
 	 * @param string $id Job ID.
 	 * @param string $directory Private job directory.
@@ -116,19 +124,71 @@ final readonly class FileMaintenance {
 	 * @throws StorageFailed If the job identity or root is invalid, or, with the code maintenance_failed, another marker took the place of this job's.
 	 */
 	public function holds( string $id, string $directory, int $expiry ): bool {
+		$renewed = $this->renewed( $id, $directory );
+		return null !== $renewed && ( $this->clock )() - $renewed < self::window( $expiry );
+	}
+
+	/**
+	 * Renews this job's marker where it still holds the site, in one step with the look at it: it
+	 * reads the time of the last renewal, renews the marker, reads the clock again, and answers
+	 * that the marker held only where that second reading is still within the expiry of the time
+	 * read first. Where the process was held up between the look and the renewal for longer than
+	 * the expiry, the marker lapsed meanwhile and requests may have booted with every plugin: the
+	 * renewal that came too late shows in the same call, and no later look can mistake the renewed
+	 * marker for one that held. A marker that has lapsed already is not renewed. Where the call
+	 * answers true, the marker held the site from its last renewal until this one, and from the
+	 * entry on where each renewal since was made by this call.
+	 *
+	 * @param string $id Job ID.
+	 * @param string $directory Private job directory.
+	 * @param int    $expiry Seconds after a renewal at which the marker stops holding the site, as rendered into it.
+	 * @return bool Whether the marker held the site without a gap until this renewal.
+	 * @throws StorageFailed If the job identity or root is invalid, or, with the code maintenance_failed, another marker took the place of this job's or the marker could not be renewed.
+	 */
+	public function renews( string $id, string $directory, int $expiry ): bool {
+		$renewed = $this->renewed( $id, $directory );
+		$window  = self::window( $expiry );
+		if ( null === $renewed || ( $this->clock )() - $renewed >= $window ) {
+			return false;
+		}
+		if ( ! touch( $directory . '/maintenance.php' ) ) {
+			StorageFailed::raise( 'The maintenance marker could not be renewed.', [ 'code' => 'maintenance_failed' ] );
+		}
+		return ( $this->clock )() - $renewed < $window;
+	}
+
+	/**
+	 * The time of the last renewal of this job's marker, where it is the active one.
+	 *
+	 * @param string $id Job ID.
+	 * @param string $directory Private job directory.
+	 * @return int|null Unix time in whole seconds, or null where the marker is gone.
+	 * @throws StorageFailed If the job identity or root is invalid, or, with the code maintenance_failed, another marker took the place of this job's.
+	 */
+	private function renewed( string $id, string $directory ): ?int {
 		$this->require_directory( $id, $directory );
 		$temp   = $directory . '/maintenance.php';
 		$marker = $this->root . '/.maintenance';
 		clearstatcache( true );
 		$ours = is_file( $temp ) && ! is_link( $temp ) ? lstat( $temp ) : false;
 		if ( false === $ours || ( ! file_exists( $marker ) && ! is_link( $marker ) ) ) {
-			return false;
+			return null;
 		}
 		$active = is_file( $marker ) && ! is_link( $marker ) ? lstat( $marker ) : false;
 		if ( false === $active || $ours['dev'] !== $active['dev'] || $ours['ino'] !== $active['ino'] ) {
 			StorageFailed::raise( 'The active WordPress maintenance marker has changed.', [ 'code' => 'maintenance_failed' ] );
 		}
-		return time() - $active['mtime'] < max( 1, min( FileMaintenanceGate::CORE_EXPIRY, $expiry ) );
+		return $active['mtime'];
+	}
+
+	/**
+	 * Seconds after a renewal at which a marker stops holding the site, as the gate takes them.
+	 *
+	 * @param int $expiry Expiry rendered into the marker.
+	 * @return int Seconds.
+	 */
+	private static function window( int $expiry ): int {
+		return max( 1, min( FileMaintenanceGate::CORE_EXPIRY, $expiry ) );
 	}
 
 	/**

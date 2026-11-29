@@ -116,10 +116,12 @@ final readonly class TableExchange {
 	 * Exchanges live and private tables, or returns the already-committed outcome. The
 	 * caller keeps WordPress in maintenance mode through this call and the cache flush, and
 	 * the last thing that it is asked, under the write barrier right before the RENAME, is to
-	 * check that the maintenance still holds the site, which ends the exchange where it does
-	 * not: a request that boots once that check has passed waits for the barrier and reads the
-	 * generation that the RENAME brings live. Before undo, every current live table is kept
-	 * intact under its own private name.
+	 * renew the maintenance where it still holds the site, which ends the exchange where it does
+	 * not. A request that boots after that, even in a lapse, reads the options of the site first,
+	 * so it waits for the barrier and reads the generation that the RENAME brings live: on a site
+	 * without a persistent object cache, which is the only kind on which the plugin exchanges, it
+	 * has nothing of the earlier generation to read from instead. Before undo, every current live
+	 * table is kept intact under its own private name.
 	 *
 	 * @param ExchangePlan                        $plan Persisted plan.
 	 * @param int                                 $admin Confirming current WordPress user.
@@ -127,7 +129,7 @@ final readonly class TableExchange {
 	 * @param Continuity                          $continuity What the generation that becomes live must leave the administrator and this plugin.
 	 * @param \Closure(list<string>):list<string> $copies The entries of a list that name another copy of this plugin now.
 	 * @param string|null                         $authority Reviewed administrative credential and role binding.
-	 * @param (\Closure():void)|null              $held Checks that the maintenance that keeps other requests from booting with every plugin has held the site without a gap and still does, and throws where it does not; none where no maintenance is kept.
+	 * @param (\Closure():void)|null              $held Renews the maintenance that keeps other requests from booting with every plugin where it has held the site without a gap, and throws where it has not; none where no maintenance is kept.
 	 * @throws DatabaseFailed If any occupied source, schema, dependency or witness changed.
 	 * @throws PluginException What $held throws.
 	 */

@@ -34,6 +34,7 @@ use BackupsForRestic\Database\Restore\SessionDrain;
 use BackupsForRestic\Database\Restore\SwapCatalog;
 use BackupsForRestic\Database\Restore\TableExchange;
 use BackupsForRestic\Database\Restore\TableImporter;
+use BackupsForRestic\Database\Restore\WriteBarrier;
 use BackupsForRestic\Exception\DatabaseFailed;
 use BackupsForRestic\Exception\FormatException;
 use BackupsForRestic\Exception\JobConflict;
@@ -497,7 +498,7 @@ final class DatabaseExchangeTest extends TestCase {
 	 *
 	 * @return array{changes:DatabaseChanges,runner:Runner,jobs:JobStore,staging:Staging,clock:FrozenClock,source:Job,files:string,site:string}
 	 */
-	private function services( ?SessionDrain $drain = null, ?\Closure $refresh = null, ?\Closure $connection = null, ?\Closure $capabilities = null, ?\Closure $admitted = null, ?\Closure $copy = null, ?\Closure $installed = null, ?\Closure $policy = null, ?\Closure $driver = null, ?\Closure $chain = null, ?\Closure $missed = null, ?\Closure $requests = null ): array {
+	private function services( ?SessionDrain $drain = null, ?\Closure $refresh = null, ?\Closure $connection = null, ?\Closure $capabilities = null, ?\Closure $admitted = null, ?\Closure $copy = null, ?\Closure $installed = null, ?\Closure $policy = null, ?\Closure $driver = null, ?\Closure $chain = null, ?\Closure $missed = null, ?\Closure $requests = null, ?\Closure $maintenance_clock = null ): array {
 		$clock   = new FrozenClock();
 		$random  = new SystemRandom();
 		$jobs    = new JobStore( $this->directory . '/jobs', new Redactor(), $random );
@@ -536,7 +537,7 @@ final class DatabaseExchangeTest extends TestCase {
 			'wp_',
 			$connection ?? fn (): Direct => $this->direct,
 			$policy ?? static fn ( int $id ): array => 1 === $id ? [] : [ 'database_account' ],
-			new FileMaintenance( $site ),
+			new FileMaintenance( $site, clock: $maintenance_clock ),
 			$refresh ?? static function (): void {},
 			// Every tick after the one that entered maintenance stands for a request that
 			// WordPress booted in it and that the maintenance gate admitted, and every tick that
@@ -3224,24 +3225,31 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertSame( 'live-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
 	}
 
-	public function test_an_admitted_request_that_comes_when_the_maintenance_ended_neither_renews_it_nor_exchanges(): void {
+	public function test_an_admitted_request_that_comes_when_the_maintenance_ended_neither_renews_it_nor_exchanges_and_the_job_tries_again(): void {
 		$this->mysql_only();
 		$services = $this->services();
 		$job      = self::in_maintenance( $services );
 		// WordPress booted the request under the marker in the last moment of the window, and the
 		// request reaches the exchange after the marker stopped holding the site: ordinary
-		// requests may have booted with every plugin since. Before, it renewed the marker over
-		// them and exchanged.
+		// requests may have booted with every plugin since. Its look and its renewal are one step,
+		// which finds that, and it neither renews the marker nor exchanges. A request came, so the
+		// attempt counts, and the job tries again. Before, the job ended as if none had come.
 		$marker = $services['site'] . '/.maintenance';
 		self::assertTrue( touch( $marker, time() - DatabaseChanges::WINDOW ) );
-		$stopped = self::advance( $services['runner'], $job );
-		self::assertSame( JobState::Failed, $stopped->state );
-		self::assertSame( 'database_exchange_unadmitted', $stopped->error?->code );
+		$after = $services['runner']->tick( 5.0 )->job;
+		self::assertNotNull( $after );
+		self::assertSame( JobState::Running, $after->state, $after->error?->message ?? '' );
+		self::assertSame( 'swapping_database', $after->step );
+		self::assertSame( 1, $after->data['database_exchange_failures'] ?? null );
+		self::assertGreaterThan( $services['clock']->seconds, $after->not_before );
 		self::assertFileDoesNotExist( $marker );
 		self::assertSame( 'live-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
-		$log = array_column( $services['jobs']->log( $stopped )->read( 50 ), 'message' );
-		self::assertNotContains( 'The database exchange ran in a request that WordPress started in maintenance.', $log );
-		self::assertContains( 'The request that was to run the database exchange came when the maintenance for it had ended.', $log );
+		$errors = array_values( array_filter( $services['jobs']->log( $after )->read( 50 ), static fn ( array $entry ): bool => 'error' === $entry['level'] ) );
+		self::assertSame( 'database_exchange_lapsed', $errors[0]['context']['code'] ?? null, (string) json_encode( $errors ) );
+		self::assertSame( 'The maintenance for the database exchange had ended when the request that WordPress started in it was to begin the exchange: it came, or was held up, too late.', $errors[0]['message'] ?? null );
+		$services['clock']->seconds = $after->not_before + 1;
+		$applied                    = self::advance( $services['runner'], $after );
+		self::assertSame( JobState::Succeeded, $applied->state, $applied->error?->message ?? '' );
 	}
 
 	public function test_without_a_request_that_the_plugin_starts_the_exchange_waits_with_the_site_up_and_then_ends(): void {
@@ -3759,12 +3767,13 @@ final class DatabaseExchangeTest extends TestCase {
 	 * The suite's connection, which tells a test when the exchange looks at the sessions of the
 	 * account and when it has sent a statement.
 	 *
-	 * @param \Closure(string):void $queried Called after each query.
-	 * @param \Closure(string):void $executed Called after each statement.
+	 * @param \Closure(string):void      $queried Called after each query.
+	 * @param \Closure(string):void      $executed Called after each statement.
+	 * @param (\Closure(string):void)|null $before Called before each statement.
 	 */
-	private function watched( \Closure $queried, \Closure $executed ): Connection {
-		return new class( $this->direct, $queried, $executed ) implements Connection {
-			public function __construct( private Direct $direct, private \Closure $queried, private \Closure $executed ) {}
+	private function watched( \Closure $queried, \Closure $executed, ?\Closure $before = null ): Connection {
+		return new class( $this->direct, $queried, $executed, $before ?? static function ( string $sql ): void {} ) implements Connection {
+			public function __construct( private Direct $direct, private \Closure $queried, private \Closure $executed, private \Closure $before ) {}
 
 			public function rows( string $sql ): array {
 				$rows = $this->direct->rows( $sql );
@@ -3773,6 +3782,7 @@ final class DatabaseExchangeTest extends TestCase {
 			}
 
 			public function execute( string $sql ): int {
+				( $this->before )( $sql );
 				$result = $this->direct->execute( $sql );
 				( $this->executed )( $sql );
 				return $result;
@@ -3788,7 +3798,7 @@ final class DatabaseExchangeTest extends TestCase {
 	 *
 	 * @param array{changes:DatabaseChanges,runner:Runner,jobs:JobStore,clock:FrozenClock,site:string} $services Job services.
 	 * @param \ArrayObject<string,mixed>                                                               $held What the hold-up did: lapsed, whether the marker held then.
-	 * @param string                                                                                   $where What ended the attempt: the look of the wait for earlier requests, or the one under the write barrier.
+	 * @param string                                                                                   $where What ended the attempt: the first renewal of the attempt, the look of the wait for earlier requests, or the one under the write barrier.
 	 */
 	private function lapsed_and_tried_again( array $services, Job $job, \ArrayObject $held, string $where ): void {
 		$after = $services['runner']->tick( 5.0 )->job;
@@ -3805,7 +3815,11 @@ final class DatabaseExchangeTest extends TestCase {
 		$errors = array_values( array_filter( $services['jobs']->log( $after )->read( 50 ), static fn ( array $entry ): bool => 'error' === $entry['level'] ) );
 		self::assertSame( 'database_exchange_lapsed', $errors[0]['context']['code'] ?? null, (string) json_encode( $errors ) );
 		self::assertSame(
-			'wait' === $where ? 'The maintenance for the database exchange ended while this request waited for earlier requests: it was held up for longer than the maintenance lasts.' : 'The maintenance for the database exchange ended before the exchange: this request was held up for longer than the maintenance lasts.',
+			[
+				'first'   => 'The maintenance for the database exchange had ended when the request that WordPress started in it was to begin the exchange: it came, or was held up, too late.',
+				'wait'    => 'The maintenance for the database exchange ended while this request waited for earlier requests: it was held up for longer than the maintenance lasts.',
+				'barrier' => 'The maintenance for the database exchange ended before the exchange: this request was held up for longer than the maintenance lasts.',
+			][ $where ],
 			$errors[0]['message'] ?? null,
 			'The first look after the hold-up ended the attempt, and no renewal hid the lapse from it.'
 		);
@@ -3909,6 +3923,106 @@ final class DatabaseExchangeTest extends TestCase {
 		);
 		$barrier['held']           = $held;
 		$this->lapsed_and_tried_again( $services, $job, $held, 'barrier' );
+	}
+
+	/**
+	 * The clock of the maintenance marker of an admitted request that is held up once, for 70
+	 * seconds, between the look at the marker and its renewal in the step that $hold names: the
+	 * first renewal of the attempt, the keeper of its wait for earlier requests, or the look under
+	 * the write barrier. The reading after the renewal comes that much later.
+	 *
+	 * @param \ArrayObject<string,mixed> $hold Shared with the test: where, and whether it happened.
+	 * @return \Closure():int Clock.
+	 */
+	private static function held_up_in_the_step( \ArrayObject $hold ): \Closure {
+		return static function () use ( $hold ): int {
+			$frames = debug_backtrace( DEBUG_BACKTRACE_IGNORE_ARGS );
+			if ( isset( $hold['done'] ) || FileMaintenance::class !== ( $frames[1]['class'] ?? null ) || 'renews' !== ( $frames[1]['function'] ?? null ) ) {
+				return time();
+			}
+			$classes = array_column( $frames, 'class' );
+			$step    = in_array( WriteBarrier::class, $classes, true ) ? 'barrier' : ( in_array( SessionDrain::class, $classes, true ) ? 'wait' : 'first' );
+			if ( $step !== $hold['where'] ) {
+				return time();
+			}
+			$hold['readings'] = (int) ( $hold['readings'] ?? 0 ) + 1;
+			if ( 2 > $hold['readings'] ) {
+				return time();
+			}
+			$hold['done'] = true;
+			return time() + 70;
+		};
+	}
+
+	/** @return array<string, array{0:string}> The steps in which an attempt renews the marker. */
+	public static function renewals(): array {
+		return [
+			'the first renewal of the attempt' => [ 'first' ],
+			'the keeper of the wait'           => [ 'wait' ],
+			'the look under the write barrier' => [ 'barrier' ],
+		];
+	}
+
+	#[DataProvider( 'renewals' )]
+	public function test_a_hold_up_between_the_look_at_the_marker_and_its_renewal_ends_the_attempt_and_the_job_tries_again( string $where ): void {
+		$this->mysql_only();
+		// The look and the renewal are one step, which answers that the marker held only where the
+		// clock read after the renewal is still within the window of the renewal before. Before,
+		// they were two: a hold-up between them renewed a marker that had lapsed meanwhile, every
+		// later look found it holding, and the exchange ran.
+		$hold     = new \ArrayObject( [ 'where' => $where ] );
+		$services = $this->services( maintenance_clock: self::held_up_in_the_step( $hold ) );
+		$job      = self::in_maintenance( $services );
+		$this->lapsed_and_tried_again( $services, $job, new \ArrayObject( [ 'held' => false ] ), $where );
+		self::assertTrue( $hold['done'] ?? false, 'The hold-up came in the step.' );
+	}
+
+	public function test_a_request_that_boots_in_a_lapse_while_the_write_barrier_stands_reads_only_the_restored_generation(): void {
+		$this->mysql_only();
+		// The plugin takes no look at the marker after the RENAME. A request that boots after the
+		// last one, with every plugin as in a lapse, reads the site's options first, as WordPress
+		// does when it boots (wp_load_alloptions()), and so waits for the write barrier. Without a
+		// persistent object cache, which the plugin's policy refuses for an exchange, it has nothing
+		// of the earlier generation to read instead: it reads the generation that the RENAME brought
+		// live, and loads only its plugins.
+		$read         = new \ArrayObject();
+		$services     = $this->services(
+			connection: fn (): Connection => $this->watched(
+				static function ( string $sql ): void {},
+				static function ( string $sql ): void {},
+				function ( string $sql ) use ( $read ): void {
+					if ( isset( $read['reader'] ) || ! str_starts_with( $sql, 'RENAME TABLE ' ) ) {
+						return;
+					}
+					// After the last look, under the barrier: the marker lapses, and a request boots.
+					touch( $read['site'] . '/.maintenance', time() - 70 );
+					$reader = MysqliConnection::connect( $this->database );
+					self::assertNotNull( $reader );
+					$read['reader'] = $reader;
+					self::assertTrue( $reader->mysqli->query( "SELECT option_name, option_value FROM wp_options WHERE autoload IN ('yes','on','auto-on','auto')", MYSQLI_ASYNC ) );
+					$deadline = microtime( true ) + 10;
+					do {
+						usleep( 20000 );
+						$state = $this->admin->rows( 'SELECT STATE AS state FROM performance_schema.processlist WHERE ID=' . (int) $reader->mysqli->thread_id )[0]['state'] ?? '';
+					} while ( 'Waiting for table metadata lock' !== $state && microtime( true ) < $deadline );
+					$read['waited'] = $state;
+				}
+			)
+		);
+		$read['site'] = $services['site'];
+		$job          = self::in_maintenance( $services );
+		$applied      = self::advance( $services['runner'], $job );
+		self::assertSame( JobState::Succeeded, $applied->state, $applied->error?->message ?? '' );
+		self::assertSame( 'Waiting for table metadata lock', $read['waited'] ?? null, 'The request waited for the write barrier.' );
+		$reader = $read['reader'];
+		self::assertInstanceOf( MysqliConnection::class, $reader );
+		$result = $reader->mysqli->reap_async_query();
+		self::assertInstanceOf( \mysqli_result::class, $result );
+		$options = array_column( $result->fetch_all( MYSQLI_ASSOC ), 'option_value', 'option_name' );
+		$plugins = unserialize( (string) ( $options['active_plugins'] ?? '' ) );
+		self::assertIsArray( $plugins );
+		self::assertContains( self::SNAPSHOT_PLUGIN, $plugins, 'It read the list of the generation that the RENAME brought live.' );
+		self::assertNotContains( self::LATER_PLUGIN, $plugins, 'Nothing of the generation that was live before.' );
 	}
 
 	public function test_an_admitted_request_killed_in_its_wait_is_a_failed_attempt_and_the_job_tries_again(): void {
