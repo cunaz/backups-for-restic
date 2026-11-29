@@ -381,7 +381,7 @@ final class DatabaseExchangeTest extends TestCase {
 				return [ $said, '' ];
 			}
 			$said .= $line;
-			if ( 1 === preg_match( '/\Areached (before|after)\n\z/', $line, $reached ) ) {
+			if ( 1 === preg_match( '/\Areached (before|after|waiting)\n\z/', $line, $reached ) ) {
 				return [ $said, $reached[1] ];
 			}
 		}
@@ -3814,5 +3814,53 @@ final class DatabaseExchangeTest extends TestCase {
 		);
 		$barrier['held']           = $held;
 		$this->lapsed_and_tried_again( $services, $job, $held );
+	}
+
+	public function test_an_admitted_request_killed_in_its_wait_is_a_failed_attempt_and_the_job_tries_again(): void {
+		$this->mysql_only();
+		// The request that the maintenance admitted dies while it waits for earlier requests: the
+		// host's watchdog, a PHP worker that is recycled, an out-of-memory kill. Its lease keeps
+		// every tick out for longer than the marker holds the site, so the next tick finds the
+		// maintenance over. Before, that ended the job as if no request had come.
+		$services = $this->services();
+		$job      = self::in_maintenance( $services );
+		$process  = proc_open(
+			[ PHP_BINARY, dirname( __DIR__ ) . '/Fixtures/Database/admitted-kill.php', $this->database, $this->directory, (string) $services['clock']->seconds ],
+			[
+				0 => [ 'pipe', 'r' ],
+				1 => [ 'pipe', 'w' ],
+				2 => [ 'redirect', 1 ],
+			],
+			$pipes
+		);
+		self::assertIsResource( $process );
+		try {
+			// This test's session in the site database keeps the worker's wait going.
+			[ $said, $reached ] = self::follow( $pipes[1] );
+			self::assertSame( 'waiting', $reached, $said );
+			$waiting = $services['jobs']->get( $job->id );
+			self::assertNotNull( $waiting );
+			self::assertSame( 'exchanging', DatabaseChanges::exchange( $waiting ), 'The attempt saved that it began before its wait.' );
+		} finally {
+			self::reap( $process, $pipes );
+		}
+		// The lease of the killed tick ends, and the marker has stopped holding the site.
+		$services['clock']->seconds += 91;
+		self::assertTrue( touch( $services['site'] . '/.maintenance', time() - DatabaseChanges::WINDOW ) );
+		$after = $services['runner']->tick( 5.0 )->job;
+		self::assertNotNull( $after );
+		self::assertSame( JobState::Running, $after->state, $after->error?->message ?? '' );
+		self::assertSame( 1, $after->consecutive_failures );
+		self::assertSame( 1, $after->data['database_exchange_failures'] ?? null );
+		self::assertGreaterThan( $services['clock']->seconds, $after->not_before );
+		self::assertFileDoesNotExist( $services['site'] . '/.maintenance' );
+		self::assertSame( 'live-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
+		$errors = array_values( array_filter( $services['jobs']->log( $after )->read( 50 ), static fn ( array $entry ): bool => 'error' === $entry['level'] ) );
+		self::assertSame( 'database_exchange_lapsed', $errors[0]['context']['code'] ?? null, (string) json_encode( $errors ) );
+		self::assertSame( 'The request that began the database exchange stopped, or was held up, before it ran the exchange, and the maintenance for it ended.', $errors[0]['message'] ?? null );
+		$services['clock']->seconds = $after->not_before + 1;
+		$applied                    = self::advance( $services['runner'], $after );
+		self::assertSame( JobState::Succeeded, $applied->state, $applied->error?->message ?? '' );
+		self::assertSame( 'snapshot-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
 	}
 }

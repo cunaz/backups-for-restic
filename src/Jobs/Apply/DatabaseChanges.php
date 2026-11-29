@@ -1073,14 +1073,17 @@ final readonly class DatabaseChanges implements StepProvider {
 	 * it. It waits for the requests from before maintenance, the one that
 	 * entered maintenance among them, checks the administrator again and performs the one live
 	 * RENAME. Where no such request begins the exchange while the marker holds the site, WINDOW
-	 * seconds after its last renewal, the next tick leaves maintenance and ends the job. Retry a
-	 * committed operation by refreshing caches and recording its witness. A lost SQL reply
-	 * triggers the same reconciliation in cleanup.
+	 * seconds after its last renewal, the next tick leaves maintenance and ends the job; where one
+	 * began it and stopped, killed or held up, before the exchange, that tick leaves maintenance,
+	 * counts the attempt as failed, and the job tries again. Retry a committed operation by
+	 * refreshing caches and recording its witness. A lost SQL reply triggers the same
+	 * reconciliation in cleanup.
 	 *
 	 * @param Job   $job Active apply or undo.
 	 * @param float $deadline End of this tick.
 	 * @return bool Whether the swap has finished.
 	 * @throws JobConflict If the user or host no longer permits the operation, or no admitted request came in time.
+	 * @throws DatabaseFailed With the code database_exchange_lapsed if the attempt that an admitted request began stopped before the exchange, after it was counted.
 	 * @throws PluginException Any failure of an attempt in an admitted request, after it was counted.
 	 */
 	private function swap( Job $job, float $deadline ): bool {
@@ -1143,8 +1146,16 @@ final readonly class DatabaseChanges implements StepProvider {
 			// The marker no longer holds the site, nor admits a request. An admitted request that
 			// finds so booted under it, but ordinary requests may have booted with every plugin
 			// since it stopped: the marker is not renewed for them.
+			$begun = self::begun( $job );
 			self::leave( $job );
 			$this->maintenance->release( $job->id, $directory );
+			if ( $begun ) {
+				// An admitted request began the attempt and stopped before the RENAME, killed or held
+				// up for longer than the window: the exchange has not run (status() above), and a
+				// new entry with a new wait is safe. Counted as any failed attempt.
+				self::counted( $job );
+				DatabaseFailed::raise( 'The request that began the database exchange stopped, or was held up, before it ran the exchange, and the maintenance for it ended.', [ 'code' => 'database_exchange_lapsed' ] );
+			}
 			JobConflict::raise( $admitted ? 'The request that was to run the database exchange came when the maintenance for it had ended.' : 'No request that WordPress started in maintenance came to run the database exchange in time.', [ 'code' => 'database_exchange_unadmitted' ] );
 		}
 		if ( ! $admitted ) {
