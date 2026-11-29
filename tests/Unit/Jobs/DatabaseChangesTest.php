@@ -1549,21 +1549,29 @@ final class DatabaseChangesTest extends TestCase {
 	}
 
 	public function test_an_interrupted_import_whose_cleanup_cannot_go_on_from_its_record_holds_no_other_job_and_says_how_to_end_it(): void {
-		$token  = str_repeat( 'c', 32 );
-		$number = 2;
+		$token   = str_repeat( 'c', 32 );
+		$number  = 2;
+		$names   = '_bfr_r_' . $token . '_p, _bfr_r_' . $token . '_a, _bfr_r_' . $token . '_u, _bfr_r_' . $token . '_t0, _bfr_r_' . $token . '_b0';
+		$tokened = 'begin with _bfr_r_' . $token . ' or bfr_r_' . $token . ', and their comment, which begins with backups-for-restic-restore/1:' . $token;
+		$generic = 'their names, which begin with _bfr_r_ or bfr_r_, and their comment, which begins with backups-for-restic-restore/1:, on the server';
 		foreach ( [
-			'a cursor past the count'                  => [ 'database_cleanup_unreadable', [], [ 'database_cleanup' => 4 ] ],
-			'a cursor that is not a number'            => [ 'database_cleanup_unreadable', [], [ 'database_cleanup' => 'unreadable' ] ],
-			'a cursor before the first table'          => [ 'database_cleanup_unreadable', [], [ 'database_cleanup' => -1 ] ],
-			'a generation that no exchange has'        => [ 'database_cleanup_unreadable', [], [ 'database_cleanup_generation' => 'swapped' ] ],
-			'a database name of another form'          => [ 'database_binding_unreadable', [ 'database' => 'site/' ], [] ],
-			'another version of the binding'           => [ 'database_binding_unreadable', [ 'version' => 2 ], [] ],
-			'another server, a plan of another prefix' => [ 'database_binding_unreadable', [ 'uuid' => self::OTHER ], [ 'exchange_plan' => self::plan( 'xy_' ) ] ],
-		] as $case => [ $code, $binding, $data ] ) {
-			$id  = sprintf( '20260101T00000%dZ-aaaaaa', $number++ );
+			'a cursor past the count'                  => [ 'database_cleanup_unreadable', [], [ 'database_cleanup' => 4 ], $names ],
+			'a cursor that is not a number'            => [ 'database_cleanup_unreadable', [], [ 'database_cleanup' => 'unreadable' ], $names ],
+			'a cursor that is a number in a string'    => [ 'database_cleanup_unreadable', [], [ 'database_cleanup' => '1' ], $names ],
+			'a cursor before the first table'          => [ 'database_cleanup_unreadable', [], [ 'database_cleanup' => -1 ], $names ],
+			'a generation that no exchange has'        => [ 'database_cleanup_unreadable', [], [ 'database_cleanup_generation' => 'swapped' ], $names ],
+			'a database name of another form'          => [ 'database_binding_unreadable', [ 'database' => 'site/' ], [], $tokened ],
+			'another version of the binding'           => [ 'database_binding_unreadable', [ 'version' => 2 ], [], $tokened ],
+			'another server, a plan of another prefix' => [ 'database_binding_unreadable', [ 'uuid' => self::OTHER ], [ 'exchange_plan' => self::plan( 'xy_' ) ], $tokened ],
+			// Its tables cannot be named by the token: the warning says how to find them all the same.
+			'a token of another form'                  => [ 'database_binding_unreadable', [ 'token' => 'not-a-token-' . $token ], [], $generic ],
+		] as $case => [ $code, $binding, $data, $named ] ) {
+			$id  = sprintf( '20260101T0000%02dZ-aaaaaa', $number++ );
 			$job = $this->owner( $id, [ 'database_owner' => $binding + array_replace( self::binding( $token ), [ 'count' => 3 ] ) ] + $data );
 			// Until the heartbeat has looked at it, it holds every new job, as an interrupted import does.
 			self::refused( 'database_exchange_cleanup', fn () => $this->jobs->create( JobType::Backup, 'schedule', $this->clock->seconds ) );
+			// Its record says what is the case already, before the heartbeat has marked it.
+			self::refused( $code, fn () => $this->changes( $this->server() )->discard_review( $id, 7 ) );
 			// The heartbeat cannot clean it up, as often as it tries, and says so once. Before, each
 			// expiry was refused, the record held every new job for good, and its warning sent the
 			// administrator to the database connection.
@@ -1581,8 +1589,9 @@ final class DatabaseChangesTest extends TestCase {
 			self::assertStringContainsString( "move this job's folder, which has its ID as its name, out of jobs/ in the private working directory and keep that copy", $saved->warnings[0], $case );
 			self::assertStringNotContainsString( 'database connection', $saved->warnings[0], $case );
 			// Where the binding can be read, the warning names every table that it can own;
-			// otherwise how to find them, by its token.
-			self::assertStringContainsString( 'database_cleanup_unreadable' === $code ? '_bfr_r_' . $token . '_p, _bfr_r_' . $token . '_a, _bfr_r_' . $token . '_u, _bfr_r_' . $token . '_t0, _bfr_r_' . $token . '_b0' : 'begin with _bfr_r_' . $token . ' or bfr_r_' . $token . ', and their comment, which begins with backups-for-restic-restore/1:' . $token, $saved->warnings[0], $case );
+			// otherwise how to find them, by its token where it has one of its form.
+			self::assertStringContainsString( $named, $saved->warnings[0], $case );
+			self::assertStringNotContainsString( 'not-a-token', $saved->warnings[0], $case );
 			self::assertSame( [ $code ], array_column( array_column( $this->jobs->log( $saved )->read(), 'context' ), 'code' ), $case );
 			// Every other job starts now; a new database apply waits (DatabaseExchangeTest).
 			$backup = $this->jobs->create( JobType::Backup, 'schedule', $this->clock->seconds );
@@ -1687,16 +1696,17 @@ final class DatabaseChangesTest extends TestCase {
 			'no table'                   => [ JobType::DatabaseApply, [ 'count' => 0 ] ],
 			'more tables than an import' => [ JobType::DatabaseApply, [ 'count' => SwapCatalog::MAX_TABLES + 1 ] ],
 			'as many as an import takes' => [ JobType::DatabaseApply, [ 'count' => SwapCatalog::MAX_TABLES ] ],
+			'one table'                  => [ JobType::DatabaseApply, [ 'count' => 1 ] ],
 		] as $case => [ $type, $change ] ) {
 			$job        = new Job( sprintf( '20260101T00000%dZ-aaaaaa', $number++ ), $type, 'manual', $this->clock->seconds );
 			$job->state = JobState::Failed;
 			$job->data  = [ 'database_owner' => $change + self::binding( str_repeat( 'c', 32 ), self::OTHER ) ];
-			$readable   = 'as many as an import takes' === $case;
+			$readable   = in_array( $case, [ 'as many as an import takes', 'one table' ], true );
 			self::assertSame( $readable, DatabaseGeneration::readable( $job ), $case );
 			if ( $readable ) {
 				// It names its tables, of every ordinal, as any other record of another server.
 				self::assertSame( 'foreign', DatabaseGeneration::place( ( new SwapCatalog( $this->server() ) )->facts(), $job ) );
-				self::assertCount( 3 + 2 * SwapCatalog::MAX_TABLES, DatabaseGeneration::names( $this->server(), $job )['tables'] );
+				self::assertCount( 3 + 2 * $job->data['database_owner']['count'], DatabaseGeneration::names( $this->server(), $job )['tables'] );
 			}
 		}
 	}
