@@ -2015,7 +2015,9 @@ final class RestRoutes {
 	/**
 	 * The answer to a refused request: its code with the code's texts, and for a stored job
 	 * that cannot be read (JobStore::refuse_unreadable()) the texts that name that job, with
-	 * its ID as `job`.
+	 * its ID as `job`. Where another job is active and is a database apply or undo at its
+	 * exchange, which may wait for minutes, the texts say what it is and what it waits for
+	 * (Messages::job_conflict()).
 	 *
 	 * @param JobConflict $conflict Refusal.
 	 * @return \WP_Error Error.
@@ -2023,7 +2025,21 @@ final class RestRoutes {
 	private function conflict( JobConflict $conflict ): \WP_Error {
 		$code = JobError::from_throwable( $conflict )->code;
 		$job  = $conflict->context()['job'] ?? null;
-		return in_array( $code, self::STORED_JOB_CODES, true ) && is_string( $job ) ? $this->stored_job_error( $code, $job ) : $this->error( $code, 409 );
+		if ( in_array( $code, self::STORED_JOB_CODES, true ) && is_string( $job ) ) {
+			return $this->stored_job_error( $code, $job );
+		}
+		if ( 'job_conflict' !== $code || ! is_string( $job ) ) {
+			return $this->error( $code, 409 );
+		}
+		$texts = Messages::job_conflict( $this->container->jobs()->get( $job ) );
+		return new \WP_Error(
+			'backups_for_restic_job_conflict',
+			$texts['message'],
+			[
+				'status' => 409,
+				'hint'   => $texts['hint'],
+			]
+		);
 	}
 
 	/**

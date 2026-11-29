@@ -891,6 +891,13 @@ final class DatabaseExchangeRequestTest extends TestCase {
 			self::assertArrayHasKey( 'requests_itself', $listed['job'], $raw );
 			self::assertNull( $listed['job']['requests_itself'], 'No request that the site sent to itself arrived during the job.' );
 			self::assertFalse( $listed['job']['control'] ?? null, 'This request has no token of the job, and its tab says nothing of keeping it open.' );
+			// Another job is refused with what is running and what it waits for, also in the command.
+			[ $status, , $raw ] = TestSite::api( 'POST', '/jobs', [ 'type' => 'backup' ] );
+			self::assertSame( 409, $status, $raw );
+			self::assertStringContainsString( 'which waits for the request that runs its exchange of the live database tables', $raw );
+			[ $exit, $printed ] = TestSite::wp( [ 'backups-for-restic', 'backup' ] );
+			self::assertNotSame( 0, $exit, $printed );
+			self::assertStringContainsString( 'which waits for the request that runs its exchange of the live database tables', $printed );
 			// The wait ends without a request that could run the exchange.
 			TestSite::php( '$container = new BackupsForRestic\WordPress\Container( WP_PLUGIN_DIR . "/" . $arguments[0] ); $jobs = $container->jobs(); $job = $jobs->get( $arguments[1] ); $job->data["database_waiting_since"] = time() - BackupsForRestic\Jobs\Apply\DatabaseChanges::WAIT; $jobs->save( $job );', [ TestSite::PLUGIN, $apply ] );
 			do {

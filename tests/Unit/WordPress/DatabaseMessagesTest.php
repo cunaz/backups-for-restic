@@ -5,7 +5,10 @@ namespace BackupsForRestic\Tests\Unit\WordPress;
 
 use BackupsForRestic\Exception\JobConflict;
 use BackupsForRestic\Jobs\Apply\DatabaseChanges;
+use BackupsForRestic\Jobs\Job;
 use BackupsForRestic\Jobs\JobError;
+use BackupsForRestic\Jobs\JobState;
+use BackupsForRestic\Jobs\JobType;
 use BackupsForRestic\WordPress\Messages;
 use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use PHPUnit\Framework\TestCase;
@@ -36,6 +39,28 @@ final class DatabaseMessagesTest extends TestCase {
 		}
 		self::assertStringContainsString( 'review and confirm the database change again', self::text( 'database_exchange_sessions' ) );
 		self::assertStringContainsString( 'review and confirm the database change again', self::text( 'database_exchange_lapsed' ) );
+	}
+
+	#[RunInSeparateProcess]
+	public function test_the_refusal_of_a_new_job_names_a_database_change_that_waits_for_its_exchange(): void {
+		require_once dirname( __DIR__, 2 ) . '/Fixtures/WordPress/translate.php';
+		$job     = static function ( JobType $type, array $data, string $step = 'swapping_database' ): Job {
+			$job        = new Job( '20260101T000000Z-' . substr( hash( 'sha256', $type->value . $step . json_encode( $data ) ), 0, 6 ), $type, 'manual', 1 );
+			$job->state = JobState::Running;
+			$job->step  = $step;
+			$job->data  = $data;
+			return $job;
+		};
+		$generic = Messages::job_error( 'job_conflict' );
+		$waiting = Messages::job_conflict( $job( JobType::DatabaseApply, [ 'database_waiting_since' => 1767225600 ] ) );
+		self::assertStringContainsString( 'which waits for the request that runs its exchange of the live database tables', $waiting['message'] );
+		self::assertStringContainsString( 'the Restores tab open in the browser that confirmed it', $waiting['hint'] );
+		self::assertStringContainsString( '15 minutes', $waiting['hint'] );
+		$exchanging = Messages::job_conflict( $job( JobType::DatabaseUndo, [ 'database_maintenance' => 1767225600.5 ] ) );
+		self::assertStringContainsString( 'is exchanging the live database tables', $exchanging['message'] );
+		self::assertSame( $generic, Messages::job_conflict( $job( JobType::DatabaseApply, [], 'importing_database' ) ), 'An import says nothing of waiting.' );
+		self::assertSame( $generic, Messages::job_conflict( $job( JobType::Backup, [], 'backing_up' ) ) );
+		self::assertSame( $generic, Messages::job_conflict( null ) );
 	}
 
 	#[RunInSeparateProcess]

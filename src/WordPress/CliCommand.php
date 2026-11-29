@@ -259,7 +259,9 @@ final class CliCommand {
 			// The data is part of the new job document: a later save could meet the job's first tick.
 			$job = $this->container->jobs()->create( $type, 'cli', time(), $data );
 		} catch ( JobConflict $conflict ) {
-			\WP_CLI::error( self::refusal( $conflict, Messages::job_error( JobError::from_throwable( $conflict )->code )['message'] ) );
+			$code   = JobError::from_throwable( $conflict )->code;
+			$active = $conflict->context()['job'] ?? null;
+			\WP_CLI::error( self::refusal( $conflict, 'job_conflict' === $code && is_string( $active ) ? implode( ' ', Messages::job_conflict( $this->container->jobs()->get( $active ) ) ) : Messages::job_error( $code )['message'] ) );
 		} catch ( StorageFailed ) {
 			\WP_CLI::error( __( 'The job could not be started. Check free space and write permissions in the private working directory.', 'backups-for-restic' ) );
 		}

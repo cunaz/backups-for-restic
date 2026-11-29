@@ -868,6 +868,33 @@ final class Messages {
 	}
 
 	/**
+	 * The texts of the refusal of a new job while another one is active: those of job_conflict,
+	 * or, where the active one is a database apply or undo at its exchange, which may wait for
+	 * minutes, what it is and what it waits for.
+	 *
+	 * @param Job|null $active The active job, as stored now, or null where it is not known.
+	 * @return array{message: string, hint: string} Texts.
+	 */
+	public static function job_conflict( ?Job $active ): array {
+		$state = null === $active ? null : DatabaseChanges::exchange( $active );
+		if ( null === $active || null === $state ) {
+			return self::job_error( 'job_conflict' );
+		}
+		if ( 'waiting' === $state ) {
+			return [
+				/* translators: %s: kind of job, such as "Restore database tables". */
+				'message' => sprintf( __( 'Another job is still running: "%s", which waits for the request that runs its exchange of the live database tables.', 'backups-for-restic' ), self::job_type( $active->type->value ) ),
+				'hint'    => __( 'It waits, with the site up, for the Restores tab open in the browser that confirmed it, or for "wp backups-for-restic tick" at a terminal, and ends by itself after 15 minutes. Open that tab, or cancel the job, then start this one.', 'backups-for-restic' ),
+			];
+		}
+		return [
+			/* translators: %s: kind of job, such as "Restore database tables". */
+			'message' => sprintf( __( 'Another job is still running: "%s", which is exchanging the live database tables while the site is in maintenance.', 'backups-for-restic' ), self::job_type( $active->type->value ) ),
+			'hint'    => __( 'The exchange takes seconds. Start this job again in a minute.', 'backups-for-restic' ),
+		];
+	}
+
+	/**
 	 * Name of the step that a job is at, which for a database exchange says what it waits for.
 	 *
 	 * @param Job $job Job.
