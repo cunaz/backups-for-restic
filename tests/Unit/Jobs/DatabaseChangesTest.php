@@ -1131,8 +1131,8 @@ final class DatabaseChangesTest extends TestCase {
 	}
 
 	/**
-	 * A MySQL server that answers who it is and which of the tables asked about it holds, and
-	 * records the names that it was asked about.
+	 * A MySQL server that answers who it is and which of the tables asked about it holds, at most
+	 * as many as the query's limit, and records the names that it was asked about.
 	 *
 	 * @param list<string>              $present Tables that it holds.
 	 * @param \ArrayObject<int, string> $asked Names asked about, in order.
@@ -1147,12 +1147,12 @@ final class DatabaseChangesTest extends TestCase {
 			public function __construct( private Connection $identity, private array $present, private \ArrayObject $asked ) {}
 
 			public function rows( string $sql ): array {
-				if ( 1 === preg_match( '/\ASELECT TABLE_NAME FROM information_schema\.TABLES WHERE TABLE_SCHEMA = DATABASE\(\) AND TABLE_NAME IN \(([^)]*)\)\z/', $sql, $in ) ) {
+				if ( 1 === preg_match( '/\ASELECT TABLE_NAME FROM information_schema\.TABLES WHERE TABLE_SCHEMA = DATABASE\(\) AND TABLE_NAME IN \(([^)]*)\) LIMIT ([0-9]+)\z/', $sql, $in ) ) {
 					$names = array_map( static fn ( string $literal ): string => (string) hex2bin( substr( trim( $literal ), 2 ) ), explode( ',', $in[1] ) );
 					foreach ( $names as $name ) {
 						$this->asked[] = $name;
 					}
-					return array_map( static fn ( string $name ): array => [ 'TABLE_NAME' => $name ], array_values( array_intersect( $names, $this->present ) ) );
+					return array_slice( array_map( static fn ( string $name ): array => [ 'TABLE_NAME' => $name ], array_values( array_intersect( $names, $this->present ) ) ), 0, (int) $in[2] );
 				}
 				return $this->identity->rows( $sql );
 			}

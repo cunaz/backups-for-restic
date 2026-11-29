@@ -1379,7 +1379,11 @@ final readonly class DatabaseChanges implements StepProvider {
 	}
 
 	/**
-	 * Which of the given tables are in the connected database, with one query for all of them.
+	 * Which of the given tables are in the connected database, with one query for all of them. The
+	 * query has a limit of its own, the number of the names, each of which is at most one table:
+	 * the site's session can carry a row limit (sql_select_limit) from the server's settings or
+	 * from code that ran before, and until 2026-11-29 a limit below the number of tables that are
+	 * there hid the others, whose names the heartbeat then let go while they were there.
 	 *
 	 * @param Connection         $connection Current SQL session.
 	 * @param array<int, string> $tables Names of private tables, each once.
@@ -1387,7 +1391,7 @@ final readonly class DatabaseChanges implements StepProvider {
 	 * @throws DatabaseFailed If the server cannot list its tables.
 	 */
 	private static function present( Connection $connection, array $tables ): array {
-		$rows    = $connection->rows( 'SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (' . implode( ', ', array_map( Session::literal( ... ), $tables ) ) . ')' );
+		$rows    = $connection->rows( 'SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (' . implode( ', ', array_map( Session::literal( ... ), $tables ) ) . ') LIMIT ' . count( $tables ) );
 		$present = [];
 		foreach ( $rows as $row ) {
 			if ( is_string( $row['TABLE_NAME'] ?? null ) ) {

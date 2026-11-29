@@ -3828,4 +3828,55 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertTrue( $services['jobs']->get( $newer->id )?->result['database_cleanup_pending'] ?? false );
 		self::assertIsInt( $services['jobs']->get( $older->id )?->data['database_unreadable'] ?? null );
 	}
+
+	/**
+	 * Runs work while the session of the plugin's connection carries a row limit, as one that the
+	 * server's settings give or that code which ran before left.
+	 *
+	 * @template T
+	 * @param \Closure(): T $work Work.
+	 * @return T What the work returns.
+	 */
+	private function under_row_limit( int $limit, \Closure $work ): mixed {
+		$this->db->execute( 'SET SESSION sql_select_limit = ' . $limit );
+		try {
+			return $work();
+		} finally {
+			$this->db->execute( 'SET SESSION sql_select_limit = DEFAULT' );
+		}
+	}
+
+	public function test_a_row_limit_of_the_session_lets_no_names_go_while_their_tables_are_there(): void {
+		$services = $this->services();
+		$facts    = ( new SwapCatalog( $this->direct ) )->facts();
+		$ids      = [ '20260101T000000Z-aaaaaa', '20260102T000000Z-bbbbbb' ];
+		foreach ( $ids as $number => $id ) {
+			$table = '_bfr_r_' . str_repeat( (string) ( $number + 1 ), 32 ) . '_t0';
+			$this->db->execute( 'CREATE TABLE `' . $table . '` (id INT PRIMARY KEY) ENGINE=InnoDB' );
+			$job              = new Job( $id, JobType::DatabaseApply, 'manual', $services['clock']->seconds );
+			$job->state       = JobState::Succeeded;
+			$job->finished_at = $services['clock']->seconds;
+			$job->data        = [
+				'restore'          => $services['source']->id,
+				'database_left'    => [ $table ],
+				'database_left_on' => [
+					'database' => $facts['database'],
+					'server'   => $facts['uuid'],
+				],
+			];
+			$services['jobs']->save( $job );
+		}
+		// Before, the one query found one of the two tables, and the heartbeat let the other
+		// job's names go while its table was there.
+		self::assertTrue( $this->under_row_limit( 1, fn (): bool => $services['changes']->expire( false, microtime( true ) + 30 ) ) );
+		foreach ( $ids as $id ) {
+			self::assertArrayNotHasKey( 'database_left_done', $services['jobs']->get( $id )?->data ?? [ 'database_left_done' => true ], $id );
+		}
+		try {
+			$this->under_row_limit( 1, fn (): bool => $services['changes']->expire( true, microtime( true ) + 30 ) );
+			self::fail( 'Uninstall went on while tables that a cleanup left are there.' );
+		} catch ( JobConflict $refused ) {
+			self::assertSame( 'database_tables_left', $refused->context()['code'] ?? null );
+		}
+	}
 }
