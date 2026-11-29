@@ -1210,7 +1210,19 @@ final readonly class DatabaseChanges implements StepProvider {
 				}
 			);
 			$attempted = true;
-			$exchange->run( $plan, $user, $undo, $this->continuity( $job ), $this->site->copies( ... ), self::field( $job, 'authority' ), $holds );
+			$exchange->run(
+				$plan,
+				$user,
+				$undo,
+				$this->continuity( $job ),
+				$this->site->copies( ... ),
+				self::field( $job, 'authority' ),
+				static function () use ( $holds ): void {
+					if ( ! $holds() ) {
+						DatabaseFailed::raise( 'The maintenance for the database exchange ended before the exchange: this request was held up for longer than the maintenance lasts.', [ 'code' => 'database_exchange_lapsed' ] );
+					}
+				}
+			);
 			DatabaseGeneration::record( $owner, $job, $state );
 			$this->jobs->save( $owner );
 			( $this->refresh )();
