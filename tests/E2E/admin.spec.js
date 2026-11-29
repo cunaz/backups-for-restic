@@ -2050,22 +2050,25 @@ async function pauseClock( page ) {
 	await page.clock.pauseAt( await page.evaluate( () => Date.now() ) + 1 );
 }
 
-test( 'a reading of the lists that never answers keeps the Restores tab from asking for ten times POLL_MS at most', async ( { page } ) => {
+test( 'a reading of the lists that never answers holds the next one for ten times POLL_MS exactly', async ( { page } ) => {
 	// The server records the discard and the answer is lost; the request for the lists that the
 	// page sends then never answers. The page reads the lists again only once the last reading has
-	// answered, so without a bound such a request would keep it from asking for good: after
-	// READING_MS (ten times POLL_MS) it reads them again, and that reading shows the outcome. The
-	// answer that never came, delivered at the end, changes nothing.
+	// answered, so without a bound such a request would keep it from asking for good: READING_MS
+	// (ten times POLL_MS) after that request started, the next one starts, and that reading shows
+	// the outcome. The answer that never came, delivered at the end, changes nothing. Measured
+	// between the starts of the two requests, on the page's clock. Before, the next request started
+	// POLL_MS later than the bound, 33 seconds after the first.
 	const id = '20261128T160000Z-0d3061';
 	try {
 		foreignBinding( id, 'bfr_moved', 'b' );
+		await page.clock.install();
 		// Request interception stays on for the whole test (see the test of live apply and undo).
 		await page.route( '**/*', ( route ) => route.fallback() );
 		await openBackups( page, 'restores' );
 		const url = new URL( page.url() ).origin;
 		await bindingToDiscard( page, id ).getByRole( 'button', { name: 'Review the discard of this binding' } ).click();
 		await expect( bindingToDiscard( page, id ).locator( '.bfr-database-discard-tables code' ) ).toHaveCount( 7 );
-		const lists = await countRequests( page, 'bfrHungLists', '/database-changes/foreign(?:[?&]|$)' );
+		const calls = await listCalls( page );
 		let release;
 		const held = new Promise( ( resolve ) => {
 			release = resolve;
@@ -2080,28 +2083,98 @@ test( 'a reading of the lists that never answers keeps the Restores tab from ask
 			await route.fulfill( { response } );
 			delivered();
 		}, { times: 1 } );
-		await page.route( isDiscard, async ( route ) => {
-			for ( let attempt = 1; attempt <= 10; attempt++ ) {
-				const response = await route.fetch();
-				if ( 'backups_for_restic_database_discard_busy' !== ( await response.json() ).code ) {
-					break;
-				}
-				await new Promise( ( resolve ) => setTimeout( resolve, 1000 ) );
-			}
-			await route.abort( 'connectionreset' );
-		}, { times: 1 } );
-		const sent = Date.now();
+		await loseRecordedDiscard( page );
+		await pauseClock( page );
 		await confirmDiscard( page, id, url, ADMIN.password );
 		await expect( bindingToDiscard( page, id ) ).toContainText( 'The answer to the confirmation did not arrive, so the binding may or may not have been discarded.' );
-		await expect( page.locator( '.bfr-discarded' ).filter( { hasText: id } ) ).toContainText( 'The answer to the confirmation was lost, but the binding was discarded. Nothing was dropped.', { timeout: 90 * 1000 } );
-		// Not before the bound: the reading that did not answer held the next one until then.
-		expect( Date.now() - sent ).toBeGreaterThanOrEqual( 30 * 1000 );
-		expect( ( await lists() ).open ).toBe( 1 );
+		await expect.poll( async () => ( await calls() ).starts.length ).toBe( 1 );
+		// Not before the bound.
+		await page.clock.runFor( ( 10 * 3000 ) - 1 );
+		expect( ( await calls() ).starts ).toHaveLength( 1 );
+		// At the bound.
+		await page.clock.runFor( 1 );
+		const [ first, second ] = ( await calls() ).starts;
+		expect( second - first ).toBe( 10 * 3000 );
+		await expect( page.locator( '.bfr-discarded' ).filter( { hasText: id } ) ).toContainText( 'The answer to the confirmation was lost, but the binding was discarded. Nothing was dropped.' );
+		// The answered reading has left the count of open requests before the held answer is
+		// released: only the held request is open. Before, the test read the count of a helper
+		// that took a request out of it one timer task after its answer, and could read 2.
+		await expect.poll( async () => ( await calls() ).open ).toBe( 1 );
 		release();
 		await late;
-		await expect.poll( async () => ( await lists() ).open, { timeout: 30 * 1000 } ).toBe( 0 );
+		await expect.poll( async () => ( await calls() ).open ).toBe( 0 );
 		await expect( bindingToDiscard( page, id ) ).toHaveCount( 0 );
 		await expect( discardedBinding( page, id ).locator( '.bfr-discarded-binding-tables code' ) ).toHaveCount( 7 );
+	} finally {
+		removeJobs( [ id ] );
+	}
+} );
+
+test( 'a refusal of access by the list of bindings ends the readings when it arrives and says so', async ( { page } ) => {
+	// After a lost answer, the list of bindings refuses this account (403) while another list of
+	// the same reading never answers. Before, the page waited for every list of that reading, the
+	// bound then queued the next reading, and the page went on asking without saying why.
+	const id = '20261128T160000Z-0d3062';
+	try {
+		foreignBinding( id, 'bfr_moved', 'b' );
+		await page.clock.install();
+		await page.route( '**/*', ( route ) => route.fallback() );
+		await openBackups( page, 'restores' );
+		const url = new URL( page.url() ).origin;
+		const review = bindingToDiscard( page, id );
+		await review.getByRole( 'button', { name: 'Review the discard of this binding' } ).click();
+		await expect( review.locator( '.bfr-database-discard-tables code' ) ).toHaveCount( 7 );
+		const calls = await listCalls( page );
+		await page.route( isList, ( route ) => route.fulfill( { status: 403, json: { code: 'rest_forbidden', message: 'Sorry, you are not allowed to do that.', data: { status: 403 } } } ) );
+		await page.route( ( requestURL ) => /\/undo(?:[?&]|$)/.test( decodeURIComponent( requestURL.href ) ), () => new Promise( () => {} ), { times: 1 } );
+		await page.route( isDiscard, ( route ) => route.abort( 'connectionreset' ), { times: 1 } );
+		await pauseClock( page );
+		await confirmDiscard( page, id, url, ADMIN.password );
+		// The list says why it cannot be read, in place of its cards; the outcome area says what
+		// that means for the discard, with its job and log.
+		await expect( page.getByRole( 'alert' ).filter( { hasText: 'Sorry, you are not allowed to do that.' } ) ).toBeVisible();
+		const unknown = page.locator( '.bfr-discard-unknown' ).filter( { has: page.getByRole( 'heading', { name: id, exact: true } ) } );
+		await expect( unknown ).toContainText( 'this account may no longer read the lists, so this tab cannot tell whether the binding was discarded. Sign in again and reload this page' );
+		await expect( unknown.getByRole( 'button', { name: 'Show the log of this job' } ) ).toBeVisible();
+		await page.clock.runFor( 60 * 1000 );
+		expect( ( await calls() ).starts ).toHaveLength( 1 );
+		expect( storedJob( id ).data ).toHaveProperty( 'database_owner' );
+	} finally {
+		removeJobs( [ id ] );
+	}
+} );
+
+test( 'the Restores tab stops reading the lists after ten readings in a row that failed, and says so', async ( { page } ) => {
+	// After a lost answer, every list of bindings fails. Before, the page read the lists every nine
+	// seconds for as long as the tab was open.
+	const id = '20261128T160000Z-0d3063';
+	try {
+		foreignBinding( id, 'bfr_moved', 'b' );
+		await page.clock.install();
+		await page.route( '**/*', ( route ) => route.fallback() );
+		await openBackups( page, 'restores' );
+		const url = new URL( page.url() ).origin;
+		const review = bindingToDiscard( page, id );
+		await review.getByRole( 'button', { name: 'Review the discard of this binding' } ).click();
+		await expect( review.locator( '.bfr-database-discard-tables code' ) ).toHaveCount( 7 );
+		const calls = await listCalls( page );
+		await page.route( isList, ( route ) => route.fulfill( { status: 500, json: { code: 'backups_for_restic_database_discard_storage', message: 'The plugin could not read or write the jobs in its private working directory.', data: { status: 500 } } } ) );
+		await page.route( isDiscard, ( route ) => route.abort( 'connectionreset' ), { times: 1 } );
+		await pauseClock( page );
+		await confirmDiscard( page, id, url, ADMIN.password );
+		const unknown = page.locator( '.bfr-discard-unknown' ).filter( { has: page.getByRole( 'heading', { name: id, exact: true } ) } );
+		for ( let reading = 1; reading <= 10; reading++ ) {
+			// Each reading has answered before the clock runs on to the next one.
+			await expect.poll( async () => await calls() ).toEqual( { open: 0, starts: expect.any( Array ) } );
+			expect( ( await calls() ).starts ).toHaveLength( reading );
+			await expect( unknown ).toHaveCount( reading < 10 ? 0 : 1 );
+			await page.clock.runFor( 3 * 3000 );
+		}
+		await page.clock.runFor( 60 * 1000 );
+		expect( ( await calls() ).starts ).toHaveLength( 10 );
+		// The failed list took the card away: the outcome area says it, with the job and its log.
+		await expect( unknown ).toContainText( 'this tab could not read the lists 10 times in a row, so it cannot tell whether the binding was discarded, and it stops asking. Reload this page once the site answers again' );
+		await expect( unknown.getByRole( 'button', { name: 'Show the log of this job' } ) ).toBeVisible();
 	} finally {
 		removeJobs( [ id ] );
 	}

@@ -12,9 +12,12 @@
 	const POLL_MS = 3000;
 	// How many answers of the lists the Restores tab waits for after a discard whose answer was lost
 	// before it says that it cannot tell. Each reading starts POLL_MS after the last one answered,
-	// or READING_MS after it began where it has not answered by then.
+	// or READING_MS after it began where it has not answered by then. After FAILED_READINGS readings
+	// in a row whose list of bindings failed or did not answer by then, the tab stops asking and
+	// says so: at most a minute and a half of failures, or five minutes of lists that never answer.
 	const DISCARD_READINGS = 4;
 	const READING_MS = 10 * POLL_MS;
+	const FAILED_READINGS = 10;
 	const JOB_ID = /^\d{8}T\d{6}Z-[0-9a-f]{6}$/;
 	// Refusals of a review or discard that say that a binding is gone, or not as the lists showed
 	// it: the Restores tab reads its lists again, so that no card goes on offering its review or
@@ -2779,6 +2782,8 @@
 		const applied = { undo: 0, changes: 0, bindings: 0, restores: 0 };
 		// The next reading of the lists while a discard is pending.
 		let asking = null;
+		// Readings in a row whose list of bindings failed or did not answer within READING_MS.
+		let failures = 0;
 		const noStaged = el( 'p', {}, [ __( 'No staged files. Open a snapshot to restore files or directories.', 'backups-for-restic' ) ] );
 		const undoHeading = el( 'h2', {}, [ __( 'Undo live file changes', 'backups-for-restic' ) ] );
 		const databaseHeading = el( 'h2', {}, [ __( 'Undo live database changes', 'backups-for-restic' ) ] );
@@ -2844,6 +2849,7 @@
 			pending.offers.push( offer );
 			pending.closes.push( close );
 			pendingDiscards.set( id, pending );
+			failures = 0;
 			load();
 		}
 		// The outcome of a discard, beside those of the others: one answer can show two. Where it is
@@ -2877,6 +2883,13 @@
 			changes = jobs;
 			const cards = keyedCards( databaseCards, jobs.filter( ( job ) => ! forgotten.has( job.job ) ), databaseCard );
 			place( databaseHistory, cards.length ? [ databaseHeading, ...cards ] : [] );
+		}
+		// The page stops asking, and offers each review that waits for an outcome again, with why.
+		function giveUp( text ) {
+			window.clearTimeout( asking );
+			asking = null;
+			pendingDiscards.forEach( ( pending, id ) => unknown( id, text, pending.offers.map( ( offer ) => offer( text ) ) ) );
+			pendingDiscards.clear();
 		}
 		// What a list of bindings that answered shows of the discards whose answer was lost: one
 		// among the discarded bindings was discarded, and one that left a complete list is no
@@ -2932,11 +2945,15 @@
 		// discard is pending, the next reading starts POLL_MS after every list of the newest one
 		// has answered or failed, never beside it: a host that answers slowly gets no more requests
 		// than it answers, and each answer can show the outcome. After a failure of the list of
-		// bindings it waits three times as long, and where the failure says that this account may
-		// no longer read the lists, it stops: the list shows why. A reading that has not answered
-		// READING_MS after it began holds the next one no longer, so that a request that never
+		// bindings it waits three times as long. A reading that has not answered READING_MS after
+		// it began holds the next one no longer: the next starts then, so that a request that never
 		// answers does not keep the page from asking; its answer, should it come, is still taken
-		// where no newer one has been.
+		// where no newer one has been. Where the list of bindings of the newest reading says that
+		// this account may no longer read the lists, the page stops when that answer arrives, also
+		// where another list of that reading has not answered; such an answer of an older reading
+		// leaves the newer one to decide. After FAILED_READINGS readings in a row whose list of
+		// bindings failed or did not answer in time, it stops as well. Either way each review that
+		// waits for an outcome is offered again with why.
 		function read() {
 			const generation = ++readings;
 			function take( key ) {
@@ -2966,7 +2983,11 @@
 					place( databaseHistory, [ notice( 'error', errorText( error ) ) ] );
 				}
 			} );
+			// Whether the list of bindings of this reading answered.
+			let answered = false;
 			const bindingsAnswer = api( '/database-changes/foreign' ).then( function ( response ) {
+				answered = true;
+				failures = 0;
 				if ( ! take( 'bindings' ) ) {
 					return null;
 				}
@@ -2991,6 +3012,9 @@
 					place( foreignHistory, [ notice( 'error', errorText( error ) ) ] );
 					place( leftHistory, [] );
 				}
+				if ( error && error.data && [ 401, 403, 404 ].includes( error.data.status ) ) {
+					refused();
+				}
 				return error || {};
 			} );
 			const stagedAnswer = api( '/restores' ).then( function ( response ) {
@@ -3012,6 +3036,18 @@
 				if ( generation !== readings || ! pendingDiscards.size ) {
 					return;
 				}
+				if ( ! answered && ++failures >= FAILED_READINGS ) {
+					giveUp( sprintf(
+						/* translators: %d: number of readings. */
+						__( 'The answer to the confirmation did not arrive, and this tab could not read the lists %d times in a row, so it cannot tell whether the binding was discarded, and it stops asking. Reload this page once the site answers again: the lists then say whether the binding was discarded, and “Show the log of this job” names the discard where it was recorded.', 'backups-for-restic' ),
+						FAILED_READINGS,
+					) );
+					return;
+				}
+				if ( 0 === delay ) {
+					read();
+					return;
+				}
 				asking = window.setTimeout( function () {
 					asking = null;
 					if ( pendingDiscards.size ) {
@@ -3019,13 +3055,18 @@
 					}
 				}, delay );
 			}
-			const bound = window.setTimeout( () => next( POLL_MS ), READING_MS );
-			Promise.all( [ undoAnswer, changesAnswer, bindingsAnswer, stagedAnswer ] ).then( function ( [ , , failure ] ) {
-				if ( failure && failure.data && [ 401, 403, 404 ].includes( failure.data.status ) ) {
-					settled = true;
-					window.clearTimeout( bound );
-					return;
+			// This account may no longer read the lists: the page stops when the answer says so. The
+			// reading has queued nothing yet, since that waits for all of its lists or for the bound.
+			function refused() {
+				settled = true;
+				window.clearTimeout( bound );
+				if ( generation === readings ) {
+					giveUp( __( 'The answer to the confirmation did not arrive, and this account may no longer read the lists, so this tab cannot tell whether the binding was discarded. Sign in again and reload this page: the lists then say whether the binding was discarded, and “Show the log of this job” names the discard where it was recorded.', 'backups-for-restic' ) );
 				}
+			}
+			// At the bound the next reading starts: the bound is the wait.
+			const bound = window.setTimeout( () => next( 0 ), READING_MS );
+			Promise.all( [ undoAnswer, changesAnswer, bindingsAnswer, stagedAnswer ] ).then( function ( [ , , failure ] ) {
 				next( failure ? POLL_MS * 3 : POLL_MS );
 			} );
 			return generation;
