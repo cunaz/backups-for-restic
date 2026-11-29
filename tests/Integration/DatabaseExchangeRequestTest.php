@@ -676,17 +676,24 @@ final class DatabaseExchangeRequestTest extends TestCase {
 			$raw
 		);
 		self::assertContains( $hello, array_column( $plan['plugins']['activated']['entries'], 'plugin' ) );
-		[ $undo ] = self::confirm( '/database-changes/' . $apply . '/undo', '/database-changes/' . $apply . '/undo-plan' );
-		$job      = self::drive( $undo, 1800 );
-		self::assertSame( 'succeeded', $job['state'], (string) json_encode( $job['error'] ?? null ) );
-		$active = unserialize( (string) $root->rows( "SELECT option_value FROM wp_options WHERE option_name='active_plugins'" )[0]['option_value'] );
-		self::assertSame( [ $hello, $own, self::EARLIER . '/' . self::EARLIER . '.php' ], $active );
-		// The next request loads one copy: this one, with each of its hooks once.
-		$printed          = TestSite::php( 'global $wp_filter; echo "\n", json_encode( [ ( new ReflectionClass( "BackupsForRestic\\\\Plugin" ) )->getFileName(), count( $wp_filter["backups_for_restic_tick"]->callbacks[10] ?? [] ) ] );' );
-		[ $file, $ticks ] = json_decode( TestSite::last_line( $printed ), true, flags: JSON_THROW_ON_ERROR );
-		self::assertSame( realpath( $plugins . '/backups-for-restic/src/Plugin.php' ), realpath( (string) $file ), 'The running copy gives the classes.' );
-		self::assertSame( 1, $ticks );
-		TestSite::php( 'require_once ABSPATH . "wp-admin/includes/plugin.php"; deactivate_plugins( "hello.php", true );' );
+		$active_before = 'yes' === TestSite::last_line( TestSite::php( 'require_once ABSPATH . "wp-admin/includes/plugin.php"; echo "\n", is_plugin_active( "hello.php" ) ? "yes" : "no";' ) );
+		try {
+			[ $undo ] = self::confirm( '/database-changes/' . $apply . '/undo', '/database-changes/' . $apply . '/undo-plan' );
+			$job      = self::drive( $undo, 1800 );
+			self::assertSame( 'succeeded', $job['state'], (string) json_encode( $job['error'] ?? null ) );
+			$active = unserialize( (string) $root->rows( "SELECT option_value FROM wp_options WHERE option_name='active_plugins'" )[0]['option_value'] );
+			self::assertSame( [ $hello, $own, self::EARLIER . '/' . self::EARLIER . '.php' ], $active );
+			// The next request loads one copy: this one, with each of its hooks once.
+			$printed          = TestSite::php( 'global $wp_filter; echo "\n", json_encode( [ ( new ReflectionClass( "BackupsForRestic\\\\Plugin" ) )->getFileName(), count( $wp_filter["backups_for_restic_tick"]->callbacks[10] ?? [] ) ] );' );
+			[ $file, $ticks ] = json_decode( TestSite::last_line( $printed ), true, flags: JSON_THROW_ON_ERROR );
+			self::assertSame( realpath( $plugins . '/backups-for-restic/src/Plugin.php' ), realpath( (string) $file ), 'The running copy gives the classes.' );
+			self::assertSame( 1, $ticks );
+		} finally {
+			// The undo brought back a list that names it; the classes after this one find it as it was.
+			if ( ! $active_before ) {
+				TestSite::php( 'require_once ABSPATH . "wp-admin/includes/plugin.php"; deactivate_plugins( "hello.php", true );' );
+			}
+		}
 	}
 
 	/**
