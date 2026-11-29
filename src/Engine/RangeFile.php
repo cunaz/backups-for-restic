@@ -179,7 +179,8 @@ final class RangeFile {
 
 	/**
 	 * Opens the downloaded file for reading: a regular file with one name, not a link, that holds
-	 * exactly the range.
+	 * exactly the range. The type is told before the file is opened: fopen() of a FIFO waits for
+	 * a writer.
 	 *
 	 * @param int $length Bytes of the range.
 	 * @throws StorageFailed With the code WRITE_FAILED if it is anything else.
@@ -187,7 +188,7 @@ final class RangeFile {
 	private function open( int $length ): void {
 		clearstatcache( true, $this->path );
 		$before = is_link( $this->path ) ? false : lstat( $this->path );
-		$handle = false === $before ? false : fopen( $this->path, 'rb' );
+		$handle = false === $before || ( $before['mode'] & 0170000 ) !== 0100000 ? false : fopen( $this->path, 'rb' );
 		if ( false === $handle ) {
 			self::failed( 'The downloaded range cannot be opened.' );
 		}

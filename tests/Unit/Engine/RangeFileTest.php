@@ -248,6 +248,31 @@ final class RangeFileTest extends TestCase {
 		self::assertSame( substr( $this->pack, 0, 50000 ), $enough->read( 0, 50000 ) );
 	}
 
+	/**
+	 * A FIFO in place of the downloaded file is refused without opening it, which would wait for a
+	 * writer: the type is told from lstat() first.
+	 */
+	public function test_a_fifo_in_place_of_the_downloaded_file_is_refused_without_waiting_for_a_writer(): void {
+		$file = new RangeFile( $this->path );
+		self::assert_refused(
+			fn () => $file->load(
+				self::answering(
+					static function ( string $path ): void {
+						unlink( $path );
+						self::assertTrue( posix_mkfifo( $path, 0600 ) );
+					}
+				),
+				$this->pack_name(),
+				0,
+				1000
+			),
+			'The downloaded range cannot be opened.'
+		);
+		self::assert_unreadable( $file );
+		$file->remove();
+		self::assertFileDoesNotExist( $this->path );
+	}
+
 	public function test_no_free_space_at_all_is_a_refusal_and_without_a_figure_the_host_is_asked(): void {
 		$none = new RangeFile( $this->path, static fn (): float => 0.0 );
 		self::assert_refused( fn () => $none->load( $this->backend, $this->pack_name(), 0, 1 ), 'The private working directory has no free space for the next range of the pack.' );
