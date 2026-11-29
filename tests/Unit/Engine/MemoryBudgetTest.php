@@ -625,16 +625,16 @@ final class MemoryBudgetTest extends TestCase {
 
 	public function test_a_space_of_new_blocks_puts_strings_together_where_they_fit(): void {
 		$space = new PageSpace();
+		self::assertSame( 503, MemoryBudget::BLOCK_PAGES - MemoryBudget::BIN_PAGES );
 		self::assertSame( 0, $space->blocks() );
 		self::assertSame( 0, $space->put( 400 ) );
-		self::assertSame( 0, $space->put( 111 ), 'The 511 pages of a block.' );
-		self::assertSame( 1, $space->put( 1 ), 'A full block takes nothing more.' );
-		self::assertSame( 1, $space->put( 300 ) );
-		$space->give_back( 1, 300 );
-		self::assertSame( 1, $space->put( 510 ), 'What was given back is free again.' );
-		self::assertSame( 2, $space->blocks() );
-		self::assertSame( 2, $space->put( 511 ) );
-		self::assertSame( 3, $space->blocks() );
+		self::assertSame( 0, $space->put( 103 ), 'The 503 pages of a block that strings share; 8 are left to bins.' );
+		self::assertSame( 1, $space->put( 1 ), 'A block whose shared pages are taken takes nothing more.' );
+		self::assertSame( 1, $space->put( 502 ) );
+		self::assertSame( 2, $space->put( 504 ), 'A string of more pages than a block shares takes one of its own.' );
+		self::assertSame( 3, $space->put( 1 ), 'And nothing beside it.' );
+		self::assertSame( 4, $space->put( 511 ) );
+		self::assertSame( 5, $space->blocks() );
 	}
 
 	/**
@@ -694,8 +694,8 @@ final class MemoryBudgetTest extends TestCase {
 		$large = new PackEntry( BlobType::Data, Id::of( 'large' ), 0, self::filling( 500 ) );
 		$fill  = array_fill( 0, 4096, '' );
 		$new   = self::fill_runs( $fill );
-		self::assertSame( 3 * self::BLOCK, MemoryBudget::blob( $large ), 'Stored bytes, ciphertext and plaintext in a block each.' );
-		self::assertSame( 3 * self::BLOCK, MemoryBudget::blob( $large, 3 * self::BLOCK - 1 ), 'PHP took a block for the stored bytes: the count stays.' );
+		self::assertSame( 4 * self::BLOCK, MemoryBudget::blob( $large ), 'Stored bytes, ciphertext and plaintext in a block each, and Poly1305\'s pages in a fourth.' );
+		self::assertSame( 4 * self::BLOCK, MemoryBudget::blob( $large, 4 * self::BLOCK - 1 ), 'PHP took a block for the stored bytes: the count stays.' );
 		self::assertTrue( $new, 'PHP reserved a new block before the room for the strings ran out.' );
 	}
 
@@ -747,10 +747,11 @@ final class MemoryBudgetTest extends TestCase {
 		self::assertSame( [ MemoryBudget::DECODER_BUFFER, 8192 ], MemoryBudget::decoder_buffers( 4072, '0.18.0' ) );
 		self::assertSame( [ MemoryBudget::DECODER_BUFFER, 135168 ], MemoryBudget::decoder_buffers( MemoryBudget::DECODER_BUFFER, '0.18.0' ), 'Content that the first buffer holds: it is not grown.' );
 		self::assertSame( [ MemoryBudget::DECODER_BUFFER, MemoryBudget::DECODER_BUFFER + 1, 135168 ], MemoryBudget::decoder_buffers( MemoryBudget::DECODER_BUFFER + 1, '0.18.0' ) );
-		// The first buffer of 32 pages and the content of 479 fill a block; one byte more of content
-		// takes a page more, and the buffers then take three blocks, more than the decoder requires.
-		self::assertSame( 2 * 1961984 + Compression::RESERVE, MemoryBudget::decoding( 1961984, '0.18.0' ) );
-		self::assertSame( 3 * self::BLOCK, MemoryBudget::decoding( 1961985, '0.18.0' ) );
+		// The first buffer of 32 pages and the content of 471 fill the 503 pages that a block leaves
+		// to them; one byte more of content takes a page more, and the buffers then take three
+		// blocks, more than the decoder requires.
+		self::assertSame( 2 * 1929216 + Compression::RESERVE, MemoryBudget::decoding( 1929216, '0.18.0' ) );
+		self::assertSame( 3 * self::BLOCK, MemoryBudget::decoding( 1929217, '0.18.0' ) );
 		// Content as long as the largest allocation in a block goes into one; the smart_str has
 		// memory of its own.
 		self::assertSame( 2 * self::BLOCK + $raw( self::BLOCK ), MemoryBudget::decoding( self::BLOCK - 4096, '0.18.0' ) );
@@ -811,10 +812,10 @@ final class MemoryBudgetTest extends TestCase {
 		yield 'a full chunk that compresses' => [ new PackEntry( BlobType::Data, $id, 0, 2654000, 8388608 ), static fn (): int => $block + $own( 2653969 ) + MemoryBudget::decoding( 8388608 ) ];
 		yield 'a small blob, its copies in a new block' => [ new PackEntry( BlobType::Data, $id, 0, 40032 ), static fn (): int => $block ];
 		yield 'a small compressed blob, its frame in a new block' => [ new PackEntry( BlobType::Data, $id, 0, 20032, 40000 ), static fn (): int => $block + MemoryBudget::decoding( 40000 ) ];
-		// Each of the three strings takes the 511 pages of a block; Poly1305's pages take a third
-		// block before the plaintext, which then goes into it.
-		yield 'three strings that each fill a block' => [ new PackEntry( BlobType::Data, $id, 0, self::filling( 511 ) ), static fn (): int => 3 * $block ];
-		yield 'stored bytes one byte too long for a block' => [ new PackEntry( BlobType::Data, $id, 0, self::filling( 511 ) + 1 ), static fn (): int => 2 * $block + $own( self::filling( 511 ) + 1 ) ];
+		// Each of the three strings takes the 511 pages of a block of its own; Poly1305's pages,
+		// kept until the plaintext is made, take a fourth.
+		yield 'three strings that each fill a block' => [ new PackEntry( BlobType::Data, $id, 0, self::filling( 511 ) ), static fn (): int => 4 * $block ];
+		yield 'stored bytes one byte too long for a block' => [ new PackEntry( BlobType::Data, $id, 0, self::filling( 511 ) + 1 ), static fn (): int => 3 * $block + $own( self::filling( 511 ) + 1 ) ];
 		// A frame of 387 pages from restic's repository: the stored bytes, the ciphertext and the
 		// plaintext take a block each, and the decoder's first buffer the run that the stored
 		// bytes left.
@@ -823,10 +824,11 @@ final class MemoryBudgetTest extends TestCase {
 		// where that byte begins a page, and none where it does not.
 		yield 'a plaintext of its own a page beyond the ciphertext' => [ new PackEntry( BlobType::Data, $id, 0, 4194304 ), static fn (): int => $block + $own( 4194304, 4194272, 4194273 ) ];
 		yield 'a plaintext of its own in the last page of the ciphertext' => [ new PackEntry( BlobType::Data, $id, 0, 4194303 ), static fn (): int => $block + $own( 4194303, 4194271, 4194272 ) ];
-		// In a block: stored bytes of 171 pages and a ciphertext of 170 leave the plaintext 170
-		// pages of it; a plaintext of 171 takes a second block.
-		yield 'a plaintext a page beyond the block of the stored bytes and the ciphertext' => [ new PackEntry( BlobType::Data, $id, 0, 696320 ), static fn (): int => 2 * $block ];
-		yield 'a plaintext that the block of the stored bytes and the ciphertext holds' => [ new PackEntry( BlobType::Data, $id, 0, 696319 ), static fn (): int => $block ];
+		// In a block: stored bytes, ciphertext and plaintext of 161 pages each and Poly1305's 20,
+		// kept until the plaintext is made, fill the 503 pages that a block leaves to strings;
+		// stored bytes one byte longer take a page more and a second block.
+		yield 'stored bytes a byte beyond what a block shares' => [ new PackEntry( BlobType::Data, $id, 0, 659425 ), static fn (): int => 2 * $block ];
+		yield 'the strings of a blob that fill what a block shares' => [ new PackEntry( BlobType::Data, $id, 0, 659424 ), static fn (): int => $block ];
 		// Stored bytes and ciphertext of 32 pages each: the decoder's first buffer, 32 pages, takes
 		// a run that one of them left, exactly as long.
 		yield 'a decoder buffer in a run exactly as long' => [ new PackEntry( BlobType::Data, $id, 0, 130032, 4194304 ), static fn (): int => $block + MemoryBudget::decoding( 4194304, null, false ) ];

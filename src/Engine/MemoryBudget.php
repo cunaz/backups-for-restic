@@ -38,18 +38,21 @@ defined( 'ABSPATH' ) || exit;
  *
  * A restore and a check read stored blobs from a private file into which their range of a
  * pack was downloaded (Backend::load_to_file(), ADR 0036): no range is ever a PHP string. What
- * memory decides is whether one blob can be opened (blob()), counted as an upper bound of what
- * PHP reserves for it in every history of its heap: each string at most what PHP asks its
- * memory manager for (string_size()), in the pages of a block (pages()) or, when too large
- * for a block, as memory of its own rounded up to the system's page (own()); the strings that
- * go into blocks in new blocks, which stay counted while the blob is opened, since PHP keeps a
- * block that it emptied counted in its reserved memory; and beside that one block free
- * (MARGIN). A reader measures before each blob, so the blocks that earlier blobs left are in
- * what it measures. Small allocations, which PHP serves from the slots of its bins of up to
+ * memory decides is whether one blob can be opened (blob()): its count, with one block kept free
+ * beside it (MARGIN), bounds what PHP reserves for it, the two together. The count takes each
+ * string at most at what PHP asks its memory manager for (string_size()), in the pages of a block
+ * (pages()) or, when too large for a block, as memory of its own rounded up to the system's page
+ * (own()); the strings that go into blocks in new blocks, which stay counted while the blob is
+ * opened, since PHP keeps a block that it emptied counted in its reserved memory; Poly1305's
+ * pages as kept until the plaintext is made; and in each new block BIN_PAGES left to small
+ * allocations. A reader measures before each blob, so the blocks that earlier blobs left are in
+ * what it measures, and a block that PHP keeps free of them takes the next blob's strings that go
+ * into blocks (kept()). Small allocations, which PHP serves from the slots of its bins of up to
  * 3 KiB, are not counted: the nonce and tag of a blob, Poly1305's key, objects, and the small
  * allocation in which PHP lists each allocation with memory of its own. A bin without a free
- * slot takes a run of up to seven pages; that, the engine's code compiled while it reads with
- * opcache off, and other code are what the block kept free is for.
+ * slot takes a run of up to seven pages, in a new block of the count within its BIN_PAGES; that
+ * in other blocks, the engine's code compiled while it reads with opcache off, and other code are
+ * what the block kept free is for.
  */
 final class MemoryBudget {
 
@@ -81,6 +84,13 @@ final class MemoryBudget {
 	 * 82,440 bytes beside the message on PHP 8.3 and 8.4).
 	 */
 	public const int POLY1305_PAGES = 20;
+
+	/**
+	 * The pages of each new block that the count leaves to the small allocations of a read (PageSpace):
+	 * a bin without a free slot takes a run of up to seven pages, and that run can land in the block
+	 * between a blob's strings, where it cuts the run that the next string needs.
+	 */
+	public const int BIN_PAGES = 8;
 
 	/**
 	 * The first output buffer of the zstd extension (ZSTD_DStreamOutSize()), which it grows to the
@@ -480,8 +490,10 @@ final class MemoryBudget {
 				$space->put( self::pages( $bytes ) );
 			}
 		}
+		// Counted as kept until the plaintext is made: PHP lets them go before, but a small
+		// allocation in between can cut the run that they leave.
 		if ( $made++ >= $free ) {
-			$space->give_back( $space->put( self::POLY1305_PAGES ), self::POLY1305_PAGES );
+			$space->put( self::POLY1305_PAGES );
 		}
 		$plain = 0;
 		if ( ! self::in_block( $frame + 1 ) ) {
@@ -567,13 +579,12 @@ final class MemoryBudget {
 			++$placed;
 		}
 		// Poly1305's slice and the two arrays of its words, as one run of their pages: wherever it
-		// fits, the three of them fit.
+		// fits, the three of them fit. Kept until the plaintext is made, as the count keeps them.
 		$poly = str_repeat( "\0", self::POLY1305_PAGES * self::BLOCK_PAGE - 32 );
 		if ( $grew() ) {
 			return $placed;
 		}
 		++$placed;
-		unset( $poly );
 		$plain = '';
 		if ( self::in_block( $frame + 1 ) ) {
 			$plain = str_repeat( "\0", $frame + 1 );
@@ -582,7 +593,7 @@ final class MemoryBudget {
 			}
 			++$placed;
 		}
-		unset( $cipher, $stored );
+		unset( $poly, $cipher, $stored );
 		$buffers = [];
 		if ( self::decoded( $entry ) ) {
 			foreach ( self::decoder_buffers( $entry->uncompressed_length ) as $bytes ) {

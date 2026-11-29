@@ -14,8 +14,9 @@ defined( 'ABSPATH' ) || exit;
 /**
  * The new blocks of PHP's memory manager that strings made one after the other take, when the
  * blocks PHP already holds are taken to have no free page for them (MemoryBudget::blob()): a
- * string goes into the first new block that has its pages left, otherwise into a new one. In a
- * block the strings lie back to back; a string given back is always the one made last there.
+ * string goes into the first new block that has its pages left, otherwise into a new one. Each
+ * new block leaves MemoryBudget::BIN_PAGES of its pages to the small allocations that land in it
+ * between the strings, unless one string takes more of it.
  */
 final class PageSpace {
 
@@ -39,20 +40,8 @@ final class PageSpace {
 				return $number;
 			}
 		}
-		$this->left[] = MemoryBudget::BLOCK_PAGES - $pages;
+		$this->left[] = max( 0, MemoryBudget::BLOCK_PAGES - MemoryBudget::BIN_PAGES - $pages );
 		return count( $this->left ) - 1;
-	}
-
-	/**
-	 * Gives back the string made last in a block.
-	 *
-	 * @param int $block What put() returned for it.
-	 * @param int $pages Its pages.
-	 */
-	public function give_back( int $block, int $pages ): void {
-		if ( isset( $this->left[ $block ] ) ) {
-			$this->left[ $block ] += $pages;
-		}
 	}
 
 	/**

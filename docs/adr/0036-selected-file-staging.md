@@ -194,9 +194,10 @@ Final-head CI remains the merge gate.
     text of its own that names the disk, the quota and the working directory: a problem of
     the site's disk, not of the repository.
 
-- What memory decides is whether one blob can be opened (`MemoryBudget::blob()`), counted as an
-  upper bound of what PHP reserves for it in every history of its heap, and measured right
-  before the blob (`MemoryBudget::measure()`, with one block kept free, below):
+- What memory decides is whether one blob can be opened (`MemoryBudget::blob()`), measured
+  right before the blob (`MemoryBudget::measure()`). The bound is the count and the block kept
+  free beside it (below) together: the count is what the strings of opening the blob take, the
+  block what the count leaves out. The count:
   - the strings of opening it: its stored bytes from the file, its ciphertext without nonce
     and tag, Poly1305's pages (a slice of 4 KiB and two arrays of its 1,024 words, the next
     made before the last is let go, twenty pages) and its plaintext, all at once while it is
@@ -212,11 +213,14 @@ Final-head CI remains the merge gate.
     page that the system gives PHP (4 KiB on x86-64 Linux, 16 or 64 KiB on some arm64 and
     ppc64 kernels; read with `posix_sysconf()`, or measured once without the POSIX
     extension; PHP on Windows rounds to 2 MiB). The smaller strings go into new blocks of
-    2 MiB, in the order they are made and together where they fit into the 511 pages of one
-    (`PageSpace`), and those blocks stay counted while the blob is opened: PHP keeps a block
-    that it emptied in a cache of its own, counted in its reserved memory, which it does not
-    give back when asked (`gc_mem_caches()`) and from which it takes before its limit is
-    checked;
+    2 MiB, in the order they are made and together where they fit into 503 of the 511 pages of
+    one (`PageSpace`): each new block leaves 8 pages (`MemoryBudget::BIN_PAGES`) to the small
+    allocations that can land in it between the strings, a bin without a free slot taking a run
+    of up to seven pages. Poly1305's pages count as kept until the plaintext is made, although
+    PHP lets them go before: a small allocation in between can cut the run they leave. Those
+    blocks stay counted while the blob is opened: PHP keeps a block that it emptied in a cache
+    of its own, counted in its reserved memory, which it does not give back when asked
+    (`gc_mem_caches()`) and from which it takes before its limit is checked;
   - decoding takes the larger of what the decoder requires free (`Format\Compression`: twice
     the content and the 2 MiB that it keeps free) and what the buffers of the zstd extension
     that PHP has loaded take (`MemoryBudget::decoder_buffers()`, for the version that
@@ -241,13 +245,29 @@ Final-head CI remains the merge gate.
 
   Beside what it counts, a read keeps one block free (`MemoryBudget::MARGIN`, since
   2026-11-28, as the index budget and `Compression::RESERVE` keep 2 MiB): room for what the
-  count leaves out, not for errors of the count: the engine's own code compiled while it
-  reads with opcache off, the small allocations of a blob (its nonce and tag, Poly1305's key,
-  objects, the small allocation in which PHP lists each allocation with memory of its own,
-  24 bytes on PHP 8.3 to 8.5 and 32 on 8.6) and the runs of up to seven pages that PHP takes
-  for them when a bin has no free slot,
-  and other code. Without it, any of them at the boundary ends the request with PHP's fatal
-  error and no message. The price is the last block below the limit, in the windows below.
+  count leaves out: the engine's own code compiled while it reads with opcache off, the small
+  allocations of a blob (its nonce and tag, Poly1305's key, objects, the small allocation in
+  which PHP lists each allocation with memory of its own, 24 bytes on PHP 8.3 to 8.5 and 32 on
+  8.6), the runs that PHP takes for them when a bin has no free slot outside the count's new
+  blocks, and other code. Without it, any of them at the boundary ends the request with PHP's
+  fatal error and no message. The price is the last block below the limit, in the windows below.
+
+  Until 2026-11-29 the count put a blob's strings back to back into 511 pages and gave
+  Poly1305's pages back before the plaintext. The fourth review read one blob in 19,007 runs at
+  the production boundary (678,276 stored bytes, 166 pages for each string, in a heap whose
+  free pages were used up, PHP 8.3) whose peak was a block above its count and used the block
+  kept free to the byte: an allocation that the count does not see had cut the run in the block
+  that the count gave the plaintext. Poly1305's pages kept and the 8 pages for bins cost a block
+  for stored lengths of 659,425 to 696,319, 1,028,097 to 1,044,480 and 1,978,369 to 2,093,055
+  bytes, measured over the review's sweep of 115,765 index entries (no entry counts less than
+  before); full chunks, which have memory of their own, and small blobs cost nothing more.
+
+  The count stays this detailed, and is no plain bound: the review measured three copies of the
+  stored length, or the frame beside the decoder's need where that is more, and two blocks, and
+  that refuses every restore row of the windows below 2 to 4 MiB earlier than this count, and in
+  three rows more than a block below `main` (format 1's full chunks up to 96 MiB in use, `main`
+  102; format 2's compressed full chunk up to 100, `main` 104; restic's small files up to 118,
+  `main` 124).
 
 - What the budget counted from 2026-11-26 to 2026-11-28, and why it was given up. The budget
   counted a whole range: three copies of the response while it arrived (the body that
