@@ -294,6 +294,10 @@ final class Messages {
 				'message' => __( 'The restore could not write its files to the working directory.', 'backups-for-restic' ),
 				'hint'    => __( 'The disk may be full or the account over its quota, or PHP may not write there. Check the free disk space and the quota with your host and the working directory on the Environment tab, then start the restore again.', 'backups-for-restic' ),
 			],
+			'download_write'                 => [
+				'message' => __( 'The data downloaded from the repository could not be written to the plugin\'s private working directory.', 'backups-for-restic' ),
+				'hint'    => __( 'A restore and a check download each part of a pack into a private file in the working directory before they read it: up to 16 MiB at a time for a restore, about 8 MiB for a check. The disk may be full or the account over its quota, or PHP may not write there. Check the free disk space and the quota with your host and the working directory on the Environment tab, then start the job again.', 'backups-for-restic' ),
+			],
 			'restore_path_missing'           => [
 				'message' => __( 'A selected file or directory does not exist in this snapshot.', 'backups-for-restic' ),
 				'hint'    => __( 'Open the snapshot again and select the paths from its listing.', 'backups-for-restic' ),

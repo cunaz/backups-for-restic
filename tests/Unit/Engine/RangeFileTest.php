@@ -1,0 +1,307 @@
+<?php
+declare( strict_types=1 );
+
+namespace BackupsForRestic\Tests\Unit\Engine;
+
+use BackupsForRestic\Backend\Backend;
+use BackupsForRestic\Backend\ObjectType;
+use BackupsForRestic\Engine\RangeFile;
+use BackupsForRestic\Exception\BackendException;
+use BackupsForRestic\Exception\InvalidArgument;
+use BackupsForRestic\Exception\StorageFailed;
+use BackupsForRestic\Jobs\JobError;
+use BackupsForRestic\Tests\Support\InMemoryBackend;
+use BackupsForRestic\Tests\Support\TempDir;
+use PHPUnit\Framework\TestCase;
+
+/**
+ * The private file into which a restore and a check download a range of a pack (ADR 0036): it
+ * holds exactly the range or is not read, it is owner-only and made anew for each range, and a
+ * link or a leftover in its place is removed, never followed.
+ */
+final class RangeFileTest extends TestCase {
+
+	private InMemoryBackend $backend;
+	private string $directory;
+	private string $path;
+	private string $pack;
+
+	protected function setUp(): void {
+		$this->backend   = new InMemoryBackend();
+		$this->directory = TempDir::create( 'range-file' );
+		$this->path      = $this->directory . '/pack-range';
+		$this->pack      = random_bytes( 100000 );
+		$this->backend->objects['data'][ hash( 'sha256', $this->pack ) ] = $this->pack;
+	}
+
+	protected function tearDown(): void {
+		TempDir::remove( $this->directory );
+	}
+
+	private function pack_name(): string {
+		return hash( 'sha256', $this->pack );
+	}
+
+	/**
+	 * A backend that answers a download into a file with what the given closure writes there.
+	 *
+	 * @param \Closure(string, int, int): void $answer Takes the file, the offset and the length.
+	 */
+	private static function answering( \Closure $answer ): Backend {
+		return new class( $answer ) implements Backend {
+			public function __construct( private readonly \Closure $answer ) {
+			}
+
+			public function create(): void {
+			}
+
+			public function size( ObjectType $type, string $name ): ?int {
+				return null;
+			}
+
+			public function load( ObjectType $type, string $name, int $offset = 0, ?int $length = null ): string {
+				throw new \LogicException( 'A range goes into the file.' );
+			}
+
+			public function load_to_file( ObjectType $type, string $name, int $offset, int $length, string $file ): void {
+				( $this->answer )( $file, $offset, $length );
+			}
+
+			public function save( ObjectType $type, string $name, string $body ): void {
+			}
+
+			public function delete( ObjectType $type, string $name ): void {
+			}
+
+			public function list( ObjectType $type ): array {
+				return [];
+			}
+
+			public function list_to_file( ObjectType $type, string $file ): void {
+			}
+		};
+	}
+
+	/**
+	 * Asserts that a download into the file fails as a storage error of the private directory.
+	 *
+	 * @param \Closure(): mixed $download What downloads.
+	 * @param string           $message  What the error says.
+	 */
+	private static function assert_refused( \Closure $download, string $message ): StorageFailed {
+		try {
+			$download();
+		} catch ( StorageFailed $error ) {
+			self::assertSame( $message, $error->getMessage() );
+			self::assertSame( RangeFile::WRITE_FAILED, JobError::from_throwable( $error )->code, 'The disk of the site, not the repository.' );
+			return $error;
+		}
+		self::fail( 'The download must be refused.' );
+	}
+
+	/**
+	 * Asserts that no byte can be read: no range is open, so every byte lies outside it.
+	 */
+	private static function assert_unreadable( RangeFile $file ): void {
+		try {
+			$file->read( 0, 1 );
+			self::fail( 'Nothing may be read without a range.' );
+		} catch ( InvalidArgument $error ) {
+			self::assertSame( 'Bytes outside the downloaded range were asked for.', $error->getMessage() );
+		}
+	}
+
+	public function test_a_range_is_downloaded_into_an_owner_only_file_and_read_back_exactly(): void {
+		$file = new RangeFile( $this->path );
+		$file->load( $this->backend, $this->pack_name(), 1000, 50000 );
+		self::assertSame( 0600, fileperms( $this->path ) & 0777 );
+		self::assertSame( 50000, filesize( $this->path ) );
+		self::assertSame( substr( $this->pack, 1000, 10 ), $file->read( 0, 10 ) );
+		self::assertSame( substr( $this->pack, 50990, 10 ), $file->read( 49990, 10 ) );
+		self::assertSame( substr( $this->pack, 1000, 50000 ), $file->read( 0, 50000 ) );
+		$context = hash_init( 'sha256' );
+		$file->hash( $context );
+		self::assertSame( hash( 'sha256', substr( $this->pack, 1000, 50000 ) ), hash_final( $context ) );
+		// The next range replaces it.
+		$file->load( $this->backend, $this->pack_name(), 0, 7 );
+		self::assertSame( 7, filesize( $this->path ) );
+		self::assertSame( substr( $this->pack, 0, 7 ), $file->read( 0, 7 ) );
+		$file->remove();
+		self::assertFileDoesNotExist( $this->path );
+	}
+
+	public function test_no_byte_outside_the_range_is_read(): void {
+		$file = new RangeFile( $this->path );
+		$file->load( $this->backend, $this->pack_name(), 1000, 50000 );
+		foreach ( [ [ 49991, 10 ], [ -1, 2 ], [ 0, 0 ], [ 50000, 1 ] ] as [ $offset, $length ] ) {
+			try {
+				$file->read( $offset, $length );
+				self::fail( 'Bytes outside the range must not be read.' );
+			} catch ( InvalidArgument $error ) {
+				self::assertSame( 'Bytes outside the downloaded range were asked for.', $error->getMessage() );
+			}
+		}
+	}
+
+	public function test_after_a_short_answer_nothing_is_read_from_the_file(): void {
+		$file = new RangeFile( $this->path );
+		try {
+			$file->load( $this->backend, $this->pack_name(), 90000, 20000 );
+			self::fail( 'A short answer must be refused.' );
+		} catch ( BackendException $error ) {
+			self::assertSame( 'The server did not return the number of bytes that were requested.', $error->getMessage() );
+		}
+		self::assert_unreadable( $file );
+		$file->remove();
+		self::assertFileDoesNotExist( $this->path );
+	}
+
+	public function test_a_file_that_does_not_hold_exactly_the_range_after_the_download_is_not_read(): void {
+		foreach ( [ -1, 1 ] as $more ) {
+			$file = new RangeFile( $this->path );
+			self::assert_refused(
+				fn () => $file->load(
+					self::answering(
+						fn ( string $path, int $offset, int $length ) => file_put_contents( $path, substr( $this->pack, $offset, $length + $more ) )
+					),
+					$this->pack_name(),
+					0,
+					1000
+				),
+				'The downloaded range is not the file that was written.'
+			);
+			self::assert_unreadable( $file );
+		}
+	}
+
+	public function test_a_link_or_a_second_name_in_place_of_the_written_file_is_not_read(): void {
+		$other = $this->directory . '/other';
+		file_put_contents( $other, str_repeat( 'o', 1000 ) );
+		$file = new RangeFile( $this->path );
+		self::assert_refused(
+			fn () => $file->load(
+				self::answering(
+					static function ( string $path ) use ( $other ): void {
+						unlink( $path );
+						symlink( $other, $path );
+					}
+				),
+				$this->pack_name(),
+				0,
+				1000
+			),
+			'The downloaded range cannot be opened.'
+		);
+		self::assertSame( str_repeat( 'o', 1000 ), file_get_contents( $other ) );
+		self::assert_refused(
+			fn () => $file->load(
+				self::answering(
+					function ( string $path, int $offset, int $length ) use ( $other ): void {
+						file_put_contents( $path, substr( $this->pack, $offset, $length ) );
+						unlink( $other );
+						link( $path, $other );
+					}
+				),
+				$this->pack_name(),
+				0,
+				1000
+			),
+			'The downloaded range is not the file that was written.'
+		);
+	}
+
+	public function test_a_write_that_fails_is_a_storage_error_of_its_own(): void {
+		$file  = new RangeFile( $this->path );
+		$error = self::assert_refused(
+			static fn () => $file->load(
+				self::answering(
+					static function (): void {
+						StorageFailed::raise( 'The downloaded answer could not be written completely.' );
+					}
+				),
+				'pack',
+				0,
+				1000
+			),
+			'The next range of the pack could not be written to the private working directory.'
+		);
+		self::assertSame( 'The downloaded answer could not be written completely.', $error->getPrevious()?->getMessage() );
+	}
+
+	public function test_without_free_space_for_the_range_nothing_is_downloaded(): void {
+		$file  = new RangeFile( $this->path, static fn (): float => 49999.0 );
+		$error = self::assert_refused( fn () => $file->load( $this->backend, $this->pack_name(), 0, 50000 ), 'The private working directory has no free space for the next range of the pack.' );
+		self::assertSame( 50000, $error->context()['bytes'] ?? null );
+		self::assertSame( 0, $this->backend->requests, 'Nothing was asked of the server.' );
+		self::assertFileDoesNotExist( $this->path );
+		// Free space that the host does not report, or reports as no number, is not a refusal.
+		foreach ( [ false, -1.0, NAN, -INF ] as $figure ) {
+			$unknown = new RangeFile( $this->path, static fn (): float|false => $figure );
+			$unknown->load( $this->backend, $this->pack_name(), 0, 50000 );
+			self::assertSame( 50000, filesize( $this->path ) );
+			$unknown->remove();
+		}
+		$enough = new RangeFile( $this->path, static fn (): float => 50000.0 );
+		$enough->load( $this->backend, $this->pack_name(), 0, 50000 );
+		self::assertSame( substr( $this->pack, 0, 50000 ), $enough->read( 0, 50000 ) );
+	}
+
+	public function test_a_link_in_place_of_the_file_is_removed_and_not_followed(): void {
+		$outside = TempDir::create( 'range-file-outside' );
+		try {
+			file_put_contents( $outside . '/kept', 'not to be written' );
+			symlink( $outside . '/kept', $this->path );
+			$file = new RangeFile( $this->path );
+			$file->load( $this->backend, $this->pack_name(), 0, 1000 );
+			self::assertFalse( is_link( $this->path ) );
+			self::assertSame( substr( $this->pack, 0, 1000 ), file_get_contents( $this->path ) );
+			self::assertSame( 'not to be written', file_get_contents( $outside . '/kept' ) );
+			// A link to nowhere, as a killed request can leave one, is removed as well.
+			$file->remove();
+			symlink( $outside . '/gone', $this->path );
+			RangeFile::discard( $this->path );
+			self::assertFalse( is_link( $this->path ) );
+			self::assertFileDoesNotExist( $outside . '/gone' );
+		} finally {
+			TempDir::remove( $outside );
+		}
+	}
+
+	public function test_what_a_killed_request_left_is_replaced_by_a_new_owner_only_file(): void {
+		file_put_contents( $this->path, str_repeat( 'l', 300000 ) );
+		chmod( $this->path, 0644 );
+		$left = fopen( $this->path, 'rb' );
+		self::assertNotFalse( $left );
+		try {
+			$file = new RangeFile( $this->path );
+			$file->load( $this->backend, $this->pack_name(), 10, 100 );
+			clearstatcache();
+			self::assertSame( 0600, fileperms( $this->path ) & 0777 );
+			self::assertSame( substr( $this->pack, 10, 100 ), file_get_contents( $this->path ) );
+			// Made anew, not written into: the file that was left has no name any more and its bytes.
+			self::assertSame( 0, fstat( $left )['nlink'] ?? null );
+			self::assertSame( str_repeat( 'l', 300000 ), stream_get_contents( $left ) );
+		} finally {
+			fclose( $left );
+		}
+	}
+
+	public function test_a_directory_in_place_of_the_file_is_refused(): void {
+		mkdir( $this->path, 0700 );
+		$file = new RangeFile( $this->path );
+		self::assert_refused( fn () => $file->load( $this->backend, $this->pack_name(), 0, 10 ), 'The file of an earlier range of a pack cannot be removed.' );
+		self::assertDirectoryExists( $this->path );
+		self::assertSame( 0, $this->backend->requests );
+	}
+
+	public function test_removing_closes_and_deletes_the_file_and_may_be_repeated(): void {
+		$file = new RangeFile( $this->path );
+		$file->remove();
+		$file->load( $this->backend, $this->pack_name(), 0, 10 );
+		$file->remove();
+		self::assertFileDoesNotExist( $this->path );
+		$file->remove();
+		RangeFile::discard( $this->path );
+		self::assert_unreadable( $file );
+	}
+}
