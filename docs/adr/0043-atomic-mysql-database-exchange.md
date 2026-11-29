@@ -844,6 +844,16 @@ the names of `database_left` and of `database_rebuilt`. While a job has any:
   another database or server than the one that held them, where it cannot see them: the names
   are then deleted with the plugin's files.
 
+A name that the listing does not show is gone only where the server says so: a query of the
+table fails with `ER_NO_SUCH_TABLE` (1146). The listing (`information_schema.TABLES`) shows only
+the tables that the session's account has a privilege on, so an account whose grants are on
+single tables sees none of the others, and the server refuses it a query of such a table with
+`ER_TABLEACCESS_DENIED_ERROR` (1142) whether or not the table is there; any other answer says
+nothing either. The heartbeat then keeps the names, and uninstall refuses with
+`database_tables_left` (since 2026-11-30; before, a listing that showed none of them let the
+names go and uninstall go on while the tables were there). Where the site uses another database
+or server, the query fails with 1146 as well, and uninstall goes on as before.
+
 The names are let go (`database_left_done`) only when the heartbeat, connected to the database
 and the server that held them, sees none of them there, or when the administrator marks them as
 taken care of (`POST /database-changes/{id}/left-done`,

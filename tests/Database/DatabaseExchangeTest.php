@@ -4055,4 +4055,65 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertIsInt( $saved->data['database_foreign'] ?? null );
 		self::assertArrayNotHasKey( 'database_unreadable', $saved->data );
 	}
+
+	public function test_an_account_whose_grants_are_on_single_tables_lets_no_names_go_and_uninstall_refuses(): void {
+		$this->mysql_only();
+		$user     = 'bfr_narrow_' . bin2hex( random_bytes( 5 ) );
+		$host     = $this->admin->rows( "SELECT SUBSTRING_INDEX(USER(), '@', -1) AS host" )[0]['host'];
+		$account  = "'" . $user . "'@'" . $host . "'";
+		$password = bin2hex( random_bytes( 24 ) );
+		$endpoint = getenv( 'BFR_TEST_MYSQL_HOST' );
+		$endpoint = is_string( $endpoint ) && '' !== $endpoint ? $endpoint : 'localhost';
+		$table    = '_bfr_r_' . str_repeat( '4', 32 ) . '_t0';
+		$this->db->execute( 'CREATE TABLE `' . $table . '` (id INT PRIMARY KEY) ENGINE=InnoDB' );
+		$this->admin->execute( 'CREATE USER ' . $account . " IDENTIFIED BY '" . $password . "'" );
+		try {
+			// Grants on single tables of the site, none on the table that the cleanup left: the
+			// listing of the tables shows only those, and a query of any other is refused.
+			$this->admin->execute( 'GRANT SELECT, INSERT, UPDATE, DELETE ON `' . $this->database . '`.`wp_options` TO ' . $account );
+			$narrow           = new Direct( new \mysqli( $endpoint, $user, $password, $this->database ) );
+			$which            = new \ArrayObject( [ 'narrow' => true ] );
+			$direct           = $this->direct;
+			$services         = $this->services( null, null, static fn (): Direct => $which['narrow'] ? $narrow : $direct );
+			$facts            = ( new SwapCatalog( $direct ) )->facts();
+			$job              = new Job( '20260101T000000Z-aaaaaa', JobType::DatabaseApply, 'manual', $services['clock']->seconds );
+			$job->state       = JobState::Succeeded;
+			$job->finished_at = $services['clock']->seconds;
+			$job->data        = [
+				'restore'          => $services['source']->id,
+				'database_left'    => [ $table ],
+				'database_left_on' => [
+					'database' => $facts['database'],
+					'server'   => $facts['uuid'],
+				],
+			];
+			$services['jobs']->save( $job );
+			$released = static fn (): bool => isset( $services['jobs']->get( $job->id )?->data['database_left_done'] );
+			// Before, the listing that showed none of them let the names go, and uninstall went on.
+			self::assertTrue( $services['changes']->expire( false, microtime( true ) + 30 ) );
+			self::assertFalse( $released() );
+			try {
+				$services['changes']->expire( true, microtime( true ) + 30 );
+				self::fail( 'Uninstall went on while a table that a cleanup left is there.' );
+			} catch ( JobConflict $refused ) {
+				self::assertSame(
+					[
+						'job'  => $job->id,
+						'code' => 'database_tables_left',
+					],
+					$refused->context()
+				);
+			}
+			// Once the table is gone, that account still cannot tell; one that sees the database lets the names go.
+			$this->db->execute( 'DROP TABLE `' . $table . '`' );
+			self::assertTrue( $services['changes']->expire( false, microtime( true ) + 30 ) );
+			self::assertFalse( $released() );
+			$which['narrow'] = false;
+			self::assertTrue( $services['changes']->expire( false, microtime( true ) + 30 ) );
+			self::assertTrue( $released() );
+			self::assertTrue( $services['changes']->expire( true, microtime( true ) + 30 ), 'Uninstall goes on.' );
+		} finally {
+			$this->admin->execute( 'DROP USER ' . $account );
+		}
+	}
 }

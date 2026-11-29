@@ -10,6 +10,7 @@ declare( strict_types=1 );
 namespace BackupsForRestic\Jobs\Apply;
 
 use BackupsForRestic\Crypto\RandomSource;
+use BackupsForRestic\Database\Dump\SqlFormatter;
 use BackupsForRestic\Database\Restore\Connection;
 use BackupsForRestic\Database\Restore\Continuity;
 use BackupsForRestic\Database\Restore\ExchangePlan;
@@ -1423,13 +1424,45 @@ final readonly class DatabaseChanges implements StepProvider {
 	}
 
 	/**
+	 * Whether the connected database says of each of these tables, none of which the listing of
+	 * its tables showed (present()), that it does not exist (ER_NO_SUCH_TABLE, 1146). The listing
+	 * shows only the tables that the session's account has a privilege on: an account whose
+	 * grants are on single tables sees none of the others, and the server refuses it a query of
+	 * such a table with another error (ER_TABLEACCESS_DENIED_ERROR, 1142), whether or not the
+	 * table is there. A query that answers, or fails otherwise, says nothing of the kind, and the
+	 * table may be there. Until 2026-11-30 a listing that showed none of them was taken for their
+	 * absence.
+	 *
+	 * @param Connection   $connection Current SQL session.
+	 * @param list<string> $tables Names of private tables, none of which the listing showed.
+	 * @return bool Whether the server says of every one that it does not exist.
+	 */
+	private static function gone( Connection $connection, array $tables ): bool {
+		foreach ( $tables as $table ) {
+			try {
+				$connection->rows( 'SELECT 1 FROM ' . SqlFormatter::identifier( $table ) . ' LIMIT 0' );
+				return false;
+			} catch ( DatabaseFailed $refused ) {
+				// The site's connection names the error number errno, a direct one code.
+				$context = $refused->context();
+				if ( 1146 !== ( $context['errno'] ?? $context['code'] ?? null ) ) {
+					return false;
+				}
+			}
+		}
+		return true;
+	}
+
+	/**
 	 * Refuses uninstall while a private table that a cleanup left and that its job names is in
-	 * the connected database: deleting the plugin would leave it with no record that names it.
-	 * The refusal names the newest such job. Where none of them is there, uninstall goes on,
-	 * also where the site is connected to another database or server than the one that held
-	 * them, where they cannot be seen: their names are deleted with the plugin's files. Until
-	 * 2026-11-29 uninstall refused only while the binding of such tables was there, which the
-	 * heartbeat's expiry forgets in the save that names them.
+	 * the connected database, or may be: deleting the plugin would leave it with no record that
+	 * names it. The refusal names the newest such job. Where none of them is there, uninstall
+	 * goes on, also where the site is connected to another database or server than the one that
+	 * held them: their names are deleted with the plugin's files. A table that the listing does
+	 * not show is there no longer only where the server says so (gone()); until 2026-11-30 an
+	 * account whose grants are on single tables, which sees none of them, let uninstall go on
+	 * while they were there. Until 2026-11-29 uninstall refused only while the binding of such
+	 * tables was there, which the heartbeat's expiry forgets in the save that names them.
 	 *
 	 * @return JobConflict|null The refusal, with the job and the code database_tables_left, or null.
 	 * @throws DatabaseFailed If the server cannot list its tables.
@@ -1440,9 +1473,10 @@ final readonly class DatabaseChanges implements StepProvider {
 		if ( [] === $named ) {
 			return null;
 		}
-		$present = self::present( ( $this->connection )(), array_unique( array_merge( ...array_column( $named, 1 ) ) ) );
+		$connection = ( $this->connection )();
+		$present    = self::present( $connection, array_unique( array_merge( ...array_column( $named, 1 ) ) ) );
 		foreach ( $named as [ $job, $tables ] ) {
-			if ( [] !== array_intersect_key( array_flip( $tables ), $present ) ) {
+			if ( [] !== array_intersect_key( array_flip( $tables ), $present ) || ! self::gone( $connection, $tables ) ) {
 				return new JobConflict(
 					'Private tables that the cleanup of a database restore left are still in the database.',
 					[
@@ -1461,7 +1495,7 @@ final readonly class DatabaseChanges implements StepProvider {
 	 * left_place()), so that the job history can prune their job again: the job records when.
 	 * A job whose tables were in another database or on another server keeps their names, since
 	 * absence from here proves nothing, and so does every job where the server cannot be asked
-	 * now: a later heartbeat looks again.
+	 * now, or does not say that its tables are gone (gone()): a later heartbeat looks again.
 	 *
 	 * @throws StorageFailed If the jobs cannot be listed or a job cannot be saved.
 	 */
@@ -1486,7 +1520,7 @@ final readonly class DatabaseChanges implements StepProvider {
 			return;
 		}
 		foreach ( $here as [ $job, $tables ] ) {
-			if ( [] !== array_intersect_key( array_flip( $tables ), $present ) ) {
+			if ( [] !== array_intersect_key( array_flip( $tables ), $present ) || ! self::gone( $connection, $tables ) ) {
 				continue;
 			}
 			$job->data['database_left_done'] = [

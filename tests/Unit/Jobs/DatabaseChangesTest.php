@@ -25,6 +25,7 @@ use BackupsForRestic\Support\Redactor;
 use BackupsForRestic\Tests\Support\FixedRandom;
 use BackupsForRestic\Tests\Support\FrozenClock;
 use BackupsForRestic\Tests\Support\TempDir;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -1132,7 +1133,8 @@ final class DatabaseChangesTest extends TestCase {
 
 	/**
 	 * A MySQL server that answers who it is and which of the tables asked about it holds, at most
-	 * as many as the query's limit, and records the names that it was asked about.
+	 * as many as the query's limit, and records the names that it was asked about. A query of a
+	 * table that it does not hold fails as the site's connection reports a table that is not there.
 	 *
 	 * @param list<string>              $present Tables that it holds.
 	 * @param \ArrayObject<int, string> $asked Names asked about, in order.
@@ -1153,6 +1155,12 @@ final class DatabaseChangesTest extends TestCase {
 						$this->asked[] = $name;
 					}
 					return array_slice( array_map( static fn ( string $name ): array => [ 'TABLE_NAME' => $name ], array_values( array_intersect( $names, $this->present ) ) ), 0, (int) $in[2] );
+				}
+				if ( 1 === preg_match( '/\ASELECT 1 FROM `([^`]+)` LIMIT 0\z/', $sql, $probe ) ) {
+					if ( in_array( $probe[1], $this->present, true ) ) {
+						return [];
+					}
+					DatabaseFailed::raise( "Table 'site." . $probe[1] . "' doesn't exist", [ 'errno' => 1146 ] );
 				}
 				return $this->identity->rows( $sql );
 			}
@@ -1333,6 +1341,81 @@ final class DatabaseChangesTest extends TestCase {
 			$this->jobs->get( $job->id )?->data['database_left_done'] ?? null
 		);
 		self::assertSame( [], $changes->left_listed() );
+	}
+
+	/**
+	 * What a server answers to a query of a table that the listing of its tables did not show.
+	 *
+	 * @return iterable<string,array{\Closure():array<int,mixed>,bool}>
+	 */
+	public static function unlisted_tables(): iterable {
+		yield 'it is not there, on the site\'s connection' => [ static fn (): array => DatabaseFailed::raise( 'Table doesn\'t exist', [ 'errno' => 1146 ] ), true ];
+		yield 'it is not there, on a connection of its own' => [ static fn (): array => DatabaseFailed::raise( 'Table doesn\'t exist', [ 'code' => 1146 ] ), true ];
+		yield 'the account may not query it' => [ static fn (): array => DatabaseFailed::raise( 'SELECT command denied', [ 'errno' => 1142 ] ), false ];
+		yield 'the account may not query it, on a connection of its own' => [ static fn (): array => DatabaseFailed::raise( 'SELECT command denied', [ 'code' => 1142 ] ), false ];
+		yield 'a failure that names no error' => [ static fn (): array => DatabaseFailed::raise( 'The database restore connection is no longer usable.' ), false ];
+		yield 'it answers' => [ static fn (): array => [], false ];
+	}
+
+	/**
+	 * @param \Closure():array<int,mixed> $answer What the server answers to the query of the table.
+	 * @param bool                        $gone Whether that says that the table is not there.
+	 */
+	#[DataProvider( 'unlisted_tables' )]
+	public function test_a_table_that_the_listing_does_not_show_is_gone_only_where_the_server_says_so( \Closure $answer, bool $gone ): void {
+		$table = '_bfr_r_' . str_repeat( 'a', 32 ) . '_t0';
+		$job   = $this->owner(
+			'20260101T000001Z-aaaaaa',
+			[
+				'database_left'    => [ $table ],
+				'database_left_on' => [
+					'database' => 'site',
+					'server'   => self::UUID,
+				],
+			]
+		);
+		// The listing shows none of the tables, as for an account whose grants are on single tables.
+		$identity = $this->server();
+		$server   = new class( $identity, $table, $answer ) implements Connection {
+			public function __construct( private Connection $identity, private string $table, private \Closure $answer ) {}
+
+			public function rows( string $sql ): array {
+				if ( str_starts_with( $sql, 'SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (' ) ) {
+					return [];
+				}
+				if ( 'SELECT 1 FROM `' . $this->table . '` LIMIT 0' === $sql ) {
+					return ( $this->answer )();
+				}
+				return $this->identity->rows( $sql );
+			}
+
+			public function execute( string $sql ): int {
+				throw new \LogicException( 'No statement may change this server: ' . $sql );
+			}
+		};
+		$changes  = $this->changes( $server );
+		self::assertTrue( $changes->expire( false, microtime( true ) + 5 ) );
+		$saved = $this->jobs->get( $job->id );
+		self::assertNotNull( $saved );
+		// Before, a listing that showed none of them let their names go, and uninstall went on.
+		self::assertSame( $gone, isset( $saved->data['database_left_done'] ) );
+		if ( $gone ) {
+			self::assertTrue( $changes->expire( true, microtime( true ) + 5 ) );
+			return;
+		}
+		self::assertSame( [ $job->id ], array_column( $changes->left_listed(), 'job' ) );
+		try {
+			$changes->expire( true, microtime( true ) + 5 );
+			self::fail( 'Uninstall went on while the tables may be there.' );
+		} catch ( JobConflict $refused ) {
+			self::assertSame(
+				[
+					'job'  => $job->id,
+					'code' => 'database_tables_left',
+				],
+				$refused->context()
+			);
+		}
 	}
 
 	public function test_each_job_that_names_left_tables_is_let_go_or_refuses_uninstall_by_its_own_tables(): void {
