@@ -148,7 +148,8 @@ final class Cron {
 	 * the only one that comes. Another tick can hold the runner meanwhile: the tick that entered
 	 * maintenance until it ends, a tick of a request from before maintenance, which finds the job
 	 * in maintenance and ends, or work under the runner lock after a tick, as the heartbeat's
-	 * notifier and cleanup of previews. So the admitted request asks again every 50 milliseconds for as
+	 * notifier and cleanup of previews (which a heartbeat whose tick left the site in maintenance
+	 * leaves for the next one). So the admitted request asks again every 50 milliseconds for as
 	 * long as the job awaits an attempt (DatabaseChanges::awaits_attempt()) and its marker holds
 	 * the site: at most the window of the maintenance, after which no attempt could begin. No
 	 * attempt runs while it waits, so its session holds nothing up; its time limit covers the
@@ -297,8 +298,19 @@ final class Cron {
 			self::exclusively( $container, static fn () => self::probe_append_only( $container, time() ) );
 			self::start_due( $container, time() );
 		}
-		if ( null !== $container->jobs()->active() ) {
+		$active = $container->jobs()->active();
+		if ( null !== $active ) {
 			self::tick( $container );
+			$after = $container->jobs()->get( $active->id );
+			if ( null !== $after && in_array( DatabaseChanges::exchange( $after ), [ 'maintenance', 'exchanging' ], true ) ) {
+				// The site is in maintenance for a database exchange, and the request that WordPress
+				// starts in it waits for the runner. The work below takes it again, the notifier
+				// with mail and webhooks, the previews with tables to drop, and keeps this request's
+				// session open, which the attempt waits for: it waits for the next heartbeat. Before
+				// the tick it would hold up the job instead, and the notifier would report the state
+				// from before the tick.
+				return;
+			}
 		}
 		self::exclusively( $container, static fn () => $container->notifier()->heartbeat( time() ) );
 		self::expire_staging( $container );

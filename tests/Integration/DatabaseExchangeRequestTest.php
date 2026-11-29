@@ -1298,6 +1298,67 @@ final class DatabaseExchangeRequestTest extends TestCase {
 	}
 
 	/**
+	 * The heartbeat as the tick that enters maintenance, with a notifier that takes seven seconds,
+	 * as one with slow mail does. Where its tick left the site in maintenance for an exchange, the
+	 * heartbeat leaves the notifier, the expiry of staging and the cleanup of previews for the next
+	 * one: the request that the entry sent gets the runner at once, and the exchange runs within
+	 * seconds. Before, the notifier took the runner again after the tick, the request that the
+	 * entry sent gave up after five seconds, and the site stayed in maintenance for a minute without
+	 * an exchange.
+	 *
+	 * @param array{snapshot:string,restore:string} $setup Backup and rehearsal.
+	 */
+	#[Depends( 'test_a_backup_and_its_rehearsal_without_the_plugin_of_the_earlier_site' )]
+	#[Depends( 'test_an_entry_reads_once_whether_the_site_requests_itself_and_sends_the_request_that_it_counts_on' )]
+	public function test_a_heartbeat_whose_tick_entered_maintenance_leaves_the_runner_to_the_request_that_runs_the_exchange( array $setup ): void {
+		self::settings( 'off' );
+		self::heartbeat_away();
+		$apply = null;
+		$slow  = [];
+		try {
+			[ $apply ] = self::confirm( '/restores/' . $setup['restore'] . '/database/apply', '/restores/' . $setup['restore'] . '/database/plan' );
+			$deadline  = time() + 900;
+			do {
+				// A cron service drives the import; with chaining off the job comes to wait at its exchange.
+				TestSite::heartbeat();
+				$document = TestSite::job_document( $apply );
+			} while ( ! isset( $document['data']['database_waiting_since'] ) && 'running' === ( $document['state'] ?? 'running' ) && time() < $deadline );
+			self::assertArrayHasKey( 'database_waiting_since', $document['data'], (string) json_encode( $document['error'] ?? null ) );
+			// Chaining on, and a request that the plugin sent to the site itself arrives, as one does
+			// where the chain ran earlier in the job; it finds the runner held and ticks nothing.
+			self::settings( 'auto' );
+			$lock = fopen( TestSite::private_dir() . '/runner.lock', 'c' );
+			self::assertIsResource( $lock );
+			self::assertTrue( flock( $lock, LOCK_EX ) );
+			try {
+				TestSite::php( 'BackupsForRestic\WordPress\Cron::chain( new BackupsForRestic\WordPress\Container( WP_PLUGIN_DIR . "/" . $arguments[0] ) );', [ TestSite::PLUGIN ] );
+				sleep( 3 );
+			} finally {
+				flock( $lock, LOCK_UN );
+				fclose( $lock );
+			}
+			TestSite::slow_notifier( true );
+			// The cron service's next request runs the heartbeat, whose tick enters maintenance.
+			TestSite::heartbeat();
+			$deadline = time() + 120;
+			do {
+				sleep( 1 );
+				$document = TestSite::job_document( $apply );
+			} while ( 'running' === ( $document['state'] ?? 'running' ) && time() < $deadline );
+		} finally {
+			$slow = TestSite::slow_notifier( false );
+			self::recover( $apply );
+			self::settings( self::$chaining );
+		}
+		self::assertSame( 'succeeded', $document['state'], (string) json_encode( $document['error'] ?? null ) );
+		$log = self::messages( $apply );
+		self::assertStringContainsString( '"driver":"loopback","chained":true', $log );
+		self::assertSame( 1, preg_match( '/The database exchange ran in a request that WordPress started in maintenance\.".*"seconds":([0-9.]+)/', $log, $ran ), $log );
+		self::assertLessThan( 10.0, (float) $ran[1], 'The site was in maintenance for seconds, not a minute.' );
+		self::assertSame( [], $slow, 'The heartbeat whose tick entered maintenance left its notifier for the next heartbeat.' );
+	}
+
+	/**
 	 * A request to wp-cron.php that carries the key of the plugin's last request to the site itself
 	 * shows that the site requests itself, for a job, only where it arrived after the job was
 	 * confirmed, as every other arrival: one that arrived before and ticks a job confirmed since

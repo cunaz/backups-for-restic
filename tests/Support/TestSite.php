@@ -428,6 +428,23 @@ final class TestSite {
 		self::flag( 'bfr-arrival-read-once', $active );
 	}
 
+	/**
+	 * Lets the plugin's notifier take seven seconds, once, in a WP-Cron request that the maintenance
+	 * of a database exchange did not admit while the site is in it, as a notifier with slow mail.
+	 * Or stops doing so. Returns when that happened, if it did, from the record of the test site.
+	 *
+	 * @return list<float> Times at which the notifier was slow.
+	 */
+	public static function slow_notifier( bool $active ): array {
+		$log = self::root() . '/wp-content/bfr-slow-notifier.log';
+		if ( $active && is_file( $log ) ) {
+			unlink( $log );
+		}
+		self::flag( 'bfr-slow-notifier', $active );
+		$lines = @file( $log, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES );
+		return array_map( static fn ( string $line ): float => (float) $line, false === $lines ? [] : $lines );
+	}
+
 	/** Creates or removes a flag file of the test site's must-use plugin. */
 	private static function flag( string $name, bool $active ): void {
 		$flag = self::root() . '/wp-content/' . $name;

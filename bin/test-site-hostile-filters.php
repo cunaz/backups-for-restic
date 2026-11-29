@@ -32,6 +32,10 @@
  * request to the site itself reads as gone after its first reading in a request, as a transient
  * that an object cache evicted would.
  *
+ * While wp-content/bfr-slow-notifier exists, the plugin's notifier takes seven seconds to read
+ * its option in a WP-Cron request that the maintenance of a database exchange did not admit, while
+ * the site is in that maintenance, as a notifier with slow mail would: once, and the flag goes.
+ *
  * @package BackupsForRestic
  */
 
@@ -106,6 +110,21 @@ if ( is_file( WP_CONTENT_DIR . '/bfr-arrival-read-once' ) ) {
 			return 1 === ++$reads ? $value : false;
 		}
 	);
+}
+
+if ( is_file( WP_CONTENT_DIR . '/bfr-slow-notifier' ) ) {
+	$bfr_slow_notifier = static function ( $value ) {
+		if ( is_file( WP_CONTENT_DIR . '/bfr-slow-notifier' ) && wp_doing_cron() && is_file( ABSPATH . '.maintenance' ) && class_exists( BackupsForRestic\WordPress\FileMaintenanceGate::class ) && null === BackupsForRestic\WordPress\FileMaintenanceGate::admitted_for() ) {
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink -- Development tooling of the test site.
+			unlink( WP_CONTENT_DIR . '/bfr-slow-notifier' );
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents -- Development tooling of the test site.
+			file_put_contents( WP_CONTENT_DIR . '/bfr-slow-notifier.log', sprintf( "%.6F slow\n", microtime( true ) ), FILE_APPEND | LOCK_EX );
+			sleep( 7 );
+		}
+		return $value;
+	};
+	add_filter( 'option_backups_for_restic_notifications', $bfr_slow_notifier );
+	add_filter( 'default_option_backups_for_restic_notifications', $bfr_slow_notifier );
 }
 
 if ( ! is_file( WP_CONTENT_DIR . '/bfr-hostile-filters' ) ) {
