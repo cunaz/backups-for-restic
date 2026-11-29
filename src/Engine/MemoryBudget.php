@@ -36,29 +36,20 @@ defined( 'ABSPATH' ) || exit;
  * pack size is chosen, it looks at the reserved memory, after PHP has given back the blocks
  * that are free altogether, as PHP itself does before it gives up.
  *
- * A restore and a check read stored blobs beside the index, in ranges of a pack. What reading
- * a range takes follows from the copies that exist at once (ADR 0036): the response while it
- * arrives, and then, blob by blob, the range beside what opening the blob takes. The range is
- * let go when its last blob is taken out of it. A reader measures the memory left before a
- * download (measure()) and makes its range smaller when it does not fit, down to one blob
- * (RangePlan).
- *
- * Each copy is counted as what PHP reserves for it (reserves()), not by its length. A string
- * too large for one of PHP's blocks of 2 MiB gets memory of its own, rounded up to the
- * system's page. The smaller strings of a step go into new blocks, together where they fit,
- * unless PHP has free pages for them in the blocks it holds; whether it has is not a figure
- * PHP reports (the gap between the memory reserved and the memory in use is mostly free slots
- * of small allocations), so when the new blocks would not fit, PHP is asked (placed()). A
- * compressed blob is decoded only when the decoder finds what it requires free beside the
- * memory in use (decoding()). Nothing else is counted: no block per step, and no pages for the
- * small allocations of a step, such as the headers of a response or the nonce and tag of a
- * blob, for which PHP found room in the blocks it holds in every state of its allocator that
- * the memory tests produce (ReadMemoryTest). Beside what it counts, a read keeps one block
- * free (MARGIN), since the count is off by a block in some heaps. The memory that other code
- * takes while a response arrives cannot be counted beforehand. A reader looks
- * once the range has arrived: when it arrived alone (arrived_alone()), the plan holds;
- * otherwise it measures again before each blob (rest()) and refuses one that no longer fits
- * instead of running into PHP's limit (ADR 0036).
+ * A restore and a check read stored blobs from a private file into which their range of a
+ * pack was downloaded (Backend::load_to_file(), ADR 0036): no range is ever a PHP string. What
+ * memory decides is whether one blob can be opened (blob()), counted as an upper bound of what
+ * PHP reserves for it in every history of its heap: each string at most what PHP asks its
+ * memory manager for (string_size()), in the pages of a block (pages()) or, when too large
+ * for a block, as memory of its own rounded up to the system's page (own()); the strings that
+ * go into blocks in new blocks, which stay counted while the blob is opened, since PHP keeps a
+ * block that it emptied counted in its reserved memory; and beside that one block free
+ * (MARGIN). A reader measures before each blob, so the blocks that earlier blobs left are in
+ * what it measures. Small allocations, which PHP serves from the slots of its bins of up to
+ * 3 KiB, are not counted: the nonce and tag of a blob, Poly1305's key, objects, and the entry of
+ * three words in which PHP lists each allocation with memory of its own. A bin without a free
+ * slot takes a run of up to seven pages; that, the engine's code compiled while it reads with
+ * opcache off, and other code are what the block kept free is for.
  */
 final class MemoryBudget {
 
@@ -71,23 +62,8 @@ final class MemoryBudget {
 	/** How many times its size a pack takes while it is uploaded. */
 	public const int PACK_COPIES = 3;
 
-	/**
-	 * How many times its size a ranged read is held at once while it arrives. WordPress' HTTP
-	 * API keeps the body it collects, the raw response with the headers in front, and the body
-	 * cut out of that; the same with cURL and with fsockopen.
-	 */
-	public const int RESPONSE_COPIES = 3;
-
 	/** A block of PHP's memory manager: what it reserves at once for its smaller allocations. */
 	public const int BLOCK = 2097152;
-
-	/**
-	 * What the raw copy of a response holds in front of its body, the status line and the
-	 * headers, as counted: a page, which is what a head of up to 4 KiB adds at most to a copy
-	 * with memory of its own. Without it a group whose raw copy takes a page more than its body
-	 * runs into PHP's limit (ReadMemoryTest).
-	 */
-	public const int RESPONSE_HEAD = 4096;
 
 	/**
 	 * A page of a block: a string smaller than a block takes whole pages of one, of which a block
@@ -96,20 +72,34 @@ final class MemoryBudget {
 	public const int BLOCK_PAGE = 4096;
 
 	/** The pages of a block that allocations can use. */
-	private const int BLOCK_PAGES = 511;
+	public const int BLOCK_PAGES = 511;
+
+	/**
+	 * The pages that Poly1305 takes while it authenticates a blob, beside the blob's stored bytes
+	 * and ciphertext: a slice of 4 KiB (two pages) and two arrays of its 1,024 words, nine pages
+	 * each, as the loop makes the next one before it lets the last one go (Crypto\Poly1305::mac();
+	 * 82,440 bytes beside the message on PHP 8.3 and 8.4).
+	 */
+	public const int POLY1305_PAGES = 20;
+
+	/**
+	 * The first output buffer of the zstd extension (ZSTD_DStreamOutSize()), which it grows to the
+	 * content a frame declares.
+	 */
+	public const int DECODER_BUFFER = 131072;
 
 	/** The largest allocation that PHP puts into a block; a larger one gets memory of its own. */
 	private const int LARGEST_IN_BLOCK = self::BLOCK - self::BLOCK_PAGE;
 
 	/**
 	 * What a read keeps free beyond what it counts (measure()): one block, as the index budget
-	 * and Compression::RESERVE keep 2 MiB. What a read counts is off by a block in some heaps,
-	 * always towards more: the engine's own code compiled while it reads with opcache off, the
-	 * slices of a blob that Poly1305 takes, the headers and objects of the HTTP layer, and other
-	 * code. At the boundary without the block, any of them ends the request with PHP's fatal
-	 * error, without a message; the job is retried, and a check reports the pack as unverified
-	 * with no cause. With it, a read that would have fitted into the last block is refused, or
-	 * its pack not verified, with a text that says what to do (ADR 0036).
+	 * and Compression::RESERVE keep 2 MiB. It is room for what the count leaves out, not for
+	 * errors of the count: the engine's own code compiled while it reads with opcache off, the
+	 * small allocations of a blob and the runs PHP takes for them, and other code. Without it,
+	 * any of them at the boundary ends the request with PHP's fatal error, without a message; the
+	 * job is retried, and a check reports the pack as unverified with no cause. With it, a blob
+	 * that would have fitted into the last block is refused, or not verified, with a text that
+	 * says what to do (ADR 0036).
 	 */
 	public const int MARGIN = self::BLOCK;
 
@@ -247,84 +237,103 @@ final class MemoryBudget {
 	}
 
 	/**
-	 * The bytes PHP allocates for a string of the given length: its header and closing byte
-	 * beside the bytes, aligned to eight.
+	 * At most what PHP asks its memory manager for when it makes a string of the given length,
+	 * in PHP 8.3 to 8.6: a header of 24 bytes, the bytes and a closing byte, and no more than 32
+	 * bytes beside the bytes. The strings of opening a blob are made in these ways:
+	 * - fread() of the file, through zend_string_alloc(), asks for the length and 25 bytes,
+	 *   aligned to eight: a blob's stored bytes (the file is read without PHP's read buffer);
+	 * - substr(), through zend_string_init_fast() and zend_string_safe_alloc(), asks for the
+	 *   length and 32 bytes: the ciphertext without nonce and tag, and the slices that Poly1305
+	 *   takes of it (Crypto\Cipher, Crypto\Poly1305);
+	 * - openssl_decrypt() makes its output with zend_string_alloc(), one byte longer than the
+	 *   ciphertext (the block size of AES-CTR), so a plaintext counts as a string of its length
+	 *   and one byte;
+	 * - the zstd extension makes its buffers with emalloc(), without a header (decoder_buffers()).
 	 *
 	 * @param int $bytes Length of the string.
 	 * @return int Bytes.
 	 */
 	public static function string_size( int $bytes ): int {
-		return ( $bytes + 32 ) & ~7;
+		return $bytes + 32;
 	}
 
 	/**
-	 * What strings that exist at once add to the memory PHP reserves, at most: a string too
-	 * large for a block takes its size rounded up to whole pages; the others go, in the order
-	 * they are made, into new blocks, together where they fit into one.
+	 * Whether a string of the given length takes pages of a block; a larger one gets memory of
+	 * its own.
 	 *
-	 * @param list<int> $strings Lengths of the strings, in the order they are made.
+	 * @param int $bytes Length of the string.
+	 * @return bool Whether it goes into a block.
+	 */
+	public static function in_block( int $bytes ): bool {
+		return self::string_size( $bytes ) <= self::LARGEST_IN_BLOCK;
+	}
+
+	/**
+	 * The memory of its own of a string too large for a block, rounded up to the system's page;
+	 * 0 for a string that goes into a block.
+	 *
+	 * @param int $bytes Length of the string.
 	 * @return int Bytes.
 	 */
-	public static function reserves( array $strings ): int {
-		[ $huge, $small ] = self::split( $strings );
-		$blocks           = [];
-		foreach ( $small as $bytes ) {
-			$pages = intdiv( self::string_size( $bytes ) + self::BLOCK_PAGE - 1, self::BLOCK_PAGE );
-			foreach ( $blocks as $number => $left ) {
-				if ( $pages <= $left ) {
-					$blocks[ $number ] = $left - $pages;
-					continue 2;
-				}
-			}
-			$blocks[] = self::BLOCK_PAGES - $pages;
+	public static function own( int $bytes ): int {
+		return self::in_block( $bytes ) ? 0 : self::rounded( self::string_size( $bytes ) );
+	}
+
+	/**
+	 * The pages of a block that a string takes: whole pages, also for a string of a few bytes,
+	 * which PHP puts into a slot of one of its bins instead (see the class).
+	 *
+	 * @param int $bytes Length of the string, small enough for a block.
+	 * @return int Pages.
+	 */
+	public static function pages( int $bytes ): int {
+		return intdiv( self::string_size( $bytes ) + self::BLOCK_PAGE - 1, self::BLOCK_PAGE );
+	}
+
+	/**
+	 * The buffers that the zstd extension makes to decode a frame that declares its content,
+	 * counted as if they existed at once: its first output buffer (DECODER_BUFFER), which it grows
+	 * to the content, so that a block the first one took can stay reserved beside the grown one;
+	 * and the smart_str it appends the output to and returns, of whole pages of the content and 25
+	 * bytes (0.16 to 0.18; earlier versions decode into one string of the content, which these
+	 * cover). 0.15 appends to a smart_string instead, of whole pages of the content and a byte, and
+	 * copies the result out of it into a string of its own: three times the content where the
+	 * others take twice. The version is what PHP reports for the loaded extension
+	 * (phpversion( 'zstd' )); without one, as on a host without the extension, the later versions
+	 * count.
+	 *
+	 * @param int         $content Content length the frame declares.
+	 * @param string|null $version Version of the zstd extension; the one PHP has loaded if null.
+	 * @return list<int> Bytes of each buffer.
+	 */
+	public static function decoder_buffers( int $content, ?string $version = null ): array {
+		$version ??= (string) phpversion( 'zstd' );
+		$buffers   = [ self::DECODER_BUFFER ];
+		if ( $content > self::DECODER_BUFFER ) {
+			$buffers[] = $content;
 		}
-		return $huge + count( $blocks ) * self::BLOCK;
-	}
-
-	/**
-	 * Whether strings smaller than a block find room in the free pages of the blocks that PHP
-	 * holds, so that PHP reserves nothing more for them. PHP does not report its free pages, so
-	 * it is asked: the strings are made in the order the step makes them until PHP reserves
-	 * more, and are let go again. That takes at most one new block, so it is asked only with at
-	 * least a block left (step()).
-	 *
-	 * @param list<int> $strings Lengths of strings smaller than a block, in the order they are made.
-	 * @return bool Whether all of them fit.
-	 */
-	public static function placed( array $strings ): bool {
-		$before = memory_get_usage( true );
-		$held   = [];
-		foreach ( $strings as $bytes ) {
-			$held[] = str_repeat( "\0", $bytes );
-			if ( memory_get_usage( true ) !== $before ) {
-				return false;
-			}
+		if ( str_starts_with( $version, '0.15.' ) ) {
+			$buffers[] = self::whole_pages( $content + 1 );
+			$buffers[] = ( $content + 25 + 7 ) & ~7;
+		} else {
+			$buffers[] = self::whole_pages( $content + 25 );
 		}
-		return true;
+		return $buffers;
 	}
 
 	/**
-	 * What reading a range takes while its response arrives: WordPress' HTTP API holds the body
-	 * it collects, the raw response with the status line and headers in front, and the body cut
-	 * out of that (RESPONSE_COPIES).
+	 * What decoding a compressed blob takes beside the memory in use: what the decoder requires
+	 * free before it decodes (Format\Compression: twice the content and the reserve it keeps),
+	 * or what the extension's buffers take, whichever is more. The buffers that go into blocks
+	 * count as new blocks, together where they fit; the others as memory of their own.
 	 *
-	 * @param int $range Bytes of the range.
-	 * @param int $room  What may be taken (measure()); with less than the most it can take, PHP is asked (step()).
+	 * @param int         $content Uncompressed length of the blob.
+	 * @param string|null $version Version of the zstd extension; the one PHP has loaded if null.
+	 * @param bool        $blocks  Whether the buffers that go into blocks take new ones; not when PHP's free pages take them (blob()).
 	 * @return int Bytes.
 	 */
-	public static function response( int $range, int $room = PHP_INT_MAX ): int {
-		return self::step( [ $range, $range + self::RESPONSE_HEAD, $range ], 0, $room );
-	}
-
-	/**
-	 * What the decoder of a compressed blob requires to be free beside the memory in use before
-	 * it decodes the blob (Format\Compression), with the reserve that it keeps.
-	 *
-	 * @param int $content Uncompressed length of the blob.
-	 * @return int Bytes.
-	 */
-	public static function decoding( int $content ): int {
-		return Compression::decoding( $content ) + Compression::RESERVE;
+	public static function decoding( int $content, ?string $version = null, bool $blocks = true ): int {
+		return self::decoder( $content, $version, $blocks ? 0 : PHP_INT_MAX, [] );
 	}
 
 	/**
@@ -334,99 +343,38 @@ final class MemoryBudget {
 	 * @param PackEntry $entry Index or header entry of the blob.
 	 * @return bool Whether it is decoded.
 	 */
-	public static function decoded( PackEntry $entry ): bool {
+	private static function decoded( PackEntry $entry ): bool {
 		return 0 !== $entry->uncompressed_length && $entry->uncompressed_length <= Compression::MAX_DECOMPRESSED_SIZE;
 	}
 
 	/**
-	 * What opening one stored blob takes beside the memory in use, with the range it was read in
-	 * still held or not: while it is decrypted, its stored bytes, the ciphertext without nonce
-	 * and tag, and the plaintext; for a compressed blob then, while it is decoded, the decrypted
-	 * frame and what the decoder requires free (decoding()). The stored bytes are let go before
-	 * the frame is decoded (Format\Pack\PackReader::open_blob()). A blob that claims more
-	 * content than Compression decodes at all is refused before its frame is decoded, so only
-	 * its decryption counts.
+	 * What opening one stored blob from the private file takes beside the memory in use, at
+	 * most: while it is decrypted, its stored bytes read from the file, its ciphertext without
+	 * nonce and tag, Poly1305's pages and its plaintext (Crypto\Cipher::open()); for a compressed
+	 * blob then, while it is decoded, its frame beside what decoding takes (decoding()). The
+	 * stored bytes and the ciphertext are let go before the frame is decoded
+	 * (Format\Pack\PackReader::open_blob()). The strings that go into blocks count in new
+	 * blocks, which stay counted while the blob is decoded; a buffer of the decoder that goes into
+	 * a block takes the pages that the stored bytes or the ciphertext left where they are as many,
+	 * since PHP then has a free run of them. With less room than that but at least a block, PHP
+	 * is asked whether the free pages of its blocks take the blob's strings: they are made in the
+	 * order opening makes them and at least as long, Poly1305's three as one run of their pages,
+	 * and let go again, and the asking stops at the first block PHP takes, which the room has;
+	 * the strings made before that take no new block, the others count as before.
 	 *
 	 * @param PackEntry $entry Index or header entry of the blob.
-	 * @param int       $range Bytes of the range still held beside the blob; 0 for none.
-	 * @param int       $room  What may be taken (measure()); with less than the most it can take, PHP is asked (step()).
+	 * @param int       $room  What may be taken (measure()).
 	 * @return int Bytes.
 	 */
-	public static function opening( PackEntry $entry, int $range, int $room = PHP_INT_MAX ): int {
-		$held       = 0 === $range ? [] : [ $range ];
-		$frame      = $entry->length - Cipher::OVERHEAD;
-		$decrypting = self::step( [ ...$held, $entry->length, $frame, $frame ], 0, $room );
-		if ( ! self::decoded( $entry ) ) {
-			return $decrypting;
+	public static function blob( PackEntry $entry, int $room = PHP_INT_MAX ): int {
+		$need = self::blob_with( $entry, 0 );
+		if ( $need > $room && $room >= self::BLOCK ) {
+			$free = self::placed( $entry, memory_get_usage( true ) );
+			if ( $free > 0 ) {
+				$need = self::blob_with( $entry, $free );
+			}
 		}
-		return max( $decrypting, self::step( [ ...$held, $frame ], self::decoding( $entry->uncompressed_length ), $room ) );
-	}
-
-	/**
-	 * What opening a blob still takes once its range has arrived, beside the memory in use now,
-	 * which holds the range: before the last blob, what opening it takes beside the range; for
-	 * the last one, the range is let go when the blob is taken out of it, which gives back the
-	 * range's memory of its own, and when the blob is the whole range its stored bytes are the
-	 * range.
-	 *
-	 * @param PackEntry $entry The blob.
-	 * @param int       $range Bytes of the range that is held.
-	 * @param bool      $last  Whether the blob is the last one of the range to be opened.
-	 * @param int       $room  What may be taken now (measure()); with less than the most it can take, PHP is asked (step()).
-	 * @return int Bytes.
-	 */
-	public static function rest( PackEntry $entry, int $range, bool $last, int $room = PHP_INT_MAX ): int {
-		$frame    = $entry->length - Cipher::OVERHEAD;
-		$released = $last && self::string_size( $range ) > self::LARGEST_IN_BLOCK ? self::reserves( [ $range ] ) : 0;
-		if ( $last && $range === $entry->length ) {
-			// The stored bytes are the range itself, held until the blob is decrypted.
-			$decrypting = self::step( [ $frame, $frame ], 0, $room );
-		} else {
-			$decrypting = max( self::step( [ $entry->length ], 0, $room ), self::step( [ $entry->length, $frame, $frame ], 0, $room ) - $released );
-		}
-		if ( ! self::decoded( $entry ) ) {
-			return max( 0, $decrypting );
-		}
-		return max( 0, $decrypting, self::step( [ $frame ], self::decoding( $entry->uncompressed_length ), $room ) - $released );
-	}
-
-	/**
-	 * Whether a range arrived alone: since the given figures were measured, before its download,
-	 * PHP has reserved no more than the range takes (reserves()) and holds in use no more than
-	 * the range itself. Then no other code kept memory while the response arrived, and what the
-	 * plan of the range let through fits as planned: its blobs are opened without measuring
-	 * again (rest()), which would count new blocks for copies that find room in the block that
-	 * the range took. Less than a page in use is allowed beside the range: PHP keeps a small
-	 * record of each string with memory of its own. Other code that keeps no more is not seen.
-	 *
-	 * @param int $reserved What PHP had reserved before the download (memory_get_usage( true )).
-	 * @param int $used     What it had in use then (memory_get_usage()).
-	 * @param int $range    Bytes of the range, which is held now.
-	 * @return bool Whether the range arrived alone.
-	 */
-	public static function arrived_alone( int $reserved, int $used, int $range ): bool {
-		$takes = self::reserves( [ $range ] );
-		$holds = ( self::string_size( $range ) > self::LARGEST_IN_BLOCK ? $takes : self::string_size( $range ) ) + self::BLOCK_PAGE - 1;
-		return memory_get_usage( true ) - $reserved <= $takes && memory_get_usage() - $used <= $holds;
-	}
-
-	/**
-	 * Takes a blob's stored bytes out of the range it was downloaded in. The last blob takes the
-	 * range with it: the caller passes the result on as a temporary value, and the blob is then
-	 * opened beside nothing else of the range (RangePlan).
-	 *
-	 * @param string $range  Downloaded range; emptied when the last blob is taken.
-	 * @param int    $start  Offset of the blob in the range.
-	 * @param int    $length Stored length of the blob.
-	 * @param bool   $last   Whether no blob that is still to be opened follows in the range.
-	 * @return string Stored bytes.
-	 */
-	public static function slice( string &$range, int $start, int $length, bool $last ): string {
-		$bytes = substr( $range, $start, $length );
-		if ( $last ) {
-			$range = '';
-		}
-		return $bytes;
+		return $need;
 	}
 
 	/**
@@ -434,7 +382,7 @@ final class MemoryBudget {
 	 * memory and the block that a read keeps free (MARGIN). With $give_back PHP first gives back
 	 * the pages that freed strings keep for reuse and the blocks that are free altogether, as it
 	 * does itself before it refuses an allocation; that costs time in a heap of many small
-	 * strings, so a reader asks for it only when what it reads would not fit otherwise.
+	 * strings, so a reader asks for it only when a blob would not fit otherwise.
 	 *
 	 * @param bool $give_back Whether PHP gives back what it keeps first.
 	 * @return int Bytes, at least 0.
@@ -447,10 +395,10 @@ final class MemoryBudget {
 	}
 
 	/**
-	 * Refuses the next blob of a restore: it does not fit beside the memory in use. Raised
-	 * before the download, or after it, when the memory left no longer takes what opening the
-	 * blob takes, or the decoder found its decoding more than the memory left, as a frame
-	 * without a declared size and with a large window can be.
+	 * Refuses the next blob of a restore: it does not fit beside the memory in use. Raised before
+	 * the range is downloaded for its first blob, or before a blob is opened, or when the decoder
+	 * found its decoding more than the memory left, as a frame without a declared size and with a
+	 * large window can be.
 	 *
 	 * @param array<string, int> $context  What was measured.
 	 * @param \Throwable|null    $previous The decoder's refusal, if it refused.
@@ -472,44 +420,169 @@ final class MemoryBudget {
 	}
 
 	/**
-	 * What a step of a read takes: strings that exist at once, and what a decoder requires free
-	 * beside them. When the most that the strings can take (reserves()) does not fit into the
-	 * room, but at least a block is left, PHP is asked whether the strings smaller than a block
-	 * find free pages in its blocks (placed()); then only the larger ones count.
+	 * What opening a blob takes (blob()), with the first strings that go into blocks, in the
+	 * order opening makes them, in pages that PHP has free, and the others in new blocks.
 	 *
-	 * @param list<int> $strings Lengths of the strings.
-	 * @param int       $decoder What a decoder requires free beside them; 0 for none.
-	 * @param int       $room    What may be taken.
+	 * @param PackEntry $entry The blob.
+	 * @param int       $free  How many of its strings that go into blocks PHP's free pages take.
 	 * @return int Bytes.
 	 */
-	private static function step( array $strings, int $decoder, int $room ): int {
-		$most = self::reserves( $strings ) + $decoder;
-		if ( $most <= $room || $room < self::BLOCK ) {
-			return $most;
+	private static function blob_with( PackEntry $entry, int $free ): int {
+		$frame = $entry->length - Cipher::OVERHEAD;
+		$space = new PageSpace();
+		$made  = 0;
+		$own   = 0;
+		$freed = [];
+		foreach ( [ $entry->length, $frame ] as $bytes ) {
+			if ( ! self::in_block( $bytes ) ) {
+				$own += self::own( $bytes );
+				continue;
+			}
+			// Let go before the frame is decoded: a run of free pages of its length.
+			$freed[] = self::pages( $bytes );
+			if ( $made++ >= $free ) {
+				$space->put( self::pages( $bytes ) );
+			}
 		}
-		[ $huge, $small ] = self::split( $strings );
-		return [] !== $small && self::placed( $small ) ? $huge + $decoder : $most;
+		if ( $made++ >= $free ) {
+			$space->give_back( $space->put( self::POLY1305_PAGES ), self::POLY1305_PAGES );
+		}
+		$plain = 0;
+		if ( ! self::in_block( $frame + 1 ) ) {
+			$plain = self::own( $frame + 1 );
+		} elseif ( $made++ >= $free ) {
+			$space->put( self::pages( $frame + 1 ) );
+		}
+		$taken = $space->blocks() * self::BLOCK;
+		$need  = $taken + $own + $plain;
+		if ( self::decoded( $entry ) ) {
+			$need = max( $need, $taken + $plain + self::decoder( $entry->uncompressed_length, null, max( 0, $free - $made ), $freed ) );
+		}
+		return $need;
 	}
 
 	/**
-	 * Splits strings into those too large for a block, by what they take, and the others.
+	 * What decoding takes (decoding()): a buffer that goes into a block takes a run that the
+	 * stored bytes or the ciphertext left where one is as long, the shortest such run first, as
+	 * PHP itself chooses; of the others, the first ones in pages that PHP has free, and the rest
+	 * in new blocks. A buffer that PHP's free pages take is taken to use up such a run where one
+	 * fits, so that the runs left for the later buffers are never more than PHP has left.
 	 *
-	 * @param list<int> $strings Lengths of the strings.
-	 * @return array{int, list<int>} What the large ones take, and the lengths of the others, in their order.
+	 * @param int         $content Uncompressed length of the blob.
+	 * @param string|null $version Version of the zstd extension; the one PHP has loaded if null.
+	 * @param int         $free    How many of the buffers that go into blocks PHP's free pages take.
+	 * @param list<int>   $freed   Pages of the runs that the blob's strings left.
+	 * @return int Bytes.
 	 */
-	private static function split( array $strings ): array {
-		$page  = self::page();
-		$huge  = 0;
-		$small = [];
-		foreach ( $strings as $bytes ) {
-			$size = self::string_size( $bytes );
-			if ( $size > self::LARGEST_IN_BLOCK ) {
-				$huge += intdiv( $size + $page - 1, $page ) * $page;
-			} else {
-				$small[] = $bytes;
+	private static function decoder( int $content, ?string $version, int $free, array $freed ): int {
+		$space = new PageSpace();
+		$own   = 0;
+		$made  = 0;
+		sort( $freed, SORT_NUMERIC );
+		foreach ( self::decoder_buffers( $content, $version ) as $bytes ) {
+			if ( $bytes > self::LARGEST_IN_BLOCK ) {
+				$own += self::rounded( $bytes );
+				continue;
+			}
+			$pages  = intdiv( $bytes + self::BLOCK_PAGE - 1, self::BLOCK_PAGE );
+			$placed = $made++ < $free;
+			foreach ( $freed as $run => $left ) {
+				if ( $pages <= $left ) {
+					unset( $freed[ $run ] );
+					$placed = true;
+					break;
+				}
+			}
+			if ( ! $placed ) {
+				$space->put( $pages );
 			}
 		}
-		return [ $huge, $small ];
+		return max( Compression::decoding( $content ) + Compression::RESERVE, $space->blocks() * self::BLOCK + $own );
+	}
+
+	/**
+	 * How many of the strings of opening a blob that go into blocks PHP's free pages take
+	 * (blob()): they are made in the order opening makes them and at least as long, and let go
+	 * again; the asking stops at the first one for which PHP has reserved more than the given
+	 * figure.
+	 *
+	 * @param PackEntry $entry    The blob.
+	 * @param int       $baseline What PHP may have reserved.
+	 * @return int The strings that PHP placed without reserving more.
+	 */
+	private static function placed( PackEntry $entry, int $baseline ): int {
+		$grew   = static fn (): bool => memory_get_usage( true ) > $baseline;
+		$frame  = $entry->length - Cipher::OVERHEAD;
+		$placed = 0;
+		$stored = '';
+		if ( self::in_block( $entry->length ) ) {
+			$stored = str_repeat( "\0", $entry->length );
+			if ( $grew() ) {
+				return $placed;
+			}
+			++$placed;
+		}
+		$cipher = '';
+		if ( self::in_block( $frame ) ) {
+			$cipher = str_repeat( "\0", $frame );
+			if ( $grew() ) {
+				return $placed;
+			}
+			++$placed;
+		}
+		// Poly1305's slice and the two arrays of its words, as one run of their pages: wherever it
+		// fits, the three of them fit.
+		$poly = str_repeat( "\0", self::POLY1305_PAGES * self::BLOCK_PAGE - 32 );
+		if ( $grew() ) {
+			return $placed;
+		}
+		++$placed;
+		unset( $poly );
+		$plain = '';
+		if ( self::in_block( $frame + 1 ) ) {
+			$plain = str_repeat( "\0", $frame + 1 );
+			if ( $grew() ) {
+				return $placed;
+			}
+			++$placed;
+		}
+		unset( $cipher, $stored );
+		$buffers = [];
+		if ( self::decoded( $entry ) ) {
+			foreach ( self::decoder_buffers( $entry->uncompressed_length ) as $bytes ) {
+				if ( $bytes <= self::LARGEST_IN_BLOCK ) {
+					$buffers[] = str_repeat( "\0", max( 1, $bytes - 32 ) );
+					if ( $grew() ) {
+						return $placed;
+					}
+					++$placed;
+				}
+			}
+		}
+		unset( $buffers, $plain );
+		return $placed;
+	}
+
+	/**
+	 * Rounds memory of its own up to the page PHP rounds it to (page()).
+	 *
+	 * @param int $bytes Bytes PHP asks for.
+	 * @return int Bytes.
+	 */
+	private static function rounded( int $bytes ): int {
+		$page = self::page();
+		return intdiv( $bytes + $page - 1, $page ) * $page;
+	}
+
+	/**
+	 * What PHP's smart strings reserve for the given bytes: whole pages of 4 KiB, or 256 bytes for
+	 * a few.
+	 *
+	 * @param int $bytes Bytes of the string and its header.
+	 * @return int Bytes.
+	 */
+	private static function whole_pages( int $bytes ): int {
+		return $bytes > 256 ? intdiv( $bytes + self::BLOCK_PAGE - 1, self::BLOCK_PAGE ) * self::BLOCK_PAGE : 256;
 	}
 
 	/**

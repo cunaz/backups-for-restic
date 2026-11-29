@@ -9,6 +9,7 @@ use BackupsForRestic\Crypto\ScryptParameters;
 use BackupsForRestic\Crypto\SystemRandom;
 use BackupsForRestic\Engine\BlobStore;
 use BackupsForRestic\Engine\Identity;
+use BackupsForRestic\Engine\RangeFile;
 use BackupsForRestic\Engine\Repository;
 use BackupsForRestic\Engine\Restore\BlobBatch;
 use BackupsForRestic\Engine\Restore\RestoreRun;
@@ -87,7 +88,8 @@ final class CompressedChunkRestoreTest extends TestCase {
 			0,
 			static function ( int $number, string $plain ) use ( &$read ): void {
 				$read[ $number ] = $plain;
-			}
+			},
+			new RangeFile( $this->scratch . '/pack-range' )
 		);
 		self::assertSame( [ 0 ], array_keys( $read ) );
 		self::assertSame( hash( 'sha256', $content ), hash( 'sha256', $read[0] ) );
@@ -118,7 +120,7 @@ final class CompressedChunkRestoreTest extends TestCase {
 		$index = new IndexSet();
 		$index->add_pack( Id::of( 'missing pack' ), [ new PackEntry( BlobType::Data, $id, 0, $length, RabinChunker::MAX_SIZE ) ] );
 		try {
-			BlobBatch::read( $this->repository, $index, [ $id ], 0, static function (): void {} );
+			BlobBatch::read( $this->repository, $index, [ $id ], 0, static function (): void {}, new RangeFile( $this->scratch . '/pack-range' ) );
 			self::fail( 'The pack does not exist.' );
 		} catch ( NotFound | FormatException | UnsupportedRepository $raised ) {
 			self::assertSame( $error, $raised::class );

@@ -19,7 +19,7 @@ use BackupsForRestic\Engine\Locking;
 use BackupsForRestic\Engine\MemoryBudget;
 use BackupsForRestic\Engine\Restore\BlobBatch;
 use BackupsForRestic\Engine\Prune\PackTable;
-use BackupsForRestic\Engine\RangePlan;
+use BackupsForRestic\Engine\RangeFile;
 use BackupsForRestic\Engine\Repository;
 use BackupsForRestic\Exception\BackendException;
 use BackupsForRestic\Exception\FormatException;
@@ -29,6 +29,7 @@ use BackupsForRestic\Exception\InsufficientDecodingMemory;
 use BackupsForRestic\Exception\NotFound;
 use BackupsForRestic\Exception\PluginException;
 use BackupsForRestic\Exception\RepositoryChanged;
+use BackupsForRestic\Exception\StorageFailed;
 use BackupsForRestic\Exception\UnsupportedRepository;
 use BackupsForRestic\Format\BlobType;
 use BackupsForRestic\Format\Chunker\RabinChunker;
@@ -58,10 +59,11 @@ defined( 'ABSPATH' ) || exit;
  *    indexed; every tree decrypts and parses.
  * 4. read: a random sample of packs is downloaded and verified completely: the file name is
  *    the hash of the content, the header matches the index, and every blob decrypts to the
- *    content its ID names. A pack streams in pieces of READ_PIECE bytes (a blob that is
- *    opened is never split), so memory stays bounded by the piece and the largest blob, not
- *    by the pack. Memory that is short keeps a blob from being opened, never the pack from
- *    being read: its hash and its header are always checked (verify_pack()).
+ *    content its ID names. A pack is downloaded in pieces of READ_PIECE bytes (a blob is never
+ *    split) into a private file, and its hash and its blobs are read from there, so memory
+ *    stays bounded by the largest blob, not by the piece or the pack. Memory that is short keeps
+ *    a blob from being opened, never the pack from being read: its hash and its header are
+ *    always checked (verify_pack()).
  *
  * Damage becomes a finding and the check goes on; nothing is ever repaired. Errors are what
  * restic check reports as errors; warnings are its hints, such as packs that no index lists.
@@ -96,8 +98,17 @@ final class CheckRun {
 	private const int ENTRY_SIZE            = 37;
 	private const int COMPRESSED_ENTRY_SIZE = 41;
 
-	/** Bytes read from a pack at once by default; a piece holds whole blobs, so one large blob may exceed it. */
+	/**
+	 * Bytes downloaded from a pack in one request by default; a piece holds whole blobs, so one
+	 * large blob may exceed it.
+	 */
 	public const int READ_PIECE = 8388608;
+
+	/**
+	 * The private file in the working directory into which a piece of a pack is downloaded
+	 * (Engine\RangeFile); it holds sealed bytes only and is removed when the pack is read.
+	 */
+	public const string RANGE_FILE = 'pack-range';
 
 	/**
 	 * Requests that may end while reading the same pack before the check reports the pack as
@@ -105,15 +116,6 @@ final class CheckRun {
 	 * so only a marker written before the read tells the next request what happened.
 	 */
 	public const int READ_ATTEMPTS = 3;
-
-	/**
-	 * The smallest size to which a piece without a blob to open is halved when the memory left
-	 * takes no larger one: 32 pieces of it cover a pack of 16 MiB. A piece is shorter only where
-	 * the next blob to open or the end of the pack comes first, and the two reads of the header
-	 * come before all of them. PHP takes one block for the three copies of its response, as for
-	 * those of any smaller piece, so a smaller piece fits nowhere that this one does not.
-	 */
-	public const int SMALLEST_PIECE = 524288;
 
 	/**
 	 * What the finding pack_memory says of one blob not verified, with the blobs in the header,
@@ -124,12 +126,6 @@ final class CheckRun {
 		'more' => '%1$d of the %2$d blobs of the pack could not be opened in the memory that PHP has left and were not verified; the pack matches its name, and its header matches the index. Raise PHP\'s memory limit and check again, or run restic check --read-data on another computer to verify them.',
 		'only' => 'The only blob of the pack could not be opened in the memory that PHP has left and was not verified; the pack matches its name, and its header matches the index. Raise PHP\'s memory limit and check again, or run restic check --read-data on another computer to verify it.',
 	];
-
-	/** What the finding pack_unread says when not even the smallest piece of the pack fits. */
-	private const string PACK_UNREAD = 'Beyond its header, the pack could not be read at all in the memory that PHP has left: not even its smallest piece fits. It was not verified; raise PHP\'s memory limit and check again, or run restic check --read-data on another computer to verify it.';
-
-	/** What the finding pack_unread says when memory ran short while the pack was read. */
-	private const string PACK_UNREAD_PART = 'The pack could not be read to its end in the memory that PHP has left, so it was not verified as a whole; raise PHP\'s memory limit and check again, or run restic check --read-data on another computer to verify it.';
 
 	/** Within a call, the checkpoint is written again once it is this many seconds old. */
 	private const int CHECKPOINT_SECONDS = 5;
@@ -776,28 +772,28 @@ final class CheckRun {
 	}
 
 	/**
-	 * Streams a pack in pieces and verifies it: the hash of all its bytes, its header against
-	 * the index, and every blob. Findings follow restic: a pack whose content does not match its
-	 * name is reported as that alone, then a header that cannot be read, then what the header
-	 * and the blobs show.
+	 * Downloads a pack and verifies it: the hash of all its bytes, its header against the index,
+	 * and every blob. Findings follow restic: a pack whose content does not match its name is
+	 * reported as that alone, then a header that cannot be read, then what the header and the
+	 * blobs show.
 	 *
-	 * With a memory budget a piece is no larger than the memory left can take
-	 * (RangePlan), measured before each piece. Memory keeps a blob from being
-	 * opened, never the pack from being read: a blob whose opening does not fit by itself, or
-	 * no longer fits once its piece has arrived beside memory that other code kept meanwhile
-	 * (MemoryBudget::arrived_alone()), or whose decoding the decoder finds too large
-	 * for the memory left, is read with the bytes around it and hashed, not opened. Those bytes,
-	 * the rest after the blobs and a pack whose header cannot be read are read in pieces that
-	 * fit, down to SMALLEST_PIECE. Only a pack whose hash and header are right reports the blobs
-	 * not verified, as the warning pack_memory. When not even the smallest piece fits, the read
-	 * ends there and the pack is the warning pack_unread, beside the damage that its header and
-	 * the blobs read before showed. PHP gives back what it keeps for reuse only when a blob or a
-	 * piece would not fit otherwise, at most once for each piece: other code may have kept memory
-	 * again while the piece before arrived.
+	 * The pack is downloaded into the run's private file (RangeFile), its header first, then its
+	 * data in pieces of the check's piece size, each a request of its own that holds whole blobs
+	 * (a blob larger than a piece is a piece of its own): a long request is what a host and the
+	 * HTTP layer's time limit cut, and a slow connection takes a pack of 16 MiB in pieces where it
+	 * could not in one request. Each piece is added to the pack's hash from the file and its blobs
+	 * are opened from the file one at a time, so a pack is never held in memory and is read in the
+	 * same requests whatever memory is left. Memory decides only whether a blob is opened: one whose
+	 * opening does not fit beside the memory in use (MemoryBudget::blob()), measured right before,
+	 * or whose decoding the decoder finds too large for the memory left, is hashed with its piece
+	 * but not opened. Only a pack whose hash and header are right reports such blobs, as the warning
+	 * pack_memory. PHP gives back what it keeps for reuse only when a blob would not fit otherwise,
+	 * once for each piece.
 	 *
 	 * @param string $pack Pack ID (hex).
 	 * @throws BackendException If the server cannot be reached.
 	 * @throws UnsupportedRepository If a blob is compressed and PHP lacks the zstd extension.
+	 * @throws StorageFailed With the code RangeFile::WRITE_FAILED if a piece cannot be written to the private file.
 	 */
 	private function verify_pack( string $pack ): void {
 		$backend = $this->repository->backend();
@@ -807,8 +803,9 @@ final class CheckRun {
 			return;
 		}
 		$memory = $this->repository->memory();
+		$file   = new RangeFile( $this->work_dir . '/' . self::RANGE_FILE );
 		try {
-			[ $entries, $header_error ] = $this->pack_header( $pack, $size );
+			[ $entries, $header_error ] = $this->pack_header( $pack, $size, $file );
 			$index                      = $this->index();
 			$statuses                   = [];
 			foreach ( $entries as $position => $entry ) {
@@ -820,73 +817,23 @@ final class CheckRun {
 			$verified = 0;
 			$offset   = 0;
 			$next     = 0;
-			$room     = PHP_INT_MAX;
-			$unread   = '';
-			// A piece of the next blob by itself.
-			$single = new RangePlan();
 			while ( $offset < $size ) {
-				// PHP is asked to give back what it keeps at most once for each piece.
+				[ $end, $last ] = self::piece( $entries, $next, $offset, $size, $this->state['piece'] );
+				$file->load( $backend, $pack, $offset, $end - $offset );
+				$file->hash( $context );
 				$given = false;
-				if ( null !== $memory ) {
-					$room = $memory->measure();
-				}
-				$open = isset( $entries[ $next ] ) && $entries[ $next ]->offset === $offset && self::opened( $statuses, $skipped, $next );
-				if ( $open && null !== $memory && $single->with( $entries[ $next ], $room ) > $room ) {
-					// Only now: giving back what PHP keeps costs time in a heap of many small strings.
-					$room  = $memory->measure( true );
-					$given = true;
-					if ( $single->with( $entries[ $next ], $room ) > $room ) {
-						$skipped[ $next ] = true;
-						$open             = false;
-					}
-				}
-				if ( $open ) {
-					[ $end, $last ] = self::blob_piece( $entries, $statuses, $skipped, $next, $offset, $this->state['piece'], $room );
-				} else {
-					$piece = null === $memory ? $this->state['piece'] : self::hash_piece( $this->state['piece'], $room );
-					if ( 0 === $piece && ! $given ) {
-						$given = true;
-						$room  = (int) $memory?->measure( true );
-						$piece = self::hash_piece( $this->state['piece'], $room );
-					}
-					if ( 0 === $piece ) {
-						// Not damage, but what the header and the blobs read so far showed still is.
-						$unread = 0 === $offset ? self::PACK_UNREAD : self::PACK_UNREAD_PART;
-						break;
-					}
-					$end  = min( $size, $offset + $piece, self::next_opened( $entries, $statuses, $skipped, $next, $size ) );
-					$last = $next;
-					while ( isset( $entries[ $last ] ) && $entries[ $last ]->offset + $entries[ $last ]->length <= $end && ! self::opened( $statuses, $skipped, $last ) ) {
-						++$last;
-					}
-				}
-				$reserved = memory_get_usage( true );
-				$used     = memory_get_usage();
-				$bytes    = $backend->load( ObjectType::Data, $pack, $offset, $end - $offset );
-				hash_update( $context, $bytes );
-				if ( strlen( $bytes ) !== $end - $offset ) {
-					break; // The pack changed while it was read; its hash cannot match.
-				}
-				// When no other code kept memory while the piece arrived, the plan holds.
-				$alone = null === $memory || MemoryBudget::arrived_alone( $reserved, $used, $end - $offset );
-				// The piece is let go with its last blob to be opened, which is then opened alone.
-				$final = -1;
 				for ( $position = $next; $position < $last; $position++ ) {
-					if ( self::opened( $statuses, $skipped, $position ) ) {
-						$final = $position;
-					}
-				}
-				for ( $position = $next; $position < $last; $position++ ) {
-					if ( ! $open || ! self::opened( $statuses, $skipped, $position ) ) {
+					if ( 'verify' !== $statuses[ $position ] ) {
 						continue;
 					}
 					$entry = $entries[ $position ];
-					if ( null !== $memory && ! $alone && ! self::still_fits( $memory, $entry, $end - $offset, $position === $final ) ) {
+					if ( null !== $memory && ! self::fits( $memory, $entry, $given ) ) {
 						$skipped[ $position ] = true;
 						continue;
 					}
 					try {
-						PackReader::open_blob( $this->repository->cipher(), $entry, MemoryBudget::slice( $bytes, $entry->offset - $offset, $entry->length, $position === $final ) );
+						// The stored bytes are a temporary value: open_blob() lets them go before it decodes.
+						PackReader::open_blob( $this->repository->cipher(), $entry, $file->read( $entry->offset - $offset, $entry->length ) );
 						++$verified;
 					} catch ( UnsupportedRepository $exception ) {
 						throw $exception;
@@ -898,8 +845,6 @@ final class CheckRun {
 						$failed[ $position ] = $exception->getMessage();
 					}
 				}
-				// Also a piece without a blob to open is gone before the next one arrives.
-				unset( $bytes );
 				$offset = $end;
 				$next   = $last;
 				$this->throttle?->pause(); // A large pack is a long unit of work.
@@ -907,14 +852,14 @@ final class CheckRun {
 		} catch ( NotFound ) {
 			$this->pack_missing( $pack );
 			return;
+		} finally {
+			$file->remove();
 		}
-		if ( '' === $unread ) {
-			$this->count( 'packs_read' );
-			$this->count( 'bytes_read', $size );
-			if ( hash_final( $context ) !== $pack ) {
-				$this->find( 'error', 'pack_hash', $pack, 'The pack content does not match its name.' );
-				return;
-			}
+		$this->count( 'packs_read' );
+		$this->count( 'bytes_read', $size );
+		if ( hash_final( $context ) !== $pack ) {
+			$this->find( 'error', 'pack_hash', $pack, 'The pack content does not match its name.' );
+			return;
 		}
 		if ( '' !== $header_error ) {
 			$this->find( 'error', 'pack_header', $pack, $header_error );
@@ -937,9 +882,7 @@ final class CheckRun {
 			}
 		}
 		$this->count( 'blobs_verified', $verified );
-		if ( '' !== $unread ) {
-			$this->find( 'warning', 'pack_unread', $pack, $unread );
-		} elseif ( $header_right && [] !== $skipped ) {
+		if ( $header_right && [] !== $skipped ) {
 			$text = match ( true ) {
 				1 === count( $entries ) => self::PACK_MEMORY['only'],
 				1 === count( $skipped ) => self::PACK_MEMORY['one'],
@@ -950,73 +893,53 @@ final class CheckRun {
 	}
 
 	/**
-	 * Whether a header entry is to be opened: verified, and not skipped for memory.
+	 * The next piece to download: whole blobs from the next entry on, together at most $limit
+	 * bytes unless a single blob is larger; where no blob starts, up to $limit bytes and not into
+	 * the next blob. The header lists its blobs back to back from offset 0, so the pieces cover the
+	 * pack exactly once, and none splits a blob.
 	 *
-	 * @param array<int, string> $statuses What reading each entry can tell (entry_status()).
-	 * @param array<int, true>   $skipped  The entries not opened for memory.
-	 * @param int                $position The entry.
-	 * @return bool Whether it is opened.
+	 * @param list<PackEntry> $entries Header entries in pack order.
+	 * @param int             $next    First entry not read yet.
+	 * @param int             $offset  First byte not read yet.
+	 * @param int             $size    Size of the pack.
+	 * @param int             $limit   Bytes to read at once.
+	 * @return array{int, int} End of the piece (exclusive) and the first entry after it.
 	 */
-	private static function opened( array $statuses, array $skipped, int $position ): bool {
-		return 'verify' === ( $statuses[ $position ] ?? '' ) && ! isset( $skipped[ $position ] );
-	}
-
-	/**
-	 * The size of a piece that holds no blob to open: the check's piece, READ_PIECE bytes unless
-	 * a test asks for another, halved while its response does not fit into the room, down to
-	 * SMALLEST_PIECE; a piece smaller than that is not halved further.
-	 *
-	 * @param int $limit Bytes to read at once.
-	 * @param int $room  What reading a piece may take.
-	 * @return int Bytes; 0 if not even the smallest piece fits.
-	 */
-	private static function hash_piece( int $limit, int $room ): int {
-		$piece = $limit;
-		while ( MemoryBudget::response( $piece, $room ) > $room ) {
-			if ( $piece <= self::SMALLEST_PIECE ) {
-				return 0;
-			}
-			$piece = max( self::SMALLEST_PIECE, intdiv( $piece, 2 ) );
+	private static function piece( array $entries, int $next, int $offset, int $size, int $limit ): array {
+		$end  = $offset;
+		$last = $next;
+		while ( isset( $entries[ $last ] ) && $entries[ $last ]->offset === $end && ( $end === $offset || $entries[ $last ]->offset + $entries[ $last ]->length - $offset <= $limit ) ) {
+			$end = $entries[ $last ]->offset + $entries[ $last ]->length;
+			++$last;
 		}
-		return $piece;
+		if ( $end === $offset ) {
+			$end = min( $size, $offset + $limit, $entries[ $last ]->offset ?? $size );
+		}
+		return [ $end, $last ];
 	}
 
 	/**
-	 * Measures again, once a piece has arrived, whether opening a blob of it fits into the
-	 * memory left (MemoryBudget::rest()): other code may have taken memory meanwhile.
+	 * Whether opening a blob fits into the memory left, measured now (MemoryBudget::blob()). When
+	 * it would not, PHP first gives back what it keeps for reuse, once for each piece: that walks
+	 * every free slot of the heap, and a piece of thousands of blobs that do not fit would ask for
+	 * it thousands of times.
 	 *
 	 * @param MemoryBudget $memory The job's budget.
 	 * @param PackEntry    $entry  The blob.
-	 * @param int          $piece  Bytes of the piece, which is held.
-	 * @param bool         $last   Whether the blob is the piece's last one to be opened.
+	 * @param bool         $given  Whether PHP gave back for this piece already; set when it does.
 	 * @return bool Whether it fits.
 	 */
-	private static function still_fits( MemoryBudget $memory, PackEntry $entry, int $piece, bool $last ): bool {
+	private static function fits( MemoryBudget $memory, PackEntry $entry, bool &$given ): bool {
 		$room = $memory->measure();
-		if ( MemoryBudget::rest( $entry, $piece, $last, $room ) <= $room ) {
+		if ( MemoryBudget::blob( $entry, $room ) <= $room ) {
 			return true;
 		}
-		$room = $memory->measure( true );
-		return MemoryBudget::rest( $entry, $piece, $last, $room ) <= $room;
-	}
-
-	/**
-	 * Where the next blob to open starts, from the given entry on; the end of the pack if none.
-	 *
-	 * @param list<PackEntry>    $entries  Header entries in pack order.
-	 * @param array<int, string> $statuses What reading each entry can tell (entry_status()).
-	 * @param array<int, true>   $skipped  The entries not opened for memory.
-	 * @param int                $next     First entry not read yet.
-	 * @param int                $size     Size of the pack.
-	 * @return int Offset.
-	 */
-	private static function next_opened( array $entries, array $statuses, array $skipped, int $next, int $size ): int {
-		for ( $position = $next; isset( $entries[ $position ] ); $position++ ) {
-			if ( self::opened( $statuses, $skipped, $position ) ) {
-				return $entries[ $position ]->offset;
-			}
+		if ( $given ) {
+			return false;
 		}
-		return $size;
+		$given = true;
+		$room  = $memory->measure( true );
+		return MemoryBudget::blob( $entry, $room ) <= $room;
 	}
 
 	/**
@@ -1030,22 +953,27 @@ final class CheckRun {
 	}
 
 	/**
-	 * Reads and decodes the header of a pack with two ranged requests.
+	 * Reads and decodes the header of a pack with two ranged requests into the run's private file,
+	 * so that the header, too, is one string in memory.
 	 *
-	 * @param string $pack Pack ID (hex).
-	 * @param int    $size Size of the pack on the server.
+	 * @param string    $pack Pack ID (hex).
+	 * @param int       $size Size of the pack on the server.
+	 * @param RangeFile $file The run's private file.
 	 * @return array{list<PackEntry>, string} Entries, and why the header is unusable (empty if it is fine).
 	 * @throws BackendException If the server cannot be reached or the pack is gone.
+	 * @throws StorageFailed With the code RangeFile::WRITE_FAILED if it cannot be written to the private file.
 	 */
-	private function pack_header( string $pack, int $size ): array {
+	private function pack_header( string $pack, int $size, RangeFile $file ): array {
 		if ( $size < 4 ) {
 			return [ [], 'The pack is too small for a header.' ];
 		}
 		$backend = $this->repository->backend();
 		try {
-			$length  = PackReader::header_length( $backend->load( ObjectType::Data, $pack, $size - 4, 4 ), $size );
-			$entries = PackReader::read_header( $this->repository->cipher(), $backend->load( ObjectType::Data, $pack, $size - 4 - $length, $length ), $size );
-		} catch ( BackendException | UnsupportedRepository $exception ) {
+			$file->load( $backend, $pack, $size - 4, 4 );
+			$length = PackReader::header_length( $file->read( 0, 4 ), $size );
+			$file->load( $backend, $pack, $size - 4 - $length, $length );
+			$entries = PackReader::read_header( $this->repository->cipher(), $file->read( 0, $length ), $size );
+		} catch ( BackendException | StorageFailed | UnsupportedRepository $exception ) {
 			throw $exception;
 		} catch ( PluginException $exception ) {
 			return [ [], $exception->getMessage() ];
@@ -1077,39 +1005,6 @@ final class CheckRun {
 			return 'compressed';
 		}
 		return 'verify';
-	}
-
-	/**
-	 * The next piece of blobs to open: whole blobs from the next entry on, all of them to be
-	 * opened, together at most $limit bytes unless a single blob is larger, and no more than
-	 * $room can take beside the memory in use (RangePlan). The header lists its
-	 * blobs back to back from offset 0, so the pieces of blobs and the pieces between them
-	 * (verify_pack()) cover the pack exactly once.
-	 *
-	 * @param list<PackEntry>    $entries  Header entries in pack order.
-	 * @param array<int, string> $statuses What reading each entry can tell (entry_status()).
-	 * @param array<int, true>   $skipped  The entries not opened for memory.
-	 * @param int                $next     First entry not read yet; it is opened and fits by itself.
-	 * @param int                $offset   First byte not read yet, where that entry starts.
-	 * @param int                $limit    Bytes to read at once.
-	 * @param int                $room     What reading a piece may take.
-	 * @return array{int, int} End of the piece (exclusive) and the first entry after it.
-	 */
-	private static function blob_piece( array $entries, array $statuses, array $skipped, int $next, int $offset, int $limit, int $room ): array {
-		$end  = $offset;
-		$last = $next;
-		$plan = new RangePlan();
-		while ( isset( $entries[ $last ] ) && self::opened( $statuses, $skipped, $last ) ) {
-			$entry  = $entries[ $last ];
-			$length = $entry->offset + $entry->length - $offset;
-			if ( $last !== $next && ( $length > $limit || $plan->with( $entry, $room ) > $room ) ) {
-				break;
-			}
-			$plan->add( $entry );
-			$end = $entry->offset + $entry->length;
-			++$last;
-		}
-		return [ $end, $last ];
 	}
 
 	/**

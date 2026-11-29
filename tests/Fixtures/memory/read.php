@@ -3,7 +3,8 @@
  * Runs one restore or one check of a repository on files in this process, for
  * ReadMemoryTest. PHP's memory limit is the one this process was started with, and the job
  * gets the budget that a job gets from it (MemoryBudget::from_ini()). Reads go through
- * WordPressResponses, which holds every response three times as WordPress does.
+ * WordPressResponses, which holds every response three times as WordPress does, and downloads a
+ * range of a pack into the run's private file as WordPress streams an answer into a file.
  *
  * Before the job, the process fills its memory with small strings up to a number of MiB
  * reserved, as WordPress and a large index fill it. A restore can take more once its

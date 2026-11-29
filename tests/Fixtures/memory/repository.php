@@ -7,8 +7,8 @@
  * so that a check can read it as well as a restore. Format 1 has full chunks, two chunks just
  * short of the 8 MiB limit, which make the largest group that holds two, and many small blobs.
  * Format 2 has full chunks of data that does not compress, stored in raw zstd blocks as restic
- * stores them, full chunks of text that compresses about three times, and many small blobs of
- * text.
+ * stores them, full chunks of text that compresses about three times, many small blobs of text,
+ * and the 128 blobs of 100 KiB of text that make the largest group by its number of blobs.
  *
  * Usage: php repository.php <root> <directory> <format>. Prints the key file and, for each
  * file, its snapshot, SHA-256 and size as JSON.
@@ -121,8 +121,9 @@ if ( 1 === $format ) {
 	$files['pairs'] = $file( array_fill( 0, 2, RabinChunker::MAX_SIZE - 64 ), false );
 	$files['small'] = $file( array_fill( 0, 200, 40960 ), false );
 } else {
-	$files['text']  = $file( array_fill( 0, 3, RabinChunker::MAX_SIZE ), true );
-	$files['small'] = $file( array_fill( 0, 200, 40960 ), true );
+	$files['text']     = $file( array_fill( 0, 3, RabinChunker::MAX_SIZE ), true );
+	$files['small']    = $file( array_fill( 0, 200, 40960 ), true );
+	$files['hundreds'] = $file( array_fill( 0, 128, 102400 ), true );
 }
 echo json_encode(
 	[

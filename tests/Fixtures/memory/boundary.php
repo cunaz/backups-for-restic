@@ -1,43 +1,43 @@
 <?php
 /**
- * Reads a group of blobs at the exact boundary of the job's memory budget, for
- * ReadMemoryTest: PHP's memory limit leaves, beside the memory reserved before the read,
- * exactly what the budget says that reading the group takes (RangePlan), and the budget keeps
- * its block beyond that (MemoryBudget::MARGIN) above PHP's limit. The budget lets the group
- * through by zero bytes, and the read has no more room than it counted; what happens then is
- * printed.
+ * Reads blobs at the boundary of the job's memory budget, for ReadMemoryTest, as a job meets it
+ * on a host: after an earlier read of the same blobs in this process with room for everything,
+ * PHP's memory limit, which the job's budget takes as its own (MemoryBudget::from_ini()), leaves
+ * beside the memory reserved before the read exactly what the budget counts for opening the
+ * blob that takes the most (MemoryBudget::blob()) and the block that it keeps free
+ * (MemoryBudget::MARGIN). The budget lets that blob through by zero bytes. What happens then is
+ * printed, with the most that PHP reserved beside the memory reserved before the read.
  *
- * The request names the job (a restore through BlobBatch, or a check that verifies the
- * group's pack), the blobs, whether every response is held three times as WordPress holds it
- * (tests/Support/WordPressResponses.php), and a state of PHP's allocator, produced before or
- * during the read:
+ * The request names the job (a restore through BlobBatch, or a check that verifies the blobs'
+ * pack), the blobs, and a state of PHP's allocator, produced before or during the read:
  *
  * - quiet: nothing more;
- * - churn: while a range arrives, small strings are made and let go again, as a request may do
- *   with its headers and hooks; PHP keeps their pages until it gives them back;
+ * - churn: while a range is downloaded, small strings are made and let go again, as a request may
+ *   do with its headers and hooks; PHP keeps their pages until it gives them back;
  * - fragmented: before the read, strings of 1 MiB fill PHP's blocks of 2 MiB so that none has
  *   room left for a string of more than 1 MiB, and each such string needs a block of its own;
  * - full: right before the read, strings of as many pages as the ciphertext of the longest blob
  *   takes fill PHP's blocks, so that none has a free run of that many pages left and every copy
  *   of a blob that size needs room in a new block;
- * - taken: once a range has arrived, other code keeps 4 MiB, or the MiB that the request names
- *   (taken), which the budget could not count before the download (the reader measures again
- *   before it opens a blob); with taken_at, the range that starts at that offset;
- * - short (a check only): when the pack is read, the limit leaves less than a new block, which
- *   three copies of the smallest piece may take.
- *
- * The pack holds bytes after the blobs, as a pack's header follows its blobs: a range of the
- * blobs is then a new string, as a server's response is.
+ * - probed: the limit leaves only what the blob takes when PHP's free pages take its strings, at
+ *   least a block, so that the budget asks PHP whether they do (MemoryBudget::blob());
+ * - taken: once a range has been downloaded, other code keeps 4 MiB, or the MiB that the request
+ *   names (taken), which the budget could not count before the download (the reader measures
+ *   again before it opens a blob); with taken_at, the range that starts at that offset;
+ * - short (a check only): when the pack is read, the limit leaves less than a block beside the
+ *   block kept free.
  *
  * Blobs are given as kind:bytes: raw (stored uncompressed, random), zraw (random in raw zstd
  * blocks, as restic stores a chunk that does not compress), ztext (text that compresses
  * about three times, zstd level 3), ztiny (no declared size and a window of 1 KiB, as restic
  * 0.20.0 writes a blob below 256 bytes), and zmix:bytes:random (that many random bytes, then
- * the letter a, zstd level 3: a frame of about the random bytes).
+ * the letter a, zstd level 3: a frame of about the random bytes). With piece, the check
+ * downloads its pack in pieces of that many bytes.
  *
  * Usage: php boundary.php <request.json>. Prints JSON: what ended the read ("read" when every
- * blob of the group was read in one range and matched), and for a check the findings and the
- * blobs verified.
+ * blob was read and matched), what the budget counted for the blob that takes the most (need),
+ * the most that PHP reserved beside the memory reserved before the read (peak), the downloads of
+ * data while it read (loads), and for a check the findings and the blobs verified.
  *
  * @package BackupsForRestic\Tests
  */
@@ -57,9 +57,10 @@ use BackupsForRestic\Engine\BlobStore;
 use BackupsForRestic\Engine\Check\CheckRun;
 use BackupsForRestic\Engine\Identity;
 use BackupsForRestic\Engine\MemoryBudget;
-use BackupsForRestic\Engine\RangePlan;
+use BackupsForRestic\Engine\RangeFile;
 use BackupsForRestic\Engine\Repository;
 use BackupsForRestic\Engine\Restore\BlobBatch;
+use BackupsForRestic\Engine\Restore\RestoreRun;
 use BackupsForRestic\Exception\PluginException;
 use BackupsForRestic\Format\BlobType;
 use BackupsForRestic\Format\Id;
@@ -71,6 +72,7 @@ use BackupsForRestic\Format\Tree\Node;
 use BackupsForRestic\Format\Tree\NodeType;
 use BackupsForRestic\Format\Tree\TreeCodec;
 use BackupsForRestic\Jobs\JobError;
+use BackupsForRestic\Tests\Support\CountingBackend;
 use BackupsForRestic\Tests\Support\FrozenClock;
 use BackupsForRestic\Tests\Support\HookedBackend;
 use BackupsForRestic\Tests\Support\InMemoryBackend;
@@ -78,14 +80,16 @@ use BackupsForRestic\Tests\Support\ResticFrame;
 use BackupsForRestic\Tests\Support\WordPressResponses;
 
 /**
- * Passes every request on; once the range of the given pack that starts at the given offset
- * has arrived, other code keeps memory of the given size, as a plugin that keeps the HTTP API's
- * answers would.
+ * Passes every request on; once armed, after the range of the given pack that starts at the
+ * given offset has been downloaded, other code keeps memory of the given size, as a plugin that
+ * keeps the HTTP API's answers would.
  */
 final class Taking implements Backend {
 
 	/** @var list<string> */
 	public static array $kept = [];
+
+	public static bool $armed = false;
 
 	public function __construct( private readonly Backend $inner, private readonly string $pack, private readonly int $bytes, private readonly int $at ) {
 	}
@@ -99,15 +103,14 @@ final class Taking implements Backend {
 	}
 
 	public function load( ObjectType $type, string $name, int $offset = 0, ?int $length = null ): string {
-		$bytes = $this->inner->load( $type, $name, $offset, $length );
-		if ( [] === self::$kept && ObjectType::Data === $type && $this->pack === $name && $this->at === $offset ) {
-			self::$kept[] = str_repeat( 'k', $this->bytes );
-		}
-		return $bytes;
+		return $this->inner->load( $type, $name, $offset, $length );
 	}
 
 	public function load_to_file( ObjectType $type, string $name, int $offset, int $length, string $file ): void {
 		$this->inner->load_to_file( $type, $name, $offset, $length, $file );
+		if ( self::$armed && [] === self::$kept && ObjectType::Data === $type && $this->pack === $name && $this->at === $offset ) {
+			self::$kept[] = str_repeat( 'k', $this->bytes );
+		}
 	}
 
 	public function save( ObjectType $type, string $name, string $body ): void {
@@ -201,13 +204,14 @@ $trees->write_index();
 $repository->save_unpacked( ObjectType::Snapshots, ( new Snapshot( '2026-01-01T00:00:00Z', $tree, [ '/' ] ) )->to_json() );
 unset( $body, $header, $trees );
 
-$churn = 'churn' === $request['state'];
-$read  = new HookedBackend(
-	new Taking( $request['wordpress'] ? new WordPressResponses( $backend ) : $backend, 'taken' === $request['state'] ? $pack->hex() : '', (int) ( $request['taken'] ?? 4 ) * 1048576, (int) ( $request['taken_at'] ?? 0 ) ),
-	static function ( string $method, ?ObjectType $type, string $name = '', int $offset = 0, ?int $length = null ) use ( $churn, $pack, $entries ): void {
+$churn   = 'churn' === $request['state'];
+$counted = new CountingBackend( new Taking( new WordPressResponses( $backend ), 'taken' === $request['state'] ? $pack->hex() : '', (int) ( $request['taken'] ?? 4 ) * 1048576, (int) ( $request['taken_at'] ?? 0 ) ) );
+$read    = new HookedBackend(
+	$counted,
+	static function ( string $method, ?ObjectType $type, string $name = '' ) use ( $churn, $pack ): void {
 		// After the hook the backend answers; the small strings go before it does, as a
 		// request's own do before its answer is handed on.
-		if ( $churn && 'load' === $method && ObjectType::Data === $type && $pack->hex() === $name && $entries[0]->offset === $offset && null !== $length && $length >= $entries[0]->length ) {
+		if ( $churn && 'load' === $method && ObjectType::Data === $type && $pack->hex() === $name ) {
 			$small = [];
 			for ( $i = 0; $i < 60000; ++$i ) {
 				$small[] = str_repeat( 's', 60 ) . $i;
@@ -217,114 +221,150 @@ $read  = new HookedBackend(
 );
 $reader = Repository::open( $read, $repository->master_key(), new SystemRandom() );
 unset( $repository );
-
-$blocks = [];
-if ( 'fragmented' === $request['state'] ) {
-	for ( $grown = 0; $grown < 2; ) {
-		$before   = memory_get_usage( true );
-		$blocks[] = str_repeat( 'f', 1048576 );
-		$grown   += memory_get_usage( true ) - $before >= 2097152 ? 1 : 0;
-	}
-}
+mkdir( $request['work'], 0700, true );
 
 /**
- * The most that the budget says that reading takes beside the memory in use (it asks PHP only
- * when that does not fit): for a restore the whole group as BlobBatch plans it, for a check
- * each blob by itself, since the check reads the rest of the pack in pieces that fit, or with
- * piece, what a piece of that many first blobs takes.
+ * What opening a blob takes with its strings in new blocks, and when PHP's free pages take all of
+ * them (MemoryBudget::blob() once it asked PHP).
  */
-$need = static function () use ( $request, $entries ): int {
-	if ( 'check' === $request['job'] && ! isset( $request['piece'] ) ) {
-		return max( array_map( static fn ( PackEntry $entry ): int => ( new RangePlan() )->with( $entry ), $entries ) );
-	}
-	$group = 'check' === $request['job'] ? array_slice( $entries, 0, (int) $request['piece'] ) : $entries;
-	$plan  = new RangePlan();
-	foreach ( array_slice( $group, 0, -1 ) as $entry ) {
-		$plan->add( $entry );
-	}
-	return $plan->with( $group[ count( $group ) - 1 ] );
-};
+$count = static fn ( PackEntry $entry, bool $blocks ): int => ( new ReflectionMethod( MemoryBudget::class, 'blob_with' ) )->invoke( null, $entry, $blocks ? 0 : PHP_INT_MAX );
 
 /**
- * In the state full: strings of as many pages as the ciphertext of the longest blob takes, made
- * until PHP takes a new block for one, and then as many more as that block holds.
+ * The most that the budget lets through: what opening the blob that takes the most takes, or in
+ * the state probed what it takes when PHP's free pages take its strings.
  */
-$full = [];
-$fill = static function () use ( $request, $entries, &$full ): void {
-	if ( 'full' !== $request['state'] ) {
-		return;
-	}
-	$pages  = intdiv( MemoryBudget::string_size( max( array_map( static fn ( PackEntry $entry ): int => $entry->length, $entries ) ) - Cipher::OVERHEAD ) + 4095, 4096 );
-	$before = memory_get_usage( true );
-	while ( memory_get_usage( true ) === $before ) {
-		$full[] = str_repeat( 'f', $pages * 4096 - 32 );
-	}
-	for ( $i = 1; $i < intdiv( 511, $pages ); ++$i ) {
-		$full[] = str_repeat( 'f', $pages * 4096 - 32 );
+$need = 'probed' === $request['state']
+	? max( MemoryBudget::BLOCK, max( array_map( static fn ( PackEntry $entry ): int => $count( $entry, false ), $entries ) ) )
+	: max( array_map( static fn ( PackEntry $entry ): int => $count( $entry, true ), $entries ) );
+
+/**
+ * Shapes PHP's allocator right before the read: in the state fragmented, blocks cut up by strings
+ * of 1 MiB; in the state full, strings of as many pages as the ciphertext of the longest blob
+ * takes, made until PHP takes a new block for one, and then as many more as that block holds.
+ */
+$held  = [];
+$shape = static function () use ( $request, $entries, &$held ): void {
+	if ( 'fragmented' === $request['state'] ) {
+		for ( $grown = 0; $grown < 2; ) {
+			$before = memory_get_usage( true );
+			$held[] = str_repeat( 'f', 1048576 );
+			$grown += memory_get_usage( true ) - $before >= 2097152 ? 1 : 0;
+		}
+	} elseif ( 'full' === $request['state'] ) {
+		$pages  = intdiv( MemoryBudget::string_size( max( array_map( static fn ( PackEntry $entry ): int => $entry->length, $entries ) ) - Cipher::OVERHEAD ) + 4095, 4096 );
+		$pages  = min( 511, $pages );
+		$before = memory_get_usage( true );
+		while ( memory_get_usage( true ) === $before ) {
+			$held[] = str_repeat( 'f', $pages * 4096 - 32 );
+		}
+		for ( $i = 1; $i < intdiv( 511, $pages ); ++$i ) {
+			$held[] = str_repeat( 'f', $pages * 4096 - 32 );
+		}
 	}
 };
 
 /**
- * Sets PHP's limit, and the job's budget from it, to leave exactly what reading takes beside
- * the memory reserved now.
+ * Sets PHP's limit, and the job's budget from it, to leave exactly what the budget lets through
+ * and the block it keeps free beside the memory reserved now.
+ *
+ * @return int The memory reserved before the read.
  */
-$tighten = static function ( Repository $repository ) use ( $need, $request, $fill ): void {
+$tighten = static function ( Repository $repository ) use ( $need, $request, $shape ): int {
 	gc_mem_caches();
-	$fill();
-	$limit = memory_get_usage( true ) + $need();
-	if ( 'short' === $request['state'] ) {
-		$limit = memory_get_usage( true ) + MemoryBudget::BLOCK - 1;
-	}
+	$shape();
+	$reserved = memory_get_usage( true );
+	$limit    = $reserved + ( 'short' === $request['state'] ? MemoryBudget::BLOCK - 1 : $need ) + MemoryBudget::MARGIN;
 	// phpcs:ignore WordPress.PHP.IniSet.memory_limit_Disallowed -- The budget reads PHP's own limit; this process sets it as a host would.
 	ini_set( 'memory_limit', (string) $limit );
-	// The budget keeps a block free beyond what it counts (MemoryBudget::MARGIN). Here PHP's own
-	// limit leaves only what it counts: the read must fit into that.
-	$repository->limit_memory( new MemoryBudget( $limit + MemoryBudget::MARGIN ) );
+	$repository->limit_memory( MemoryBudget::from_ini( (string) $limit ) );
+	memory_reset_peak_usage();
+	return $reserved;
 };
 
+$result['need'] = $need;
 try {
 	if ( 'restore' === $request['job'] ) {
 		$index = new IndexSet();
 		$index->add_pack( $pack, $entries );
+		$content = array_map( static fn ( PackEntry $entry ): Id => $entry->id, $entries );
+		$file    = new RangeFile( $request['work'] . '/' . RestoreRun::RANGE_FILE );
 		$written = [];
-		$tighten( $reader );
-		BlobBatch::read(
-			$reader,
-			$index,
-			array_map( static fn ( PackEntry $entry ): Id => $entry->id, $entries ),
-			0,
-			static function ( int $number, string $plain ) use ( &$written, $digests ): void {
-				$written[ $number ] = hash( 'sha256', $plain ) === $digests[ $number ];
+		$next    = 0;
+		$writer  = static function ( int $number, string $plain ) use ( &$written, &$next, $digests ): void {
+			$written[ $number ] = hash( 'sha256', $plain ) === $digests[ $number ];
+			$next               = $number + 1;
+		};
+		// Reads the file's blobs group by group, as RestoreRun does from the next blob not written.
+		$restore = static function () use ( $reader, $index, $content, $writer, $file, &$next ): void {
+			for ( $next = 0; $next < count( $content ); ) {
+				BlobBatch::read( $reader, $index, $content, $next, $writer, $file );
 			}
-		);
+		};
+		// The earlier read, with room for everything, as a job that reached this point has read.
+		$reader->limit_memory( new MemoryBudget( 1 << 30 ) );
+		$restore();
+		$written       = [];
+		$loads         = $counted->loads['data'] ?? 0;
+		Taking::$armed = true;
+		$reserved      = $tighten( $reader );
+		try {
+			$restore();
+		} finally {
+			$result['peak']  = memory_get_peak_usage( true ) - $reserved;
+			$result['loads'] = ( $counted->loads['data'] ?? 0 ) - $loads;
+			$file->remove();
+		}
 		if ( count( $written ) !== count( $entries ) ) {
-			$result['outcome'] = 'group cut after ' . count( $written ) . ' blobs';
+			$result['outcome'] = 'read ' . count( $written ) . ' blobs';
 		} elseif ( in_array( false, $written, true ) ) {
 			$result['outcome'] = 'different bytes';
 		}
 	} else {
-		$checker = null;
-		$limit   = (string) ini_get( 'memory_limit' );
-		$sized   = new HookedBackend(
+		$checker  = null;
+		$reserved = 0;
+		$loads    = 0;
+		$within   = false;
+		// Ends the measure of the pack once the check has read it: the other packs, which it reads
+		// in an order of its own, are read with the limit of before.
+		$measured = static function () use ( &$checker, &$within, &$reserved, &$loads, &$result, $counted ): void {
+			$result['peak']  = memory_get_peak_usage( true ) - $reserved;
+			$result['loads'] = ( $counted->loads['data'] ?? 0 ) - $loads;
+			$within          = false;
+			// phpcs:ignore WordPress.PHP.IniSet.memory_limit_Disallowed -- The other packs are read with the limit of before.
+			ini_set( 'memory_limit', '512M' );
+			$checker?->limit_memory( new MemoryBudget( 1 << 30 ) );
+		};
+		$sized = new HookedBackend(
 			$read,
-			static function ( string $method, ?ObjectType $type, string $name = '' ) use ( $pack, $tighten, $limit, &$checker ): void {
-				if ( 'size' !== $method || ObjectType::Data !== $type || null === $checker ) {
+			static function ( string $method, ?ObjectType $type, string $name = '' ) use ( $pack, $tighten, $measured, &$checker, &$reserved, &$loads, &$within, $counted ): void {
+				if ( 'size' !== $method || ObjectType::Data !== $type || null === $checker || ! Taking::$armed ) {
 					return;
+				}
+				if ( $within ) {
+					$measured();
 				}
 				if ( $pack->hex() === $name ) {
 					// Right before the check reads the pack, as a job that reached it would be.
-					$tighten( $checker );
-				} else {
-					// phpcs:ignore WordPress.PHP.IniSet.memory_limit_Disallowed -- The other pack is read with the limit of before.
-					ini_set( 'memory_limit', $limit );
-					$checker->limit_memory( MemoryBudget::from_ini( $limit ) );
+					$loads    = $counted->loads['data'] ?? 0;
+					$reserved = $tighten( $checker );
+					$within   = true;
 				}
 			}
 		);
 		$checker = Repository::open( $sized, $reader->master_key(), new SystemRandom() );
-		$run     = CheckRun::start( $checker, $request['work'], new Identity( 'example.com' ), new FrozenClock(), new SystemRandom(), 100 );
-		while ( ! $run->advance( INF ) ) {
-			continue;
+		foreach ( [ 'earlier', 'boundary' ] as $round ) {
+			// The earlier check has room for everything, as a job that reached this point has read.
+			Taking::$armed = 'boundary' === $round;
+			$checker->limit_memory( new MemoryBudget( 1 << 30 ) );
+			$run = CheckRun::start( $checker, $request['work'] . '/' . $round, new Identity( 'example.com' ), new FrozenClock(), new SystemRandom(), 100, null, (int) ( $request['piece'] ?? CheckRun::READ_PIECE ) );
+			while ( ! $run->advance( INF ) ) {
+				if ( $within && 'read' !== $run->progress()['phase'] ) {
+					$measured();
+				}
+			}
+			if ( $within ) {
+				$measured();
+			}
 		}
 		$result['findings'] = array_map( static fn ( array $finding ): string => $finding['severity'] . ':' . $finding['code'] . ': ' . $finding['message'], $run->result()['findings'] );
 		$result['verified'] = $run->result()['stats']['blobs_verified'] ?? 0;

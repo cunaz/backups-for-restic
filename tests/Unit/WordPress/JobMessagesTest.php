@@ -262,8 +262,9 @@ final class JobMessagesTest extends TestCase {
 		self::assertSame( 'PHP has too little memory left to restore the next part of a file.', $memory['message'] );
 		self::assertStringContainsString( 'Raise the memory limit for WordPress (WP_MAX_MEMORY_LIMIT) or ask your host to increase memory_limit, then start the restore again.', $memory['hint'] );
 		self::assertStringContainsString( 'restore the snapshot with restic on another computer', $memory['hint'] );
-		self::assertStringContainsString( 'so even a part of a few kilobytes can need up to 4 MiB', $memory['hint'], 'What a small part takes, which is what refuses it.' );
-		self::assertStringContainsString( 'the restore keeps one more block free for what PHP and other code take meanwhile', $memory['hint'], 'The block that a read keeps beyond what it counts.' );
+		self::assertStringContainsString( 'which are downloaded into a private file and opened one at a time', $memory['hint'], 'No part is held in memory while it arrives.' );
+		self::assertStringContainsString( 'so even a part of a few kilobytes can need a block, and a compressed one about 4 MiB', $memory['hint'], 'What a small part takes, which is what refuses it.' );
+		self::assertStringContainsString( 'three times its decoded size with version 0.15 of PHP\'s zstd extension', $memory['hint'] );
 		// A part of a pack that cannot be written to the private file: the disk, not memory.
 		foreach ( [ 'restore', 'check' ] as $kind ) {
 			$download = Messages::job_error( RangeFile::WRITE_FAILED, $kind );
@@ -271,6 +272,7 @@ final class JobMessagesTest extends TestCase {
 			self::assertStringContainsString( 'up to 16 MiB at a time for a restore, about 8 MiB for a check', $download['hint'] );
 			self::assertStringContainsString( 'Check the free disk space and the quota with your host', $download['hint'] );
 		}
+		self::assertStringContainsString( 'the restore keeps one more block free for what PHP and other code take meanwhile', $memory['hint'], 'The block that a read keeps beyond what it counts.' );
 		// A restore takes up its work again after a lock that did not hold; it never starts over.
 		self::assertStringContainsString( 'took up its work again three times', Messages::job_error( 'repository_changed', 'restore' )['hint'] );
 		self::assertStringContainsString( 'started over three times', Messages::job_error( 'repository_changed', 'prune' )['hint'] );
@@ -313,15 +315,18 @@ final class JobMessagesTest extends TestCase {
 		self::assertSame( Messages::job_error( 'internal' ), Messages::job_failure( $job ) );
 	}
 
+	/**
+	 * A check reads every sampled pack whole, whatever memory is left: only blobs that cannot be
+	 * opened are left unverified, and the finding of a pack that could not be read at all
+	 * (pack_unread) is gone.
+	 */
 	#[RunInSeparateProcess]
-	public function test_a_pack_that_a_check_could_not_read_in_the_memory_left_has_a_label_of_its_own(): void {
+	public function test_blobs_that_a_check_could_not_open_in_the_memory_left_have_a_label_of_their_own(): void {
 		self::text( 'internal' );
 		$label = Messages::check_finding( 'pack_memory' );
 		self::assertNotSame( Messages::check_finding( 'some_other_finding' ), $label );
 		self::assertSame( 'Some blobs of a sampled pack could not be verified in the memory that PHP has left. The pack matches its name, but those blobs may still be damaged. Raise PHP\'s memory limit and check again, or verify them with "restic check --read-data" on another computer.', $label );
-		$unread = Messages::check_finding( 'pack_unread' );
-		self::assertNotSame( Messages::check_finding( 'some_other_finding' ), $unread );
-		self::assertSame( 'A sampled pack could not be read in the memory that PHP has left and was not verified. Raise PHP\'s memory limit and check again, or verify it with "restic check --read-data" on another computer.', $unread );
+		self::assertSame( Messages::check_finding( 'some_other_finding' ), Messages::check_finding( 'pack_unread' ) );
 	}
 
 	#[RunInSeparateProcess]

@@ -14,6 +14,7 @@ use BackupsForRestic\Crypto\Cipher;
 use BackupsForRestic\Engine\Identity;
 use BackupsForRestic\Engine\IndexCache;
 use BackupsForRestic\Engine\Locking;
+use BackupsForRestic\Engine\RangeFile;
 use BackupsForRestic\Engine\Repository;
 use BackupsForRestic\Exception\FormatException;
 use BackupsForRestic\Exception\InvalidArgument;
@@ -52,6 +53,13 @@ final class RestoreRun {
 	 * checkpoints, besides a rounding of every entry.
 	 */
 	private const int RESERVE = 16777216;
+
+	/**
+	 * The private file in the working directory into which a group's range of a pack is
+	 * downloaded (Engine\RangeFile); it holds sealed bytes only and is removed when a request of
+	 * the run ends.
+	 */
+	public const string RANGE_FILE = 'pack-range';
 
 	/**
 	 * Index loaded under the current lease.
@@ -93,6 +101,13 @@ final class RestoreRun {
 	 * @var \Closure(string): (float|false)
 	 */
 	private readonly \Closure $free_space;
+
+	/**
+	 * The private file for the ranges this request downloads, once one is needed.
+	 *
+	 * @var RangeFile|null
+	 */
+	private ?RangeFile $range = null;
 
 	/**
 	 * Creates an instance without contacting the repository.
@@ -203,6 +218,7 @@ final class RestoreRun {
 			}
 			if ( 'complete' === $this->state->phase ) {
 				$this->release();
+				$this->remove_range();
 				return true;
 			}
 			$this->keep_lock( true );
@@ -217,8 +233,15 @@ final class RestoreRun {
 			if ( 'complete' === $this->state->phase ) {
 				$this->release();
 			}
+			$this->remove_range();
 			return 'complete' === $this->state->phase;
 		} catch ( \Throwable $error ) {
+			try {
+				$this->remove_range();
+			} catch ( \Throwable ) {
+				// The failure that ended the request is the one to report; the next request removes the file.
+				$this->range = null;
+			}
 			// Keep the last committed cursors. A failed cleanup can still be retried by pid.
 			try {
 				$this->locking->release( null === $this->state->lock ? null : Id::from_hex( $this->state->lock ) );
@@ -259,9 +282,25 @@ final class RestoreRun {
 				throw $error;
 			}
 			$this->release();
+			RangeFile::discard( $this->state->work['path'] . '/' . self::RANGE_FILE );
 		} finally {
 			Files::close( $handle );
 		}
+	}
+
+	/**
+	 * Removes the private file of the ranges this request downloaded, and a file that a killed
+	 * request left in its place.
+	 *
+	 * @throws StorageFailed With the code RangeFile::WRITE_FAILED if it cannot be removed.
+	 */
+	private function remove_range(): void {
+		if ( null !== $this->range ) {
+			$this->range->remove();
+			$this->range = null;
+			return;
+		}
+		RangeFile::discard( $this->state->work['path'] . '/' . self::RANGE_FILE );
 	}
 
 	/**
@@ -751,7 +790,8 @@ final class RestoreRun {
 						$cursor['written'] += strlen( $plain );
 						$cursor['blob']     = $number + 1;
 						$this->throttle?->pause();
-					}
+					},
+					$this->range ??= new RangeFile( $this->state->work['path'] . '/' . self::RANGE_FILE, $this->free_space )
 				);
 			}
 			Files::flush( $handle );

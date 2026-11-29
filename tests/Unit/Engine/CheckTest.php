@@ -20,7 +20,6 @@ use BackupsForRestic\Engine\Identity;
 use BackupsForRestic\Engine\IndexCache;
 use BackupsForRestic\Engine\Locking;
 use BackupsForRestic\Engine\MemoryBudget;
-use BackupsForRestic\Engine\RangePlan;
 use BackupsForRestic\Engine\Repository;
 use BackupsForRestic\Exception\BackendException;
 use BackupsForRestic\Exception\InvalidArgument;
@@ -815,18 +814,27 @@ final class CheckTest extends TestCase {
 			}
 		};
 		$work  = $this->work_dir();
+		$range = $work . '/' . CheckRun::RANGE_FILE;
 		$run   = CheckRun::start( Repository::open( $flaky, $this->repository->master_key(), new SystemRandom() ), $work, $this->identity, new SystemClock(), new SystemRandom(), 100 );
 		try {
 			$run->advance( INF );
 			self::fail( 'The transport error ends the tick.' );
 		} catch ( BackendException ) {
 			self::assertCount( 1, $this->backend->list( ObjectType::Locks ), 'The lock stays for the next tick.' );
+			self::assertFileDoesNotExist( $range, 'The private file of the range is removed when its download fails.' );
 		}
 
+		// What a killed request left in place of the file, here a link, is removed and not followed.
+		$outside = dirname( $work ) . '/outside';
+		file_put_contents( $outside, 'not to be written' );
+		symlink( $outside, $range );
 		$run = CheckRun::resume( $this->repository, $work, $this->identity, new SystemClock() );
 		while ( ! $run->advance( INF ) ) {
 			continue;
 		}
+		self::assertSame( 'not to be written', file_get_contents( $outside ) );
+		self::assertFalse( is_link( $range ) );
+		self::assertFileDoesNotExist( $range, 'Removed once the pack was read.' );
 		$result = $run->result();
 		self::assertSame( 0, $result['errors'] );
 		self::assertSame( [], $result['findings'] );
@@ -1209,14 +1217,14 @@ final class CheckTest extends TestCase {
 	}
 
 	/**
-	 * What reading the largest blob of the repository takes by itself (RangePlan).
+	 * What opening the largest blob of the repository takes (MemoryBudget::blob()).
 	 */
 	private function largest_blob(): int {
 		$largest = 0;
 		foreach ( array_keys( $this->backend->list( ObjectType::Index ) ) as $name ) {
 			foreach ( IndexFile::decode( $this->repository->load_unpacked( ObjectType::Index, Id::from_hex( $name ) ) ) as $entries ) {
 				foreach ( $entries as $entry ) {
-					$largest = max( $largest, ( new RangePlan() )->with( $entry ) );
+					$largest = max( $largest, MemoryBudget::blob( $entry ) );
 				}
 			}
 		}
@@ -1250,15 +1258,13 @@ final class CheckTest extends TestCase {
 	}
 
 	/**
-	 * With a block more left than the largest blob takes by itself, every pack is read, in more
-	 * pieces than with memory enough. Not with exactly what the largest takes: PHP can keep a
-	 * block that it emptied in its cache, which counts as reserved and which it does not give
-	 * back when asked, and then the room for a piece of a sound pack is short by that block
-	 * (pack_unread; ADR 0036).
+	 * With room for the largest blob by itself, every pack is read in the requests it is read in
+	 * with memory enough, and with the same result: a pack goes into the private file in pieces of
+	 * the check's size, and memory decides only whether a blob is opened. The check read such packs
+	 * in more pieces, as small as the memory left could hold three copies of.
 	 */
-	public function test_packs_are_read_in_pieces_that_the_memory_left_can_take_with_the_same_result(): void {
-		// A pack of five blobs of 600 KiB: four of them take more than the largest blob of the
-		// fixture, of at most 1 MiB, by itself and a block.
+	public function test_with_room_for_the_largest_blob_the_packs_are_read_in_the_same_requests_and_with_the_same_result(): void {
+		// A pack of five blobs of 600 KiB beside the fixture's.
 		$packs = array_keys( $this->backend->list( ObjectType::Data ) );
 		$store = new BlobStore( $this->repository, new IndexSet(), 8388608 );
 		for ( $blob = 0; $blob < 5; ++$blob ) {
@@ -1269,8 +1275,8 @@ final class CheckTest extends TestCase {
 		try {
 			[ $unlimited, $before ] = $this->check_with_budget( static fn (): ?MemoryBudget => null );
 			$largest                = $this->largest_blob();
-			[ $result, $ranges ]    = $this->check_with_budget( static fn (): MemoryBudget => self::leaving( $largest + MemoryBudget::BLOCK ) );
-			self::assertGreaterThan( $before, $ranges, 'A piece holds no more than the largest blob takes by itself.' );
+			[ $result, $ranges ]    = $this->check_with_budget( static fn (): MemoryBudget => self::leaving( $largest ) );
+			self::assertSame( $before, $ranges, 'The same requests as with memory enough.' );
 			self::assertSame( $unlimited['counts'], $result['counts'] );
 			self::assertSame( $unlimited['stats'], $result['stats'] );
 			self::assertSame( [], $result['findings'] );
@@ -1285,8 +1291,10 @@ final class CheckTest extends TestCase {
 		// A blob of 3 MiB takes more than the largest one of the fixture, of at most 1 MiB.
 		$large = $this->add_pack( [ 3 * 1048576 ] );
 		try {
-			$packs               = count( $this->backend->list( ObjectType::Data ) );
-			$largest             = $this->largest_blob();
+			$packs = count( $this->backend->list( ObjectType::Data ) );
+			// Less than the blob of 3 MiB takes in any heap: its copies of their own, without the block
+			// that Poly1305's pages take where PHP's free pages do not.
+			$largest             = $this->largest_blob() - MemoryBudget::BLOCK;
 			[ $result, $ranges ] = $this->check_with_budget( static fn (): MemoryBudget => self::leaving( $largest - 1 ) );
 			$unverified          = array_values( array_filter( $result['findings'], static fn ( array $finding ): bool => 'pack_memory' === $finding['code'] ) );
 			self::assertSame( 0, $result['errors'], 'Memory that is short is no damage.' );
@@ -1506,57 +1514,34 @@ final class CheckTest extends TestCase {
 		}
 	}
 
-	public function test_a_pack_whose_header_cannot_be_read_is_read_in_pieces_that_fit_and_is_damage(): void {
+	public function test_a_pack_whose_header_cannot_be_read_is_read_in_the_same_pieces_whatever_memory_is_left_and_is_damage(): void {
 		$name                                    = $this->add_pack( array_fill( 0, 6, 1048576 ) );
 		$damaged                                 = substr( $this->backend->objects['data'][ $name ], 0, -4 ) . "\xff\xff\xff\xff";
 		$this->backend->objects['data'][ $name ] = $damaged;
 		try {
-			// Without a header the pack is read whole in pieces without a blob to open: of 8 MiB
-			// with room enough, halved while three copies of a piece do not fit, down to 512 KiB.
+			// Without a header the pack is read whole in pieces of the check's size, 8 MiB.
 			[ $findings, $ranges ] = $this->read_one_pack( $name );
 			self::assertSame( [ 'error:pack_hash' ], $findings );
 			self::assertSame( 2, $ranges, 'The length of the header, and the pack in one piece.' );
-			// Pieces of 4 MiB and 2 MiB take memory of their own, so what decides is counted exactly.
-			$four                  = MemoryBudget::response( 4194304 );
-			[ $findings, $ranges ] = $this->read_one_pack( $name, static fn (): MemoryBudget => self::leaving( $four ) );
-			self::assertSame( [ 'error:pack_hash' ], $findings, 'Damage, not memory.' );
-			self::assertSame( 1 + 2, $ranges, 'The pack of 6 MiB in pieces of 4 MiB.' );
-			[ $findings, $ranges ] = $this->read_one_pack( $name, static fn (): MemoryBudget => self::leaving( $four - 1 ) );
-			self::assertSame( [ 'error:pack_hash' ], $findings, 'Damage, not memory.' );
-			self::assertSame( 1 + 4, $ranges, 'In pieces of 2 MiB.' );
+			// Into the private file: with a block left, as with no room at all, the same requests.
+			foreach ( [ MemoryBudget::BLOCK, 0 ] as $room ) {
+				[ $findings, $ranges ] = $this->read_one_pack( $name, static fn (): MemoryBudget => self::leaving( $room ) );
+				self::assertSame( [ 'error:pack_hash' ], $findings, 'Damage, not memory.' );
+				self::assertSame( 2, $ranges, 'The pack of 6 MiB in one piece.' );
+			}
 		} finally {
 			unset( $this->backend->objects['data'][ $name ] );
 		}
 	}
 
-	/**
-	 * Three copies of a piece of 512 KiB take one block, as those of any smaller piece do: where
-	 * the smallest piece does not fit, no smaller one would, and a piece is not halved below it
-	 * (32 pieces of it cover a pack of 16 MiB). With a block left, a piece of 960 KiB, whose
-	 * three copies take two blocks unless PHP has free pages for them, was halved to 480 KiB.
-	 */
-	public function test_a_piece_without_a_blob_to_open_is_halved_down_to_the_smallest_piece_and_no_further(): void {
-		$piece = new \ReflectionMethod( CheckRun::class, 'hash_piece' );
-		self::assertSame( 524288, CheckRun::SMALLEST_PIECE );
-		self::assertSame( MemoryBudget::BLOCK, MemoryBudget::response( CheckRun::SMALLEST_PIECE ) );
-		self::assertSame( MemoryBudget::BLOCK, MemoryBudget::response( intdiv( CheckRun::SMALLEST_PIECE, 8 ) ), 'A smaller piece takes as much.' );
-		self::assertSame( 0, $piece->invoke( null, CheckRun::READ_PIECE, MemoryBudget::BLOCK - 1 ), 'With less than a block left, not even the smallest piece fits.' );
-		self::assertSame( 0, $piece->invoke( null, 300000, MemoryBudget::BLOCK - 1 ), 'Nor does a smaller one.' );
-		self::assertSame( 300000, $piece->invoke( null, 300000, MemoryBudget::BLOCK ) );
-		self::assertGreaterThanOrEqual( CheckRun::SMALLEST_PIECE, $piece->invoke( null, CheckRun::READ_PIECE, MemoryBudget::BLOCK ) );
-		self::assertSame( 2 * MemoryBudget::BLOCK, MemoryBudget::response( 983040 ) );
-		self::assertContains( $piece->invoke( null, 983040, MemoryBudget::BLOCK ), [ 983040, CheckRun::SMALLEST_PIECE ], 'Halved to the smallest piece, unless PHP had free pages for the copies.' );
-		self::assertSame( 4194304, $piece->invoke( null, CheckRun::READ_PIECE, MemoryBudget::response( 4194304 ) ) );
-	}
-
-	public function test_the_last_blob_of_a_piece_to_be_opened_is_opened_without_the_piece(): void {
+	public function test_a_blob_is_opened_beside_none_of_its_piece(): void {
 		// A small blob, a large one, and a small one that the index does not list here.
 		$name = $this->add_pack( [ 65536, 1048576, 65536 ], false, 2 );
 		try {
 			[ $findings, , $peak ] = $this->read_one_pack( $name );
 			self::assertContains( 'error:pack_header', $findings );
-			// The large blob takes three times its size by itself, and the piece of 1.13 MiB on top
-			// if it were opened beside it.
+			// The large blob takes three times its size by itself: stored bytes, ciphertext and
+			// plaintext; the piece of 1.13 MiB is in the private file, not in memory.
 			self::assertLessThan( 3.5 * 1048576, $peak );
 			self::assertGreaterThan( 3 * 1048576, $peak );
 		} finally {
@@ -1564,9 +1549,8 @@ final class CheckTest extends TestCase {
 		}
 	}
 
-	public function test_a_piece_holds_whole_blobs_up_to_its_size_and_up_to_what_the_memory_left_takes(): void {
-		// Blobs of 2.5 MiB: each copy that decides takes memory of its own, so it is counted
-		// exactly, and PHP is not asked about the free pages of its blocks (MemoryBudget::placed()).
+	public function test_a_piece_holds_whole_blobs_up_to_its_size_whatever_memory_is_left(): void {
+		// Blobs of 2.5 MiB, whose copies have memory of their own.
 		$name   = $this->add_pack( array_fill( 0, 4, 2621440 ) );
 		$stored = 2621440 + 32;
 		try {
@@ -1575,53 +1559,102 @@ final class CheckTest extends TestCase {
 			self::assertSame( 2 + 2 + 1, $ranges, 'Two blobs fill a piece exactly.' );
 			[ , $ranges ] = $this->read_one_pack( $name, null, 2 * $stored - 1 );
 			self::assertSame( 2 + 4 + 1, $ranges );
-			// Two blobs: their response, held three times, takes more than opening the first one
-			// beside them.
-			$entry = new PackEntry( BlobType::Data, Id::of( 'blob' ), 0, $stored );
-			$plan  = new RangePlan();
-			$plan->add( $entry );
-			$two = $plan->with( $entry );
-			self::assertSame( MemoryBudget::response( 2 * $stored ), $two );
-			self::assertGreaterThan( MemoryBudget::opening( $entry, 2 * $stored ), $two );
-			[ $findings, $ranges ] = $this->read_one_pack( $name, static fn (): MemoryBudget => self::leaving( $two ) );
+			// With room for one blob at a time, the pieces are the same: the check read two blobs in
+			// a piece of their own then, as their response held three times did not fit.
+			$one                   = MemoryBudget::blob( new PackEntry( BlobType::Data, Id::of( 'blob' ), 0, $stored ) );
+			[ $findings, $ranges ] = $this->read_one_pack( $name, static fn (): MemoryBudget => self::leaving( $one ), 2 * $stored );
 			self::assertSame( [], $findings );
-			self::assertSame( 2 + 2 + 1, $ranges, 'Exactly what two blobs take is left.' );
-			[ $findings, $ranges ] = $this->read_one_pack( $name, static fn (): MemoryBudget => self::leaving( $two - 1 ) );
-			self::assertSame( [], $findings );
-			self::assertSame( 2 + 4 + 1, $ranges );
+			self::assertSame( 2 + 2 + 1, $ranges, 'Two blobs in a piece, as with memory enough.' );
 		} finally {
 			unset( $this->backend->objects['data'][ $name ] );
 		}
 	}
 
 	/**
-	 * Blobs of 50, 500 and 50 KB in one pack: by itself each takes a block to open, and the middle
-	 * one, opened beside a piece of all three, takes two. With one byte less than that left, the
-	 * piece ends before the third blob (RangePlan). Counted beside the piece was only the blob
-	 * whose opening by itself takes the most, the first one; the piece of three was read and ran
-	 * into PHP's limit in a heap without a free run of the middle blob's size (ReadMemoryTest).
-	 * With one byte less, the pieces after the first may find a block short: PHP can keep the
-	 * block that the first piece emptied in its cache, which counts as reserved, and then the
-	 * pack is not read to its end (pack_unread; ADR 0036). That is no damage, and the first
-	 * piece has ended where it should.
+	 * Blobs of 50, 500 and 50 KB in one pack, with room for the middle one by itself: the three are
+	 * one piece, and every blob is verified. The check ended the piece before the third blob, as
+	 * the middle one counted beside the piece took more than was left, and read the rest of the
+	 * pack only when PHP had not kept a block in its cache meanwhile (pack_unread).
 	 */
-	public function test_a_piece_ends_before_a_blob_beside_which_an_earlier_one_would_take_more_than_the_memory_left(): void {
+	public function test_blobs_of_50_500_and_50_kb_are_one_piece_with_room_for_the_largest_by_itself(): void {
 		$name = $this->add_pack( [ 51168, 511968, 51168 ] );
 		try {
-			$first  = new PackEntry( BlobType::Data, Id::of( 'first' ), 0, 51200 );
-			$middle = new PackEntry( BlobType::Data, Id::of( 'middle' ), 51200, 512000 );
-			self::assertSame( MemoryBudget::opening( $first, 0 ), MemoryBudget::opening( $middle, 0 ) );
-			self::assertSame( MemoryBudget::BLOCK, MemoryBudget::opening( $first, 614400 ) );
-			$three = MemoryBudget::opening( $middle, 614400 );
-			self::assertSame( 2 * MemoryBudget::BLOCK, $three );
-			// Two header reads, the blobs in pieces, and the header as the rest of the pack.
-			[ $findings, $ranges, , , $lengths ] = $this->read_one_pack( $name, static fn (): MemoryBudget => self::leaving( $three ) );
+			$middle = MemoryBudget::blob( new PackEntry( BlobType::Data, Id::of( 'middle' ), 51200, 512000 ) );
+			self::assertSame( MemoryBudget::BLOCK, $middle );
+			// Two header reads, the blobs in one piece, and the header as the rest of the pack.
+			[ $findings, $ranges, , , $lengths ] = $this->read_one_pack( $name, static fn (): MemoryBudget => self::leaving( $middle ) );
 			self::assertSame( [], $findings );
-			self::assertSame( 2 + 1 + 1, $ranges, 'With what the middle blob takes beside the piece left, the three blobs are one piece.' );
+			self::assertSame( 2 + 1 + 1, $ranges );
 			self::assertSame( 614400, $lengths[2] );
-			[ $findings, , , , $lengths ] = $this->read_one_pack( $name, static fn (): MemoryBudget => self::leaving( $three - 1 ) );
-			self::assertSame( 563200, $lengths[2], 'One byte less, and the piece ends before the third blob.' );
-			self::assertContains( $findings, [ [], [ 'warning:pack_unread' ] ], 'Nothing is damage.' );
+		} finally {
+			unset( $this->backend->objects['data'][ $name ] );
+		}
+	}
+
+	/**
+	 * Stores a pack of tiny blobs as restic 0.20.0 writes a blob below 256 bytes: a zstd frame
+	 * without a declared size, with a window of 1 KiB and one raw block; indexed, and gives its name.
+	 */
+	private function tiny_pack( int $count ): string {
+		$cipher  = $this->repository->cipher();
+		$body    = '';
+		$header  = '';
+		$entries = [];
+		for ( $number = 0; $number < $count; ++$number ) {
+			$content   = 'tiny blob ' . $number . ' ' . random_bytes( 180 );
+			$size      = strlen( $content );
+			$id        = Id::of( $content );
+			$sealed    = $cipher->seal( "\x28\xb5\x2f\xfd\x00\x00" . substr( pack( 'V', $size << 3 | 1 ), 0, 3 ) . $content );
+			$header   .= chr( 2 ) . pack( 'VV', strlen( $sealed ), $size ) . $id->bytes();
+			$entries[] = new PackEntry( BlobType::Data, $id, strlen( $body ), strlen( $sealed ), $size );
+			$body     .= $sealed;
+		}
+		$header                                  = $cipher->seal( $header );
+		$body                                   .= $header . pack( 'V', strlen( $header ) );
+		$name                                    = hash( 'sha256', $body );
+		$this->backend->objects['data'][ $name ] = $body;
+		$this->repository->save_unpacked( ObjectType::Index, IndexFile::encode( [ $name => $entries ] ) );
+		return $name;
+	}
+
+	/**
+	 * Packs of many small blobs, as a site of many small files has them: 3,000 compressed blobs of
+	 * 4 KiB, half of them random, and 8,000 tiny ones without a declared size. Each takes a block
+	 * and the decoder's 2 MiB in the count, more than 3 MiB: with that room the budget asks PHP,
+	 * whose free pages take their strings.
+	 *
+	 * @return iterable<string, array{string, int}>
+	 */
+	public static function many_small_blobs(): iterable {
+		foreach ( [ 3, 5, 6 ] as $mib ) {
+			yield '3,000 compressed blobs of 4 KiB, ' . $mib . ' MiB of room' => [ 'compressed', $mib ];
+			yield '8,000 tiny blobs, ' . $mib . ' MiB of room' => [ 'tiny', $mib ];
+		}
+	}
+
+	/**
+	 * With 3, 5 and 6 MiB of room every blob of such a pack is verified, in the requests of a check
+	 * without a budget: the length of the header, the header, and the pack in pieces of 8 MiB. The
+	 * pack goes into the private file whatever room is left, and memory decides only whether a
+	 * blob is opened. The check read such a pack in as many pieces as the room let a range and its
+	 * copies take, and reported it as not read when not even its smallest piece fitted.
+	 */
+	#[DataProvider( 'many_small_blobs' )]
+	public function test_every_blob_of_a_pack_of_many_small_blobs_is_verified_in_the_same_requests_whatever_room_is_left( string $kind, int $mib ): void {
+		if ( ! Compression::available() ) {
+			self::markTestSkipped( 'Needs the zstd extension.' );
+		}
+		$name = 'compressed' === $kind
+			? $this->compressed_pack( array_map( static fn ( int $number ): string => random_bytes( 2048 ) . substr( str_repeat( 'blob ' . $number . ' ', 400 ), 0, 2048 ), range( 0, 2999 ) ) )
+			: $this->tiny_pack( 8000 );
+		try {
+			$size                               = strlen( $this->backend->objects['data'][ $name ] );
+			[ $without, $before ]               = $this->read_one_pack( $name );
+			[ $findings, $ranges, , $messages ] = $this->read_one_pack( $name, static fn (): MemoryBudget => self::leaving( $mib * 1048576 ) );
+			self::assertSame( [], $without );
+			self::assertSame( [], $findings, implode( ' ', $messages ) );
+			self::assertSame( $before, $ranges, 'The requests of a check without a budget.' );
+			self::assertSame( 2 + intdiv( $size + CheckRun::READ_PIECE - 1, CheckRun::READ_PIECE ) + 1, $ranges, 'The length of the header, the header, the blobs in pieces of 8 MiB and the header as the rest of the pack.' );
 		} finally {
 			unset( $this->backend->objects['data'][ $name ] );
 		}
@@ -1665,24 +1698,27 @@ final class CheckTest extends TestCase {
 			self::markTestSkipped( 'Needs the zstd extension.' );
 		}
 		// Text that compresses about three times. Each frame of 7 MiB of text is larger than a
-		// block and takes memory of its own, so it is counted exactly, and PHP is not asked about
-		// the free pages of its blocks (MemoryBudget::placed()).
+		// block and takes memory of its own.
 		$name = $this->compressed_pack( [ self::text( 7 * 1048576, 1 ), self::text( 7 * 1048576, 2 ) ] );
 		try {
 			$entries = PackReader::read_header( $this->repository->cipher(), substr( $this->backend->objects['data'][ $name ], -4 - unpack( 'V', substr( $this->backend->objects['data'][ $name ], -4 ) )[1], -4 ), strlen( $this->backend->objects['data'][ $name ] ) );
-			$needs   = array_map( static fn ( PackEntry $entry ): int => ( new RangePlan() )->with( $entry ), $entries );
+			$needs   = array_map( static fn ( PackEntry $entry ): int => MemoryBudget::blob( $entry ), $entries );
 			foreach ( $entries as $number => $entry ) {
 				self::assertGreaterThan( MemoryBudget::BLOCK, $entry->length );
-				// The frame, and what the decoder requires for twice the content; far more than the
-				// stored bytes.
-				self::assertSame( MemoryBudget::reserves( [ $entry->length - 32 ] ) + MemoryBudget::decoding( 7 * 1048576 ), $needs[ $number ], 'Decoding takes twice the content.' );
+				// The block that Poly1305's pages took while the blob was decrypted, the frame, and
+				// what the decoder requires for twice the content; far more than the stored bytes.
+				self::assertSame( MemoryBudget::BLOCK + MemoryBudget::own( $entry->length - 31 ) + MemoryBudget::decoding( 7 * 1048576 ), $needs[ $number ], 'Decoding takes twice the content.' );
 			}
 			[ $findings ] = $this->read_one_pack( $name, static fn (): MemoryBudget => self::leaving( max( $needs ) ) );
 			self::assertSame( [], $findings );
-			[ $findings, $ranges, , $messages ] = $this->read_one_pack( $name, static fn (): MemoryBudget => self::leaving( min( $needs ) - 1 ) );
+			// Where PHP's free pages take Poly1305's pages and the decoder's first buffer, a blob takes
+			// the frame and what decoding takes without blocks; with one byte less than that, no blob
+			// is opened in any heap.
+			$least                              = min( array_map( static fn ( PackEntry $entry ): int => MemoryBudget::own( $entry->length - 31 ) + MemoryBudget::decoding( 7 * 1048576, null, false ), $entries ) );
+			[ $findings, $ranges, , $messages ] = $this->read_one_pack( $name, static fn (): MemoryBudget => self::leaving( $least - 1 ) );
 			self::assertSame( [ 'warning:pack_memory' ], $findings );
 			self::assertStringStartsWith( '2 of the 2 blobs of the pack could not be opened', $messages[0] );
-			self::assertSame( 2 + 2, $ranges, 'The pack was read for its hash: up to the second blob, and from there to its end.' );
+			self::assertSame( 2 + 2, $ranges, 'The pack was read as with memory enough: its blobs in one piece, and the rest.' );
 		} finally {
 			unset( $this->backend->objects['data'][ $name ] );
 		}
@@ -1765,30 +1801,30 @@ final class CheckTest extends TestCase {
 		}
 	}
 
-	public function test_a_pack_whose_header_cannot_be_read_is_damage_also_when_nothing_else_of_it_fits(): void {
+	public function test_a_pack_whose_header_cannot_be_read_is_damage_also_with_no_room_left(): void {
 		$name                                    = $this->add_pack( array_fill( 0, 2, 65536 ) );
 		$this->backend->objects['data'][ $name ] = substr( $this->backend->objects['data'][ $name ], 0, -4 ) . "\xff\xff\xff\xff";
 		try {
-			// A limit of one byte: not even the smallest piece fits beside the memory in use.
+			// A limit of one byte: no blob could be opened, but the pack is read into the file whole.
 			[ $findings, $ranges ] = $this->read_one_pack( $name, static fn (): MemoryBudget => new MemoryBudget( 1 ) );
-			self::assertSame( [ 'error:pack_header' ], $findings, 'Damage, not memory.' );
-			self::assertSame( 1, $ranges, 'The length of the header, and nothing more.' );
+			self::assertSame( [ 'error:pack_hash' ], $findings, 'Damage, not memory.' );
+			self::assertSame( 2, $ranges, 'The length of the header, and the pack in one piece.' );
 		} finally {
 			unset( $this->backend->objects['data'][ $name ] );
 		}
 	}
 
 	/**
-	 * Memory that other code takes while a pack is read can end the read before the pack's end
-	 * (pack_unread). What the blobs read before showed is still reported: a damaged pack never
-	 * comes out as a warning about memory alone.
+	 * Memory that other code takes while a pack is read keeps the check from opening its later
+	 * blobs, never from reading the pack: its hash is read from the private file. A damaged pack
+	 * is reported as damaged. The check ended such a pack as pack_unread, with the damage of the
+	 * blobs it had opened.
 	 */
-	public function test_damage_found_before_memory_ends_the_read_of_a_pack_is_reported_with_it(): void {
+	public function test_a_damaged_pack_is_reported_as_damaged_whatever_memory_other_code_takes_while_it_is_read(): void {
 		// Two blobs of 2.5 MiB, which take memory of their own, the first with a bit flipped.
 		$name                                    = $this->add_pack( array_fill( 0, 2, 2621440 ) );
 		$stored                                  = 2621440 + 32;
 		$pack                                    = $this->backend->objects['data'][ $name ];
-		$entries                                 = PackReader::read_header( $this->repository->cipher(), substr( $pack, -4 - unpack( 'V', substr( $pack, -4 ) )[1], -4 ), strlen( $pack ) );
 		$this->backend->objects['data'][ $name ] = substr_replace( $pack, chr( ord( $pack[100] ) ^ 1 ), 100, 1 );
 		unset( $pack );
 		$kept       = [];
@@ -1802,10 +1838,10 @@ final class CheckTest extends TestCase {
 				}
 				if ( 'size' === $method ) {
 					// Room for one blob at a time.
-					$budget = self::leaving( MemoryBudget::response( $stored ) );
+					$budget = self::leaving( MemoryBudget::blob( new PackEntry( BlobType::Data, Id::of( 'blob' ), 0, $stored ) ) );
 					$repository?->limit_memory( $budget );
-				} elseif ( 'load' === $method && $stored === $offset && null !== $budget ) {
-					// Once the first blob was opened, other code keeps more than the memory left.
+				} elseif ( 'load' === $method && 0 === $offset && null !== $budget && [] === $kept ) {
+					// While the blobs arrive, other code keeps more than the memory left.
 					$kept[] = str_repeat( 'k', $budget->measure() + MemoryBudget::BLOCK );
 				}
 			}
@@ -1816,10 +1852,8 @@ final class CheckTest extends TestCase {
 			while ( ! $run->advance( INF ) ) {
 				continue;
 			}
-			$found = array_values( array_filter( $run->result()['findings'], static fn ( array $finding ): bool => in_array( $finding['object'], [ $name, $entries[0]->id->hex() ], true ) ) );
-			self::assertSame( [ 'error:blob_corrupt', 'warning:pack_unread' ], array_map( static fn ( array $finding ): string => $finding['severity'] . ':' . $finding['code'], $found ) );
-			self::assertSame( $entries[0]->id->hex(), $found[0]['object'] );
-			self::assertStringStartsWith( 'The pack could not be read to its end', $found[1]['message'] );
+			$found = array_values( array_filter( $run->result()['findings'], static fn ( array $finding ): bool => $name === $finding['object'] ) );
+			self::assertSame( [ 'error:pack_hash' ], array_map( static fn ( array $finding ): string => $finding['severity'] . ':' . $finding['code'], $found ) );
 			self::assertCount( 1, $kept );
 		} finally {
 			$kept = [];
@@ -1828,13 +1862,17 @@ final class CheckTest extends TestCase {
 	}
 
 	public function test_a_blob_that_fits_the_memory_left_exactly_is_opened(): void {
-		// A blob of 2.5 MiB: its copies have memory of their own, so what it takes is exact.
-		$name = $this->add_pack( [ 2621440 ] );
-		$need = ( new RangePlan() )->with( new PackEntry( BlobType::Data, Id::of( 'blob' ), 0, 2621472 ) );
+		// A blob of 2.5 MiB: its stored bytes, ciphertext and plaintext have memory of their own,
+		// and Poly1305's pages take a new block, unless PHP's free pages take them (MemoryBudget::
+		// blob() asks): then the blob takes that block less.
+		$name  = $this->add_pack( [ 2621440 ] );
+		$need  = MemoryBudget::blob( new PackEntry( BlobType::Data, Id::of( 'blob' ), 0, 2621472 ) );
+		$least = MemoryBudget::own( 2621472 ) + MemoryBudget::own( 2621440 ) + MemoryBudget::own( 2621441 );
+		self::assertSame( $least + MemoryBudget::BLOCK, $need );
 		try {
 			[ $findings ] = $this->read_one_pack( $name, static fn (): MemoryBudget => self::leaving( $need ) );
 			self::assertSame( [], $findings, 'With exactly its need left, the blob is verified.' );
-			[ $findings ] = $this->read_one_pack( $name, static fn (): MemoryBudget => self::leaving( $need - 1 ) );
+			[ $findings ] = $this->read_one_pack( $name, static fn (): MemoryBudget => self::leaving( $least - 1 ) );
 			self::assertSame( [ 'warning:pack_memory' ], $findings );
 		} finally {
 			unset( $this->backend->objects['data'][ $name ] );
@@ -1846,13 +1884,16 @@ final class CheckTest extends TestCase {
 	 * here what PHP gives back is a string of 4 MiB, let go when the budget asks.
 	 */
 	public function test_a_blob_that_fits_the_memory_left_exactly_once_php_has_given_back_is_opened(): void {
-		$name = $this->add_pack( [ 2621440 ] );
-		$need = ( new RangePlan() )->with( new PackEntry( BlobType::Data, Id::of( 'blob' ), 0, 2621472 ) );
-		$held = [];
+		$name  = $this->add_pack( [ 2621440 ] );
+		$need  = MemoryBudget::blob( new PackEntry( BlobType::Data, Id::of( 'blob' ), 0, 2621472 ) );
+		$least = MemoryBudget::own( 2621472 ) + MemoryBudget::own( 2621440 ) + MemoryBudget::own( 2621441 );
+		$held  = [];
 		try {
+			// With what the blob takes left, it is verified; with one byte less than what it takes
+			// in any heap, it is not.
 			$outcomes = [
-				0  => [],
-				-1 => [ 'warning:pack_memory' ],
+				0                  => [],
+				$least - $need - 1 => [ 'warning:pack_memory' ],
 			];
 			foreach ( $outcomes as $less => $expected ) {
 				[ $findings ] = $this->read_one_pack(
@@ -1869,7 +1910,7 @@ final class CheckTest extends TestCase {
 						);
 					}
 				);
-				self::assertSame( $expected, $findings, 0 === $less ? 'With exactly its need left once PHP gave back, the blob is verified.' : 'One byte less, and it is not.' );
+				self::assertSame( $expected, $findings, 0 === $less ? 'With exactly its need left once PHP gave back, the blob is verified.' : 'Less than it takes in any heap, and it is not.' );
 				self::assertSame( [], $held, 'PHP was asked to give back.' );
 			}
 		} finally {
@@ -1910,60 +1951,47 @@ final class CheckTest extends TestCase {
 		}
 	}
 
-	public function test_a_pack_of_which_nothing_beyond_its_header_fits_says_so(): void {
+	public function test_a_pack_is_read_whole_with_no_room_left_and_only_its_blobs_are_not_verified(): void {
 		$name = $this->add_pack( [ 65536 ] );
 		try {
-			// A limit of one byte: not even the smallest piece fits beside the memory in use.
+			// A limit of one byte: the blob cannot be opened, but the pack is read for its hash.
 			[ $findings, $ranges, , $messages ] = $this->read_one_pack( $name, static fn (): MemoryBudget => new MemoryBudget( 1 ) );
-			self::assertSame( [ 'warning:pack_unread' ], $findings, 'Memory, not damage.' );
-			self::assertSame( 'Beyond its header, the pack could not be read at all in the memory that PHP has left: not even its smallest piece fits. It was not verified; raise PHP\'s memory limit and check again, or run restic check --read-data on another computer to verify it.', $messages[0] );
-			self::assertSame( 2, $ranges, 'The length of the header and the header.' );
+			self::assertSame( [ 'warning:pack_memory' ], $findings, 'Memory, not damage.' );
+			self::assertStringStartsWith( 'The only blob of the pack could not be opened', $messages[0] );
+			self::assertSame( 2 + 2, $ranges, 'The length of the header, the header, the blob, and the rest.' );
 		} finally {
 			unset( $this->backend->objects['data'][ $name ] );
 		}
 	}
 
 	/**
-	 * Packs, how many of their first blobs a piece can take, the MiB that other code keeps while
-	 * a piece arrives, the offset of that piece, and what the warning pack_memory says.
+	 * Packs, the MiB that other code keeps while a piece arrives, the offset of that piece, and
+	 * what the warning pack_memory says.
 	 *
-	 * @return iterable<string, array{list<int>, int, int, int, string}>
+	 * @return iterable<string, array{list<int>, int, int, string}>
 	 */
 	public static function kept_while_a_piece_arrives(): iterable {
 		$mib = 1048576;
-		yield 'one blob' => [ [ 3 * $mib ], 1, 4, 0, 'The only blob' ];
-		yield 'two blobs' => [ [ 3 * $mib, 3 * $mib ], 2, 4, 0, '1 of the 2 blobs' ];
+		yield 'one blob' => [ [ 3 * $mib ], 4, 0, 'The only blob' ];
+		yield 'two blobs' => [ [ 3 * $mib, 3 * $mib ], 4, 0, '2 of the 2 blobs' ];
 		// Of 2.5 MiB, so that three fit into a piece of 8 MiB.
-		yield 'three blobs' => [ [ 2621440, 2621440, 2621440 ], 3, 10, 0, '2 of the 3 blobs' ];
-		yield 'the last blob of a second piece' => [ [ 3 * $mib, 3 * $mib, 40000, 3 * $mib ], 2, 10, 2 * ( 3 * $mib + 32 ), '1 of the 4 blobs' ];
+		yield 'three blobs' => [ [ 2621440, 2621440, 2621440 ], 10, 0, '3 of the 3 blobs' ];
+		yield 'the blob of a second piece' => [ [ 3 * $mib, 3 * $mib, 40000, 3 * $mib ], 10, 2 * ( 3 * $mib + 32 ) + 40032, '1 of the 4 blobs' ];
 	}
 
 	/**
 	 * Memory that other code keeps while a piece arrives, as a plugin that keeps the HTTP API's
-	 * answers would, is noticed before a blob is opened: the blob is left unverified instead of
-	 * running into PHP's limit, and the pack is still read for its hash and its header. The
-	 * large blobs and the memory kept have memory of their own, so what is left is exact. Every
-	 * blob of a piece but the last is opened beside the whole piece, which the last one lets go:
-	 * of three, the first two no longer fit and the last does, where counted otherwise the first
-	 * two would and the last would not. A second piece starts beside the first one's bytes, and
-	 * its last blob gives back no more than its own piece.
+	 * answers would, is noticed before a blob is opened: each blob is counted against the memory
+	 * left right before it is opened, a blob that no longer fits is left unverified instead of
+	 * running into PHP's limit, and the pack is still read for its hash and its header. The large
+	 * blobs and the memory kept have memory of their own, so what is left is exact.
 	 *
 	 * @param list<int> $sizes Blob sizes.
 	 */
 	#[DataProvider( 'kept_while_a_piece_arrives' )]
-	public function test_memory_that_other_code_keeps_while_a_piece_arrives_leaves_its_blob_unverified( array $sizes, int $piece, int $mib, int $at, string $message ): void {
-		$name    = $this->add_pack( $sizes );
-		$plan    = new RangePlan();
-		$entries = [];
-		$offset  = 0;
-		foreach ( $sizes as $number => $size ) {
-			$entries[] = new PackEntry( BlobType::Data, Id::of( 'blob ' . $number ), $offset, $size + 32 );
-			$offset   += $size + 32;
-		}
-		foreach ( array_slice( $entries, 0, $piece - 1 ) as $entry ) {
-			$plan->add( $entry );
-		}
-		$need       = $plan->with( $entries[ $piece - 1 ] );
+	public function test_memory_that_other_code_keeps_while_a_piece_arrives_leaves_its_blobs_unverified( array $sizes, int $mib, int $at, string $message ): void {
+		$name       = $this->add_pack( $sizes );
+		$need       = MemoryBudget::blob( new PackEntry( BlobType::Data, Id::of( 'blob' ), 0, max( $sizes ) + 32 ) );
 		$kept       = [];
 		$repository = null;
 		$backend    = new HookedBackend(
@@ -1988,7 +2016,7 @@ final class CheckTest extends TestCase {
 			$found = array_values( array_filter( $run->result()['findings'], static fn ( array $finding ): bool => $name === $finding['object'] ) );
 			self::assertSame( [ 'warning:pack_memory' ], array_map( static fn ( array $finding ): string => $finding['severity'] . ':' . $finding['code'], $found ) );
 			self::assertStringStartsWith( $message . ' of the pack could not be opened', $found[0]['message'] );
-			self::assertStringEndsWith( str_starts_with( $message, '2 ' ) ? 'to verify them.' : 'to verify it.', $found[0]['message'], 'One blob is it, more are them.' );
+			self::assertStringEndsWith( str_starts_with( $message, '1 ' ) || str_starts_with( $message, 'The only' ) ? 'to verify it.' : 'to verify them.', $found[0]['message'], 'One blob is it, more are them.' );
 			self::assertCount( 1, $kept );
 		} finally {
 			$kept = [];
@@ -2038,7 +2066,7 @@ final class CheckTest extends TestCase {
 	#[RunInSeparateProcess]
 	public function test_php_gives_back_what_it_keeps_when_a_blob_would_not_fit_otherwise(): void {
 		$name = $this->add_pack( [ 3 * 1048576 ] );
-		$need = ( new RangePlan() )->with( new PackEntry( BlobType::Data, Id::of( 'blob' ), 0, 3 * 1048576 + 32 ) );
+		$need = MemoryBudget::blob( new PackEntry( BlobType::Data, Id::of( 'blob' ), 0, 3 * 1048576 + 32 ) );
 		$this->warm_up();
 		[ $churn, $freed ] = self::churn();
 		$gives             = new GiveBacks();
@@ -2055,37 +2083,15 @@ final class CheckTest extends TestCase {
 	}
 
 	/**
-	 * In a process of its own, as the test above.
-	 */
-	#[RunInSeparateProcess]
-	public function test_php_gives_back_what_it_keeps_when_not_even_a_piece_would_fit_otherwise(): void {
-		$name                                    = $this->add_pack( [ 65536 ] );
-		$this->backend->objects['data'][ $name ] = substr( $this->backend->objects['data'][ $name ], 0, -4 ) . "\xff\xff\xff\xff";
-		$this->warm_up();
-		[ $churn ]    = self::churn();
-		$gives        = new GiveBacks();
-		[ $findings ] = $this->read_one_pack(
-			$name,
-			static function () use ( $churn, $gives ): MemoryBudget {
-				$churn();
-				return $gives->budget( memory_get_usage( true ) + MemoryBudget::BLOCK - 1 + MemoryBudget::MARGIN );
-			}
-		);
-		self::assertSame( [ 'error:pack_hash' ], $findings, 'Once PHP gave back what it kept, the pack was read whole.' );
-		self::assertSame( 1, $gives->asked, 'PHP was asked once, for the first piece.' );
-	}
-
-	/**
 	 * In a process of its own, whose blocks the small strings must take; the code of the check
 	 * runs once before. A pack of a chunk of 8 MiB, which does not fit into the 6 MiB left, and
 	 * eight blobs of 400 KiB, which do. PHP is asked to give back what it keeps for the chunk, and
-	 * again for a later piece that small strings, which other code made and let go while the
-	 * piece before arrived, left short of room: they are made until PHP keeps three blocks more
-	 * for them, the whole room, wherever its free slots lie. Asked once for the pack, the check
-	 * ended it as pack_unread after its first piece.
+	 * again for a later blob that small strings, which other code made and let go while the piece
+	 * before arrived, left short of room: they are made until PHP keeps three blocks more for them,
+	 * the whole room, wherever its free slots lie.
 	 */
 	#[RunInSeparateProcess]
-	public function test_php_is_asked_to_give_back_for_each_piece_that_would_not_fit_otherwise(): void {
+	public function test_php_is_asked_to_give_back_for_each_blob_that_would_not_fit_otherwise(): void {
 		$name = $this->add_pack( [ 8388608, ...array_fill( 0, 8, 409600 ) ] );
 		$this->warm_up();
 		$gives      = new GiveBacks();
@@ -2101,11 +2107,13 @@ final class CheckTest extends TestCase {
 					gc_mem_caches();
 					$repository?->limit_memory( $gives->budget( memory_get_usage( true ) + 6 * 1048576 + MemoryBudget::MARGIN ) );
 				} elseif ( 'load' === $method && null !== $length && $length > 4096 && ++$loads > 1 ) {
+					// The holder is made first: an array that grows while it is filled takes memory of
+					// its own, which goes with it, and only the strings' blocks are to stay kept.
+					$small  = array_fill( 0, 600000, '' );
 					$before = memory_get_usage( true );
-					$small  = [];
 					$made   = 0;
-					while ( memory_get_usage( true ) - $before < 3 * MemoryBudget::BLOCK && $made < 4000000 ) {
-						$small[] = str_repeat( 's', 60 ) . $made;
+					while ( memory_get_usage( true ) - $before < 3 * MemoryBudget::BLOCK && $made < 600000 ) {
+						$small[ $made ] = str_repeat( 's', 60 ) . $made;
 						++$made;
 					}
 				}
@@ -2119,40 +2127,69 @@ final class CheckTest extends TestCase {
 		$found = array_values( array_filter( $run->result()['findings'], static fn ( array $finding ): bool => $name === $finding['object'] ) );
 		self::assertSame( [ 'warning:pack_memory' ], array_map( static fn ( array $finding ): string => $finding['severity'] . ':' . $finding['code'], $found ) );
 		self::assertStringStartsWith( '1 of the 9 blobs of the pack could not be opened', $found[0]['message'], 'Only the chunk.' );
-		self::assertGreaterThan( 1, $gives->asked, 'Asked for the chunk and again for a later piece.' );
+		self::assertGreaterThan( 1, $gives->asked, 'Asked for the chunk and again for a later blob.' );
 	}
 
 	/**
-	 * In a process of its own. Right before the pack is read, PHP's blocks are filled so that
-	 * its piece must take a new block: then less than a block is left once it has arrived, and
-	 * measuring again would count a new block for the copies of the blob, which find room in
-	 * the block of the piece. The piece arrived alone, so the blob is opened as planned.
+	 * Twenty blobs of 4 KiB in one piece, with less than a block left: none fits, and PHP is asked
+	 * to give back what it keeps once for the piece, not once for each blob. That call walks every
+	 * free slot of the heap, and a piece of thousands of blobs asked for it thousands of times.
+	 */
+	public function test_php_is_asked_to_give_back_once_for_a_piece_whose_blobs_do_not_fit(): void {
+		$name  = $this->add_pack( array_fill( 0, 20, 4096 ) );
+		$asked = 0;
+		// What is asked is counted and nothing is given back, so that the room stays what it is
+		// whatever PHP would find to give back in this process.
+		$budget = static function () use ( &$asked ): MemoryBudget {
+			return new MemoryBudget(
+				memory_get_usage( true ) + MemoryBudget::BLOCK - 1 + MemoryBudget::MARGIN,
+				static function () use ( &$asked ): void {
+					++$asked;
+				}
+			);
+		};
+		try {
+			[ $findings, $ranges, , $messages ] = $this->read_one_pack( $name, $budget );
+			self::assertSame( [ 'warning:pack_memory' ], $findings );
+			self::assertStringStartsWith( '20 of the 20 blobs of the pack could not be opened', $messages[0] );
+			self::assertSame( 2 + 1 + 1, $ranges, 'The length of the header, the header, the blobs in one piece, and the rest.' );
+			self::assertSame( 1, $asked, 'Once for the piece.' );
+		} finally {
+			unset( $this->backend->objects['data'][ $name ] );
+		}
+	}
+
+	/**
+	 * In a process of its own. Right before the pack is read, PHP's blocks are filled so that no
+	 * free page is left in them: the strings of opening the blob, which is read from the private
+	 * file, take a new block, which is what the count says, and the blob is opened with exactly
+	 * that left.
 	 */
 	#[RunInSeparateProcess]
-	public function test_a_blob_whose_piece_took_the_block_of_its_plan_is_opened_as_planned(): void {
+	public function test_a_blob_is_opened_with_exactly_its_count_left_in_a_heap_without_a_free_page(): void {
 		$name = $this->add_pack( [ 600000 ] );
-		$need = ( new RangePlan() )->with( new PackEntry( BlobType::Data, Id::of( 'blob' ), 0, 600032 ) );
+		$need = MemoryBudget::blob( new PackEntry( BlobType::Data, Id::of( 'blob' ), 0, 600032 ) );
 		self::assertSame( MemoryBudget::BLOCK, $need );
 		$this->warm_up();
-		$fill = array_fill( 0, 4096, '' );
+		$fill = array_fill( 0, 60000, '' );
 		$made = 0;
 		try {
 			[ $findings ] = $this->read_one_pack(
 				$name,
 				static function () use ( &$fill, &$made, $need ): MemoryBudget {
-					// Strings of the piece's 147 pages fill every run of free pages that is as long,
-					// until PHP takes a new block for one; a string of the 364 pages left fills it.
+					// Strings of one page until PHP takes a new block for one, then the rest of it.
 					$was = memory_get_usage( true );
-					while ( $made < 4095 && memory_get_usage( true ) === $was ) {
-						$fill[ $made ] = str_repeat( 'f', 147 * 4096 - 32 );
-						++$made;
+					while ( $made < 59000 && memory_get_usage( true ) === $was ) {
+						$fill[ $made++ ] = str_repeat( 'f', 4096 - 32 );
 					}
-					$fill[ $made ] = str_repeat( 'f', 364 * 4096 - 32 );
+					for ( $page = 1; $page < MemoryBudget::BLOCK_PAGES; ++$page ) {
+						$fill[ $made++ ] = str_repeat( 'f', 4096 - 32 );
+					}
 					return self::leaving( $need );
 				}
 			);
 			self::assertSame( [], $findings, 'The blob was opened and verified.' );
-			self::assertLessThan( 4095, $made, 'PHP took a new block before the room for the strings ran out.' );
+			self::assertLessThan( 59000, $made, 'PHP took a new block before the room for the strings ran out.' );
 		} finally {
 			unset( $this->backend->objects['data'][ $name ] );
 		}
