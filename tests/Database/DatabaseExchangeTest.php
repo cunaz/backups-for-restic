@@ -3030,6 +3030,77 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertSame( [], array_values( array_filter( $saved->data['database_left'], fn ( string $table ): bool => str_starts_with( $table, substr( $this->importer->tables->progress(), 0, -1 ) ) && $token !== substr( $table, 7, 32 ) ) ) );
 	}
 
+	public function test_an_expiry_raises_its_first_failure_after_every_generation_had_its_turn_and_a_record_that_cannot_be_read_is_none(): void {
+		$this->mysql_only();
+		$services = $this->services();
+		self::assertSame( 1, preg_match( '/\A(_bfr_r_([0-9a-f]{32}))_p\z/', $this->importer->tables->progress(), $import ) );
+		$facts   = ( new SwapCatalog( $this->direct ) )->facts();
+		$binding = fn ( string $token, array $change = [] ): array => $change + [
+			'version'     => 1,
+			'prefix'      => 'wp_',
+			'fingerprint' => $this->manifest->fingerprint,
+			'count'       => count( $this->manifest->tables ),
+			'token'       => $token,
+			'database'    => $facts['database'],
+			'uuid'        => $facts['uuid'],
+		];
+		$held    = str_repeat( 'b', 32 );
+		// Newest first, as the expiry visits them: the suite's own import, whose first shadow a
+		// temporary table of the plugin's session hides, which fails as a database failure; a
+		// binding of another layout; a cursor past the count; and an import whose tables another
+		// session has locked, which fails as a refusal that is no database failure.
+		$records = [
+			'20260101T000004Z-aaaaaa' => [ 'database_owner' => $binding( $import[2] ) ],
+			'20260101T000003Z-aaaaaa' => [ 'database_owner' => $binding( str_repeat( 'c', 32 ), [ 'version' => 2 ] ) ],
+			'20260101T000002Z-aaaaaa' => [
+				'database_owner'   => $binding( str_repeat( 'd', 32 ) ),
+				'database_cleanup' => 99,
+			],
+			'20260101T000001Z-aaaaaa' => [ 'database_owner' => $binding( $held ) ],
+		];
+		foreach ( $records as $id => $data ) {
+			$job              = new Job( $id, JobType::DatabaseApply, 'manual', $services['clock']->seconds );
+			$job->state       = JobState::Failed;
+			$job->finished_at = $services['clock']->seconds;
+			$job->data        = [
+				'restore' => $services['source']->id,
+				'user'    => 1,
+			] + $data;
+			$services['jobs']->save( $job );
+		}
+		$this->db->execute( 'CREATE TEMPORARY TABLE `' . $import[1] . '_t0` (id INT)' );
+		$other = MysqliConnection::connect( $this->database );
+		self::assertNotNull( $other );
+		$lock = substr( 'bfr-restore-' . hash( 'sha256', '_bfr_r_' . $held . '_p' ), 0, 64 );
+		self::assertSame( '1', $other->rows( "SELECT GET_LOCK('" . $lock . "', 0) AS acquired" )[0]['acquired'] ?? null );
+		try {
+			$services['changes']->expire( false, microtime( true ) + 30 );
+			self::fail( 'The failure of the first generation was not raised.' );
+		} catch ( DatabaseFailed $first ) {
+			self::assertSame( 'A database restore table is hidden by another session object.', $first->getMessage() );
+		} finally {
+			$other->rows( "SELECT RELEASE_LOCK('" . $lock . "') AS released" );
+			$this->db->execute( 'DROP TEMPORARY TABLE `' . $import[1] . '_t0`' );
+		}
+		$seen = [];
+		foreach ( array_keys( $records ) as $id ) {
+			$job = $services['jobs']->get( $id );
+			self::assertNotNull( $job );
+			$seen[ $id ] = [ $job->result['database_cleanup_pending'] ?? false, isset( $job->data['database_unreadable'] ) ];
+		}
+		// Every generation had its turn: the two that failed wait for a later heartbeat, the two
+		// that cannot be read are recorded as such, and neither of those clears the first failure.
+		self::assertSame(
+			[
+				'20260101T000004Z-aaaaaa' => [ true, false ],
+				'20260101T000003Z-aaaaaa' => [ false, true ],
+				'20260101T000002Z-aaaaaa' => [ false, true ],
+				'20260101T000001Z-aaaaaa' => [ true, false ],
+			],
+			$seen
+		);
+	}
+
 	public function test_uninstall_keeps_the_binding_of_tables_that_its_cleanup_left_and_says_why(): void {
 		$this->mysql_only();
 		$services = $this->services();

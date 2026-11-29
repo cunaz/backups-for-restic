@@ -1215,7 +1215,9 @@ final readonly class DatabaseChanges implements StepProvider {
 					} catch ( DatabaseFailed $error ) {
 						$code = $error->context()['code'] ?? null;
 						if ( 'database_binding_unreadable' === $code ) {
-							$failure ??= $this->unreadable( $job, $code, $uninstall );
+							// Recorded also after an earlier generation failed: `??=` would not call it then.
+							$refusal   = $this->unreadable( $job, $code, $uninstall );
+							$failure ??= $refusal;
 						} elseif ( 'database_exchange_foreign' !== $code ) {
 							$this->deferred( $job );
 							$failure ??= $error;
@@ -1228,7 +1230,8 @@ final readonly class DatabaseChanges implements StepProvider {
 						}
 					} catch ( PluginException $error ) {
 						if ( 'database_cleanup_unreadable' === ( $error->context()['code'] ?? null ) ) {
-							$failure ??= $this->unreadable( $job, 'database_cleanup_unreadable', $uninstall );
+							$refusal   = $this->unreadable( $job, 'database_cleanup_unreadable', $uninstall );
+							$failure ??= $refusal;
 						} else {
 							$this->deferred( $job );
 							$failure ??= $error;
