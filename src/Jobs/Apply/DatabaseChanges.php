@@ -1175,10 +1175,15 @@ final readonly class DatabaseChanges implements StepProvider {
 				self::counted( $job );
 				DatabaseFailed::raise( 'The request that began the database exchange stopped, or was held up, before it ran the exchange, and the maintenance for it ended.', [ 'code' => 'database_exchange_lapsed' ] );
 			}
-			if ( is_string( $chain ) ) {
-				// Where the request that the entry sent to the site itself has not arrived, no later
-				// entry counts on one until one arrives again, and the next review says so.
-				( $this->site->missed )( $chain, (float) $entered );
+			// Where the request that the entry sent to the site itself has not arrived, no later entry
+			// counts on one until one arrives again, and the next review says so.
+			if ( is_string( $chain ) && ! ( $this->site->missed )( $chain, (float) $entered ) ) {
+				// It came, but began no attempt while the marker held the site: it stopped before it
+				// could, or the runner stayed held until the maintenance ended, as by a tick that died
+				// right after its entry and whose lease outlasts the window. A request came, so the
+				// attempt counts, and the job tries again.
+				self::counted( $job );
+				DatabaseFailed::raise( 'The request that the site sent to itself for the database exchange came, but did not begin the exchange before the maintenance for it ended.', [ 'code' => 'database_exchange_lapsed' ] );
 			}
 			JobConflict::raise( 'No request that WordPress started in maintenance came to run the database exchange in time.', [ 'code' => 'database_exchange_unadmitted' ] );
 		}

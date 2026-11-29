@@ -514,7 +514,7 @@ final class DatabaseChangesTest extends TestCase {
 			static fn ( int $user ): array => [],
 			new FileMaintenance( $site ),
 			static function (): void {},
-			new ExchangeSite( 'backups-for-restic/backups-for-restic.php', static fn (): array => [ 'manage_options' ], static fn ( string $plugin ): bool => true, static fn ( string $path ): bool => false, $admitted ?? static fn ( string $job ): bool => true, static fn ( Job $job ): ?bool => true, static fn ( Job $job, bool $requests ): ?string => 'loopback', static fn ( Job $job ): ?string => '1795979648.5361869335174560546875', static function ( ?string $key, float $since ): void {} )
+			new ExchangeSite( 'backups-for-restic/backups-for-restic.php', static fn (): array => [ 'manage_options' ], static fn ( string $plugin ): bool => true, static fn ( string $path ): bool => false, $admitted ?? static fn ( string $job ): bool => true, static fn ( Job $job ): ?bool => true, static fn ( Job $job, bool $requests ): ?string => 'loopback', static fn ( Job $job ): ?string => '1795979648.5361869335174560546875', static fn ( ?string $key, float $since ): bool => true )
 		);
 	}
 

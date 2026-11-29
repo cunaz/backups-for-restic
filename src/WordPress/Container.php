@@ -460,9 +460,7 @@ final class Container {
 				fn ( Job $job ): ?bool => Cron::requests_itself( $this, DatabaseChanges::since( $job ) ),
 				$this->exchange_driver( ... ),
 				fn (): ?string => Cron::chain( $this ),
-				function ( ?string $key, float $since ): void {
-					Cron::missed( $this, $key, $since );
-				}
+				fn ( ?string $key, float $since ): bool => Cron::missed( $this, $key, $since )
 			)
 		);
 	}

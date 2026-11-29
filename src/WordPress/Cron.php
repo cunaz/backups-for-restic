@@ -548,12 +548,13 @@ final class Cron {
 	 * @param Container   $container Services.
 	 * @param string|null $key The key of the request that the entry sent, or null for every one since the time.
 	 * @param float       $since Unix time from which on the plugin sent them.
+	 * @return bool Whether it did not come, as far as is known; true while chaining is off.
 	 */
-	public static function missed( Container $container, ?string $key, float $since ): void {
+	public static function missed( Container $container, ?string $key, float $since ): bool {
 		if ( 'off' === $container->settings()->string( 'advanced.loopback_chaining' ) ) {
-			return;
+			return true;
 		}
-		self::requests()->missed( $key, $since, microtime( true ) );
+		return self::requests()->missed( $key, $since, microtime( true ) );
 	}
 
 	/**
