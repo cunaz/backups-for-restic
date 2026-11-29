@@ -1381,8 +1381,8 @@ final readonly class DatabaseChanges implements StepProvider {
 	/**
 	 * Which of the given tables are in the connected database, with one query for all of them.
 	 *
-	 * @param Connection   $connection Current SQL session.
-	 * @param list<string> $tables Names of private tables.
+	 * @param Connection         $connection Current SQL session.
+	 * @param array<int, string> $tables Names of private tables, each once.
 	 * @return array<string,true> The names of those that are there.
 	 * @throws DatabaseFailed If the server cannot list its tables.
 	 */
@@ -1415,7 +1415,7 @@ final readonly class DatabaseChanges implements StepProvider {
 		if ( [] === $named ) {
 			return null;
 		}
-		$present = self::present( ( $this->connection )(), array_values( array_unique( array_merge( ...array_column( $named, 1 ) ) ) ) );
+		$present = self::present( ( $this->connection )(), array_unique( array_merge( ...array_column( $named, 1 ) ) ) );
 		foreach ( $named as [ $job, $tables ] ) {
 			if ( [] !== array_intersect_key( array_flip( $tables ), $present ) ) {
 				return new JobConflict(
@@ -1452,11 +1452,11 @@ final readonly class DatabaseChanges implements StepProvider {
 				'database' => $facts['database'],
 				'server'   => $facts['uuid'],
 			];
-			$here       = $facts['mariadb'] ? [] : array_values( array_filter( $named, static fn ( array $entry ): bool => DatabaseGeneration::left_place( $entry[0] ) === $place ) );
+			$here       = $facts['mariadb'] ? [] : array_filter( $named, static fn ( array $entry ): bool => DatabaseGeneration::left_place( $entry[0] ) === $place );
 			if ( [] === $here ) {
 				return;
 			}
-			$present = self::present( $connection, array_values( array_unique( array_merge( ...array_column( $here, 1 ) ) ) ) );
+			$present = self::present( $connection, array_unique( array_merge( ...array_column( $here, 1 ) ) ) );
 		} catch ( DatabaseFailed ) {
 			return;
 		}
