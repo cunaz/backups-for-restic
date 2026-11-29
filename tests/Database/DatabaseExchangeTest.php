@@ -3977,6 +3977,44 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertTrue( $hold['done'] ?? false, 'The hold-up came in the step.' );
 	}
 
+	public function test_an_attempt_whose_maintenance_another_attempt_took_over_neither_renews_nor_releases_it(): void {
+		$this->mysql_only();
+		// On hosts where the runner lock does not hold, the process of an attempt held up beyond its
+		// lease and the back-off finds the marker of the next attempt, which links the same private
+		// file, holding the site. Before, it renewed that marker, could pass the look under the
+		// write barrier with it, and released it at its end.
+		$store         = new \ArrayObject();
+		$drain         = new SessionDrain(
+			0.05,
+			10.0,
+			5.0,
+			0.02,
+			0.1,
+			sleep: static function ( float $seconds ) use ( $store ): void {
+				usleep( (int) ( $seconds * 1e6 ) );
+				if ( isset( $store['id'] ) && ! isset( $store['next'] ) ) {
+					// The next attempt entered meanwhile: the job's maintenance is another entry.
+					$job                               = $store['jobs']->get( $store['id'] );
+					$job->data['database_maintenance'] = (float) $job->data['database_maintenance'] + 100.0;
+					$store['jobs']->save( $job );
+					$store['next'] = $job->data['database_maintenance'];
+				}
+			}
+		);
+		$services      = $this->services( $drain );
+		$job           = self::in_maintenance( $services );
+		$store['jobs'] = $services['jobs'];
+		$store['id']   = $job->id;
+		$after         = $services['runner']->tick( 5.0 )->job;
+		self::assertNotNull( $after );
+		self::assertArrayHasKey( 'next', $store->getArrayCopy() );
+		self::assertSame( 'live-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'], 'No exchange.' );
+		self::assertFileExists( $services['site'] . '/.maintenance', 'The marker of the next attempt stays.' );
+		$errors = array_values( array_filter( $services['jobs']->log( $after )->read( 50 ), static fn ( array $entry ): bool => 'error' === $entry['level'] ) );
+		self::assertSame( 'Another attempt of the database exchange took the site into maintenance while this request was held up: it ends without the exchange.', $errors[0]['message'] ?? null );
+		( new FileMaintenance( $services['site'] ) )->release( $job->id, $services['jobs']->directory( $job ) );
+	}
+
 	public function test_a_request_that_boots_in_a_lapse_while_the_write_barrier_stands_reads_only_the_restored_generation(): void {
 		$this->mysql_only();
 		// The plugin takes no look at the marker after the RENAME. A request that boots after the
