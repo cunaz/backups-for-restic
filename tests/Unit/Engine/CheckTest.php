@@ -1411,13 +1411,13 @@ final class CheckTest extends TestCase {
 	}
 
 	/**
-	 * Runs a whole check and looks at one pack: what was found about it, how many ranges were
-	 * read from it, and the most memory in use while it was read, above the memory in use when
-	 * its size was asked for. The budget, if any, is given right then, as check_with_budget()
-	 * gives it, and only for that pack.
+	 * Runs a whole check and looks at one pack: what was found about it and its blobs, how many
+	 * ranges were read from it, and the most memory in use while it was read, above the memory in
+	 * use when its size was asked for. The budget, if any, is given right then, as
+	 * check_with_budget() gives it, and only for that pack.
 	 *
 	 * @param (\Closure(): MemoryBudget)|null $budget Budget for the pack.
-	 * @return array{list<string>, int, int, list<string>, list<int>} Severity:code of its findings, ranges read, peak, the findings' messages, and the lengths of the ranges.
+	 * @return array{list<string>, int, int, list<string>, list<int>, int} Severity:code of the findings about it and its blobs, ranges read, peak, the findings' messages, the lengths of the ranges, and the blobs verified in the whole check.
 	 */
 	private function read_one_pack( string $name, ?\Closure $budget = null, int $piece = CheckRun::READ_PIECE ): array {
 		$before  = null;
@@ -1460,8 +1460,19 @@ final class CheckTest extends TestCase {
 			$peak = memory_get_peak_usage() - (int) $before;
 		}
 		self::assertNotNull( $peak, 'The pack was read.' );
-		$about = array_values( array_filter( $run->result()['findings'], static fn ( array $finding ): bool => $name === $finding['object'] ) );
-		return [ array_map( static fn ( array $finding ): string => $finding['severity'] . ':' . $finding['code'], $about ), $ranges, $peak, array_column( $about, 'message' ), $lengths ];
+		// The findings about the pack, and about its blobs, whose object is the blob's ID.
+		$blobs = [];
+		foreach ( array_keys( $this->backend->list( ObjectType::Index ) ) as $file ) {
+			foreach ( IndexFile::decode( $this->repository->load_unpacked( ObjectType::Index, Id::from_hex( $file ) ) ) as $pack => $entries ) {
+				if ( $name === $pack ) {
+					foreach ( $entries as $entry ) {
+						$blobs[ $entry->id->hex() ] = true;
+					}
+				}
+			}
+		}
+		$about = array_values( array_filter( $run->result()['findings'], static fn ( array $finding ): bool => $name === $finding['object'] || isset( $blobs[ $finding['object'] ] ) ) );
+		return [ array_map( static fn ( array $finding ): string => $finding['severity'] . ':' . $finding['code'], $about ), $ranges, $peak, array_column( $about, 'message' ), $lengths, $run->result()['stats']['blobs_verified'] ?? 0 ];
 	}
 
 	/**
@@ -1665,11 +1676,13 @@ final class CheckTest extends TestCase {
 			? $this->compressed_pack( array_map( static fn ( int $number ): string => random_bytes( 2048 ) . substr( str_repeat( 'blob ' . $number . ' ', 400 ), 0, 2048 ), range( 0, 2999 ) ) )
 			: $this->tiny_pack( 8000 );
 		try {
-			$size                               = strlen( $this->backend->objects['data'][ $name ] );
-			[ $without, $before ]               = $this->read_one_pack( $name );
-			[ $findings, $ranges, , $messages ] = $this->read_one_pack( $name, static fn (): MemoryBudget => self::leaving( $mib * 1048576 ) );
+			$size                             = strlen( $this->backend->objects['data'][ $name ] );
+			[ $without, $before, , , , $all ] = $this->read_one_pack( $name );
+			[ $findings, $ranges, , $messages, , $verified ] = $this->read_one_pack( $name, static fn (): MemoryBudget => self::leaving( $mib * 1048576 ) );
 			self::assertSame( [], $without );
 			self::assertSame( [], $findings, implode( ' ', $messages ) );
+			self::assertSame( $all, $verified, 'Every blob verified, as without a budget.' );
+			self::assertGreaterThanOrEqual( 'compressed' === $kind ? 3000 : 8000, $verified, 'The blobs of the pack among them.' );
 			self::assertSame( $before, $ranges, 'The requests of a check without a budget.' );
 			self::assertSame( 2 + intdiv( $size + CheckRun::READ_PIECE - 1, CheckRun::READ_PIECE ) + 1, $ranges, 'The length of the header, the header, the blobs in pieces of 8 MiB and the header as the rest of the pack.' );
 		} finally {
