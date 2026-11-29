@@ -376,15 +376,26 @@ database could not get rid of the binding. Since then:
   lost until an answer or a list shows what became of it: among the discarded bindings, or in
   neither list. Until then that review offers nothing, since a second confirmation could meet
   the first at work. The page reads the lists again three seconds after every list of its
-  last reading has answered (nine after a failed list of bindings, and not at all where that
-  failure says that the account may no longer read them), never beside a reading that has not
-  answered: where the lists answer slowly, each answer can still show the outcome, and a host
-  that answers slowly gets no more requests than it answers. A reading that has not answered
-  thirty seconds after it began holds the next one no longer, so that a request that never
-  answers does not keep the page from asking; its answer is still taken should it come. Once four readings that answered
-  have not shown the binding discarded, which a request that did not reach the server or has
-  not ended leaves, it says that it cannot tell and to open the review again, which says
-  whether the binding was discarded; a reading that failed counts for nothing. An answer to a
+  last reading has answered (nine after a failed list of bindings), never beside a reading that
+  has not answered: where the lists answer slowly, each answer can still show the outcome, and a
+  host that answers slowly gets no more requests than it answers. A reading that has not
+  answered thirty seconds after it began holds the next one no longer: the next starts then (since
+  2026-11-29; before, three seconds later), so that a request that never answers does not keep
+  the page from asking; its answer is still taken should it come. Once four readings that
+  answered have not shown the binding discarded, which a request that did not reach the server or
+  has not ended leaves, it says that it cannot tell and to open the review again, which says
+  whether the binding was discarded; a reading that failed counts for nothing. It stops asking,
+  and says so with what to do, where the list of bindings of the newest reading says that the
+  account may no longer read the lists, when that answer arrives (before, only once every list
+  of that reading had answered), and after ten readings in a row whose list of bindings failed or
+  did not answer in thirty seconds (before, it asked for as long as the tab was open). A
+  binding that a complete list neither offers to discard nor lists as discarded, as after the
+  site was connected to the database that holds its tables again, closes its review with what to
+  do next and offers no confirmation. Where a list that failed took the card of a waiting review
+  away, the outcome area says what the page knows, with the job and its log. Each outcome stays
+  on the page beside the others, also where one answer shows two (before, the second took the
+  place of the first), and no answer of the list of undoable changes, also an older one, puts an
+  undo card on the page for a job that an answer showed as discarded. An answer to a
   reading sent before the latest that a change on the page asked for changes nothing, and
   neither does an answer to a list that shows the answer of a newer reading already, so that
   an older answer cannot put back the card of a binding that a discard forgot meanwhile, nor
@@ -397,7 +408,9 @@ database could not get rid of the binding. Since then:
   this job", and a row of the Logs tab, read a log once at a time, and a read that failed says
   so in place of the log. An end that does not fit into an integer (`JobStore::later()`) is
   shown as no end, on the page and in WP-CLI, where it was "Invalid Date" and the year
-  292277026596. Until 2026-11-28 the page kept one discard whose answer
+  292277026596, and a time of a discard past every date that a JavaScript Date holds, which only
+  a record changed outside the plugin states, is left out of the card and of WP-CLI's listing
+  (since 2026-11-29). Until 2026-11-28 the page kept one discard whose answer
   was lost, which the next list or the answer to another discard cleared without its outcome,
   offered the confirmation again at once, checked only the list of bindings for its age, and
   let a failed earlier read of a log replace the one that a later read showed. Uninstall

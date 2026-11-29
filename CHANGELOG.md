@@ -162,7 +162,11 @@ All notable changes are documented here. The format follows
   reads them: it reads them again only once its last reading has answered, or thirty seconds
   after it began where it has not. Until it knows,
   that review offers nothing, and after four readings that answered without the outcome it says
-  so and how to find it out. When a review or a confirmation is refused because another session
+  so and how to find it out. It stops asking, and says why and what to do, where the list of
+  bindings says that the account may no longer read it, and after ten readings in a row whose list
+  of bindings failed or did not answer. Each outcome stays on the page beside the others, a
+  discard of a binding that the site's database holds again closes its review, and a discarded
+  binding gets no undo card from an older answer of the list of undoable changes. When a review or a confirmation is refused because another session
   discarded the binding, or the binding changed, and when the preview of an undo says that the
   exchange is no longer available, the tab reads its lists again, so that no card goes on
   offering what is gone. After a lost answer to marking the tables it reads the lists
@@ -172,7 +176,8 @@ All notable changes are documented here. The format follows
   a failed read showed nothing; it now says so in place of the log.
 - An end that does not fit into an integer, which only a change of a job document leaves, was
   shown as "Invalid Date" on the Restores tab and as the year 292277026596 in WP-CLI; both say
-  now that there is no end.
+  now that there is no end. A time of a discard past every date, the record behind such an end,
+  is left out instead of shown as "Invalid Date" or the year 292277026596.
   On a site under `DISALLOW_FILE_MODS`, where WordPress gives no
   account the capability `update_core` that a discard needs, the page says so and names the
   WP-CLI command that can, instead of only saying that the account cannot. A discard that meets
