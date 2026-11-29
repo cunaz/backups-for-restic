@@ -4012,4 +4012,32 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertArrayNotHasKey( 'database_owner', $cleaned->data );
 		self::assertSame( [], $this->tables_of( $token ) );
 	}
+
+	public function test_the_expiry_asks_nothing_about_the_witness_of_a_binding_of_another_server(): void {
+		$this->mysql_only();
+		$opened   = new \ArrayObject( [ 'count' => 0 ] );
+		$direct   = $this->direct;
+		$services = $this->services(
+			null,
+			null,
+			static function () use ( $opened, $direct ): Direct {
+				++$opened['count'];
+				return $direct;
+			}
+		);
+		$job      = $this->import_binding( $services, [ 'uuid' => '7c4dd2a2-d1b4-11f1-9b6f-0242ac120002' ] );
+		for ( $expiry = 0; $expiry < 2; ++$expiry ) {
+			$opened['count'] = 0;
+			self::assertTrue( $services['changes']->expire( false, microtime( true ) + 30 ), (string) $expiry );
+			// One opening, for its cleanup, whose load() refuses a binding of another server. Before,
+			// every heartbeat opened the connection again for each such binding to ask whether its
+			// witness names another owner, which load() refused first.
+			self::assertSame( 1, $opened['count'], (string) $expiry );
+		}
+		$saved = $services['jobs']->get( $job->id );
+		self::assertNotNull( $saved );
+		self::assertArrayHasKey( 'database_owner', $saved->data );
+		self::assertIsInt( $saved->data['database_foreign'] ?? null );
+		self::assertArrayNotHasKey( 'database_unreadable', $saved->data );
+	}
 }

@@ -1320,8 +1320,9 @@ final readonly class DatabaseChanges implements StepProvider {
 							// Recorded also after an earlier generation failed: `??=` would not call it then.
 							$refusal   = $this->unreadable( $job, $code, $uninstall );
 							$failure ??= $refusal;
-						} elseif ( DatabaseGeneration::disowned( $this->connection, $job ) ) {
+						} elseif ( 'database_exchange_foreign' !== $code && DatabaseGeneration::disowned( $this->connection, $job ) ) {
 							// The witness names another owner: the record no longer proves its tables.
+							// Not asked for a binding of another server, whose load() refuses it first.
 							$refusal   = $this->unreadable( $job, 'database_cleanup_unreadable', $uninstall );
 							$failure ??= $refusal;
 						} elseif ( 'database_exchange_foreign' !== $code ) {

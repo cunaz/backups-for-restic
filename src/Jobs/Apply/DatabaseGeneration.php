@@ -466,7 +466,8 @@ final readonly class DatabaseGeneration {
 	 * kept with every name that it can own. It is not skipped as the cleanup of an import skips a
 	 * table of another owner (OwnedTables::clean()): the witness says which generation is live and
 	 * which one is retained, and without it nothing can be dropped or told apart. Asked after a
-	 * database failure of the cleanup, whatever it said: a witness of another owner keeps every
+	 * database failure of the cleanup, whatever it said, apart from the refusal of a binding of
+	 * another server, which load() refuses here too: a witness of another owner keeps every
 	 * later cleanup from going on. A binding without a plan, and one whose witness cannot be asked
 	 * about, answer no, and the failure stays what it was: also where the connection cannot be
 	 * opened again, which is the state in which a cleanup fails, so the session is opened here,
