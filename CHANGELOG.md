@@ -385,15 +385,19 @@ All notable changes are documented here. The format follows
   next request asks for again. It was taken, and a restore reported its blobs as damaged and a
   check the pack. An answer that names the part asked for and holds other bytes is still told only
   when its blobs are opened.
-- A check reads every sampled pack whole and reports its damage whatever memory is left. It
-  downloads the pack into its private file in pieces of 8 MiB, compares the content with the
-  pack's name from that file, and leaves only the blobs that cannot be opened in the memory left
-  unopened: a pack whose name and header are right reports them as the warning `pack_memory`,
-  which says how many blobs were not verified (they may still be damaged), and to raise PHP's
-  memory limit and check again or to verify the pack with restic on another computer. The header
-  of a pack and its entries are still read outside the memory budget. A pack header that gives a
-  compressed blob another content length than the index is the error `pack_header`, as restic
-  reports it; the check compared offset and stored length only.
+- A check reads every sampled pack whole once the pack's header is read, whatever memory is
+  left, and so reports damage to the pack's bytes at any memory. It downloads the pack into its
+  private file in pieces of 8 MiB, compares the content with the pack's name from that file, and
+  leaves only the blobs that cannot be opened in the memory left unopened: a pack whose name and
+  header are right reports them as the warning `pack_memory`, which says how many blobs were not
+  verified (they may still be damaged: a blob stored under an ID that is not its content's is
+  found only when it is opened), and to raise PHP's memory limit and check again or to verify
+  the pack with restic on another computer. The header of a pack and its entries are still read
+  outside the memory budget, before the pieces: a header that the memory left does not take ends
+  the request with PHP's fatal error, and after three such requests the pack is the warning
+  `pack_unverified`. A pack header that gives a compressed blob another content length than the
+  index is the error `pack_header`, as restic reports it; the check compared offset and stored
+  length only.
 - What the memory budget lets a restore or a check open is no longer refused for memory once it
   is downloaded, unless other code took memory meanwhile. The budget counted lengths, and a blob
   read with that much left could end a restore with `decompression_limit` after the download or

@@ -316,9 +316,9 @@ final class JobMessagesTest extends TestCase {
 	}
 
 	/**
-	 * A check reads every sampled pack whole, whatever memory is left: only blobs that cannot be
-	 * opened are left unverified, and the finding of a pack that could not be read at all
-	 * (pack_unread) is gone.
+	 * A check reads every sampled pack whole once its header is read, whatever memory is left:
+	 * only blobs that cannot be opened are left unverified, and the finding of a pack that could
+	 * not be read at all (pack_unread) is gone.
 	 */
 	#[RunInSeparateProcess]
 	public function test_blobs_that_a_check_could_not_open_in_the_memory_left_have_a_label_of_their_own(): void {

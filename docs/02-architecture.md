@@ -842,14 +842,15 @@ and import it into a separate database. [Database exchange](adr/0043-atomic-mysq
   verify header, blob tags and SHA-256 ids. A pack is downloaded into a private file of the
   check in ranged pieces of 8 MiB that never split a blob, hashed from the file, and its blobs
   are opened from the file one at a time, so memory does not grow with the pack or the piece,
-  and the pieces are the same whatever memory is left: every sampled pack is read whole and
-  its hash is compared whatever memory is left, and damage is reported as before. Memory keeps
-  a blob from being opened, never the pack from being read: a blob that does not fit, or that
-  cannot be decoded in the memory left, is hashed but not opened, and a pack whose name and
-  header are right reports such blobs as the warning `pack_memory`; they are not verified and
-  may still be damaged. The pack's header and its entries are read outside the budget, about
-  280 bytes an entry. A pack whose reading ends the request three times is the warning
-  `pack_unverified` (ADR 0022). An index file, a snapshot or a tree that cannot be decoded
+  and the pieces are the same whatever memory is left: once its header is read, every sampled
+  pack is read whole and its hash is compared whatever memory is left, and damage is reported
+  as before. Memory keeps a blob from being opened, never the pack from being read: a blob that
+  does not fit, or that cannot be decoded in the memory left, is hashed but not opened, and a
+  pack whose name and header are right reports such blobs as the warning `pack_memory`; they
+  are not verified and may still be damaged. The pack's header and its entries are read outside
+  the budget before the pieces, about 280 bytes an entry; a header that the memory left does not
+  take ends the request with PHP's fatal error. A pack whose reading ends the request three
+  times is the warning `pack_unverified` (ADR 0022). An index file, a snapshot or a tree that cannot be decoded
   in the memory left stops the check with `decompression_limit`; none of these is reported as
   damage. Monthly by
   default; errors raise a persistent critical notice and are reported in Site Health,
