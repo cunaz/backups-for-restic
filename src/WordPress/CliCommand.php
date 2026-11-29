@@ -714,14 +714,21 @@ final class CliCommand {
 			return;
 		}
 		foreach ( $listed as $entry ) {
-			/* translators: 1: ID of the database apply job, 2: date and time of the discard. */
-			\WP_CLI::line( sprintf( __( 'Database restore %1$s, discarded on %2$s', 'backups-for-restic' ), $entry['job'], gmdate( 'Y-m-d H:i:s', $entry['at'] ) . ' UTC' ) );
-			if ( PHP_INT_MAX === $entry['until'] ) {
+			$at = self::utc( $entry['at'] );
+			if ( null === $at ) {
+				/* translators: %s: ID of the database apply job. */
+				\WP_CLI::line( sprintf( __( 'Database restore %s, discarded; its record states a time of the discard past every date', 'backups-for-restic' ), $entry['job'] ) );
+			} else {
+				/* translators: 1: ID of the database apply job, 2: date and time of the discard. */
+				\WP_CLI::line( sprintf( __( 'Database restore %1$s, discarded on %2$s', 'backups-for-restic' ), $entry['job'], $at ) );
+			}
+			$until = self::utc( $entry['until'] );
+			if ( null === $until ) {
 				/* translators: 1: database name, 2: MySQL server UUID. */
 				\WP_CLI::line( sprintf( __( 'Private tables to remove by hand where they exist, in the database %1$s on the server %2$s (listed until they are marked as taken care of):', 'backups-for-restic' ), SnapshotBrowser::printable( $entry['database'] ), '' === $entry['server'] ? '–' : SnapshotBrowser::printable( $entry['server'] ) ) );
 			} else {
 				/* translators: 1: database name, 2: MySQL server UUID, 3: date and time until which the tables are listed. */
-				\WP_CLI::line( sprintf( __( 'Private tables to remove by hand where they exist, in the database %1$s on the server %2$s (listed until %3$s):', 'backups-for-restic' ), SnapshotBrowser::printable( $entry['database'] ), '' === $entry['server'] ? '–' : SnapshotBrowser::printable( $entry['server'] ), gmdate( 'Y-m-d H:i:s', $entry['until'] ) . ' UTC' ) );
+				\WP_CLI::line( sprintf( __( 'Private tables to remove by hand where they exist, in the database %1$s on the server %2$s (listed until %3$s):', 'backups-for-restic' ), SnapshotBrowser::printable( $entry['database'] ), '' === $entry['server'] ? '–' : SnapshotBrowser::printable( $entry['server'] ), $until ) );
 			}
 			foreach ( $entry['tables'] as $table ) {
 				\WP_CLI::line( '  ' . SnapshotBrowser::printable( $table ) );
@@ -815,6 +822,19 @@ final class CliCommand {
 				\WP_CLI::line( '  ' . SnapshotBrowser::printable( $table ) );
 			}
 		}
+	}
+
+	/**
+	 * A time that a job document states, as WP-CLI prints it, in UTC, or null where it lies past
+	 * every date that the Restores tab can show (a JavaScript Date holds 8,640,000,000,000 seconds
+	 * on either side of 1970), as PHP_INT_MAX, no end, does: only a record changed outside the
+	 * plugin states such a time, and gmdate() would print it with a year of up to twelve digits.
+	 *
+	 * @param int $time Unix time.
+	 * @return string|null The time, or null.
+	 */
+	private static function utc( int $time ): ?string {
+		return abs( $time ) > 8640000000000 ? null : gmdate( 'Y-m-d H:i:s', $time ) . ' UTC';
 	}
 
 	/**

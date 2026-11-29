@@ -2519,6 +2519,34 @@
 	}
 
 	/**
+	 * When the binding of an entry of the list of discarded bindings was discarded, and until when
+	 * its tables are listed. A time of the discard past every date, which only a record changed
+	 * outside the plugin states, has an end of the listing past every date too
+	 * (JobStore::later()): both are left out, where "Invalid Date" stood before.
+	 *
+	 * @param {Object} entry Entry of the list of discarded bindings.
+	 * @return {string} Text.
+	 */
+	function discardedWhen( entry ) {
+		if ( endless( entry.at ) ) {
+			return __( 'Its binding was discarded; its record states a time of the discard past every date. The tables are listed until they are marked as taken care of; the plugin drops none of them.', 'backups-for-restic' );
+		}
+		if ( endless( entry.until ) ) {
+			return sprintf(
+				/* translators: %s: date and time of the discard. */
+				__( 'Its binding was discarded on %s. The tables are listed until they are marked as taken care of; the plugin drops none of them.', 'backups-for-restic' ),
+				formatTime( entry.at ),
+			);
+		}
+		return sprintf(
+			/* translators: 1: date and time of the discard, 2: date and time until which the tables are listed. */
+			__( 'Its binding was discarded on %1$s. The tables are listed until %2$s, or until they are marked as taken care of; the plugin drops none of them.', 'backups-for-restic' ),
+			formatTime( entry.at ),
+			formatTime( entry.until ),
+		);
+	}
+
+	/**
 	 * The card of a discarded binding whose private tables are still to be removed by hand: the
 	 * names, until when they are listed, the log of the job and the control that ends the listing.
 	 *
@@ -2542,20 +2570,7 @@
 		} ) : notice( 'info', discardRefused( entry, true, entry.job ), false );
 		return el( 'section', { className: 'bfr-card bfr-discarded-binding' }, [
 			el( 'h3', {}, [ entry.job ] ),
-			el( 'p', {}, [
-				endless( entry.until )
-					? sprintf(
-						/* translators: %s: date and time of the discard. */
-						__( 'Its binding was discarded on %s. The tables are listed until they are marked as taken care of; the plugin drops none of them.', 'backups-for-restic' ),
-						formatTime( entry.at ),
-					)
-					: sprintf(
-						/* translators: 1: date and time of the discard, 2: date and time until which the tables are listed. */
-						__( 'Its binding was discarded on %1$s. The tables are listed until %2$s, or until they are marked as taken care of; the plugin drops none of them.', 'backups-for-restic' ),
-						formatTime( entry.at ),
-						formatTime( entry.until ),
-					),
-			] ),
+			el( 'p', {}, [ discardedWhen( entry ) ] ),
 			detailTable( 'bfr-discarded-binding', [
 				[ __( 'Database of the private tables', 'backups-for-restic' ), untrusted( entry.database ) ],
 				[ __( 'Server of the private tables (UUID)', 'backups-for-restic' ), entry.server ? untrusted( entry.server ) : '–' ],

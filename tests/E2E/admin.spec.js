@@ -1837,21 +1837,22 @@ test( 'an end that does not fit into a time is shown as no end on the Restores t
 		await expect( undo ).toContainText( 'Previous database tables available, with no end to their recovery window.' );
 		await bindingToDiscard( page, job ).getByRole( 'button', { name: 'Review the discard of this binding' } ).click();
 		await expect( bindingToDiscard( page, job ) ).toContainText( 'Its undo window has no end: the undo would still be possible once this site uses the database that holds these tables again.' );
-		// The answer of the discard and the list of discarded bindings with an end of the listing
-		// that does not fit.
-		await page.route( isDiscard, async ( route ) => {
-			const response = await route.fetch();
-			const answer = await response.json();
-			await route.fulfill( { response, json: response.ok() ? { ...answer, discarded: { ...answer.discarded, until: never } } : answer } );
-		} );
+		// The list of discarded bindings as the server sends it for a discard recorded at a time past
+		// every date (`at` PHP_INT_MAX - 10, as the CLI test writes it): its listing has no end
+		// either. The answer of the discard is lost, so the page shows the outcome from that list.
+		// Before, the card said "discarded on Invalid Date".
+		await loseRecordedDiscard( page );
 		await page.route( isList, async ( route ) => {
 			const response = await route.fetch();
-			const answer = await response.json();
-			await route.fulfill( { response, json: { ...answer, discarded: answer.discarded.map( ( entry ) => ( { ...entry, until: never } ) ) } } );
+			// The numbers as PHP's JSON writes them, which no JavaScript number holds exactly.
+			const body = ( await response.text() ).replace( /"at":\d+,("via":"[^"]*","database":"[^"]*","server":"[^"]*","tables":\[[^\]]*\],"until":)\d+/g, ( entry, fields ) => '"at":9223372036854775797,' + fields + '9223372036854775807' );
+			await route.fulfill( { response, body } );
 		} );
-		await confirmDiscardUnlessBusy( page, job, url, ADMIN.password );
-		await expect( page.locator( '.bfr-discarded' ).filter( { hasText: job } ) ).toContainText( 'Until you mark them as taken care of, “Discarded bindings” on this tab lists them.' );
-		await expect( discardedBinding( page, job ) ).toContainText( 'The tables are listed until they are marked as taken care of; the plugin drops none of them.' );
+		await confirmDiscard( page, job, url, ADMIN.password );
+		const outcome = page.locator( '.bfr-discarded' ).filter( { hasText: job } );
+		await expect( outcome ).toContainText( 'The answer to the confirmation was lost, but the binding was discarded. Nothing was dropped.' );
+		await expect( outcome ).toContainText( 'Until you mark them as taken care of, “Discarded bindings” on this tab lists them.' );
+		await expect( discardedBinding( page, job ) ).toContainText( 'Its binding was discarded; its record states a time of the discard past every date. The tables are listed until they are marked as taken care of; the plugin drops none of them.' );
 		await expect( page.getByText( 'Invalid Date' ) ).toHaveCount( 0 );
 	} finally {
 		removeJobs( [ job ] );
@@ -1960,6 +1961,28 @@ test( 'a lost answer whose fourth reading of the lists shows the discard later t
 		removeJobs( [ id ] );
 	}
 } );
+
+/**
+ * Lets the next confirmation of a discard reach the server, again while WP-Cron's heartbeat holds
+ * the runner lock, and fails at once on any other refusal; then the browser gets no answer, while
+ * the server has recorded the discard.
+ *
+ * @param {import('@playwright/test').Page} page Page.
+ */
+async function loseRecordedDiscard( page ) {
+	await page.route( isDiscard, async ( route ) => {
+		for ( let attempt = 1; ; attempt++ ) {
+			const response = await route.fetch();
+			const answer = await response.json();
+			if ( 'backups_for_restic_database_discard_busy' !== answer.code || attempt >= 10 ) {
+				expect( [ response.status(), answer.code ] ).toEqual( [ 200, undefined ] );
+				break;
+			}
+			await new Promise( ( resolve ) => setTimeout( resolve, 1000 ) );
+		}
+		await route.abort( 'connectionreset' );
+	}, { times: 1 } );
+}
 
 test( 'a reading of the lists that never answers keeps the Restores tab from asking for ten times POLL_MS at most', async ( { page } ) => {
 	// The server records the discard and the answer is lost; the request for the lists that the
