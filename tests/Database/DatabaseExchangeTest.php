@@ -3705,4 +3705,29 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertArrayNotHasKey( 'database_left', $expired->data, 'Neither table is the binding\'s.' );
 		self::assertSame( [ $unheld, $held ], array_values( array_intersect( [ $unheld, $held ], $this->private_tables() ) ) );
 	}
+
+	public function test_an_expiry_beside_more_private_tables_than_one_identity_lookup_takes_forgets_its_binding(): void {
+		$this->mysql_only();
+		$services = $this->services();
+		$applied  = self::applied( $services );
+		$saved    = $services['jobs']->get( $applied->id );
+		self::assertNotNull( $saved );
+		$saved->data['retained_until'] = $services['clock']->seconds - 1;
+		$services['jobs']->save( $saved );
+		// 400 private tables of a token that no stored record names, as a rehearsal whose job is
+		// gone leaves them: more names than one lookup of identities takes
+		// (SwapCatalog::identities()), so the search looks them up in chunks.
+		$stray = str_repeat( '8', 32 );
+		for ( $number = 0; $number < 400; ++$number ) {
+			$this->db->execute( 'CREATE TABLE `_bfr_r_' . $stray . '_t' . $number . '` (id INT PRIMARY KEY) ENGINE=InnoDB' );
+		}
+		self::assertGreaterThan( 3 * SwapCatalog::MAX_TABLES + 3, count( $this->tables_of( $stray ) ) );
+		// A chunk of more names than the lookup takes would refuse every expiry of this binding.
+		self::assertTrue( $services['changes']->expire( false, microtime( true ) + 60 ) );
+		$expired = $services['jobs']->get( $applied->id );
+		self::assertNotNull( $expired );
+		self::assertArrayNotHasKey( 'database_owner', $expired->data );
+		self::assertArrayNotHasKey( 'database_left', $expired->data, 'None of them is the binding\'s.' );
+		self::assertCount( 400, $this->tables_of( $stray ) );
+	}
 }
