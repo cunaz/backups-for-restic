@@ -870,6 +870,15 @@ final class MemoryBudgetTest extends TestCase {
 		// Stored bytes and ciphertext of 32 pages each: the decoder's first buffer, 32 pages, takes
 		// a run that one of them left, exactly as long.
 		yield 'a decoder buffer in a run exactly as long' => [ new PackEntry( BlobType::Data, $id, 0, 130032, 4194304 ), static fn (): int => $block + MemoryBudget::decoding( 4194304, null, false ) ];
+		// The plaintext is the largest string that goes into a block and the stored bytes, a byte
+		// beyond it, have memory of their own: the ciphertext, Poly1305's pages and the plaintext
+		// take a block each.
+		yield 'a plaintext that is the largest string in a block' => [ new PackEntry( BlobType::Tree, $id, 0, 2093055 ), static fn (): int => 3 * $block + $own( 2093055 ) ];
+		// A blob of 1 MiB that restic stored in raw zstd blocks: the decoder's first buffer takes
+		// the run that the stored bytes left, its second the ciphertext's, and its third a new
+		// block, so that decoding takes what the decoder requires, beside the three blocks of the
+		// strings (ext-zstd 0.15 has a fourth buffer, which takes a second new block).
+		yield 'decoder buffers in the runs of the stored bytes and the ciphertext' => [ new PackEntry( BlobType::Data, $id, 0, 1048506, 1048461 ), static fn (): int => str_starts_with( (string) phpversion( 'zstd' ), '0.15.' ) ? 5 * $block : 3 * $block + 2 * 1048461 + Compression::RESERVE ];
 		yield 'a blob that claims more than Compression decodes' => [ new PackEntry( BlobType::Tree, $id, 0, 1000, Compression::MAX_DECOMPRESSED_SIZE + 1 ), static fn (): int => $block ];
 		yield 'a blob that claims exactly what Compression decodes' => [ new PackEntry( BlobType::Tree, $id, 0, 1000, Compression::MAX_DECOMPRESSED_SIZE ), static fn (): int => $block + MemoryBudget::decoding( Compression::MAX_DECOMPRESSED_SIZE ) ];
 	}
@@ -880,6 +889,28 @@ final class MemoryBudgetTest extends TestCase {
 	#[DataProvider( 'openings' )]
 	public function test_opening_a_blob_takes_three_copies_of_it_or_what_decoding_it_takes( PackEntry $entry, \Closure $bytes ): void {
 		self::assertSame( $bytes(), MemoryBudget::blob( $entry ) );
+	}
+
+	/**
+	 * The strings that PHP's free pages take count nothing, and those after them count as before,
+	 * for as many as asking PHP can return (MemoryBudget::blob() with what placed() returns).
+	 */
+	public function test_what_php_s_free_pages_take_counts_nothing_and_the_strings_after_it_count_as_before(): void {
+		$with = new \ReflectionMethod( MemoryBudget::class, 'blob_with' );
+		$id   = Id::of( 'blob' );
+		// The ciphertext is the largest string that goes into a block, so the plaintext, a byte
+		// longer, has memory of its own, as the stored bytes do. With the ciphertext, Poly1305's
+		// pages and the decoder's first buffer in PHP's free pages, the plaintext still counts,
+		// beside what the decoder requires for 4 KiB of content.
+		$edge = new PackEntry( BlobType::Data, $id, 0, 2093056, 4096 );
+		self::assertSame( MemoryBudget::own( 2093025 ) + 2 * 4096 + Compression::RESERVE, $with->invoke( null, $edge, 3 ) );
+		// A small blob of 1 MB of content: with the stored bytes, the ciphertext, Poly1305's pages
+		// and the plaintext in PHP's free pages, the decoder's three buffers, of 32, 245 and 245
+		// pages, still take two new blocks, more than the decoder requires; with the plaintext
+		// not in them, it takes a third.
+		$small = new PackEntry( BlobType::Data, $id, 0, 10000, 1000000 );
+		self::assertSame( 2 * self::BLOCK, $with->invoke( null, $small, 4 ) );
+		self::assertSame( 3 * self::BLOCK, $with->invoke( null, $small, 3 ) );
 	}
 
 	public function test_the_room_for_blobs_is_what_the_limit_leaves_beside_the_reserved_memory_and_a_block(): void {
