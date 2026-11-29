@@ -1497,7 +1497,10 @@ final readonly class DatabaseChanges implements StepProvider {
 	 * plugin would leave the tables on the server with no record that names them. Until
 	 * 2026-11-28 such a cleanup was deferred like one that met a database failure: an
 	 * interrupted import held every new job for good, and its warning sent the administrator to
-	 * the database connection.
+	 * the database connection. A cleanup that an earlier heartbeat deferred for a database
+	 * failure (`database_cleanup_pending`) is pending no longer: no later heartbeat gets further,
+	 * and until 2026-11-29 the job kept saying that its cleanup was pending, also where the mark
+	 * was there already.
 	 *
 	 * @param Job    $owner Owning apply.
 	 * @param string $code database_binding_unreadable or database_cleanup_unreadable.
@@ -1505,11 +1508,15 @@ final readonly class DatabaseChanges implements StepProvider {
 	 * @return JobConflict|null The refusal of uninstall, or null.
 	 */
 	private function unreadable( Job $owner, string $code, bool $uninstall ): ?JobConflict {
+		$pending = isset( $owner->result['database_cleanup_pending'] );
+		unset( $owner->result['database_cleanup_pending'] );
 		if ( ! isset( $owner->data['database_unreadable'] ) ) {
 			$owner->data['database_unreadable'] = $this->clock->now()[0];
 			$owner->warn_kept( $this->unreadable_warning( $owner, $code ) );
 			$this->jobs->save( $owner );
 			$this->jobs->log( $owner )->write( 'warning', 'The cleanup of the database restore cannot go on: its record cannot be read.', [ 'code' => $code ] );
+		} elseif ( $pending ) {
+			$this->jobs->save( $owner );
 		}
 		return $uninstall ? new JobConflict(
 			'The record of the private tables of a database restore cannot be read.',

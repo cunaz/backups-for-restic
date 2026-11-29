@@ -1848,6 +1848,42 @@ final class DatabaseChangesTest extends TestCase {
 		}
 	}
 
+	public function test_a_cleanup_that_cannot_go_on_from_its_record_is_no_longer_pending_also_where_it_was_marked_before(): void {
+		$token = str_repeat( 'c', 32 );
+		// An earlier heartbeat deferred both for a database failure. One record cannot be read now;
+		// the other was marked as one that cannot be read before, and is deferred still.
+		$fresh  = $this->owner(
+			'20260101T000002Z-bbbbbb',
+			[
+				'database_owner'   => self::binding( $token ),
+				'database_cleanup' => 5,
+			]
+		);
+		$marked = $this->owner(
+			'20260101T000001Z-aaaaaa',
+			[
+				'database_owner'      => self::binding( str_repeat( 'd', 32 ) ),
+				'database_cleanup'    => 5,
+				'database_unreadable' => $this->clock->seconds - 600,
+			]
+		);
+		foreach ( [ $fresh, $marked ] as $job ) {
+			$job->result['database_cleanup_pending'] = true;
+			$this->jobs->save( $job );
+		}
+		self::assertTrue( $this->changes( $this->server() )->expire( false, microtime( true ) + 5 ) );
+		foreach ( [ $fresh, $marked ] as $job ) {
+			$saved = $this->jobs->get( $job->id );
+			self::assertNotNull( $saved );
+			// Before, both kept saying that their cleanup was pending.
+			self::assertArrayNotHasKey( 'database_cleanup_pending', $saved->result, $job->id );
+			self::assertIsInt( $saved->data['database_unreadable'] ?? null, $job->id );
+		}
+		self::assertCount( 1, $this->jobs->get( $fresh->id )?->warnings ?? [] );
+		self::assertSame( [], $this->jobs->get( $marked->id )?->warnings, 'A record that was marked before is not warned about again.' );
+		self::assertSame( $this->clock->seconds - 600, $this->jobs->get( $marked->id )?->data['database_unreadable'] ?? null );
+	}
+
 	public function test_the_warning_of_a_cleanup_that_cannot_go_on_says_how_to_find_the_tables_where_the_connection_does_not_open_again(): void {
 		$token = str_repeat( 'c', 32 );
 		$job   = $this->owner(
