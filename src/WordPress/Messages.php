@@ -408,8 +408,8 @@ final class Messages {
 				'hint'    => __( 'Persistent database connections, long-running WP-CLI processes or another application using the same database account keep connections open. Stop them, then review and confirm the database change again.', 'backups-for-restic' ),
 			],
 			'database_exchange_lapsed' => [
-				'message' => __( 'The request that runs the table exchange stopped, or was held up for longer than the maintenance lasts, so the site left maintenance before the exchange: no table was exchanged.', 'backups-for-restic' ),
-				'hint'    => __( 'The job tries the exchange again by itself, up to five times. Where it keeps stopping, the host holds up or ends PHP requests for longer than a minute, as a watchdog does, or PHP workers that are recycled or too few: ask the host about it.', 'backups-for-restic' ),
+				'message' => __( 'The request that runs the table exchange stopped, or was held up for longer than the maintenance lasts, in several attempts, so the site left maintenance before the exchange each time and the job stopped: no table was exchanged.', 'backups-for-restic' ),
+				'hint'    => __( 'The host holds up or ends PHP requests for longer than a minute, as a watchdog does, or PHP workers that are recycled or too few. Ask the host about it, then review and confirm the database change again.', 'backups-for-restic' ),
 			],
 			'database_exchange_unadmitted' => [
 				'message' => __( 'No request that could run the table exchange came in time, so the job stopped before it changed the live tables: none was started, and the site stayed up, or the one that was started did not come, and the site left maintenance without the exchange.', 'backups-for-restic' ),

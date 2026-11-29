@@ -29,12 +29,13 @@ final class DatabaseMessagesTest extends TestCase {
 
 	#[RunInSeparateProcess]
 	public function test_errors_that_are_retried_are_shown_only_after_the_last_attempt_and_say_so(): void {
-		foreach ( [ 'database_exchange_sessions', 'database_restore_busy' ] as $code ) {
+		foreach ( [ 'database_exchange_sessions', 'database_exchange_lapsed', 'database_restore_busy' ] as $code ) {
 			$text = self::text( $code );
 			self::assertStringContainsString( 'stopped', $text, $code );
 			self::assertDoesNotMatchRegularExpression( '/tries again|retries|next attempt/', $text, $code );
 		}
 		self::assertStringContainsString( 'review and confirm the database change again', self::text( 'database_exchange_sessions' ) );
+		self::assertStringContainsString( 'review and confirm the database change again', self::text( 'database_exchange_lapsed' ) );
 	}
 
 	#[RunInSeparateProcess]
