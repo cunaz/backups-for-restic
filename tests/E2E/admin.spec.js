@@ -890,10 +890,16 @@ test( 'a fresh installation can import a source snapshot and keep its own config
 				await area.getByLabel( 'Type the site address to confirm' ).fill( target.url );
 				await area.getByLabel( 'Your WordPress password' ).fill( DESTINATION_ADMIN.password );
 				const previous = destination.url();
-				await submit.click();
-				await expect( destination, 'the page follows the job that the confirmation started' ).toHaveURL( ( url ) => url.href !== previous && url.searchParams.has( 'job' ), { timeout: 120 * 1000 } );
-				if ( during ) {
-					await during( destination.url() );
+				// While another tab looks at the job, no tick moves it on: the runner is busy.
+				const holder = during ? await holdRunnerLock( target.root ) : null;
+				try {
+					await submit.click();
+					await expect( destination, 'the page follows the job that the confirmation started' ).toHaveURL( ( url ) => url.href !== previous && url.searchParams.has( 'job' ), { timeout: 120 * 1000 } );
+					if ( during ) {
+						await during( destination.url() );
+					}
+				} finally {
+					await holder?.release();
 				}
 				if ( advice ) {
 					// Only this tab's ticks drive the job, so the advice shows before it ends.
@@ -1150,10 +1156,11 @@ async function confirmDiscard( page, id, address, password ) {
  * Before, the process said that it held the lock whether fopen() and flock() succeeded or not,
  * and a process that died first left the test waiting until its timeout.
  *
+ * @param {string} [root] Installation directory of the site, the test site by default.
  * @return {Promise<{release: () => Promise<void>}>} The holder.
  */
-async function holdRunnerLock() {
-	const lock = path.join( siteRoot(), 'wp-content/backups-for-restic/runner.lock' );
+async function holdRunnerLock( root = siteRoot() ) {
+	const lock = path.join( root, 'wp-content/backups-for-restic/runner.lock' );
 	const holder = spawn( 'php', [ '-r', '$lock = fopen( $argv[1], "c" ); if ( false === $lock || ! flock( $lock, LOCK_EX ) ) { exit( 1 ); } echo "held\n"; fgets( STDIN );', lock ], { stdio: [ 'pipe', 'pipe', 'inherit' ] } );
 	const ended = new Promise( ( resolve ) => holder.once( 'close', ( code, signal ) => resolve( signal || code ) ) );
 	let bound;
