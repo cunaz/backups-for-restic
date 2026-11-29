@@ -885,13 +885,17 @@ test( 'a fresh installation can import a source snapshot and keep its own config
 			await expect( applyDatabase ).toBeVisible();
 			expect( await publicPost( request, target.url, 'bfr-migration-source' ) ).toEqual( [] );
 			expect( await publicPost( request, target.url, 'bfr-migration-destination' ) ).toEqual( [ 'bfr-migration-destination' ] );
-			async function exchange( area, submit, outcome ) {
+			async function exchange( area, submit, outcome, advice = null ) {
 				await area.getByLabel( 'I have reviewed these changes to the live site.' ).check();
 				await area.getByLabel( 'Type the site address to confirm' ).fill( target.url );
 				await area.getByLabel( 'Your WordPress password' ).fill( DESTINATION_ADMIN.password );
 				const previous = destination.url();
 				await submit.click();
 				await expect( destination, 'the page follows the job that the confirmation started' ).toHaveURL( ( url ) => url.href !== previous && url.searchParams.has( 'job' ), { timeout: 120 * 1000 } );
+				if ( advice ) {
+					// Only this tab's ticks drive the job, so the advice shows before it ends.
+					await expect( destination.getByText( advice ) ).toBeVisible( { timeout: 120 * 1000 } );
+				}
 				await expect( notice( destination, 'success', outcome ) ).toBeVisible( { timeout: 6 * 60 * 1000 } );
 				await settings.reload();
 				await expect( settings.getByLabel( 'Keep one snapshot per day, for this many days' ) ).toHaveValue( '13' );
@@ -906,11 +910,15 @@ test( 'a fresh installation can import a source snapshot and keep its own config
 			await exchange( db, applyDatabase, 'Database restore applied.' );
 			expect( await publicPost( request, target.url, 'bfr-migration-source' ) ).toEqual( [ 'bfr-migration-source' ] );
 			expect( await publicPost( request, target.url, 'bfr-migration-destination' ) ).toEqual( [] );
+			// The undo on a site whose requests to itself are switched off: only the tab that confirms it
+			// runs its exchange, and the review and the tab say so.
+			wordpress( target.root, '( new BackupsForRestic\\WordPress\\Container( WP_PLUGIN_DIR . "/backups-for-restic/backups-for-restic.php" ) )->settings_store()->update( [ "advanced.loopback_chaining" => "off" ] );' );
 			const undo = destination.locator( 'section.bfr-card' ).filter( { has: destination.getByRole( 'button', { name: 'Preview database undo' } ) } );
 			await undo.getByRole( 'button', { name: 'Preview database undo' } ).click();
 			await expect( undo ).toContainText( 'Everything else comes back with the earlier database, among it:' );
 			await expect( undo.locator( 'table.bfr-database-roles tr' ).filter( { hasText: 'editor' } ) ).toContainText( 'Denied afterwards, not now:' );
-			await exchange( undo, undo.getByRole( 'button', { name: 'Undo database restore', exact: true } ), 'Database restore undone.' );
+			await expect( undo ).toContainText( 'This site does not request itself, so nothing in the background starts the request that runs the exchange.' );
+			await exchange( undo, undo.getByRole( 'button', { name: 'Undo database restore', exact: true } ), 'Database restore undone.', 'Keep this tab open until the database exchange has run: this site does not request itself' );
 			expect( await publicPost( request, target.url, 'bfr-migration-destination' ) ).toEqual( [ 'bfr-migration-destination' ] );
 			expect( await publicPost( request, target.url, 'bfr-migration-source' ) ).toEqual( [] );
 		} else if ( 'mariadb' === process.env.BFR_E2E_EXPECT_DATABASE_SWAP ) {

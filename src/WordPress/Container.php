@@ -480,15 +480,28 @@ final class Container {
 	 * @return string|null Driver, or null.
 	 */
 	private function exchange_driver( Job $job ): ?string {
-		$grant = $job->data['maintenance_grant'] ?? null;
-		// phpcs:ignore WordPress.Security.NonceVerification.Recommended, WordPress.Security.NonceVerification.Missing -- The gate's own check of the token and the exact route; WordPress verifies the REST nonce at the route.
-		if ( is_string( $grant ) && '' !== $grant && FileMaintenanceGate::admitted( $job->id, $grant, rest_url( RestRoutes::REST_NAMESPACE ), admin_url( 'admin.php' ), $_SERVER, $_GET, $_POST, $_COOKIE ) ) {
+		if ( $this->controls( $job ) ) {
 			return 'page';
 		}
 		if ( CliCommand::drives_exchange() ) {
 			return 'command';
 		}
 		return true === Cron::requests_itself( $this, (float) $job->created_at ) ? 'loopback' : null;
+	}
+
+	/**
+	 * Whether this request carries the control token of a database apply or undo on a route of
+	 * the page that the job's maintenance admits (FileMaintenanceGate::admitted()): a tab of the
+	 * browser that confirmed it, which has the cookie, or a client that sends the header. Its
+	 * next tick runs the exchange where its tick put the site into maintenance.
+	 *
+	 * @param Job $job Database apply or undo.
+	 * @return bool Whether it does.
+	 */
+	public function controls( Job $job ): bool {
+		$grant = $job->data['maintenance_grant'] ?? null;
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended, WordPress.Security.NonceVerification.Missing -- The gate's own check of the token and the exact route; WordPress verifies the REST nonce at the route.
+		return is_string( $grant ) && '' !== $grant && FileMaintenanceGate::admitted( $job->id, $grant, rest_url( RestRoutes::REST_NAMESPACE ), admin_url( 'admin.php' ), $_SERVER, $_GET, $_POST, $_COOKIE );
 	}
 
 	/**

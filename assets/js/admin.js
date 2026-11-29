@@ -563,8 +563,11 @@
 						if ( job.cancel_requested ) {
 							cancel.setAttribute( 'aria-disabled', 'true' );
 						}
-						if ( false === job.requests_itself ) {
+						// Only a tab with the job's control token can run its exchange.
+						if ( true === job.control && false === job.requests_itself ) {
 							advice.textContent = __( 'Keep this tab open until the database exchange has run: this site does not request itself, so the exchange runs in a tick of this tab, or of "wp backups-for-restic tick" at a terminal.', 'backups-for-restic' );
+						} else if ( true === job.control && null === job.requests_itself ) {
+							advice.textContent = __( 'Keep this tab open until the database exchange has run: no request that this site sent to itself has arrived during the job, so the exchange may run only in a tick of this tab, or of "wp backups-for-restic tick" at a terminal.', 'backups-for-restic' );
 						}
 						const entered = 'maintenance' === job.exchange;
 						if ( entered && ! maintenance ) {

@@ -246,6 +246,28 @@ final class DatabaseExchangeRequestTest extends TestCase {
 		self::fail( 'The job did not end: ' . (string) json_encode( TestSite::job_document( $id ) ) );
 	}
 
+	/**
+	 * The job as the page's poll gets it, with the job's control token as the cookie of the
+	 * browser that confirmed it.
+	 *
+	 * @return array<mixed> The job's answer.
+	 */
+	private static function answer( string $id, string $control ): array {
+		$handle = curl_init( TestSite::url() . '/?rest_route=/backups-for-restic/v1/jobs/' . $id );
+		curl_setopt_array(
+			$handle,
+			[
+				CURLOPT_RETURNTRANSFER => true,
+				CURLOPT_TIMEOUT        => 120,
+				CURLOPT_USERPWD        => TestSite::administrator(),
+				CURLOPT_COOKIE         => 'bfr_file_control=' . $control,
+			]
+		);
+		$decoded = json_decode( (string) curl_exec( $handle ), true );
+		self::assertIsArray( $decoded );
+		return is_array( $decoded['job'] ?? null ) ? $decoded['job'] : [];
+	}
+
 	/** Messages of a job's log. */
 	private static function messages( string $id ): string {
 		return TestSite::job_log( $id );
@@ -868,6 +890,7 @@ final class DatabaseExchangeRequestTest extends TestCase {
 			self::assertSame( 'waiting', $listed['job']['exchange'] ?? null, $raw );
 			self::assertArrayHasKey( 'requests_itself', $listed['job'], $raw );
 			self::assertNull( $listed['job']['requests_itself'], 'No request that the site sent to itself arrived during the job.' );
+			self::assertFalse( $listed['job']['control'] ?? null, 'This request has no token of the job, and its tab says nothing of keeping it open.' );
 			// The wait ends without a request that could run the exchange.
 			TestSite::php( '$container = new BackupsForRestic\WordPress\Container( WP_PLUGIN_DIR . "/" . $arguments[0] ); $jobs = $container->jobs(); $job = $jobs->get( $arguments[1] ); $job->data["database_waiting_since"] = time() - BackupsForRestic\Jobs\Apply\DatabaseChanges::WAIT; $jobs->save( $job );', [ TestSite::PLUGIN, $apply ] );
 			do {
@@ -881,6 +904,9 @@ final class DatabaseExchangeRequestTest extends TestCase {
 			// The next review says so, and the tab that confirms the next attempt runs it.
 			[ $next, $control, $plan ] = self::confirm( '/restores/' . $setup['restore'] . '/database/apply', '/restores/' . $setup['restore'] . '/database/plan' );
 			self::assertFalse( $plan['requests_itself'] ?? null, 'The review says that the site does not request itself.' );
+			$answer = self::answer( $next, $control );
+			self::assertTrue( $answer['control'] ?? null, 'The tab that confirmed it carries the token, and says to keep it open.' );
+			self::assertFalse( $answer['requests_itself'] ?? null );
 			$deadline = time() + 600;
 			do {
 				self::assertContains( self::poll( $next, $control ), [ 200, 503 ] );
