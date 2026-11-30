@@ -304,6 +304,58 @@ final class RangeFileTest extends TestCase {
 		self::assertSame( PHP_INT_MAX, RangeFile::room( PHP_INT_MAX ) );
 	}
 
+	/**
+	 * What PHP remembers of an earlier look at the path is dropped before the file is removed: a
+	 * link there that another process removed since is not taken for one that is still there.
+	 */
+	public function test_a_link_that_another_process_removed_since_php_looked_is_not_removed_again(): void {
+		// Loaded first: PHP remembers one look at a time, and loading the class looks at others.
+		self::assertSame( 6146, RangeFile::room( 1000 ) - 2 * 1000 + 2049 - 15 );
+		symlink( $this->directory . '/elsewhere', $this->path );
+		self::assertTrue( is_link( $this->path ) );
+		self::remove_elsewhere( $this->path );
+		RangeFile::discard( $this->path );
+		self::assertFalse( is_link( $this->path ) );
+	}
+
+	/**
+	 * What PHP remembers of an earlier look at the path is dropped before the downloaded file is
+	 * opened: a file that another process put in its place since, holding exactly the range, is
+	 * the file at the path, and it is read.
+	 */
+	public function test_the_downloaded_file_is_looked_at_as_it_is_now_not_as_php_last_saw_it(): void {
+		$range = substr( $this->pack, 0, 1000 );
+		file_put_contents( $this->directory . '/other', $range );
+		$file = new RangeFile(
+			$this->path,
+			static fn (): float => 1000000.0
+		);
+		$file->load(
+			self::answering(
+				function ( string $path ) use ( $range ): void {
+					file_put_contents( $path, str_repeat( 'x', 1000 ) );
+					self::assertFalse( is_link( $path ) );
+					$process = proc_open( [ 'mv', '-f', $this->directory . '/other', $path ], [], $pipes );
+					self::assertIsResource( $process );
+					self::assertSame( 0, proc_close( $process ) );
+				}
+			),
+			$this->pack_name(),
+			0,
+			1000
+		);
+		self::assertSame( $range, $file->read( 0, 1000 ) );
+	}
+
+	/**
+	 * Removes a path in another process, as PHP's stat cache does not see it go.
+	 */
+	private static function remove_elsewhere( string $path ): void {
+		$process = proc_open( [ 'rm', '-f', $path ], [], $pipes );
+		self::assertIsResource( $process );
+		self::assertSame( 0, proc_close( $process ) );
+	}
+
 	public function test_no_free_space_at_all_is_a_refusal_and_without_a_figure_the_host_is_asked(): void {
 		$none = new RangeFile( $this->path, static fn (): float => 0.0 );
 		self::assert_refused( fn () => $none->load( $this->backend, $this->pack_name(), 0, 1 ), 'The private working directory has no free space for the next range of the pack.' );
