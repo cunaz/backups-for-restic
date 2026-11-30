@@ -1265,6 +1265,8 @@ final readonly class DatabaseChanges implements StepProvider {
 		}
 		$entered = $job->data['database_maintenance'] ?? null;
 		if ( ! is_float( $entered ) && ! is_int( $entered ) ) {
+			// A job whose wait for a driver is over ends, whatever driver this tick has.
+			$this->end_of_wait( $job );
 			// Asked once for this entry: its driver and the request that it sends rest on the answer.
 			$requests = ( $this->site->requests )( $job );
 			$driver   = ( $this->site->driver )( $job, true === $requests );
@@ -1543,13 +1545,13 @@ final readonly class DatabaseChanges implements StepProvider {
 	 * request starts none: a cron service's request to a site that does not request itself, for
 	 * example, or to one whose requests to itself have not been seen to arrive during the job yet.
 	 * The site does not go into maintenance for it. The job says so once, with what is known of the
-	 * site's requests to itself, and ends after WAIT seconds without one. Where one of those requests
-	 * arrives meanwhile, the next tick takes the site into maintenance (swap()).
+	 * site's requests to itself, and ends after WAIT seconds without one (end_of_wait(), which the
+	 * tick asks before it asks for a driver). Where one of those requests arrives meanwhile, the
+	 * next tick takes the site into maintenance (swap()).
 	 *
 	 * @param Job       $job Active apply or undo, in the step of its exchange.
 	 * @param bool|null $requests What the entry found of the site's requests to itself: false where it does not request itself, null where none arrived during the job yet.
 	 * @return bool Always false: the swap has not finished.
-	 * @throws JobConflict With the code database_exchange_unadmitted once the wait is over.
 	 */
 	private function wait_for_driver( Job $job, ?bool $requests ): bool {
 		$now   = $this->clock->now()[0];
@@ -1563,16 +1565,32 @@ final readonly class DatabaseChanges implements StepProvider {
 					: 'The database exchange waits for the Restores tab, open in the browser that confirmed it, or for "wp backups-for-restic tick" at a terminal: no request that the site sent to itself has arrived during the job yet, and no other request starts the one that runs the exchange. The site stays up meanwhile.',
 				[ 'until' => $now + self::WAIT ]
 			);
-			return false;
-		}
-		if ( $now - $since >= self::WAIT ) {
-			unset( $job->data['database_waiting_since'] );
-			// None of the requests that the site sent to itself for the job arrived, or the last
-			// that it sent for an exchange did not: the next review says so.
-			( $this->site->missed )( null, self::since( $job ) );
-			JobConflict::raise( 'No request that could run the database exchange came in time; the site was not in maintenance for it.', [ 'code' => 'database_exchange_unadmitted' ] );
 		}
 		return false;
+	}
+
+	/**
+	 * Ends a job whose wait for a request that can run its exchange (wait_for_driver()) lasted
+	 * WAIT seconds, before the tick asks for a driver: the page, the command and the operator were
+	 * told that it ends after that, so a driver that comes later starts nothing, as the tab that
+	 * confirmed it opened again an hour later on a site where nothing else ticked the job. Until
+	 * 2026-11-30 only a tick without a driver looked at the wait, and such a tick took the site into
+	 * maintenance and exchanged.
+	 *
+	 * @param Job $job Database apply or undo at its exchange, outside maintenance.
+	 * @throws JobConflict With the code database_exchange_unadmitted where the wait is over.
+	 */
+	private function end_of_wait( Job $job ): void {
+		$now   = $this->clock->now()[0];
+		$since = $job->data['database_waiting_since'] ?? null;
+		if ( ! is_int( $since ) || $since > $now || $now - $since < self::WAIT ) {
+			return;
+		}
+		unset( $job->data['database_waiting_since'] );
+		// None of the requests that the site sent to itself for the job arrived, or the last that it
+		// sent for an exchange did not: the next review says so.
+		( $this->site->missed )( null, self::since( $job ) );
+		JobConflict::raise( 'No request that could run the database exchange came in time; the site was not in maintenance for it.', [ 'code' => 'database_exchange_unadmitted' ] );
 	}
 
 	/**

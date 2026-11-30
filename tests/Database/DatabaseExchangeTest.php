@@ -3383,6 +3383,63 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertSame( 'snapshot-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
 	}
 
+	/**
+	 * How long after the beginning of its wait a tick with a driver comes, and whether it may still
+	 * take the site into maintenance.
+	 *
+	 * @return array<string, array{int, bool}>
+	 */
+	public static function late_drivers(): array {
+		return [
+			'a second before the end of the wait' => [ DatabaseChanges::WAIT - 1, true ],
+			'at the end of the wait'              => [ DatabaseChanges::WAIT, false ],
+			'a second after it'                   => [ DatabaseChanges::WAIT + 1, false ],
+		];
+	}
+
+	#[DataProvider( 'late_drivers' )]
+	public function test_a_job_whose_wait_is_over_ends_whatever_driver_its_next_tick_has( int $after, bool $enters ): void {
+		$this->mysql_only();
+		// The tab that confirmed the restore is opened again, on a site where nothing else ticked
+		// the job: the job was said to end after its wait, and it does, before the tick asks for a
+		// driver. Before, only a tick without a driver looked at the wait, and the tab's tick took the
+		// site into maintenance and exchanged.
+		$driver   = new \ArrayObject( [ 'now' => null ] );
+		$missed   = new \ArrayObject();
+		$services = $this->services(
+			driver: static fn ( Job $job ): ?string => $driver['now'],
+			missed: static function ( ?string $key, float $since ) use ( $missed ): bool {
+				$missed[] = [ $key, $since ];
+				return true;
+			}
+		);
+		$job      = self::before_swap( $services );
+		$job      = $services['runner']->tick( 0.08 )->job;
+		self::assertNotNull( $job );
+		self::assertSame( 'waiting', DatabaseChanges::exchange( $job ) );
+		$since                      = $job->data['database_waiting_since'] ?? null;
+		$driver['now']              = 'page';
+		$services['clock']->seconds = (int) $since + $after;
+		$job                        = $services['runner']->tick( 0.08 )->job;
+		self::assertNotNull( $job );
+		$log = array_column( $services['jobs']->log( $job )->read( 50 ), 'message' );
+		if ( $enters ) {
+			self::assertSame( 'maintenance', DatabaseChanges::exchange( $job ) );
+			self::assertFileExists( $services['site'] . '/.maintenance' );
+			self::assertSame( [], $missed->getArrayCopy() );
+			$job = self::advance( $services['runner'], $job );
+			self::assertSame( JobState::Succeeded, $job->state, $job->error?->message ?? '' );
+			return;
+		}
+		$stopped = $job->state->is_terminal() ? $job : self::advance( $services['runner'], $job );
+		self::assertSame( JobState::Failed, $stopped->state );
+		self::assertSame( 'database_exchange_unadmitted', $stopped->error?->code );
+		self::assertFileDoesNotExist( $services['site'] . '/.maintenance' );
+		self::assertNotContains( 'The site is in maintenance; the database exchange waits for a request that WordPress starts in it, which loads only this plugin.', $log, 'The site never went into maintenance for it.' );
+		self::assertSame( [ [ null, DatabaseChanges::since( $stopped ) ] ], $missed->getArrayCopy(), 'The requests that went missing during the wait are recorded.' );
+		self::assertSame( 'live-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
+	}
+
 	public function test_the_admitted_request_keeps_the_site_in_maintenance_while_it_waits_for_earlier_requests(): void {
 		$this->mysql_only();
 		// A request from before maintenance keeps its session for three seconds of the wait. At
