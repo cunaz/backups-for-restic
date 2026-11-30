@@ -513,8 +513,8 @@ a filter gives the spawn. Of what the filter returns the plugin takes the addres
 names this site's `wp-cron.php` and still carries the request's key: http or https, the host of
 the site's address or a loopback address (`localhost`, 127.0.0.0/8, `::1`) with any port, the path
 of the site's `wp-cron.php` and the key as `doing_wp_cron`; and of the arguments the headers, the
-cookies, `sslverify`, `user-agent`, `httpversion` and a timeout of at most five seconds, each of the
-type that WordPress takes. It never waits for the answer, whatever the filter says, and takes no
+cookies, `sslverify`, `user-agent` and a timeout of at most five seconds, each of the type that
+WordPress takes (not `httpversion`, which WordPress does not pass on to the transport). It never waits for the answer, whatever the filter says, and takes no
 other argument. A request that the filter points anywhere else, or whose key it changes, is not
 sent: the key of WordPress's cron lock does not leave for another host, and the site then counts as
 one that does not request itself. Only the plugin's own requests count as evidence that the site

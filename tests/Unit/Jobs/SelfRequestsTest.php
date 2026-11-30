@@ -70,7 +70,7 @@ final class SelfRequestsTest extends TestCase {
 		self::assertSame( $filtered['args']['headers'], $accepted['args']['headers'] );
 		self::assertSame( [ 'gate' => 'open' ], $accepted['args']['cookies'] );
 		self::assertSame( 'WordPress/7.1.5', $accepted['args']['user-agent'] );
-		self::assertSame( '1.1', $accepted['args']['httpversion'] );
+		self::assertArrayNotHasKey( 'httpversion', $accepted['args'], 'WordPress does not pass it on to the transport.' );
 		self::assertFalse( $accepted['args']['blocking'] );
 	}
 
