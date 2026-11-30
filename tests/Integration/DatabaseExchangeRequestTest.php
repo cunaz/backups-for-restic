@@ -451,6 +451,38 @@ final class DatabaseExchangeRequestTest extends TestCase {
 		proc_close( $process );
 	}
 
+	/**
+	 * The server's clock of statements now, in picoseconds since it started, as the Performance
+	 * Schema counts the start of a statement.
+	 */
+	private static function timer( MysqliConnection $root ): int {
+		return (int) ( $root->rows( 'SELECT TIMER_START AS t FROM performance_schema.events_statements_current WHERE THREAD_ID=PS_CURRENT_THREAD_ID()' )[0]['t'] ?? 0 );
+	}
+
+	/**
+	 * How often the site's own account listed the sessions of the site's database, as the wait of
+	 * an exchange for earlier requests does (SwapCatalog::sessions()), in statements that began
+	 * after the given time of the server's clock of statements.
+	 */
+	private static function listings( MysqliConnection $root, int $after ): int {
+		$account = MysqliConnection::environment( 'BFR_DB_USER', 'bfr_site' );
+		return (int) ( $root->rows( "SELECT COUNT(*) AS n FROM performance_schema.events_statements_history h JOIN performance_schema.threads t ON t.THREAD_ID=h.THREAD_ID WHERE t.PROCESSLIST_USER='" . $root->mysqli->real_escape_string( $account ) . "' AND h.TIMER_START>" . $after . " AND h.SQL_TEXT LIKE 'SELECT ID FROM performance_schema.processlist WHERE USER=%'" )[0]['n'] ?? 0 );
+	}
+
+	/**
+	 * Waits, for up to ten seconds, until the given condition holds, looking every ten
+	 * milliseconds.
+	 *
+	 * @param \Closure():bool $condition Condition.
+	 */
+	private static function waited( \Closure $condition, string $message ): void {
+		$deadline = microtime( true ) + 10;
+		while ( ! $condition() && microtime( true ) < $deadline ) {
+			usleep( 10000 );
+		}
+		self::assertTrue( $condition(), $message );
+	}
+
 	/** Waits until the marker of a test that ended early is gone, and the site answers visitors again. */
 	private static function marker_gone(): void {
 		$deadline = time() + 150;
@@ -981,13 +1013,24 @@ final class DatabaseExchangeRequestTest extends TestCase {
 		$process = null;
 		try {
 			$apply                      = self::entered_by_terminal( $setup['restore'] );
+			$root                       = self::root();
 			$session                    = self::site_session();
+			$id                         = (int) $session->thread_id;
 			[ $process, $output, $pid ] = self::background( [ 'tick', '--until-idle' ] );
 			self::began( $apply );
-			usleep( 1500000 );
-			// The session ends, the quiet second begins, and the process is held up within it.
+			self::assertNotNull( $root );
+			// The process waits for the request from before maintenance that this session stands for:
+			// it lists the sessions of the site's account every 200 milliseconds.
+			$from = self::timer( $root );
+			self::waited( static fn (): bool => self::listings( $root, $from ) > 0, 'The process listed the sessions while it waited.' );
+			// The session ends. The first listing after the server let it go finds none, and the
+			// quiet second begins there: the process is held up within it, right after that listing.
+			// Before, the test stopped it 450 milliseconds after the end of the session, whatever the
+			// process had done by then.
 			$session->close();
-			usleep( 450000 );
+			self::waited( static fn (): bool => [] === $root->rows( 'SELECT THREAD_ID FROM performance_schema.threads WHERE PROCESSLIST_ID=' . $id ), 'The server let the session go.' );
+			$gone = self::timer( $root );
+			self::waited( static fn (): bool => self::listings( $root, $gone ) > 0, 'The process listed the sessions after the session was gone.' );
 			self::assertTrue( posix_kill( $pid, SIGSTOP ) );
 			$stopped = microtime( true );
 			$up      = null;
