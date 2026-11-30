@@ -774,6 +774,53 @@ final class MemoryBudgetTest extends TestCase {
 	}
 
 	/**
+	 * Runs of exactly the pages that asking makes: stored bytes, ciphertext and plaintext of 17
+	 * pages each beside Poly1305's 20 are 71 pages; the decoder's first buffer has 32.
+	 *
+	 * @return iterable<string, array{int, int, int, int, int}>
+	 */
+	public static function exact_runs(): iterable {
+		$block = self::BLOCK;
+		// Before the buffers, asking lets the stored bytes, the ciphertext and Poly1305's pages go,
+		// as opening does, and the first buffer takes the 54 pages they leave. In a run of 103 pages
+		// the second, of 245, does not fit: it and the third take one new block, and decoding takes
+		// what the decoder requires (with ext-zstd 0.15 its three buffers take two blocks).
+		yield 'the strings and the first buffer in a run of 103 pages' => [ 69600, 1000000, 103, 2 * 1000000 + Compression::RESERVE, 2 * $block ];
+		// In a run of 71 pages the same for content of 252 pages: the second buffer of 252 and the
+		// third of 253 take two new blocks, more than the decoder requires.
+		yield 'the strings in a run of 71 pages' => [ 69600, 1032192, 71, 2 * $block, 2 * $block ];
+		// The strings and a run of 252 pages after them: content one byte beyond 252 pages makes a
+		// second buffer of 253, which does not fit there, and it and the third take two blocks.
+		yield 'a buffer a byte beyond its pages' => [ 69600, 1032193, 323, 2 * $block, 2 * $block ];
+		// A plaintext of 18 pages, a page beyond its ciphertext of 17, does not fit beside stored
+		// bytes of 18 and Poly1305's 20 in a run of 72: it counts in a new block.
+		yield 'a plaintext a page beyond its ciphertext' => [ 69632, 0, 72, $block, $block ];
+		// A plaintext of 17 pages, as its ciphertext, fits there: nothing counts.
+		yield 'a plaintext in the last page of its ciphertext' => [ 69631, 0, 72, 0, 0 ];
+	}
+
+	/**
+	 * In a process of its own, as above, with the run of free pages taken but for the given pages:
+	 * asking PHP makes each string and buffer as long as opening the blob makes it, page by page,
+	 * so that a run of exactly its pages takes it and one page less does not. Asked with less
+	 * than a block of room, where PHP holds a block free since the read began.
+	 *
+	 * @param int $expected     What the count is with ext-zstd 0.16 to 0.18, or without it.
+	 * @param int $expected_015 What the count is with ext-zstd 0.15.
+	 */
+	#[RunInSeparateProcess]
+	#[DataProvider( 'exact_runs' )]
+	public function test_asking_php_makes_each_string_as_long_as_opening_makes_it( int $stored, int $content, int $run, int $expected, int $expected_015 ): void {
+		self::warm();
+		$entry = new PackEntry( 0 === $content ? BlobType::Tree : BlobType::Data, Id::of( 'run' ), 0, $stored, $content );
+		$fill  = array_fill( 0, 4096, '' );
+		self::assertTrue( self::fill_runs( $fill ), 'PHP reserved a new block before the room for the strings ran out.' );
+		$taken = str_repeat( 't', self::filling( 495 - $run ) );
+		self::assertSame( str_starts_with( (string) phpversion( 'zstd' ), '0.15.' ) ? $expected_015 : $expected, MemoryBudget::blob( $entry, self::BLOCK - 1, self::BLOCK ) );
+		self::assertSame( self::filling( 495 - $run ), strlen( $taken ) );
+	}
+
+	/**
 	 * In a process of its own, as above: no run of PHP's free pages takes the stored bytes of a
 	 * blob of 500 pages, so PHP takes a block for them, and the asking stops there: no string of
 	 * the blob counts as taken, and the count stays.
