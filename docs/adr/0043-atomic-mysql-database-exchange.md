@@ -1726,9 +1726,11 @@ back once the site is known to request itself.
 After the fifth reviews of pull request 74 the MySQL tests also cover an admitted request stopped
 right after a late `touch()` in its first renewal, whose attempt the next admitted request finds
 begun and ends as a counted lapse. Unit tests cover the probe's record (counted once, as sent,
-within a minute), the entry's own record whatever the plugin sent before its arrival or what
-arrived after it, a probe or an entry's request that was not sent, the start of a request where
-PHP gives only its second or nothing, and the request that follows no redirect. On a real
+within a minute, and for one of two requests that carry its key in the same moment), the probe's
+key, whose shape no key of WordPress's lock has, the entry's own record whatever the plugin sent
+before its arrival or what arrived after it, a probe or an entry's request that was not sent, the
+start of a request where PHP gives only its second or nothing, and the request that follows no
+redirect. On a real
 WordPress the integration suite shows three reviews on a host that drops the site's requests to
 itself, as installed and with `DISABLE_WP_CRON`, whose probe never holds WordPress's lock nor
 schedules an event, so that a cron service's request right after the first runs what is due;
@@ -1736,6 +1738,7 @@ requests from outside with the probe's key to other files, padded, older, twice 
 two reviews in the same moment, of which the second sends nothing; the keys of the confirmation's
 and of the entry's request replayed after WordPress's lock moved on, which count for nothing; and
 an entry whose request is on its way, while nothing else is sent, and which comes late and begins
-nothing while another key arrives after it, counted and tried again.
+nothing while another key arrives after it, counted and tried again; and a tick of a job that waits
+at its exchange with the site up, whose chain brings the request that takes it into maintenance.
 
 The server behavior is described in the MySQL manual. [RENAME TABLE](https://dev.mysql.com/doc/refman/8.4/en/rename-table.html), [LOCK TABLES](https://dev.mysql.com/doc/refman/8.4/en/lock-tables.html), [atomic DDL](https://dev.mysql.com/doc/refman/8.4/en/atomic-ddl.html).
