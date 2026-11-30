@@ -337,6 +337,25 @@ final class SelfRequestsTest extends TestCase {
 		self::assertTrue( $record->requests_itself( 2000.0 ) );
 	}
 
+	public function test_a_probes_key_never_has_the_shape_of_a_key_that_wordpress_lock_holds(): void {
+		// wp-cron.php compares its lock with the request's key as strings. The plugin's chain,
+		// WordPress's spawn and a cron service's request make the lock from the moment with 22
+		// decimals; a probe made in the same microsecond had the same key, and where it arrived
+		// while the lock held that key it ran the due events. Before, both were made so.
+		foreach ( [ 1795979648.0, 1795979648.25, 1795979648.123456, 0.5 ] as $moment ) {
+			$key   = SelfRequests::key( $moment );
+			$probe = SelfRequests::probe_key( $moment );
+			self::assertSame( sprintf( '%.22F', $moment ), $key, 'As WordPress makes the key of its lock.' );
+			self::assertMatchesRegularExpression( '/\A[0-9]+\.[0-9]{21}\z/', $probe );
+			self::assertNotSame( $key, $probe, (string) $moment );
+		}
+		$store  = new \ArrayObject();
+		$record = self::record( $store );
+		$probe  = SelfRequests::probe_key( 1000.0 );
+		$record->probe( $probe, 1000.0 );
+		self::assertTrue( $record->probed( $probe, 1001.0 ), 'The probe\'s record takes its key.' );
+	}
+
 	public function test_a_probe_that_was_not_sent_goes_missing_and_leaves_no_note_that_a_review_asked(): void {
 		// The filter pointed the probe away from this site's wp-cron.php, or WordPress answered with
 		// an error: it went missing as any request of the plugin's, and the review leaves no note

@@ -8,6 +8,7 @@ use PHPUnit\Framework\Attributes\DependsExternal;
 use PHPUnit\Framework\TestCase;
 use BackupsForRestic\Jobs\Apply\DatabaseChanges;
 use BackupsForRestic\Jobs\Job;
+use BackupsForRestic\Jobs\SelfRequests;
 use BackupsForRestic\Tests\Support\MysqliConnection;
 use BackupsForRestic\Tests\Support\TempDir;
 use BackupsForRestic\Tests\Support\TestSite;
@@ -1988,7 +1989,7 @@ final class DatabaseExchangeRequestTest extends TestCase {
 			self::assertCount( 1, $sent, (string) json_encode( $sent ) );
 			$key = self::key_of( $sent[0][4] );
 			TestSite::drop_background_loopback( false );
-			$older = sprintf( '%.22F', (float) $key - 60 );
+			$older = SelfRequests::probe_key( (float) $key - 60 );
 			foreach ( [
 				'/?doing_wp_cron=' . rawurlencode( $key ),
 				'/wp-login.php?doing_wp_cron=' . rawurlencode( $key ),
@@ -2025,7 +2026,7 @@ final class DatabaseExchangeRequestTest extends TestCase {
 			TestSite::visit( TestSite::url() . '/wp-cron.php?doing_wp_cron=' . rawurlencode( $key ) );
 			self::assertFalse( self::record()['requests_itself'], 'The probe\'s key counted once.' );
 			// A probe that comes a minute after its sending counts for nothing.
-			$late = sprintf( '%.22F', microtime( true ) - 61 );
+			$late = SelfRequests::probe_key( microtime( true ) - 61 );
 			TestSite::php( 'set_transient( "backups_for_restic_probe", sprintf( "%.6F", (float) $arguments[0] ) . " " . $arguments[0], DAY_IN_SECONDS );', [ $late ] );
 			TestSite::visit( TestSite::url() . '/wp-cron.php?doing_wp_cron=' . rawurlencode( $late ) );
 			$record = self::record();

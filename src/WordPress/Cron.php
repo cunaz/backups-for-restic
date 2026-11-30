@@ -256,7 +256,7 @@ final class Cron {
 			wp_schedule_single_event( time(), self::TICK );
 		}
 		$entry    = null !== $key;
-		$key    ??= sprintf( '%.22F', microtime( true ) );
+		$key    ??= SelfRequests::key( microtime( true ) );
 		$request  = self::filtered( $key );
 		$requests = self::requests();
 		if ( null === $request ) {
@@ -612,9 +612,10 @@ final class Cron {
 	 * plugin's requests during a job are seen. The probe goes to wp-cron.php by the route of every
 	 * request of the plugin's (the cron_request filter, SelfRequests::accepted()), but schedules no
 	 * event and leaves WordPress's lock alone: wp-cron.php boots WordPress and the plugin, which
-	 * notes the probe's arrival (note_probe()), and returns at its lock, running nothing. It has a
-	 * key and a record of its own, apart from the key of the plugin's last request, and counts once
-	 * and only within a minute of its sending. None is sent while a job is at its exchange, waiting
+	 * notes the probe's arrival (note_probe()), and returns at its lock, running nothing: its key
+	 * has 21 decimals (SelfRequests::probe_key()), where every key of that lock has 22, so that the
+	 * lock can never hold it. It has a record of its own, apart from the key of the plugin's last
+	 * request, and counts once and only within a minute of its sending. None is sent while a job is at its exchange, waiting
 	 * with the site up, in maintenance or exchanging (may_send()): its own requests show what a
 	 * probe would, and its entry sends the one request for the exchange; nor within an hour after
 	 * the last probe (SelfRequests::asked(), noted before the probe goes), unless a request of the
@@ -631,7 +632,7 @@ final class Cron {
 		if ( null !== self::requests_itself( $container ) || ! $requests->may_ask( $now ) || ! self::may_send( $container, null, [ 'waiting', ...self::ENTRY_ONLY ] ) ) {
 			return null;
 		}
-		$key = sprintf( '%.22F', $now );
+		$key = SelfRequests::probe_key( $now );
 		$requests->asked( $now );
 		$requests->probe( $key, $now );
 		$request = self::filtered( $key );

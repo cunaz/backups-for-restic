@@ -421,8 +421,11 @@ an applicable review sends a probe and looks for it for up to two seconds once i
 between jobs too. The probe goes by the route of every request of the plugin's, but schedules no
 event and leaves WordPress's lock alone: `wp-cron.php` boots WordPress and the plugin, which notes
 the probe's arrival as it boots (`Cron::register()`), and returns at its lock, running nothing. Its
-key and its record are its own (`SelfRequests::probe()`, `SelfRequests::probed()`), apart from the
-plugin's last key: it counts where `doing_wp_cron` is exactly its key, once, and only within a
+key has 21 decimals where every key of WordPress's lock has 22 (the plugin's chain, WordPress's
+spawn and `wp-cron.php` for a cron service's request), so that the lock, which `wp-cron.php`
+compares as a string, can never hold it, also where another process made a key in the same
+microsecond (`SelfRequests::probe_key()`). Its key and its record are its own
+(`SelfRequests::probe()`, `SelfRequests::probed()`), apart from the plugin's last key: it counts where `doing_wp_cron` is exactly its key, once, and only within a
 minute of its sending, at the time at which its request began. A review that refuses the change
 sends none, since it leads to no exchange, and no review sends one while a job is at its exchange.
 The review

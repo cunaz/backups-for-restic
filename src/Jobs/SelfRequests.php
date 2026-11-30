@@ -90,13 +90,41 @@ final readonly class SelfRequests {
 	/**
 	 * Remembers the key of the probe that a review sends now, and when, before it is sent: it can
 	 * arrive before the sending returns (probed()). The probe is no request of the plugin's last
-	 * key: it runs no event, and no tick or heartbeat notes it.
+	 * key: it runs no event, and no tick or heartbeat notes it. Its key has the shape of
+	 * probe_key(), which no key of WordPress's lock has, so that wp-cron.php can never find its
+	 * lock holding it.
 	 *
 	 * @param string $key Its key.
 	 * @param float  $now Unix time.
 	 */
 	public function probe( string $key, float $now ): void {
 		( $this->write )( self::PROBE, sprintf( '%.6F', $now ) . ' ' . $key );
+	}
+
+	/**
+	 * The key of a request that the plugin sends to the site itself to run its tick: the moment
+	 * with 22 decimals, as WordPress makes the key of its lock for its own spawn (spawn_cron()) and
+	 * wp-cron.php for a cron service's request.
+	 *
+	 * @param float $now Unix time.
+	 * @return string Key.
+	 */
+	public static function key( float $now ): string {
+		return sprintf( '%.22F', $now );
+	}
+
+	/**
+	 * The key of a review's probe: the moment with 21 decimals, a shape that no key of WordPress's
+	 * lock has (key()). wp-cron.php compares its lock and the request's key as strings, so the lock
+	 * can never hold a probe's key, also where another process made a key in the same microsecond,
+	 * and the probe runs nothing by construction. Until 2026-11-30 a probe's key had the shape of
+	 * every other, and a probe that arrived while the lock held the same key ran the due events.
+	 *
+	 * @param float $now Unix time.
+	 * @return string Key.
+	 */
+	public static function probe_key( float $now ): string {
+		return sprintf( '%.21F', $now );
 	}
 
 	/**
