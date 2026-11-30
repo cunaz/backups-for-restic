@@ -362,13 +362,14 @@ Final-head CI remains the merge gate.
   with 0.15.2. Memory that other code keeps once a range has arrived ends a restore with
   `restore_blob_memory` and leaves the blobs of a check that no longer fit unverified.
 
-  In the windows, measured on 2026-11-29 on the head that merges `main` (`windows.py` with
-  `tests/Fixtures/memory/read.php`, and `restic_window.php` on a repository that restic 0.20.0
-  wrote in format 2), a restore that `main` completes is refused only in the block kept free: a
-  file of full chunks in format 1 at 102 MiB, and the small files of restic's repository at
-  124 MiB, with `restore_blob_memory`. Every row that reads groups of several blobs completes
-  wherever `main` completes, and in the requests that it sends with memory enough, where
-  7fde8d9 sent up to 200 for a file of 200 blobs. The windows fill the memory to a given
+  In the windows, measured on 2026-11-29 on the head that merges `main`, and again on 2026-11-30
+  after the fourth review with the same outcome and requests in each of the 280 runs
+  (`windows.py` with `tests/Fixtures/memory/read.php`, and `restic_window.php` on a repository
+  that restic 0.20.0 wrote in format 2), a restore that `main` completes is refused only in the
+  block kept free: a file of full chunks in format 1 at 102 MiB, and the small files of restic's
+  repository at 124 MiB, with `restore_blob_memory`. Every row that reads groups of several
+  blobs completes wherever `main` completes, and in the requests that it sends with memory
+  enough, where 7fde8d9 sent up to 200 for a file of 200 blobs. The windows fill the memory to a given
   reserved figure once the restore has planned, in steps of 2 MiB from 88 to 126 MiB, under
   `memory_limit = 128M` with opcache off, and read with every response but a range of a pack
   held three times as WordPress holds it; each cell is the largest figure at which the restore
