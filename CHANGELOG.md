@@ -260,11 +260,14 @@ All notable changes are documented here. The format follows
   up. The plugin's requests to the site itself go through WordPress's `cron_request` filter, so
   that they take the route that a filter gives WordPress's spawn, such as the credentials of HTTP
   authentication; a request that the filter points away from the site's `wp-cron.php` is not
-  sent. A request counts from the moment at which it began, whenever the plugin notes it. The
-  entry into maintenance asks once whether the site requests itself, saves the key of the request
-  that it sends with the job before the request goes, so that a tick that dies after the sending
-  is counted and tried again, and where that request could not be sent, the site leaves
-  maintenance at once. Any other tick, such as a cron
+  sent, and none follows a redirect. A request counts from the moment at which it began, and
+  only where `wp-cron.php` ran its tick or heartbeat, which needs WordPress's lock of WP-Cron to
+  hold its key. The entry into maintenance asks once whether the site requests itself,
+  saves the key of the request that it sends with the job before the request goes, so that a
+  tick that dies after the sending is counted and tried again, keeps that key in a record of its
+  own, whatever the plugin sends or what arrives after it, and where that request could not be
+  sent, the site leaves maintenance at once; while a job is at its exchange the plugin sends no
+  other request to the site itself. Any other tick, such as a cron
   service's request to a site that does not request itself while the tab is closed, leaves the
   site up: the job waits, says what for, and stops with `database_exchange_unadmitted` after 15
   minutes, after which the next review says that the site does not request itself. Where the
@@ -272,9 +275,9 @@ All notable changes are documented here. The format follows
   to stay open until the exchange has run, or that `wp backups-for-restic tick --until-idle` has
   to run at a terminal and `wp backups-for-restic tick` again when it says so, and the tab with
   the job's token says so while the job runs, until the site is known to request itself; where
-  nothing is known, an applicable review sends a request to the site itself, and where none
-  comes, the reviews of the next hour send none and WordPress's lock of WP-Cron is released at
-  once. A database marker stops
+  nothing is known, an applicable review sends a probe to the site itself, which runs nothing and
+  leaves WordPress's lock of WP-Cron alone and counts once, within a minute; where none comes, the
+  reviews of the next hour send none. A database marker stops
   holding the site a minute after its last renewal; the request that runs the exchange renews it,
   every second while it waits for earlier requests, once more before it accepts a quiet interval
   and under the write barrier before the RENAME, each time in one step with a look that answers
@@ -283,12 +286,16 @@ All notable changes are documented here. The format follows
   boots after it waits for the write barrier and reads the restored generation, since no exchange
   runs where a persistent object cache is in use. Where the marker lapsed while that request was
   held up, or the request stopped in its attempt, or came and began none, the site leaves
-  maintenance without the exchange and the job tries again (`database_exchange_lapsed`); so does a
-  request that finds an attempt begun in its maintenance, which is the only attempt of it, and one
-  that cannot read the job when it is to renew the marker; where no
+  maintenance without the exchange and the job tries again (`database_exchange_lapsed`, whose hint
+  points to the job's log for the cause); so does a request that finds an attempt begun in its
+  maintenance, which is the only attempt of it, also one that stopped in its first renewal, since
+  an attempt is recorded before it, and one that cannot read the job when it is to renew the
+  marker; where no
   request comes, the next tick leaves maintenance and stops the job before it changes a table. While a database apply or
   undo waits for its exchange, another job is refused with a text that names it and what it
-  waits for, not as if a backup were running. The maintenance gate decides when WordPress boots a
+  waits for, not as if a backup were running; that text and the job's step say that it waits for
+  the request that WordPress starts in maintenance until that request began the exchange. The
+  maintenance gate decides when WordPress boots a
   request: a later look at the marker, as WordPress's fatal error handler takes at the end of
   every request, admits nothing. A session that stays still ends the job after five attempts,
   and the wait for earlier requests has its whole minute however late in the window the
