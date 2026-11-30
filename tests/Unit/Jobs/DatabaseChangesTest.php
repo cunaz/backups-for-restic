@@ -2039,10 +2039,12 @@ final class DatabaseChangesTest extends TestCase {
 			restore_error_handler();
 			chmod( $this->directory . '/jobs', 0700 );
 		}
+		// The digest is read first: with the job's folder read-only only the mark's write is refused.
+		$digest    = $changes->left_listed()[0]['digest'];
 		$directory = $this->jobs->directory( $job );
 		chmod( $directory, 0500 );
 		try {
-			self::refused_storage( fn () => $changes->left_done( $job->id, 9, 'rest', $changes->left_listed()[0]['digest'] ) );
+			self::refused_storage( fn () => $changes->left_done( $job->id, 9, 'rest', $digest ) );
 		} finally {
 			chmod( $directory, 0700 );
 		}
