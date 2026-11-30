@@ -4635,9 +4635,12 @@ final class DatabaseExchangeTest extends TestCase {
 		);
 		$job       = self::before_swap( $services );
 		$confirmed = $job->data['database_since'] ?? null;
-		self::assertIsFloat( $confirmed, 'The confirmation saved its moment.' );
-		$job   = $services['runner']->tick( 0.08 )->job;
-		$since = $job?->data['database_waiting_since'] ?? null;
+		// A moment on an exact second comes back from the job's document as an integer, as an entry
+		// does (test_an_attempt_whose_entry_was_made_at_an_exact_second_renews_its_own_maintenance_and_exchanges).
+		self::assertTrue( is_float( $confirmed ) || is_int( $confirmed ), 'The confirmation saved its moment.' );
+		$confirmed = (float) $confirmed;
+		$job       = $services['runner']->tick( 0.08 )->job;
+		$since     = $job?->data['database_waiting_since'] ?? null;
 		self::assertNotNull( $job );
 		self::assertIsInt( $since );
 		self::assertSame( [], $missed->getArrayCopy() );
