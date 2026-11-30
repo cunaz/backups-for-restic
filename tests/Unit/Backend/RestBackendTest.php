@@ -483,13 +483,6 @@ final class RestBackendTest extends TestCase {
 	}
 
 	/**
-	 * A download that is tried again goes to the client with the same private file each time: an
-	 * attempt that the server answered with an error, and one that wrote part of an answer before
-	 * the connection broke, are each followed by another, and the file holds the last answer
-	 * alone. Emptying the file before an attempt is the client's part (HttpClient::request(),
-	 * WpHttpClientTest); the client here empties it as a client must, then writes.
-	 */
-	/**
 	 * A range of one byte, whose first and last byte are the same, is read through both ways
 	 * when its Content-Range names it.
 	 */
@@ -507,6 +500,13 @@ final class RestBackendTest extends TestCase {
 		}
 	}
 
+	/**
+	 * A download that is tried again goes to the client with the same private file each time: an
+	 * attempt that the server answered with an error, and one that wrote part of an answer before
+	 * the connection broke, are each followed by another, and the file holds the last answer
+	 * alone. Emptying the file before an attempt is the client's part (HttpClient::request(),
+	 * WpHttpClientTest); the client here empties it as a client must, then writes.
+	 */
 	public function test_a_retried_range_download_holds_only_the_bytes_of_the_last_attempt(): void {
 		$directory = \BackupsForRestic\Tests\Support\TempDir::create( 'range-download' );
 		try {

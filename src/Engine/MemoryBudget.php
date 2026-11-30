@@ -112,9 +112,10 @@ final class MemoryBudget {
 	 * says what to do (ADR 0036). Where PHP is asked with less than a block of room (blob(), where
 	 * kept() finds a block that PHP holds free), the asking may take this block itself, and the
 	 * small allocations of the count beside it have only the free pages and the blocks that PHP
-	 * holds: in a heap with neither, where memory that other code keeps was taken for a block of
-	 * the read's own (kept()), one of them could need a second block. No measured history made
-	 * such a heap.
+	 * holds: in a heap with neither, where growth that was no block of the read's own was taken
+	 * for one (kept(): memory that other code keeps, or the pages that PHP keeps after other code
+	 * let small strings go), one of them could need a second block. No measured history made such
+	 * a heap.
 	 */
 	public const int MARGIN = self::BLOCK;
 
@@ -476,10 +477,14 @@ final class MemoryBudget {
 	 * memory grew by them, and the memory in use by less than a block. That is what a block looks
 	 * like that one of the read's own blobs emptied and that PHP keeps in its cache, counted in its
 	 * reserved memory, where it takes the next blob's strings that go into blocks (blob() asks PHP
-	 * about them); memory that other code took and keeps is in use. 0 where less than a block is
-	 * left below PHP's limit beside them, as asking PHP can take a block where it has none free.
+	 * about them); memory that other code took and keeps is in use. Pages that PHP keeps after
+	 * other code made small strings and let them go raise the reserved memory in the same way and
+	 * are taken for such a block, as at each later piece of a check once a giving back lowered the
+	 * mark: the asking that follows is PHP's own answer about them, and finds too few where they
+	 * are no run. 0 where less than a block is left below PHP's limit beside them, as asking PHP
+	 * can take a block where it has none free.
 	 *
-	 * @param array{reserved: int, used: int} $since The memory when the read began (mark()).
+	 * @param array{reserved: int, used: int} $since The memory when the read began (mark()), lowered where PHP gave memory back since (lowered()).
 	 * @return int Bytes.
 	 */
 	public function kept( array $since ): int {

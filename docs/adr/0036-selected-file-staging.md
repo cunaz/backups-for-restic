@@ -357,13 +357,16 @@ Final-head CI remains the merge gate.
   review: 7 to 8 of 34 such restores refused after the download, 1 to 8 of 34 checks with
   blobs unverified). Every giving back now lowers the mark to what PHP reserves afterwards
   (`MemoryBudget::lowered()`); `ReadMemoryTest` makes that history in 16 cases (the fixture's
-  `freed`), which read in one request or verify every blob on PHP 8.3 to 8.6. A check measures
-  each blob the same way (`CheckRun::fits()`), and opens a blob only where its count and the
-  block kept free fit what PHP has left after the piece's one giving back: in a pack of blobs
-  of different sizes, where that lies between their counts, it verifies the smaller ones and
-  reports the others as not verified (`pack_memory`). With no memory kept by other code, that
-  happens where the check's own data, made after other code let small strings go, took slots
-  among them, so that PHP keeps their block through the giving back: the fifth review's case on
+  `freed`), which on PHP 8.3 to 8.6 read in one request or are refused before the download, and
+  verify every blob or open none (the sixth review saw two of the eight check cases open none in
+  some runs on PHP 8.3, where the giving back reached only what PHP reserved as the read began).
+  A check measures each blob the same way (`CheckRun::fits()`), and opens a blob only where its
+  count and the block kept free fit what PHP has left after the piece's one giving back: in a
+  pack of blobs of different sizes, where that lies between their counts, it verifies the
+  smaller ones and reports the others as not verified (`pack_memory`). That needs no memory
+  kept by other code: any limit that leaves the room between their counts does it, and so does
+  the check's own data where, made after other code let small strings go, it took slots among
+  them, so that PHP keeps their block through the giving back: the fifth review's case on
   PHP 8.6 (4 MiB left after the giving back, two blobs of 1.5 MB counting 6 MiB each left
   unverified beside two of 100,000 bytes). The decoder still measures before it
   decodes, and its refusal is `restore_blob_memory` as well, the third moment of that code

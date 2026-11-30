@@ -485,10 +485,11 @@ final class ReadMemoryTest extends TestCase {
 	 * kept (MemoryBudget::kept()), so the next blob's strings are asked about and go into it. On
 	 * c69012c, whose mark stayed above, such a block was not seen: the blob after it was refused
 	 * once the group had arrived (restore_blob_memory), or a check left the pack's later blobs
-	 * unverified (pack_memory), in 7 to 9 of these cases on PHP 8.3, 8.4 and 8.6. Now a restore
+	 * unverified (pack_memory), in 12 of these 16 cases on PHP 8.3, 8.4 and 8.6. Now a restore
 	 * reads the group in one request or refuses it before the download, and a check verifies every
-	 * blob or opens none; in each case PHP was asked to give back before the first blob was
-	 * opened, a restore's plan before its download.
+	 * blob or opens none. That PHP was asked to give back is asserted in each case: for a restore
+	 * at the plan, before its download; for a check at all, so a check whose giving back does not
+	 * reach below the read's mark passes by opening none and does not try the kept block.
 	 *
 	 * @param list<string> $blobs The blobs, as kind:bytes.
 	 */
