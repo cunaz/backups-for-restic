@@ -314,11 +314,11 @@ final class ReadMemoryTest extends TestCase {
 	 * @param string             $job   restore or check.
 	 * @param list<string>       $blobs The blobs, as kind:bytes.
 	 * @param string             $state The state of PHP's allocator.
-	 * @param array<string, int> $more  What else the fixture is told: taken, taken_at, piece.
-	 * @return array{outcome: string, need?: int, peak?: int, loads?: int, findings?: list<string>, verified?: int}
+	 * @param array<string, int> $more  What else the fixture is told: taken, taken_at, piece, freed.
+	 * @return array{outcome: string, need?: int, peak?: int, loads?: int, findings?: list<string>, verified?: int, gave?: list<int>}
 	 */
 	private static function boundary( string $job, array $blobs, string $state, array $more = [] ): array {
-		/** @var array{outcome: string, need?: int, peak?: int, loads?: int, findings?: list<string>, verified?: int} */
+		/** @var array{outcome: string, need?: int, peak?: int, loads?: int, findings?: list<string>, verified?: int, gave?: list<int>} */
 		return self::run_fixture(
 			'boundary.php',
 			'512M',
@@ -401,6 +401,64 @@ final class ReadMemoryTest extends TestCase {
 			$refused = str_starts_with( $result['outcome'], 'restore_blob_memory:' ) && 0 === ( $result['loads'] ?? null );
 			self::assertTrue( $read || $refused, 'Read in one request, or refused before the download: ' . $said );
 		}
+	}
+
+	/**
+	 * Groups whose plan, or a check at the pack's first blob, fits only once PHP gave back the
+	 * pages that other code's strings left (the request key freed of
+	 * tests/Fixtures/memory/boundary.php), so that the read's mark lies above what PHP reserves
+	 * afterwards: groups of blobs that each take a block of their own, in the states full and kept,
+	 * after whose fourth PHP keeps in its cache the block that the next one empties; a group of
+	 * small and large blobs; and blobs that count two blocks each.
+	 *
+	 * @return iterable<string, array{string, list<string>, string}>
+	 */
+	public static function given_back(): iterable {
+		foreach ( [ 'restore', 'check' ] as $job ) {
+			foreach ( [ 'full', 'kept' ] as $state ) {
+				yield $job . ': eight blobs of 600,000 bytes, ' . $state => [ $job, array_fill( 0, 8, 'raw:600000' ), $state ];
+				yield $job . ': ten blobs of 100,000 bytes, ' . $state => [ $job, array_fill( 0, 10, 'raw:100000' ), $state ];
+			}
+			yield $job . ': sixteen blobs of 300,000 bytes, full' => [ $job, array_fill( 0, 16, 'raw:300000' ), 'full' ];
+			yield $job . ': forty blobs of 30,000 bytes, full' => [ $job, array_fill( 0, 40, 'raw:30000' ), 'full' ];
+			yield $job . ': blobs of 100,000 and 1,500,000 bytes, full' => [ $job, [ 'raw:100000', 'raw:1500000', 'raw:100000', 'raw:1500000' ], 'full' ];
+			yield $job . ': four blobs of 1,000,000 bytes, full' => [ $job, array_fill( 0, 4, 'raw:1000000' ), 'full' ];
+		}
+	}
+
+	/**
+	 * Where the plan fits only once PHP gave back, the read's mark (MemoryBudget::mark()) is
+	 * lowered to what PHP reserves afterwards (MemoryBudget::lowered()): a block that one of the
+	 * group's blobs empties and PHP keeps raises the reserved memory above it again and is seen as
+	 * kept (MemoryBudget::kept()), so the next blob's strings are asked about and go into it. On
+	 * c69012c, whose mark stayed above, such a block was not seen: the blob after it was refused
+	 * once the group had arrived (restore_blob_memory), or a check left the pack's later blobs
+	 * unverified (pack_memory), in 7 to 9 of these cases on PHP 8.3, 8.4 and 8.6. Now a restore
+	 * reads the group in one request or refuses it before the download, and a check verifies every
+	 * blob or opens none; in each case PHP was asked to give back before the first blob was
+	 * opened, a restore's plan before its download.
+	 *
+	 * @param list<string> $blobs The blobs, as kind:bytes.
+	 */
+	#[DataProvider( 'given_back' )]
+	public function test_a_read_that_fits_only_once_php_gave_back_is_read_whole_or_refused_before_the_download( string $job, array $blobs, string $state ): void {
+		$result = self::boundary( $job, $blobs, $state, [ 'freed' => 1 ] );
+		$said   = (string) json_encode( $result );
+		$gave   = $result['gave'] ?? [];
+		self::assertNotSame( [], $gave, 'PHP was asked to give back: ' . $said );
+		self::assertLessThanOrEqual( ( $result['need'] ?? 0 ) + MemoryBudget::MARGIN, $result['peak'] ?? PHP_INT_MAX, $said );
+		if ( 'check' === $job ) {
+			$findings = $result['findings'] ?? null;
+			$all      = [] === $findings && count( $blobs ) + 1 === ( $result['verified'] ?? null );
+			$none     = 1 === ( $result['verified'] ?? null ) && is_array( $findings ) && 1 === count( $findings ) && str_starts_with( $findings[0], 'warning:pack_memory: ' . count( $blobs ) . ' of the ' . count( $blobs ) . ' blobs' );
+			self::assertSame( 'read', $result['outcome'], $said );
+			self::assertTrue( $all || $none, 'The tree and every blob were verified, or none of the blobs was opened: ' . $said );
+			return;
+		}
+		self::assertSame( 0, $gave[0], 'The plan gave back before the download: ' . $said );
+		$read    = 'read' === $result['outcome'] && 1 === ( $result['loads'] ?? null );
+		$refused = str_starts_with( $result['outcome'], 'restore_blob_memory:' ) && 0 === ( $result['loads'] ?? null );
+		self::assertTrue( $read || $refused, 'Read in one request, or refused before the download: ' . $said );
 	}
 
 	/**

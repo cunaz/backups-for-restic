@@ -111,6 +111,7 @@ final class BlobBatch {
 				if ( $need > $room && ! $given ) {
 					$given = true;
 					$room  = $memory->measure( true );
+					$since = MemoryBudget::lowered( $since );
 					$need  = MemoryBudget::blob( $entry, $room );
 				}
 				if ( $need > $room ) {
@@ -167,18 +168,19 @@ final class BlobBatch {
 	 *
 	 * @param MemoryBudget                    $memory The job's budget.
 	 * @param PackEntry                       $entry  The blob.
-	 * @param array{reserved: int, used: int} $since  The memory when the group was planned.
+	 * @param array{reserved: int, used: int} $since  The memory when the group was planned, lowered where PHP gave memory back since.
 	 * @throws IndexTooLarge With the code restore_blob_memory if it no longer fits.
 	 */
-	private static function still_fits( MemoryBudget $memory, PackEntry $entry, array $since ): void {
+	private static function still_fits( MemoryBudget $memory, PackEntry $entry, array &$since ): void {
 		$room = $memory->measure();
 		if ( MemoryBudget::plainly_fits( $entry, $room ) ) {
 			return;
 		}
 		$need = MemoryBudget::blob( $entry, $room, $memory->kept( $since ) );
 		if ( $need > $room ) {
-			$room = $memory->measure( true );
-			$need = MemoryBudget::blob( $entry, $room, $memory->kept( $since ) );
+			$room  = $memory->measure( true );
+			$since = MemoryBudget::lowered( $since );
+			$need  = MemoryBudget::blob( $entry, $room, $memory->kept( $since ) );
 			if ( $need > $room ) {
 				MemoryBudget::refuse_blob(
 					[

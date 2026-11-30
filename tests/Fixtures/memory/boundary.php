@@ -31,6 +31,18 @@
  * - short (a check only): when the pack is read, the limit leaves less than a block beside the
  *   block kept free.
  *
+ * With freed, other code makes strings and lets them go right before the read, after the state
+ * is made: as many as take the blocks of the count, whose pages PHP keeps for reuse, counted in
+ * its reserved memory, until it is asked to give them back. The limit leaves the count and the
+ * block kept free beside what PHP reserves once it gave them back, so that a restore's plan, or a
+ * check at the pack's first blob, finds no room until PHP gave back (MemoryBudget::measure()
+ * with $give_back), and the read's mark (MemoryBudget::mark()) lies above what PHP reserves
+ * afterwards. The strings are of 3,000 bytes, a size that the job's own data between the limit
+ * and the read do not take, so that PHP can give back every page of them: where the job's data
+ * take some of their slots, PHP keeps that block, and the room after giving back is a block less.
+ * The read's budget then notes, for each time PHP is asked to give back, how many data downloads
+ * of the read came before (gave).
+ *
  * Blobs are given as kind:bytes: raw (stored uncompressed, random), zraw (random in raw zstd
  * blocks, as restic stores a chunk that does not compress), ztext (text that compresses
  * about three times, zstd level 3), ztiny (no declared size and a window of 1 KiB, as restic
@@ -41,7 +53,8 @@
  * Usage: php boundary.php <request.json>. Prints JSON: what ended the read ("read" when every
  * blob was read and matched), what the budget counted for the blob that takes the most (need),
  * the most that PHP reserved beside the memory reserved before the read (peak), the downloads of
- * data while it read (loads), and for a check the findings and the blobs verified.
+ * data while it read (loads), with freed when PHP was asked to give back (gave), and for a check
+ * the findings and the blobs verified.
  *
  * @package BackupsForRestic\Tests
  */
@@ -279,19 +292,69 @@ $shape = static function () use ( $request, $entries, &$held ): void {
 };
 
 /**
+ * With freed, the slots of other code's strings, made before the state is, so that their own
+ * memory does not change among the strings.
+ *
+ * @var list<string> $slots
+ */
+$slots = empty( $request['freed'] ) ? [] : array_fill( 0, 8192, '' );
+
+/**
+ * With freed, other code's strings of 3,000 bytes: made until PHP has reserved a block more than
+ * the count; the last one let go and that block given back, so that the count's blocks are full
+ * of these strings and the job's own data find no free pages in them; then the others let go.
+ */
+$freed = static function () use ( $need, &$slots ): void {
+	$before = memory_get_usage( true );
+	for ( $slot = 0; memory_get_usage( true ) - $before <= $need; ++$slot ) {
+		$slots[ $slot ] = str_repeat( 'g', 3000 );
+	}
+	$slots[ $slot - 1 ] = '';
+	gc_mem_caches();
+	for ( $slot = 0; $slot < count( $slots ); ++$slot ) {
+		$slots[ $slot ] = '';
+	}
+};
+
+/**
+ * For each time the read's budget asks PHP to give back, the data downloads of the read before.
+ *
+ * @var list<int> $gave
+ */
+$gave = [];
+
+/**
  * Sets PHP's limit, and the job's budget from it, to leave exactly what the budget lets through
- * and the block it keeps free beside the memory reserved now.
+ * and the block it keeps free beside the memory reserved now; with freed, beside the memory that
+ * PHP reserves once it gave back what other code's strings left.
  *
  * @return int The memory reserved before the read.
  */
-$tighten = static function ( Repository $repository ) use ( $need, $request, $shape ): int {
+$tighten = static function ( Repository $repository ) use ( $need, $request, $shape, $freed, $counted, &$gave ): int {
 	gc_mem_caches();
 	$shape();
+	if ( ! empty( $request['freed'] ) ) {
+		$freed();
+		gc_mem_caches();
+	}
 	$reserved = memory_get_usage( true );
 	$limit    = $reserved + ( 'short' === $request['state'] ? MemoryBudget::BLOCK - 1 : $need ) + MemoryBudget::MARGIN;
+	$budget   = MemoryBudget::from_ini( (string) $limit );
+	if ( ! empty( $request['freed'] ) ) {
+		// Made again after PHP gave back: PHP keeps their pages until the read asks it to give back.
+		$freed();
+		$loads  = $counted->loads['data'] ?? 0;
+		$budget = new MemoryBudget(
+			$limit,
+			static function () use ( $counted, $loads, &$gave ): void {
+				$gave[] = ( $counted->loads['data'] ?? 0 ) - $loads;
+				gc_mem_caches();
+			}
+		);
+	}
 	// phpcs:ignore WordPress.PHP.IniSet.memory_limit_Disallowed -- The budget reads PHP's own limit; this process sets it as a host would.
 	ini_set( 'memory_limit', (string) $limit );
-	$repository->limit_memory( MemoryBudget::from_ini( (string) $limit ) );
+	$repository->limit_memory( $budget );
 	memory_reset_peak_usage();
 	return $reserved;
 };
@@ -386,5 +449,8 @@ try {
 	}
 } catch ( PluginException $error ) {
 	$result['outcome'] = JobError::from_throwable( $error )->code . ': ' . $error->getMessage();
+}
+if ( ! empty( $request['freed'] ) ) {
+	$result['gave'] = $gave;
 }
 echo json_encode( $result ), "\n";

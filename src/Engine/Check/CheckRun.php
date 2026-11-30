@@ -931,10 +931,10 @@ final class CheckRun {
 	 * @param MemoryBudget                    $memory The job's budget.
 	 * @param PackEntry                       $entry  The blob.
 	 * @param bool                            $given  Whether PHP gave back for this piece already; set when it does.
-	 * @param array{reserved: int, used: int} $since  The memory before the pack's first piece.
+	 * @param array{reserved: int, used: int} $since  The memory before the pack's first piece, lowered where PHP gave memory back since.
 	 * @return bool Whether it fits.
 	 */
-	private static function fits( MemoryBudget $memory, PackEntry $entry, bool &$given, array $since ): bool {
+	private static function fits( MemoryBudget $memory, PackEntry $entry, bool &$given, array &$since ): bool {
 		$room = $memory->measure();
 		if ( MemoryBudget::plainly_fits( $entry, $room ) || MemoryBudget::blob( $entry, $room, $memory->kept( $since ) ) <= $room ) {
 			return true;
@@ -944,6 +944,7 @@ final class CheckRun {
 		}
 		$given = true;
 		$room  = $memory->measure( true );
+		$since = MemoryBudget::lowered( $since );
 		return MemoryBudget::blob( $entry, $room, $memory->kept( $since ) ) <= $room;
 	}
 

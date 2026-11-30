@@ -452,6 +452,21 @@ final class MemoryBudget {
 	}
 
 	/**
+	 * The mark of a read (mark()) once PHP has given memory back (measure( true )): what PHP has
+	 * reserved now, where that is less. Where the giving back lowered the reserved memory below the
+	 * mark, a block that one of the read's own blobs takes and empties, and that PHP then keeps in
+	 * its cache, brings it back only to the mark, and would not be seen as kept (kept()); a block
+	 * that PHP keeps through the giving back stays above the mark and is seen as before.
+	 *
+	 * @param array{reserved: int, used: int} $since The mark.
+	 * @return array{reserved: int, used: int} The mark, lowered to what PHP reserves now.
+	 */
+	public static function lowered( array $since ): array {
+		$since['reserved'] = min( $since['reserved'], memory_get_usage( true ) );
+		return $since;
+	}
+
+	/**
 	 * The whole blocks that PHP has reserved since a read began and holds free: its reserved
 	 * memory grew by them, and the memory in use by less than a block. That is what a block looks
 	 * like that one of the read's own blobs emptied and that PHP keeps in its cache, counted in its
