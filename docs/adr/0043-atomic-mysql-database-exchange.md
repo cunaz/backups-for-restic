@@ -532,12 +532,19 @@ before it changed a table; the heartbeat as the tick that entered maintenance, w
 seven seconds after its tick, 3.16 seconds, the notifier left to a later heartbeat; and the
 admitted command held up for 75 seconds between its reading of the marker and the renewal, 58
 seconds of maintenance, the site up from 59, no exchange after the lapse and a counted attempt,
-and 3.16 at the next entry. During an import every tick chains the
-next one while the request before it is still finishing, so several requests to `wp-cron.php`
-run at once, each a session that the wait sees: on the local site five of them began within a
-second around the entry, and all but the one that ran the exchange ended within the grace. Where
-one of them runs another plugin's long event, the wait holds the site in maintenance for up to
-its bound, and the attempt may fail with `database_exchange_sessions`, as before.
+and 3.16 at the next entry. Measured again after the fourth reviews, the rows that they changed
+took: the entry's request with cURL 3.14 seconds, the attempt beginning 1.05 seconds after the
+entry; with the streams transport 3.14, the attempt 0.08 seconds after it; with cURL and a filter's
+timeout of ten seconds 6.22, the attempt 5.09 seconds after it; and an attempt whose process was
+killed in its wait, whose marker the next run of the command at a terminal found renewed, as the
+stopped process's late `touch()` leaves it, once the lease had run out: that run ended the
+maintenance after 0.34 seconds without an attempt of its own, counted, and the retry exchanged in
+3.15 seconds. During an import every tick chains the next one while the request before it is still
+finishing, so several requests to `wp-cron.php` run at once, each a session that the wait sees: on
+the local site five of them began within a second around the entry, and all but the one that ran the
+exchange ended within the grace. Where one of them runs another plugin's long event, the wait holds
+the site in maintenance for up to its bound, and the attempt may fail with
+`database_exchange_sessions`, as before.
 
 What an admitted request still writes after the exchange: the documents of the job and of
 the apply that owns the generation, the job's log and the runner lock, all files in the
