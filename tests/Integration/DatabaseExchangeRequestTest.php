@@ -2219,17 +2219,26 @@ final class DatabaseExchangeRequestTest extends TestCase {
 	public function test_a_request_of_the_site_to_itself_counts_for_a_job_only_where_it_arrived_after_the_jobs_confirmation(): void {
 		$printed = TestSite::php(
 			'$container = new BackupsForRestic\WordPress\Container( WP_PLUGIN_DIR . "/" . $arguments[0] );
-			$arrived = microtime( true ) - 2;
-			$key     = sprintf( "%.22F", $arrived );
-			set_transient( "doing_cron", $key );
-			set_transient( "backups_for_restic_chain", $key, DAY_IN_SECONDS );
-			set_transient( "backups_for_restic_chained", sprintf( "%.6F", $arrived ) . " " . $key, DAY_IN_SECONDS );
-			delete_transient( "backups_for_restic_unchained" );
-			// This request is that one, and it ticks a job confirmed after it arrived, or one confirmed before.
-			$_GET["doing_wp_cron"] = $key;
-			add_filter( "wp_doing_cron", "__return_true" );
-			echo "\n", json_encode( [ BackupsForRestic\WordPress\Cron::requests_itself( $container, $arrived + 1 ), BackupsForRestic\WordPress\Cron::requests_itself( $container, $arrived - 1 ) ] );
-			delete_transient( "doing_cron" );',
+			$names   = [ "doing_cron", "backups_for_restic_chain", "backups_for_restic_chained", "backups_for_restic_unchained" ];
+			$kept    = array_map( "get_transient", $names );
+			try {
+				$arrived = microtime( true ) - 2;
+				$key     = sprintf( "%.22F", $arrived );
+				set_transient( "doing_cron", $key );
+				set_transient( "backups_for_restic_chain", $key, DAY_IN_SECONDS );
+				set_transient( "backups_for_restic_chained", sprintf( "%.6F", $arrived ) . " " . $key, DAY_IN_SECONDS );
+				delete_transient( "backups_for_restic_unchained" );
+				// This request is that one, and it ticks a job confirmed after it arrived, or one confirmed before.
+				$_GET["doing_wp_cron"] = $key;
+				add_filter( "wp_doing_cron", "__return_true" );
+				echo "\n", json_encode( [ BackupsForRestic\WordPress\Cron::requests_itself( $container, $arrived + 1 ), BackupsForRestic\WordPress\Cron::requests_itself( $container, $arrived - 1 ) ] );
+			} finally {
+				// The records go back as the test found them, before its assertions look at what it saw;
+				// before, the test left them for the next to read as requests that arrived.
+				foreach ( $names as $index => $name ) {
+					false === $kept[ $index ] ? delete_transient( $name ) : set_transient( $name, $kept[ $index ], "doing_cron" === $name ? 0 : DAY_IN_SECONDS );
+				}
+			}',
 			[ TestSite::PLUGIN ]
 		);
 		self::assertSame( [ null, true ], json_decode( TestSite::last_line( $printed ), true ), $printed );
@@ -2291,23 +2300,32 @@ final class DatabaseExchangeRequestTest extends TestCase {
 	public function test_a_request_counts_from_the_moment_it_began_however_late_the_plugin_notes_it(): void {
 		$printed = TestSite::php(
 			'$container = new BackupsForRestic\WordPress\Container( WP_PLUGIN_DIR . "/" . $arguments[0] );
-			$began   = (float) $_SERVER["REQUEST_TIME_FLOAT"];
-			$key     = sprintf( "%.22F", $began - 1 );
-			set_transient( "doing_cron", $key );
-			set_transient( "backups_for_restic_chain", $key, DAY_IN_SECONDS );
-			delete_transient( "backups_for_restic_chained" );
-			delete_transient( "backups_for_restic_unchained" );
-			$_GET["doing_wp_cron"] = $key;
-			add_filter( "wp_doing_cron", "__return_true" );
-			// The plugin notes this request as its first tick begins; then a job is confirmed, and
-			// the plugin notes the request again as its next tick begins.
-			BackupsForRestic\WordPress\Cron::tick( $container, 1.0, false );
-			usleep( 200000 );
-			$confirmed = microtime( true );
-			usleep( 200000 );
-			BackupsForRestic\WordPress\Cron::tick( $container, 1.0, false );
-			echo "\n", json_encode( [ BackupsForRestic\WordPress\Cron::requests_itself( $container, $confirmed ), BackupsForRestic\WordPress\Cron::requests_itself( $container, $began ), sprintf( "%.6F", $began ) . " " . $key, get_transient( "backups_for_restic_chained" ) ] );
-			delete_transient( "doing_cron" );',
+			$names   = [ "doing_cron", "backups_for_restic_chain", "backups_for_restic_chained", "backups_for_restic_unchained" ];
+			$kept    = array_map( "get_transient", $names );
+			try {
+				$began   = (float) $_SERVER["REQUEST_TIME_FLOAT"];
+				$key     = sprintf( "%.22F", $began - 1 );
+				set_transient( "doing_cron", $key );
+				set_transient( "backups_for_restic_chain", $key, DAY_IN_SECONDS );
+				delete_transient( "backups_for_restic_chained" );
+				delete_transient( "backups_for_restic_unchained" );
+				$_GET["doing_wp_cron"] = $key;
+				add_filter( "wp_doing_cron", "__return_true" );
+				// The plugin notes this request as its first tick begins; then a job is confirmed, and
+				// the plugin notes the request again as its next tick begins.
+				BackupsForRestic\WordPress\Cron::tick( $container, 1.0, false );
+				usleep( 200000 );
+				$confirmed = microtime( true );
+				usleep( 200000 );
+				BackupsForRestic\WordPress\Cron::tick( $container, 1.0, false );
+				echo "\n", json_encode( [ BackupsForRestic\WordPress\Cron::requests_itself( $container, $confirmed ), BackupsForRestic\WordPress\Cron::requests_itself( $container, $began ), sprintf( "%.6F", $began ) . " " . $key, get_transient( "backups_for_restic_chained" ) ] );
+			} finally {
+				// The records go back as the test found them, before its assertions look at what it saw;
+				// before, the test left them for the next to read as requests that arrived.
+				foreach ( $names as $index => $name ) {
+					false === $kept[ $index ] ? delete_transient( $name ) : set_transient( $name, $kept[ $index ], "doing_cron" === $name ? 0 : DAY_IN_SECONDS );
+				}
+			}',
 			[ TestSite::PLUGIN ]
 		);
 		$answer  = json_decode( TestSite::last_line( $printed ), true );
