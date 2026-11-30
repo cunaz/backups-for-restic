@@ -700,12 +700,15 @@ final class Cron {
 	 * when its tick or its heartbeat begins, before anything in it sends the next one: in
 	 * wp-cron.php that is only where WordPress's lock holds the request's key. At the time at which
 	 * the request began, which is the same at its heartbeat and at its tick, and once for its key
-	 * (SelfRequests::arrived()). A version of 2026-11-30 noted every request as it booted, so that
-	 * one from outside that carried the key of the plugin's last request counted whatever
-	 * WordPress's lock held.
+	 * (SelfRequests::arrived()); where that time is not known, not at all. A version of 2026-11-30
+	 * noted every request as it booted, so that one from outside that carried the key of the
+	 * plugin's last request counted whatever WordPress's lock held.
 	 */
 	private static function note_chain(): void {
-		self::requests()->arrived( self::key_here(), self::began() );
+		$began = SelfRequests::began( $_SERVER );
+		if ( null !== $began ) {
+			self::requests()->arrived( self::key_here(), $began );
+		}
 	}
 
 	/**
@@ -719,20 +722,11 @@ final class Cron {
 			return;
 		}
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash -- Only compared, as it came, with the key of the review's last probe.
-		$key = $_GET['doing_wp_cron'] ?? null;
-		if ( is_string( $key ) && '' !== $key ) {
-			self::requests()->probed( $key, self::began() );
+		$key   = $_GET['doing_wp_cron'] ?? null;
+		$began = SelfRequests::began( $_SERVER );
+		if ( is_string( $key ) && '' !== $key && null !== $began ) {
+			self::requests()->probed( $key, $began );
 		}
-	}
-
-	/**
-	 * The time at which this request began, as PHP took it when the request came.
-	 *
-	 * @return float Unix time.
-	 */
-	private static function began(): float {
-		$began = $_SERVER['REQUEST_TIME_FLOAT'] ?? null;
-		return is_float( $began ) || is_int( $began ) ? (float) $began : microtime( true );
 	}
 
 	/**

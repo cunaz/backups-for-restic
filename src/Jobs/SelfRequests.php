@@ -255,6 +255,25 @@ final readonly class SelfRequests {
 	}
 
 	/**
+	 * The time at which a request began, as PHP took it when the request came: REQUEST_TIME_FLOAT,
+	 * or, where that is no number, REQUEST_TIME, in whole seconds, which is never later than the
+	 * start. Null where neither is a number: an unknown start proves nothing, and no arrival is
+	 * recorded for such a request. Until 2026-11-30 the moment of the note stood in for it, which
+	 * could be later than a confirmation that the request began before.
+	 *
+	 * @param array<mixed> $server The request's server variables ($_SERVER).
+	 * @return float|null Unix time, or null where it is not known.
+	 */
+	public static function began( array $server ): ?float {
+		$began = $server['REQUEST_TIME_FLOAT'] ?? null;
+		if ( is_float( $began ) || is_int( $began ) ) {
+			return (float) $began;
+		}
+		$began = $server['REQUEST_TIME'] ?? null;
+		return is_int( $began ) ? (float) $began : null;
+	}
+
+	/**
 	 * The last arrival that arrived() or probed() recorded.
 	 *
 	 * @return array{0:float|null,1:string|null} Its time and key, or nulls for none.

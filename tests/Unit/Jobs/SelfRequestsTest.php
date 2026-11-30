@@ -352,6 +352,52 @@ final class SelfRequestsTest extends TestCase {
 		self::assertSame( [ SelfRequests::MISSED => '1002.000000' ], $store->getArrayCopy() );
 	}
 
+	/**
+	 * What PHP gives for the start of a request, and the time that counts as its arrival.
+	 *
+	 * @return array<string, array{array<string,mixed>, float|null}>
+	 */
+	public static function starts(): array {
+		return [
+			'the start to the microsecond' => [
+				[
+					'REQUEST_TIME_FLOAT' => 1795979648.25,
+					'REQUEST_TIME'       => 1795979648,
+				],
+				1795979648.25,
+			],
+			'a start without a fraction'   => [ [ 'REQUEST_TIME_FLOAT' => 1795979648 ], 1795979648.0 ],
+			'only the whole second'        => [ [ 'REQUEST_TIME' => 1795979648 ], 1795979648.0 ],
+			'a start that is no number'    => [
+				[
+					'REQUEST_TIME_FLOAT' => '1795979648.25',
+					'REQUEST_TIME'       => 1795979648,
+				],
+				1795979648.0,
+			],
+			'neither as a number'          => [
+				[
+					'REQUEST_TIME_FLOAT' => '1795979648.25',
+					'REQUEST_TIME'       => '1795979648',
+				],
+				null,
+			],
+			'neither'                      => [ [], null ],
+		];
+	}
+
+	/**
+	 * The arrival of a request is the moment at which it began: where PHP gives no such moment,
+	 * its whole second, which is never later; where it gives neither, no arrival is recorded.
+	 * Before, the moment at which the plugin noted the request stood in for it.
+	 *
+	 * @param array<string,mixed> $server Server variables.
+	 */
+	#[DataProvider( 'starts' )]
+	public function test_an_arrival_is_the_start_of_the_request_or_its_whole_second_and_unknown_without_either( array $server, ?float $began ): void {
+		self::assertSame( $began, SelfRequests::began( $server ) );
+	}
+
 	public function test_without_a_key_the_requests_since_a_time_go_missing_where_none_arrived_since(): void {
 		$store  = new \ArrayObject();
 		$record = self::record( $store );
