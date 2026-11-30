@@ -1014,7 +1014,11 @@ final class DatabaseExchangeRequestTest extends TestCase {
 	 * within the quiet second of its wait, as a host that suspends a process would: the marker
 	 * lapses meanwhile, and the site answers visitors with every plugin. When the process goes on,
 	 * its attempt ends without a renewal and without the exchange, and the job tries again after
-	 * its back-off. Before, the exchange ran as soon as the process went on.
+	 * its back-off. Before, the exchange ran as soon as the process went on. The test site holds the
+	 * process right after the first listing of the sessions that finds none, until the test has
+	 * stopped it (TestSite::hold_after_quiet_listing(), at most 120 seconds); before, the test
+	 * stopped it once the statement history showed that listing, and a test process held up
+	 * between that look and the stop let the process end its quiet second and exchange.
 	 *
 	 * @param array{snapshot:string,restore:string} $setup Backup and rehearsal.
 	 */
@@ -1025,9 +1029,10 @@ final class DatabaseExchangeRequestTest extends TestCase {
 		$process = null;
 		try {
 			self::entered_by_terminal( $setup['restore'], $apply );
-			$root                       = self::root();
-			$session                    = self::site_session();
-			$id                         = (int) $session->thread_id;
+			$root    = self::root();
+			$session = self::site_session();
+			$id      = (int) $session->thread_id;
+			TestSite::hold_after_quiet_listing( true );
 			[ $process, $output, $pid ] = self::background( [ 'tick', '--until-idle' ] );
 			self::began( $apply );
 			self::assertNotNull( $root );
@@ -1036,16 +1041,19 @@ final class DatabaseExchangeRequestTest extends TestCase {
 			$from = self::timer( $root );
 			self::waited( static fn (): bool => self::listings( $root, $from ) > 0, 'The process listed the sessions while it waited.' );
 			// The session ends. The first listing after the server let it go finds none, and the
-			// quiet second begins there: the process is held up within it, right after that listing.
-			// Before, the test stopped it 450 milliseconds after the end of the session, whatever the
-			// process had done by then.
+			// quiet second begins there: the test site holds the process right after that listing,
+			// and the test stops it while it is held. Before, the test stopped it 450 milliseconds
+			// after the end of the session, whatever the process had done by then, and then once the
+			// statement history showed that listing, with nothing holding the process in between.
 			$session->close();
 			self::waited( static fn (): bool => [] === $root->rows( 'SELECT THREAD_ID FROM performance_schema.threads WHERE PROCESSLIST_ID=' . $id ), 'The server let the session go.' );
-			$gone = self::timer( $root );
-			self::waited( static fn (): bool => self::listings( $root, $gone ) > 0, 'The process listed the sessions after the session was gone.' );
+			self::waited( static fn (): bool => [] !== TestSite::quiet_listing_holds(), 'The test site held the process after its first listing that found no other session.' );
+			self::assertSame( [ 'held', $pid ], array_slice( TestSite::quiet_listing_holds()[0], 1 ), 'The process that the test site holds is the command.' );
 			self::assertTrue( posix_kill( $pid, SIGSTOP ) );
 			$stopped = microtime( true );
-			$up      = null;
+			// The process goes on from the hold as soon as it runs again.
+			TestSite::hold_after_quiet_listing( false );
+			$up = null;
 			do {
 				[ $status ] = TestSite::visit( TestSite::url() . '/' );
 				if ( 200 === $status && null === $up ) {
@@ -1058,6 +1066,10 @@ final class DatabaseExchangeRequestTest extends TestCase {
 			[ $exit, $printed ] = self::finish( $process, $output, 180 );
 			$process            = null;
 			self::assertSame( 0, $exit, $printed );
+			// It was held until it was stopped, and went on only after it ran again.
+			$holds = TestSite::quiet_listing_holds();
+			self::assertSame( [ 'held', 'released' ], array_column( $holds, 1 ), (string) json_encode( $holds ) );
+			self::assertGreaterThan( $stopped + 75, $holds[1][0], 'The process went on from the hold only after the test let it run again.' );
 			$document = TestSite::job_document( $apply );
 			$log      = self::messages( $apply );
 			self::assertStringNotContainsString( 'The database exchange ran in a request that WordPress started in maintenance.', $log, 'The exchange did not run after the lapse.' );
@@ -1078,6 +1090,7 @@ final class DatabaseExchangeRequestTest extends TestCase {
 			self::assertSame( 0, $exit, $printed );
 			self::assertSame( 'succeeded', TestSite::job_document( $apply )['state'], $printed );
 		} finally {
+			TestSite::hold_after_quiet_listing( false );
 			// A worker that an assertion left stopped holds the runner lock and a session of the site.
 			self::reap( $process );
 			self::recover( $apply );

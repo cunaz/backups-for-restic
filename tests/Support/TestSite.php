@@ -446,6 +446,38 @@ final class TestSite {
 	}
 
 	/**
+	 * Lets the test site hold a WP-CLI process that starts while the site is in maintenance right
+	 * after its first listing of the other sessions of the site's account that finds none, the look
+	 * with which the wait of an exchange's attempt begins its quiet interval
+	 * (bin/test-site-hostile-filters.php): once in the process, until this is switched off, and at
+	 * most 120 seconds, after which the process goes on. Or stops doing so. Switching it on starts
+	 * an empty record of the holds (quiet_listing_holds()).
+	 */
+	public static function hold_after_quiet_listing( bool $active ): void {
+		$log = self::root() . '/wp-content/bfr-hold.log';
+		if ( $active && is_file( $log ) ) {
+			unlink( $log );
+		}
+		self::flag( 'bfr-hold-after-quiet-listing', $active );
+	}
+
+	/**
+	 * What the test site recorded of the holds of hold_after_quiet_listing(): for each, when the
+	 * process was held and when it went on, with its ID.
+	 *
+	 * @return list<array{0:float,1:string,2:int}> Time; held or released; the process's ID.
+	 */
+	public static function quiet_listing_holds(): array {
+		$lines = @file( self::root() . '/wp-content/bfr-hold.log', FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES );
+		$seen  = [];
+		foreach ( false === $lines ? [] : $lines as $line ) {
+			[ $at, $what, $pid ] = array_pad( explode( ' ', $line, 3 ), 3, '' );
+			$seen[]              = [ (float) $at, $what, (int) $pid ];
+		}
+		return $seen;
+	}
+
+	/**
 	 * Lets the test site kill the next WP-CLI process that sends the plugin's request to its own
 	 * wp-cron.php while the site is in maintenance, right after a sending that went out, once
 	 * (bin/test-site-hostile-filters.php).

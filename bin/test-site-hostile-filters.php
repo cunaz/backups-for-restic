@@ -48,6 +48,14 @@
  * While wp-content/bfr-disable-wp-cron exists, the site runs WP-Cron as one with DISABLE_WP_CRON
  * in its wp-config.php does: WordPress never spawns, and only requests to wp-cron.php run events.
  *
+ * While wp-content/bfr-hold-after-quiet-listing exists, a WP-CLI process that starts while the site
+ * is in maintenance runs on a connection of its own, which holds it right after its first listing
+ * of the other sessions of the site's account that finds none, the look with which the wait of an
+ * exchange's attempt begins its quiet interval: once in the process, until the flag is gone, and at
+ * most 120 seconds, after which the process goes on. The hold and its end are written to
+ * wp-content/bfr-hold.log, each with the time and the process's ID. A test holds the process there
+ * so that it can stop it within the quiet interval without a race.
+ *
  * @package BackupsForRestic
  */
 
@@ -188,6 +196,65 @@ if ( is_file( WP_CONTENT_DIR . '/bfr-die-after-sending' ) && 'cli' === PHP_SAPI 
 		10,
 		5
 	);
+}
+
+if ( is_file( WP_CONTENT_DIR . '/bfr-hold-after-quiet-listing' ) && 'cli' === PHP_SAPI && is_file( ABSPATH . '.maintenance' ) && isset( $GLOBALS['wpdb'] ) && $GLOBALS['wpdb']->dbh instanceof mysqli ) {
+	// phpcs:disable WordPress.DB.RestrictedClasses.mysql__mysqli -- Development tooling of the test site: WordPress's own connection, of a class that holds.
+	/**
+	 * The process's connection to the site's database, which holds it after its first listing of
+	 * the site account's other sessions that finds none.
+	 */
+	final class Bfr_Quiet_Listing_Hold extends mysqli {
+		// phpcs:enable
+
+		/**
+		 * Whether this process was held.
+		 *
+		 * @var bool
+		 */
+		private bool $held = false;
+
+		/**
+		 * Runs a statement; after the first listing of the other sessions that finds none, it holds
+		 * the process while the flag exists, for at most 120 seconds.
+		 *
+		 * @param string $query       Statement.
+		 * @param int    $result_mode Result mode.
+		 * @return mysqli_result|bool The statement's result.
+		 */
+		public function query( string $query, int $result_mode = MYSQLI_STORE_RESULT ): mysqli_result|bool {
+			$result = parent::query( $query, $result_mode );
+			if ( ! $this->held && $result instanceof mysqli_result && 0 === $result->num_rows && str_starts_with( $query, 'SELECT ID FROM performance_schema.processlist WHERE USER=' ) ) {
+				$this->held = true;
+				$flag       = WP_CONTENT_DIR . '/bfr-hold-after-quiet-listing';
+				$log        = WP_CONTENT_DIR . '/bfr-hold.log';
+				// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents -- Development tooling of the test site.
+				file_put_contents( $log, sprintf( "%.6F held %d\n", microtime( true ), getmypid() ), FILE_APPEND | LOCK_EX );
+				$until = microtime( true ) + 120;
+				do {
+					usleep( 20000 );
+					clearstatcache( true, $flag );
+				} while ( is_file( $flag ) && microtime( true ) < $until );
+				// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents -- Development tooling of the test site.
+				file_put_contents( $log, sprintf( "%.6F released %d\n", microtime( true ), getmypid() ), FILE_APPEND | LOCK_EX );
+			}
+			return $result;
+		}
+	}
+
+	$bfr_wpdb                                        = $GLOBALS['wpdb'];
+	$bfr_previous                                    = $bfr_wpdb->dbh;
+	$bfr_parsed                                      = $bfr_wpdb->parse_db_host( DB_HOST );
+	[ $bfr_host, $bfr_port, $bfr_socket, $bfr_ipv6 ] = false === $bfr_parsed ? [ DB_HOST, null, null, false ] : $bfr_parsed;
+	$bfr_handle                                      = new Bfr_Quiet_Listing_Hold();
+	if ( $bfr_handle->real_connect( $bfr_ipv6 ? '[' . $bfr_host . ']' : $bfr_host, DB_USER, DB_PASSWORD, DB_NAME, null === $bfr_port ? null : (int) $bfr_port, $bfr_socket, defined( 'MYSQL_CLIENT_FLAGS' ) ? MYSQL_CLIENT_FLAGS : 0 ) ) {
+		$bfr_wpdb->dbh = $bfr_handle;
+		$bfr_wpdb->set_charset( $bfr_handle );
+		$bfr_wpdb->set_sql_mode();
+		// WordPress's first connection of the process would count as another session of the site's
+		// account, which the wait of the exchange waits for.
+		$bfr_previous->close();
+	}
 }
 
 if ( ! is_file( WP_CONTENT_DIR . '/bfr-hostile-filters' ) ) {
