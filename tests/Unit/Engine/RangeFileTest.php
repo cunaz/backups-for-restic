@@ -356,6 +356,73 @@ final class RangeFileTest extends TestCase {
 		self::assertSame( 0, proc_close( $process ) );
 	}
 
+	/**
+	 * On a file system where chmod() changes nothing, the file is owner-only by the mask under
+	 * which it was created.
+	 */
+	#[RunInSeparateProcess]
+	public function test_the_file_is_owner_only_by_its_mask_where_chmod_changes_nothing(): void {
+		require dirname( __DIR__, 2 ) . '/Fixtures/chmod-unchanged.php';
+		$umask = umask( 0022 );
+		try {
+			$file = new RangeFile( $this->path, static fn (): float => 1000000.0 );
+			$file->load( $this->backend, $this->pack_name(), 0, 10 );
+			self::assertSame( 0600, fileperms( $this->path ) & 0777 );
+		} finally {
+			umask( $umask );
+		}
+	}
+
+	/** A file whose mode cannot be set is not downloaded into. */
+	#[RunInSeparateProcess]
+	public function test_a_file_whose_mode_cannot_be_set_is_refused(): void {
+		require dirname( __DIR__, 2 ) . '/Fixtures/chmod-failing.php';
+		$file = new RangeFile( $this->path, static fn (): float => 1000000.0 );
+		self::assert_refused( fn () => $file->load( $this->backend, $this->pack_name(), 0, 10 ), 'The file for the next range of the pack cannot be created.' );
+		self::assertSame( 0, $this->backend->requests );
+	}
+
+	/**
+	 * A file put in place of the downloaded one between its check and its opening, on the same
+	 * file system, is refused: device and inode are compared, not the device alone.
+	 */
+	#[RunInSeparateProcess]
+	public function test_a_file_put_in_place_between_the_check_and_the_opening_is_refused(): void {
+		require dirname( __DIR__, 2 ) . '/Fixtures/fopen-swap.php';
+		$file = new RangeFile( $this->path, static fn (): float => 1000000.0 );
+		self::assert_refused(
+			fn () => $file->load(
+				self::answering(
+					function ( string $path ): void {
+						file_put_contents( $path, substr( $this->pack, 0, 100 ) );
+						file_put_contents( $path . '.swap', substr( $this->pack, 0, 100 ) );
+					}
+				),
+				$this->pack_name(),
+				0,
+				100
+			),
+			'The downloaded range is not the file that was written.'
+		);
+	}
+
+	/** The mode of the downloaded file does not matter, only that it is a regular file. */
+	public function test_a_downloaded_file_of_another_mode_is_read(): void {
+		$file = new RangeFile( $this->path, static fn (): float => 1000000.0 );
+		$file->load(
+			self::answering(
+				function ( string $path ): void {
+					file_put_contents( $path, substr( $this->pack, 0, 100 ) );
+					chmod( $path, 0601 );
+				}
+			),
+			$this->pack_name(),
+			0,
+			100
+		);
+		self::assertSame( substr( $this->pack, 0, 100 ), $file->read( 0, 100 ) );
+	}
+
 	public function test_no_free_space_at_all_is_a_refusal_and_without_a_figure_the_host_is_asked(): void {
 		$none = new RangeFile( $this->path, static fn (): float => 0.0 );
 		self::assert_refused( fn () => $none->load( $this->backend, $this->pack_name(), 0, 1 ), 'The private working directory has no free space for the next range of the pack.' );
