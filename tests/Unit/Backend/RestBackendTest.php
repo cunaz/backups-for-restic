@@ -301,7 +301,8 @@ final class RestBackendTest extends TestCase {
 	 */
 	public function test_an_answer_that_names_another_part_of_the_object_is_refused(): void {
 		$bytes = random_bytes( 100 );
-		foreach ( [ 'bytes 8192-8291/20000', 'bytes 4096-4196/20000', 'bytes 4095-4194/20000', 'bytes 4096-4195/20000, bytes 0-0/20000', 'bytes 0-0/20000,bytes 4096-4195/20000' ] as $named ) {
+		// The unit in any case, as RFC 9110 has it; a value in no form of it does not end the reading.
+		foreach ( [ 'bytes 8192-8291/20000', 'BYTES 8192-8291/20000', 'bytes 4096-4196/20000', 'bytes 4095-4194/20000', 'bytes 4096-4195/20000, bytes 0-0/20000', 'bytes 0-0/20000,bytes 4096-4195/20000', 'bytes=4096-4195/20000, bytes 8192-8291/20000' ] as $named ) {
 			$refused = [
 				'The server returned another part of the object than was requested.',
 				[
@@ -488,6 +489,24 @@ final class RestBackendTest extends TestCase {
 	 * alone. Emptying the file before an attempt is the client's part (HttpClient::request(),
 	 * WpHttpClientTest); the client here empties it as a client must, then writes.
 	 */
+	/**
+	 * A range of one byte, whose first and last byte are the same, is read through both ways
+	 * when its Content-Range names it.
+	 */
+	public function test_a_range_of_one_byte_that_names_itself_is_read(): void {
+		$directory = \BackupsForRestic\Tests\Support\TempDir::create( 'range-download' );
+		try {
+			$answer      = new HttpResponse( 206, [ 'content-range' => 'bytes 4096-4096/20000' ], 'x' );
+			[ $backend ] = $this->backend( [ $answer, $answer ] );
+			$file        = self::range_file( $directory );
+			$backend->load_to_file( ObjectType::Data, self::NAME, 4096, 1, $file );
+			self::assertSame( 'x', file_get_contents( $file ) );
+			self::assertSame( 'x', $backend->load( ObjectType::Data, self::NAME, 4096, 1 ) );
+		} finally {
+			\BackupsForRestic\Tests\Support\TempDir::remove( $directory );
+		}
+	}
+
 	public function test_a_retried_range_download_holds_only_the_bytes_of_the_last_attempt(): void {
 		$directory = \BackupsForRestic\Tests\Support\TempDir::create( 'range-download' );
 		try {

@@ -299,6 +299,43 @@ final class CheckTest extends TestCase {
 		self::assertSame( $pack, $result['findings'][0]['object'] );
 	}
 
+	/**
+	 * A pack that is gone once its size was read, as another client's prune can remove it while
+	 * the check runs: the download of its first piece finds it missing, the pack is a finding and
+	 * the check goes on, and the private file is removed.
+	 */
+	public function test_a_pack_that_disappears_while_it_is_read_is_a_finding_and_the_check_goes_on(): void {
+		$pack     = $this->any_pack();
+		$work     = $this->work_dir();
+		$range    = $work . '/' . CheckRun::RANGE_FILE;
+		$inner    = $this->backend;
+		$gone     = false;
+		$unstable = Repository::open(
+			new HookedBackend(
+				$this->backend,
+				static function ( string $method, ?ObjectType $type, string $name = '', int $offset = 0 ) use ( $pack, $range, $inner, &$gone ): void {
+					clearstatcache();
+					// The first piece of the pack's blobs, after its size and header were read.
+					if ( ! $gone && 'load' === $method && ObjectType::Data === $type && $pack === $name && 0 === $offset && is_file( $range ) ) {
+						$gone = true;
+						$inner->delete( ObjectType::Data, $pack );
+					}
+				}
+			),
+			$this->repository->master_key(),
+			new SystemRandom()
+		);
+		$run = CheckRun::start( $unstable, $work, $this->identity, new SystemClock(), new SystemRandom(), 100 );
+		while ( ! $run->advance( INF ) ) {
+			continue;
+		}
+		$result = $run->result();
+		self::assertTrue( $gone );
+		self::assertSame( [ 'error:pack_missing:' . $pack ], array_map( static fn ( array $finding ): string => $finding['severity'] . ':' . $finding['code'] . ':' . $finding['object'], $result['findings'] ) );
+		self::assertSame( count( $this->backend->list( ObjectType::Data ) ), $result['stats']['packs_read'] ?? 0, 'The other packs were read.' );
+		self::assertFileDoesNotExist( $range );
+	}
+
 	public function test_a_missing_pack_with_trees_is_a_finding_and_the_check_goes_on(): void {
 		$root = array_values( $this->repository->snapshots() )[0]->tree;
 		$pack = $this->repository->load_index()->find( $root, BlobType::Tree )?->pack->hex();
@@ -929,16 +966,22 @@ final class CheckTest extends TestCase {
 		$work     = $this->work_dir();
 		$range    = $work . '/' . CheckRun::RANGE_FILE;
 		$placed   = false;
+		$pack     = '';
+		$later    = [];
 		$inner    = $this->backend;
 		$unstable = Repository::open(
 			new HookedBackend(
 				$this->backend,
-				static function ( string $method, ?ObjectType $type, string $name = '', int $offset = 0, ?int $length = null ) use ( &$placed, $range, $inner ): void {
+				static function ( string $method, ?ObjectType $type, string $name = '', int $offset = 0, ?int $length = null ) use ( &$placed, &$pack, &$later, $range, $inner ): void {
 					clearstatcache();
+					if ( $placed && ObjectType::Data === $type && $pack !== $name ) {
+						$later[] = $method . ' ' . $name;
+					}
 					// The last piece of a pack, the header and its length after the blobs; not the
 					// four bytes of the length that are read first.
 					if ( ! $placed && 'load' === $method && ObjectType::Data === $type && 4 !== $length && $offset + (int) $length === $inner->size( ObjectType::Data, $name ) && is_file( $range ) ) {
 						$placed = true;
+						$pack   = $name;
 						mkdir( $range . StreamedBody::DECODED, 0700 );
 					}
 				}
@@ -957,6 +1000,7 @@ final class CheckTest extends TestCase {
 			self::assertSame( 'The file of an earlier range of a pack cannot be removed.', $error->getMessage() );
 		}
 		self::assertTrue( $placed );
+		self::assertSame( [], $later, 'The request ended at that pack: no other pack was asked for.' );
 		self::assertSame( [], $run->result()['findings'], 'No pack is reported.' );
 		rmdir( $range . StreamedBody::DECODED );
 	}
