@@ -48,11 +48,16 @@ final class DatabaseMessagesTest extends TestCase {
 
 	#[RunInSeparateProcess]
 	public function test_a_lapsed_exchange_points_to_the_jobs_log_and_names_a_slow_host_as_one_cause_among_others(): void {
-		// The code ends an attempt as lapsed where its request stopped or was held up, and where the
-		// job's record could not be read at a renewal. Before, the hint named the host alone.
+		// The code ends an attempt as lapsed where its request stopped or was held up, also where it
+		// came and began none before the maintenance ended, and where the job's record could not be
+		// read at a renewal. The hint sends the operator to the log, which can have dropped an
+		// entry, and promises no cause there. Before, the hint named the host alone, and the message
+		// spoke only of an attempt that ended.
 		require_once dirname( __DIR__, 2 ) . '/Fixtures/WordPress/translate.php';
-		$hint = Messages::job_error( 'database_exchange_lapsed' )['hint'];
-		self::assertStringStartsWith( 'The job\'s log says why:', $hint );
+		$texts = Messages::job_error( 'database_exchange_lapsed' );
+		$hint  = $texts['hint'];
+		self::assertStringStartsWith( 'The request that was to run the table exchange came, and stopped or was held up before the exchange,', $texts['message'] );
+		self::assertStringStartsWith( 'See the job\'s log for the cause:', $hint );
 		self::assertStringContainsString( 'as on a host that holds up or ends PHP requests', $hint );
 		self::assertStringContainsString( 'the job\'s record could not be read while the site was in maintenance', $hint );
 		self::assertStringNotContainsString( 'Ask the host about it', $hint );
