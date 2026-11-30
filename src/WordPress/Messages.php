@@ -903,9 +903,16 @@ final class Messages {
 				'hint'    => __( 'It waits, with the site up, for the Restores tab open in the browser that confirmed it, or for "wp backups-for-restic tick" at a terminal, and ends by itself after 15 minutes. Open that tab, or cancel the job, then start this one.', 'backups-for-restic' ),
 			];
 		}
+		if ( 'maintenance' === $state ) {
+			return [
+				/* translators: %s: kind of job, such as "Restore database tables". */
+				'message' => sprintf( __( 'Another job is still running: "%s", which waits for the request that WordPress starts in maintenance to run its exchange of the live database tables.', 'backups-for-restic' ), self::job_type( $active->type->value ) ),
+				'hint'    => __( 'The exchange takes seconds once that request has come, and without it the maintenance for it ends after a minute. Start this job again in a minute.', 'backups-for-restic' ),
+			];
+		}
 		return [
 			/* translators: %s: kind of job, such as "Restore database tables". */
-			'message' => sprintf( __( 'Another job is still running: "%s", which is exchanging the live database tables while the site is in maintenance.', 'backups-for-restic' ), self::job_type( $active->type->value ) ),
+			'message' => sprintf( __( 'Another job is still running: "%s", whose exchange of the live database tables is under way in a request that WordPress started in maintenance.', 'backups-for-restic' ), self::job_type( $active->type->value ) ),
 			'hint'    => __( 'The exchange takes seconds. Start this job again in a minute.', 'backups-for-restic' ),
 		];
 	}
@@ -919,7 +926,7 @@ final class Messages {
 	public static function job_step( Job $job ): string {
 		return match ( DatabaseChanges::exchange( $job ) ) {
 			'waiting'     => __( 'Waiting for the Restores tab, open in the browser that confirmed the database change, or for "wp backups-for-restic tick" at a terminal to run the database exchange; the site stays up meanwhile', 'backups-for-restic' ),
-			'maintenance' => __( 'Switching the live database tables in a request that WordPress starts in maintenance', 'backups-for-restic' ),
+			'maintenance' => __( 'Waiting for the request that WordPress starts in maintenance to switch the live database tables', 'backups-for-restic' ),
 			'exchanging'  => __( 'Switching the live database tables in a request that WordPress started in maintenance, once earlier requests have ended', 'backups-for-restic' ),
 			default       => self::step( $job->step, $job->type->value ),
 		};

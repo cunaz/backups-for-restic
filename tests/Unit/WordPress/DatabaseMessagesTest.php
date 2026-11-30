@@ -83,8 +83,38 @@ final class DatabaseMessagesTest extends TestCase {
 		self::assertStringContainsString( 'which waits for the request that runs its exchange of the live database tables', $waiting['message'] );
 		self::assertStringContainsString( 'the Restores tab open in the browser that confirmed it', $waiting['hint'] );
 		self::assertStringContainsString( '15 minutes', $waiting['hint'] );
-		$exchanging = Messages::job_conflict( $job( JobType::DatabaseUndo, [ 'database_maintenance' => 1767225600.5 ] ) );
-		self::assertStringContainsString( 'is exchanging the live database tables', $exchanging['message'] );
+		// In maintenance, before a request began the attempt, the job waits for that request; once
+		// one began it, the exchange is under way. Neither says that the site is in maintenance now:
+		// the job's record of its entry can outlast the marker. Before, both said that the job was
+		// exchanging the tables while the site was in maintenance.
+		$maintenance = Messages::job_conflict( $job( JobType::DatabaseUndo, [ 'database_maintenance' => 1767225600.5 ] ) );
+		self::assertStringContainsString( 'which waits for the request that WordPress starts in maintenance to run its exchange of the live database tables', $maintenance['message'] );
+		$exchanging = Messages::job_conflict(
+			$job(
+				JobType::DatabaseUndo,
+				[
+					'database_maintenance' => 1767225600.5,
+					'database_admitted'    => 1767225600.5,
+				]
+			)
+		);
+		self::assertStringContainsString( 'whose exchange of the live database tables is under way', $exchanging['message'] );
+		foreach ( [ $maintenance, $exchanging ] as $texts ) {
+			self::assertStringNotContainsString( 'while the site is in maintenance', $texts['message'] . ' ' . $texts['hint'] );
+		}
+		self::assertSame( 'Waiting for the request that WordPress starts in maintenance to switch the live database tables', Messages::job_step( $job( JobType::DatabaseApply, [ 'database_maintenance' => 1767225600.5 ] ) ) );
+		self::assertStringStartsWith(
+			'Switching the live database tables',
+			Messages::job_step(
+				$job(
+					JobType::DatabaseApply,
+					[
+						'database_maintenance' => 1767225600.5,
+						'database_admitted'    => 1767225600.5,
+					]
+				)
+			)
+		);
 		self::assertSame( $generic, Messages::job_conflict( $job( JobType::DatabaseApply, [], 'importing_database' ) ), 'An import says nothing of waiting.' );
 		self::assertSame( $generic, Messages::job_conflict( $job( JobType::Backup, [], 'backing_up' ) ) );
 		self::assertSame( $generic, Messages::job_conflict( null ) );
