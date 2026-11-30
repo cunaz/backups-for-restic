@@ -788,12 +788,14 @@ final class CheckRun {
 	 * or whose decoding the decoder finds too large for the memory left, is hashed with its piece
 	 * but not opened. Only a pack whose hash and header are right reports such blobs, as the warning
 	 * pack_memory. PHP gives back what it keeps for reuse only when a blob would not fit otherwise,
-	 * once for each piece.
+	 * once for each piece. The private file is removed once the pack is read, and when its reading
+	 * fails; that failure is the one raised where the file cannot be removed either, and the next
+	 * request removes what is left before it downloads.
 	 *
 	 * @param string $pack Pack ID (hex).
 	 * @throws BackendException If the server cannot be reached.
 	 * @throws UnsupportedRepository If a blob is compressed and PHP lacks the zstd extension.
-	 * @throws StorageFailed With the code RangeFile::WRITE_FAILED if a piece cannot be written to the private file.
+	 * @throws StorageFailed With the code RangeFile::WRITE_FAILED if a piece cannot be written to the private file, or the file cannot be removed once the pack is read.
 	 */
 	private function verify_pack( string $pack ): void {
 		$backend = $this->repository->backend();
@@ -802,8 +804,9 @@ final class CheckRun {
 			$this->pack_missing( $pack );
 			return;
 		}
-		$memory = $this->repository->memory();
-		$file   = new RangeFile( $this->work_dir . '/' . self::RANGE_FILE );
+		$memory  = $this->repository->memory();
+		$file    = new RangeFile( $this->work_dir . '/' . self::RANGE_FILE );
+		$failure = null;
 		try {
 			[ $entries, $header_error ] = $this->pack_header( $pack, $size, $file );
 			$index                      = $this->index();
@@ -853,9 +856,20 @@ final class CheckRun {
 			}
 		} catch ( NotFound ) {
 			$this->pack_missing( $pack );
-			return;
-		} finally {
 			$file->remove();
+			return;
+		} catch ( \Throwable $error ) {
+			$failure = $error;
+		}
+		try {
+			$file->remove();
+		} catch ( \Throwable $error ) {
+			// A removal that fails after the pack's reading failed does not replace that failure;
+			// the next request removes the file before it downloads.
+			throw $failure ?? $error;
+		}
+		if ( null !== $failure ) {
+			throw $failure;
 		}
 		$this->count( 'packs_read' );
 		$this->count( 'bytes_read', $size );

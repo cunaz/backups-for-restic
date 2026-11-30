@@ -10,6 +10,7 @@ use Random\Engine\Mt19937;
 use Random\Randomizer;
 use BackupsForRestic\Backend\Backend;
 use BackupsForRestic\Backend\ObjectType;
+use BackupsForRestic\Backend\Http\StreamedBody;
 use BackupsForRestic\Crypto\ScryptParameters;
 use BackupsForRestic\Crypto\SystemRandom;
 use BackupsForRestic\Engine\Backup\BackupPlan;
@@ -855,6 +856,100 @@ final class CheckTest extends TestCase {
 		self::assertSame( [], $result['findings'] );
 		self::assertSame( count( $this->backend->list( ObjectType::Data ) ), $result['stats']['packs_read'] ?? 0 );
 		self::assertSame( [], $this->backend->list( ObjectType::Locks ) );
+	}
+
+	/**
+	 * A range's download fails, and the private file cannot be removed either, here because a
+	 * directory stands in place of the copy that a chunked answer is decoded into: the tick ends
+	 * with the transport error, which the job tries again, not with the storage error of the
+	 * removal. The next request finds the directory before it downloads and ends with that error;
+	 * once it is gone, the check goes on.
+	 */
+	public function test_a_failed_download_is_the_error_raised_where_the_private_file_cannot_be_removed_either(): void {
+		$work     = $this->work_dir();
+		$range    = $work . '/' . CheckRun::RANGE_FILE;
+		$failed   = false;
+		$unstable = Repository::open(
+			new HookedBackend(
+				$this->backend,
+				static function ( string $method, ?ObjectType $type, string $name = '', int $offset = 0 ) use ( &$failed, $range ): void {
+					clearstatcache();
+					// The first piece of a pack's blobs, downloaded into the private file.
+					if ( ! $failed && 'load' === $method && ObjectType::Data === $type && 0 === $offset && is_file( $range ) ) {
+						$failed = true;
+						mkdir( $range . StreamedBody::DECODED, 0700 );
+						throw new BackendException( 'Connection reset by peer.' );
+					}
+				}
+			),
+			$this->repository->master_key(),
+			new SystemRandom()
+		);
+		$run = CheckRun::start( $unstable, $work, $this->identity, new SystemClock(), new SystemRandom(), 100 );
+		try {
+			$run->advance( INF );
+			self::fail( 'The download fails.' );
+		} catch ( BackendException $error ) {
+			self::assertSame( 'Connection reset by peer.', $error->getMessage(), 'The transport error, which the job tries again.' );
+		}
+		self::assertTrue( $failed );
+		self::assertDirectoryExists( $range . StreamedBody::DECODED, 'The removal failed.' );
+		$run = CheckRun::resume( $unstable, $work, $this->identity, new SystemClock() );
+		try {
+			$run->advance( INF );
+			self::fail( 'The directory is still there.' );
+		} catch ( StorageFailed $error ) {
+			self::assertSame( RangeFile::WRITE_FAILED, JobError::from_throwable( $error )->code );
+			self::assertSame( 'The file of an earlier range of a pack cannot be removed.', $error->getMessage() );
+		}
+		rmdir( $range . StreamedBody::DECODED );
+		$run = CheckRun::resume( $unstable, $work, $this->identity, new SystemClock() );
+		while ( ! $run->advance( INF ) ) {
+			continue;
+		}
+		self::assertSame( [], $run->result()['findings'] );
+		self::assertFileDoesNotExist( $range );
+	}
+
+	/**
+	 * A pack is read and verified, and only then its private file cannot be removed, here because
+	 * a directory stands in place of the copy that a chunked answer is decoded into: the request
+	 * ends with the storage error of the file, as a failed removal always did.
+	 */
+	public function test_a_private_file_that_cannot_be_removed_once_the_pack_is_read_ends_the_request_as_a_storage_error(): void {
+		$work     = $this->work_dir();
+		$range    = $work . '/' . CheckRun::RANGE_FILE;
+		$placed   = false;
+		$inner    = $this->backend;
+		$unstable = Repository::open(
+			new HookedBackend(
+				$this->backend,
+				static function ( string $method, ?ObjectType $type, string $name = '', int $offset = 0, ?int $length = null ) use ( &$placed, $range, $inner ): void {
+					clearstatcache();
+					// The last piece of a pack, the header and its length after the blobs; not the
+					// four bytes of the length that are read first.
+					if ( ! $placed && 'load' === $method && ObjectType::Data === $type && 4 !== $length && $offset + (int) $length === $inner->size( ObjectType::Data, $name ) && is_file( $range ) ) {
+						$placed = true;
+						mkdir( $range . StreamedBody::DECODED, 0700 );
+					}
+				}
+			),
+			$this->repository->master_key(),
+			new SystemRandom()
+		);
+		$run = CheckRun::start( $unstable, $work, $this->identity, new SystemClock(), new SystemRandom(), 100 );
+		try {
+			while ( ! $run->advance( INF ) ) {
+				continue;
+			}
+			self::fail( 'The file cannot be removed.' );
+		} catch ( StorageFailed $error ) {
+			self::assertSame( RangeFile::WRITE_FAILED, JobError::from_throwable( $error )->code, 'The disk of the site, not damage of the pack.' );
+			self::assertSame( 'The file of an earlier range of a pack cannot be removed.', $error->getMessage() );
+		}
+		self::assertTrue( $placed );
+		self::assertSame( [], $run->result()['findings'], 'No pack is reported.' );
+		rmdir( $range . StreamedBody::DECODED );
 	}
 
 	public function test_a_first_call_that_cannot_list_the_index_files_keeps_a_lock_the_run_knows(): void {

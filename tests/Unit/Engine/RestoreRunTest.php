@@ -3,6 +3,7 @@ declare( strict_types=1 );
 
 namespace BackupsForRestic\Tests\Unit\Engine;
 
+use BackupsForRestic\Backend\Http\StreamedBody;
 use BackupsForRestic\Backend\ObjectType;
 use BackupsForRestic\Crypto\ScryptParameters;
 use BackupsForRestic\Crypto\Cipher;
@@ -484,6 +485,24 @@ final class RestoreRunTest extends TestCase {
 		return Repository::open( new HookedBackend( $this->backend, $hook ), $this->repository->master_key(), new SystemRandom() );
 	}
 
+	/**
+	 * A hook that puts a directory in place of the copy that a chunked answer is decoded into,
+	 * once a range goes into the private file: the file can then not be removed.
+	 *
+	 * @param bool $placed Set once the directory is there.
+	 * @return \Closure(string, ?ObjectType): void
+	 */
+	private function blocking_removal( bool &$placed ): \Closure {
+		$range = $this->range_file();
+		return static function ( string $method, ?ObjectType $type ) use ( $range, &$placed ): void {
+			clearstatcache();
+			if ( ! $placed && 'load' === $method && ObjectType::Data === $type && is_file( $range ) ) {
+				$placed = true;
+				mkdir( $range . StreamedBody::DECODED, 0700 );
+			}
+		};
+	}
+
 	public function test_each_range_goes_into_an_owner_only_file_in_the_working_directory(): void {
 		$range = $this->range_file();
 		$seen  = [];
@@ -518,6 +537,48 @@ final class RestoreRunTest extends TestCase {
 			self::assertFileDoesNotExist( $this->range_file() );
 		}
 		self::assertSame( [], $this->backend->list( ObjectType::Locks ) );
+	}
+
+	/**
+	 * A step fails, and the private file cannot be removed either: the step's failure is the one
+	 * raised, not the storage error of the removal, and the lock is released; the next request
+	 * removes what is left before it downloads.
+	 */
+	public function test_a_failed_step_is_the_error_raised_where_the_private_file_cannot_be_removed_either(): void {
+		$placed = false;
+		$run    = $this->planned( repository: $this->hooked( $this->blocking_removal( $placed ) ) );
+		$this->damage_data_blobs();
+		try {
+			$run->advance( INF );
+			self::fail( 'A damaged blob ends the step.' );
+		} catch ( AuthenticationFailed ) {
+			self::assertTrue( $placed );
+			self::assertDirectoryExists( $this->range_file() . StreamedBody::DECODED, 'The removal failed.' );
+		}
+		self::assertSame( [], $this->backend->list( ObjectType::Locks ) );
+	}
+
+	/**
+	 * The restore completes, and only then its private file cannot be removed: the request ends
+	 * with the storage error of the file, as a failed removal always did, and the lock is
+	 * released; once the file can go, the next request completes.
+	 */
+	public function test_a_private_file_that_cannot_be_removed_once_the_restore_completed_ends_the_request_as_a_storage_error(): void {
+		$placed = false;
+		$run    = $this->planned( repository: $this->hooked( $this->blocking_removal( $placed ) ) );
+		try {
+			$run->advance( INF );
+			self::fail( 'The file cannot be removed.' );
+		} catch ( StorageFailed $error ) {
+			self::assertSame( RangeFile::WRITE_FAILED, JobError::from_throwable( $error )->code );
+			self::assertSame( 'The file of an earlier range of a pack cannot be removed.', $error->getMessage() );
+		}
+		self::assertTrue( $placed );
+		self::assertSame( 'complete', $run->progress()['phase'] );
+		self::assertSame( [], $this->backend->list( ObjectType::Locks ) );
+		rmdir( $this->range_file() . StreamedBody::DECODED );
+		self::assertTrue( RestoreRun::resume( $this->repository, $this->work, $this->clock )->advance( 0.0 ) );
+		self::assertFileDoesNotExist( $this->range_file() );
 	}
 
 	public function test_a_link_in_place_of_the_private_file_is_removed_by_the_next_download_and_not_followed(): void {
