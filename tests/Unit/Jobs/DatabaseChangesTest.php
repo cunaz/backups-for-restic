@@ -2078,6 +2078,16 @@ final class DatabaseChangesTest extends TestCase {
 		$kept = $this->jobs->get( $job->id );
 		self::assertNotNull( $kept, 'The job that names the tables is still there.' );
 		self::assertArrayNotHasKey( 'database_left_done', $kept->data );
+		// An administrator lets them go with the mark, by the digest that the list shows, although
+		// nothing says where they are; then they are listed no more. Before, the test showed only
+		// that the expiry kept them.
+		$changes = $this->changes( $this->server() );
+		$listed  = $changes->left_listed();
+		self::assertCount( 1, $listed );
+		self::assertSame( [ $job->id, '', '', [ $table ] ], [ $listed[0]['job'], $listed[0]['database'], $listed[0]['server'], $listed[0]['tables'] ] );
+		self::assertSame( $listed[0], $changes->left_done( $job->id, 9, 'rest', $listed[0]['digest'] ) );
+		self::assertSame( [ 9, 'rest' ], [ $this->jobs->get( $job->id )?->data['database_left_done']['user'] ?? null, $this->jobs->get( $job->id )?->data['database_left_done']['via'] ?? null ] );
+		self::assertSame( [], $changes->left_listed() );
 		// While the binding is still there, its place is the binding's.
 		$job->data['database_owner'] = self::binding( str_repeat( 'a', 32 ) );
 		self::assertSame(
