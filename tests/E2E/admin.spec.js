@@ -442,6 +442,211 @@ test( 'a selected snapshot file can be staged and downloaded', async ( { page } 
 	expect( downloads[ 'Download restore report' ].toString() ).toContain( 'license.txt' );
 } );
 
+// As in assets/js/admin.js: the page looks for the job of a confirmation whose answer was lost
+// again POLL_MS after each lookup that got no list of jobs, for at most LOOKUP_MS.
+const POLL_MS = 3000;
+const LOOKUP_MS = 11 * 60 * 1000;
+const isLiveApply = ( requestURL ) => /\/restores\/[^/?&]+\/apply(?:[?&]|$)/.test( decodeURIComponent( requestURL.href ) );
+const isJobLookup = ( requestURL ) => /\/backups-for-restic\/v1\/(?:status|jobs)(?:[?&]|$)/.test( decodeURIComponent( requestURL.href ) );
+// What WordPress answers while a job keeps the site in maintenance (wp_maintenance()).
+const MAINTENANCE_PAGE = '<!DOCTYPE html><html><head><title>Maintenance</title></head><body><p>Briefly unavailable for scheduled maintenance. Check back in a minute.</p></body></html>';
+
+/**
+ * Fills in the confirmation of a reviewed live change and sends it.
+ *
+ * @param {import('@playwright/test').Locator} form     Card with the review.
+ * @param {string}                             label    Label of the button that confirms.
+ * @param {string}                             address  The site address as typed.
+ * @param {string}                             password The WordPress password as typed.
+ */
+async function confirmLiveChange( form, label, address, password ) {
+	await form.getByLabel( 'I have reviewed these changes to the live site.' ).check();
+	await form.getByLabel( 'Type the site address to confirm' ).fill( address );
+	await form.getByLabel( 'Your WordPress password' ).fill( password );
+	await form.getByRole( 'button', { name: label, exact: true } ).click();
+}
+
+/**
+ * Holds a live file job in its maintenance: a process of its own takes the runner lock as soon
+ * as the job's marker appears, which the test looks for every millisecond. The tick that entered
+ * maintenance ends and gives the lock to that process, and the tick after it finds the lock
+ * taken, which is no reason to chain another: the job stays in maintenance until release().
+ * `held` says whether the process held the lock within 30 seconds.
+ *
+ * @return {{held: Promise<boolean>, release: () => Promise<void>}} The holder.
+ */
+function holdMaintenance() {
+	const lock = path.join( siteRoot(), 'wp-content/backups-for-restic/runner.lock' );
+	const marker = path.join( siteRoot(), '.maintenance' );
+	const holder = spawn( 'php', [ '-r', '$lock = fopen( $argv[1], "c" ); if ( false === $lock || false === fgets( STDIN ) || ! flock( $lock, LOCK_EX ) ) { exit( 1 ); } echo "held\n"; fgets( STDIN );', lock ], { stdio: [ 'pipe', 'pipe', 'inherit' ] } );
+	const ended = new Promise( ( resolve ) => holder.once( 'close', resolve ) );
+	let bound;
+	const held = Promise.race( [
+		new Promise( ( resolve ) => {
+			holder.stdout.setEncoding( 'utf8' );
+			holder.stdout.on( 'data', ( data ) => data.includes( 'held' ) && resolve( true ) );
+		} ),
+		ended.then( () => false ),
+		new Promise( ( resolve ) => {
+			bound = setTimeout( () => resolve( false ), 30 * 1000 );
+		} ),
+	] );
+	let watch = null;
+	const look = () => {
+		if ( fs.existsSync( marker ) ) {
+			watch = null;
+			holder.stdin.write( 'take\n' );
+		} else {
+			watch = setTimeout( look, 1 );
+		}
+	};
+	look();
+	return {
+		held,
+		async release() {
+			clearTimeout( watch );
+			clearTimeout( bound );
+			holder.stdin.end();
+			await ended;
+		},
+	};
+}
+
+/**
+ * Lets a live file job go on to its end through its own control requests, as the page that
+ * confirmed it does with the control token of the answer: each one is admitted in maintenance
+ * and advances the job.
+ *
+ * @param {import('@playwright/test').Page} page Page.
+ * @param {string}                          url  Site address.
+ * @param {Object}                          job  The job's `id`, its control `token` and the REST `nonce`.
+ */
+async function finishLiveJob( page, url, job ) {
+	await expect.poll( async () => {
+		const answered = await page.request.get( url + '/index.php?rest_route=' + encodeURIComponent( '/backups-for-restic/v1/jobs/' + job.id ), {
+			headers: { 'x-wp-nonce': job.nonce, 'x-backups-for-restic-control': job.token },
+		} );
+		return 200 === answered.status() ? ( await answered.json() ).job.state : answered.status();
+	}, { message: 'the job ends', timeout: 60 * 1000, intervals: [ 1000 ] } ).toBe( 'succeeded' );
+}
+
+test( 'a confirmation whose answer was lost and whose lookups get no list of jobs stops looking after LOOKUP_MS and says so', async ( { page } ) => {
+	// The confirmation does not reach the server, and every request for the status or the jobs
+	// gets WordPress's maintenance page. On the page's clock, the page looks again POLL_MS after
+	// each lookup until LOOKUP_MS after the first, and offers nothing meanwhile; then it says that
+	// it could not read the list of jobs, offers the page again and sends nothing more. Before, it
+	// said after its first lookup that no job of the confirmation was listed.
+	await page.clock.install();
+	await page.route( '**/*', ( route ) => route.fallback() );
+	await openBackups( page, 'restores' );
+	const staged = page.locator( 'section.bfr-card' ).filter( { hasText: 'Download ZIP' } );
+	const file = siteRoot() + '/license.txt';
+	const original = fs.readFileSync( file );
+	const url = new URL( page.url() ).origin;
+	const lookups = [];
+	const jobLists = () => lookups.filter( ( route ) => 'jobs' === route ).length;
+	try {
+		fs.writeFileSync( file, 'Changed before a confirmation whose request is lost.\n' );
+		await staged.getByText( 'Restore files to the live site', { exact: true } ).click();
+		await staged.getByRole( 'button', { name: 'Preview live file changes' } ).click();
+		await expect( staged.getByRole( 'cell', { name: 'Replace file', exact: true } ) ).toBeVisible();
+		await page.route( isLiveApply, ( route ) => route.abort( 'connectionreset' ), { times: 1 } );
+		await page.route( isJobLookup, ( route ) => {
+			lookups.push( decodeURIComponent( route.request().url() ).includes( '/v1/jobs' ) ? 'jobs' : 'status' );
+			return route.fulfill( { status: 503, contentType: 'text/html; charset=UTF-8', body: MAINTENANCE_PAGE } );
+		} );
+		await pauseClock( page );
+		await confirmLiveChange( staged, 'Apply to live site', url, ADMIN.password );
+		await expect.poll( jobLists ).toBe( 1 );
+		await expect( staged ).toContainText( 'This page asks again every few seconds and offers nothing meanwhile.' );
+		await expect( staged.getByRole( 'button', { name: 'Apply to live site', exact: true } ) ).toBeDisabled();
+		// Not before POLL_MS, and then once every POLL_MS, until the lookup that begins at the bound.
+		await page.clock.runFor( POLL_MS - 1 );
+		expect( jobLists() ).toBe( 1 );
+		await page.clock.runFor( 1 );
+		await expect.poll( jobLists ).toBe( 2 );
+		for ( let lookup = 3; lookup <= ( LOOKUP_MS / POLL_MS ) + 1; lookup++ ) {
+			await page.clock.runFor( POLL_MS );
+			await expect.poll( jobLists, { intervals: [ 10 ] } ).toBe( lookup );
+		}
+		await expect( staged ).toContainText( 'this page could not read the list of jobs since then, so it cannot tell whether the confirmation started a job' );
+		await expect( staged ).not.toContainText( 'no job of this confirmation is listed' );
+		await expect( staged.getByRole( 'link', { name: 'Load this page again' } ) ).toHaveAttribute( 'href', page.url() );
+		await expect( staged.getByRole( 'button', { name: 'Apply to live site', exact: true } ) ).toBeEnabled();
+		// Each lookup asked for the status and then for the jobs, and the page asks no more.
+		expect( lookups ).toHaveLength( 2 * ( ( LOOKUP_MS / POLL_MS ) + 1 ) );
+		await page.clock.runFor( LOOKUP_MS );
+		await page.evaluate( () => 0 );
+		expect( lookups ).toHaveLength( 2 * ( ( LOOKUP_MS / POLL_MS ) + 1 ) );
+	} finally {
+		fs.writeFileSync( file, original );
+	}
+} );
+
+test( 'a confirmation whose answer was lost looks again while its job keeps the site in maintenance and follows the job once that has ended', async ( { page } ) => {
+	// The server accepts the confirmation, and a proxy answers with an error page of its own, as
+	// in the test of live apply and undo below. Here the job is held in its maintenance, in which
+	// WordPress answers each request of the page with its maintenance page: the page has no control
+	// token, which came with the lost answer. The page looks again POLL_MS after each lookup and
+	// follows the job once the maintenance has ended. Before, it said after its first lookup that
+	// no job of the confirmation was listed and asked no more, as in CI on 2026-11-30.
+	await page.route( '**/*', ( route ) => route.fallback() );
+	await openBackups( page, 'restores' );
+	const staged = page.locator( 'section.bfr-card' ).filter( { hasText: 'Download ZIP' } );
+	const file = siteRoot() + '/license.txt';
+	const original = fs.readFileSync( file );
+	const url = new URL( page.url() ).origin;
+	const answers = [];
+	page.on( 'response', ( response ) => {
+		if ( isJobLookup( new URL( response.url() ) ) ) {
+			answers.push( response.status() );
+		}
+	} );
+	let maintenance = null;
+	try {
+		fs.writeFileSync( file, 'Changed before an apply whose answer is lost.\n' );
+		await staged.getByText( 'Restore files to the live site', { exact: true } ).click();
+		await staged.getByRole( 'button', { name: 'Preview live file changes' } ).click();
+		await expect( staged.getByRole( 'cell', { name: 'Replace file', exact: true } ) ).toBeVisible();
+		maintenance = holdMaintenance();
+		let job = null;
+		let held = false;
+		await page.route( isLiveApply, async ( route ) => {
+			const nonce = route.request().headers()[ 'x-wp-nonce' ];
+			const response = await route.fetch();
+			const answer = await response.json();
+			// route.fetch() keeps the cookies of the answer in the browser, the control cookie among
+			// them, which a lost answer does not bring.
+			await page.context().clearCookies( { name: 'bfr_file_control' } );
+			held = await maintenance.held;
+			job = { id: answer.job.id, token: answer.control_token, nonce };
+			await route.fulfill( { status: 504, contentType: 'text/html', body: '<html><body>Gateway Timeout</body></html>' } );
+		}, { times: 1 } );
+		await confirmLiveChange( staged, 'Apply to live site', url, ADMIN.password );
+		await expect.poll( () => job, { message: 'the server accepts the confirmation and starts a job', timeout: 60 * 1000 } ).not.toBeNull();
+		expect( held, 'the job is held in its maintenance' ).toBe( true );
+		// Two lookups, each of the status and of the jobs, get WordPress's maintenance page.
+		await expect.poll( () => answers.filter( ( status ) => 503 === status ).length, { message: 'the page looks again', timeout: 30 * 1000 } ).toBeGreaterThanOrEqual( 4 );
+		await expect( staged ).toContainText( 'This page asks again every few seconds and offers nothing meanwhile.' );
+		expect( new URL( page.url() ).searchParams.get( 'job' ) ).toBeNull();
+		// The maintenance ends: the lock goes, and the job's own control requests take it to its end.
+		await maintenance.release();
+		await finishLiveJob( page, url, job );
+		await expect( page, 'the page follows the job once the site answers' ).toHaveURL( ( current ) => job.id === current.searchParams.get( 'job' ), { timeout: 30 * 1000 } );
+		await expect( notice( page, 'success', 'Finished successfully.' ) ).toBeVisible( { timeout: 120 * 1000 } );
+		// The apply is undone, so that the tests after this one find no apply of it to undo.
+		const undo = page.locator( 'section.bfr-card' ).filter( { hasText: 'Preview undo' } );
+		await undo.getByRole( 'button', { name: 'Preview undo' } ).click();
+		await confirmLiveChange( undo, 'Undo live file changes', url, ADMIN.password );
+		await expect( notice( page, 'success', 'The apply is fully undone' ) ).toBeVisible( { timeout: 120 * 1000 } );
+	} finally {
+		if ( maintenance ) {
+			await maintenance.release();
+		}
+		fs.writeFileSync( file, original );
+	}
+} );
+
 test( 'live apply and undo require a current preview and confirmation', async ( { page } ) => {
 	// Request interception stays on for the whole test. When the last route of a page ends,
 	// used up or removed, Playwright switches interception off, and a request that the page
