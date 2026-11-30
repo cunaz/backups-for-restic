@@ -257,6 +257,9 @@ final class RangeFileTest extends TestCase {
 	 * writer: the type is told from lstat() first.
 	 */
 	public function test_a_fifo_in_place_of_the_downloaded_file_is_refused_without_waiting_for_a_writer(): void {
+		if ( ! function_exists( 'posix_mkfifo' ) ) {
+			self::markTestSkipped( 'The POSIX extension is not loaded.' );
+		}
 		$file = new RangeFile( $this->path );
 		self::assert_refused(
 			fn () => $file->load(
