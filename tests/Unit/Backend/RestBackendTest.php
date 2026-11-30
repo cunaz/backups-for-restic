@@ -388,8 +388,9 @@ final class RestBackendTest extends TestCase {
 	/**
 	 * For the rest of an object from an offset no length tells what the answer holds: only a
 	 * partial answer (206) is one, a 200 is the whole object, and a value of Content-Range names an
-	 * interval as long as the body that, where it gives the object's length, ends at its last
-	 * byte. A partial answer without the header is taken as before.
+	 * interval that does not end before it starts, as long as the body, and that, where it gives
+	 * the object's length, ends at its last byte. A partial answer without the header is taken as
+	 * before.
 	 */
 	public function test_the_rest_of_an_object_is_taken_only_from_a_partial_answer_that_names_it(): void {
 		$rest = str_repeat( 'r', 15904 );
@@ -421,6 +422,8 @@ final class RestBackendTest extends TestCase {
 			'bytes 4096-19999/30000' => $rest,
 			'bytes 4096-19999/*'     => substr( $rest, 1 ),
 			'bytes 4096-4095/20000'  => '',
+			// As long as the empty body, but ending before it starts: no interval of RFC 9110.
+			'bytes 4096-4095/*'      => '',
 		] as $named => $body ) {
 			self::assertSame(
 				[

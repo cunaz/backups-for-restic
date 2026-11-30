@@ -229,8 +229,9 @@ final class RestBackend implements Backend {
 	 * the answer. A value in no such form tells nothing, and an answer whose values all are so is
 	 * judged as one without the header, by its length. For the rest of an object from an offset,
 	 * where no length tells, only a partial answer (206) is one, as a 200 is the whole object, and
-	 * a value names an interval as long as the body that, where it gives the object's length, ends
-	 * at its last byte: a server may send less than the rest. An answer that names the range and
+	 * a value names an interval that does not end before it starts, as long as the body, and that,
+	 * where it gives the object's length, ends at its last byte: a server may send less than the
+	 * rest. An answer that names the range and
 	 * holds other bytes is told by a restore when its blobs are opened, and by a check by the
 	 * pack's hash.
 	 *
@@ -258,7 +259,7 @@ final class RestBackend implements Backend {
 			}
 			$first = (int) $parts[1];
 			$last  = (int) $parts[2];
-			$right = $first === $offset && ( null === $length
+			$right = $first === $offset && $last >= $first && ( null === $length
 				? $last - $first + 1 === $received && ( '*' === $parts[3] || $last === (int) $parts[3] - 1 )
 				: $last === $offset + $length - 1 );
 			if ( ! $right ) {
