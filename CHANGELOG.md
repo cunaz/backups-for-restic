@@ -299,9 +299,10 @@ All notable changes are documented here. The format follows
   the request that WordPress starts in maintenance until that request began the exchange. The
   maintenance gate decides when WordPress boots a
   request: a later look at the marker, as WordPress's fatal error handler takes at the end of
-  every request, admits nothing. A session that stays still ends the job after five attempts,
-  and the wait for earlier requests has its whole minute however late in the window the
-  request comes. A request whose exchange may have committed and failed afterwards, as after a
+  every request, admits nothing. A session that stays still ends the job after its first
+  attempt and five more, each in a maintenance of its own after a back-off of 30 seconds,
+  doubling, and the wait for earlier requests has its whole minute however late in the window
+  the request comes. A request whose exchange may have committed and failed afterwards, as after a
   lost reply, drops what it cached of the options, so that it writes no cron array of the
   earlier database back. A capability that only a regular plugin or the theme grants the
   confirming administrator now stops the job at the exchange, as for a file change.
