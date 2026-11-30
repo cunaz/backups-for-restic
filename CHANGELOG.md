@@ -449,10 +449,12 @@ All notable changes are documented here. The format follows
   behind a proxy that timed out, the Restores tab looks for the job that it may have started
   again while it gets no list of jobs, every three seconds for up to eleven minutes: while that
   job keeps the site in maintenance, WordPress answers each request of the page with its
-  maintenance page, since the page's control token came with the lost answer. The tab follows
-  the job once the site answers, and where no lookup gets the list, it says that it could not
-  read the list of jobs and that the change may have been started. Before, it looked once and
-  then said that no job of the confirmation was listed, although the job was running.
+  maintenance page, since the page's control token came with the lost answer. A lookup that has
+  not answered within thirty seconds is given up and the next one sent. The tab follows the
+  job once the site answers; where no lookup gets the list before the end, it says that it
+  could not read the list of jobs and that the change may have been started, and an answer that
+  comes later changes nothing. Before, it looked once and then said that no job of the
+  confirmation was listed, although the job was running.
 - The review and the discard of a database binding answer what is the case: a binding that was
   discarded already, one whose job or undo has not ended, a server that reports no server UUID,
   a damaged record and an unreadable job document each have a code and text of their own, and a

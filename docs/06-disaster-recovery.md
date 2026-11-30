@@ -75,7 +75,15 @@ The site records each delivery. Store the file with the other offline recovery m
    **Preview live file changes**. Read the actions and live paths. A site administrator
    who can update WordPress core can acknowledge the preview, type the site's address and
    enter their WordPress password to apply the files. The site's file modification policy
-   must permit this operation. A large selection gets a background preview. Keep the tab
+   must permit this operation. If the answer to the confirmation does not arrive, for example
+   because a proxy timed out, the page looks for the job that it may have started and follows
+   it; while that job keeps the site in maintenance, the page asks again every few seconds, for
+   up to eleven minutes. If the page then says that it could not read the list of jobs, the
+   change may have run: once the site answers again (until then it shows WordPress's
+   maintenance page), load the page again or look at the **Logs** tab, where every job is
+   listed, and confirm again only if no job of that confirmation is listed. The same holds for
+   the undo and for a database exchange. A large selection gets a background preview. Keep
+   the tab
    open to advance it, or reopen the preview in the same tab to resume. Use **Next file
    changes** and **Previous file changes** to inspect the pages. A single review accepts
    up to one million entries. Stage larger selections as separate restore jobs. A finished

@@ -491,9 +491,9 @@ on one site, without retries:
   reading that never answers holds the next one for thirty seconds; a refusal of access ends the
   readings; ten failed readings in a row end them with what to do; and a list of bindings that
   answers after a newer reading failed is shown, with the outcome of the discard. These tests,
-  the one of an older answer of the list of database changes and the one of a lookup that gets
-  no list of jobs (below), install Playwright's clock before the page opens and pause it where
-  it stands before they confirm (`pauseClock()`).
+  the one of an older answer of the list of database changes and those of the lookup for the
+  job of a lost confirmation (below), install Playwright's clock before the page opens and pause
+  it where it stands before they confirm (`pauseClock()`).
   Until the pause arrives, the clock runs on in real time and catches up whenever the page
   reads it or one of its timers comes due, so a pause one millisecond after the test's reading
   can come too late; Playwright refuses it, but has stopped the clock by then. The test then
@@ -508,9 +508,13 @@ exercise rejected and accepted live-file confirmations, a stale preview, undo an
 deletion. After a confirmation whose answer is lost, the page looks for the job again while
 its lookups get no list of jobs: once while the apply keeps the site in maintenance, which a
 process of the test holds there with the runner lock from the moment the marker appears, until
-the page follows the job when the maintenance has ended; and once on the page's clock, where
-every lookup gets WordPress's maintenance page, until the page says after eleven minutes that
-it could not read the list of jobs and asks no more. The two-installation test uses a second
+the page follows the job when the maintenance has ended; and on the page's clock, where every
+lookup gets WordPress's maintenance page, until the page says after eleven minutes that it
+could not read the list of jobs and asks no more, also where the last lookup before that fails
+only a second before it. On the page's clock too: where no lookup ever answers, each is given
+up after thirty seconds and the next one sent, up to the same end; an answer that comes after
+that end changes nothing, even where the page cannot abort its request; and a list without a
+job of the confirmation ends the search at once. The two-installation test uses a second
 real WordPress, database, URL and content
 directory, created for that test from the same package. Where the database exchange is
 expected, its review must say what the exchange keeps from the site and that roles, plugins

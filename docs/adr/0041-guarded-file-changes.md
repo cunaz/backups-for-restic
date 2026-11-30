@@ -424,7 +424,16 @@ A native tmpfs capacity test used a 1,292,345,344-byte sparse live file occupyin
   finished, a control that inspects the live site again, and the confirmation, which the
   worker checks entry by entry against the live site in any case. A confirmation whose
   answer is lost or is no JSON is looked for by its job's type and the time of the review
-  (`reviewed_at`), and followed if it started.
+  (`reviewed_at`), and followed if it started. A lookup that gets no list of jobs is no
+  answer about the job: while the job keeps the site in maintenance, WordPress answers the
+  page with its maintenance page, since the control token came with the lost answer. The page
+  looks again three seconds after each such lookup, gives up a lookup that has not answered
+  within thirty seconds, and stops eleven minutes after the first: WordPress honours a file
+  job's marker for ten minutes after its last renewal, a database exchange keeps the site in
+  maintenance for about two, and one minute is to spare. Then it says that it could not read
+  the list of jobs, that the change may have been started and to load the page again, and a
+  lookup still under way changes nothing. Before, the page looked once and said that no job of
+  the confirmation was listed, although its job held the site in maintenance.
 - The index of names of a folder with more than 2,048 names, which a background review and the
   apply's check before maintenance keep, holds one reading of the folder during which the
   folder did not change. The index starts again whenever a lookup finds that the folder's
