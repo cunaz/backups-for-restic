@@ -503,13 +503,33 @@ function holdMaintenance() {
 		}
 	};
 	look();
+	// Whether the process has ended within the given seconds.
+	const gone = ( seconds ) => {
+		let timer;
+		return Promise.race( [
+			ended.then( () => true ),
+			new Promise( ( resolve ) => {
+				timer = setTimeout( () => resolve( false ), seconds * 1000 );
+			} ),
+		] ).finally( () => clearTimeout( timer ) );
+	};
 	return {
 		held,
+		// A process that holds the lock, or still waits for the word to take it, ends when its input
+		// closes. One that waits in flock() for a lock that a tick keeps does not: it is terminated
+		// after five seconds, and killed if it is still there five seconds later, so that the test's
+		// clean-up always runs.
 		async release() {
 			clearTimeout( watch );
 			clearTimeout( bound );
 			holder.stdin.end();
-			await ended;
+			if ( ! await gone( 5 ) ) {
+				holder.kill( 'SIGTERM' );
+				if ( ! await gone( 5 ) ) {
+					holder.kill( 'SIGKILL' );
+					await ended;
+				}
+			}
 		},
 	};
 }
