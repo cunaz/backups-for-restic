@@ -637,6 +637,9 @@ final class AccessTest extends TestCase {
 			// names no digest covers nothing that the list showed.
 			[ $status, $error ] = self::unless_busy( static fn (): array => TestSite::api( 'POST', $route, [] ), 'database_discarded_busy' );
 			self::assertSame( [ 409, 'backups_for_restic_database_left_changed' ], [ $status, $error['code'] ?? null ] );
+			// The hint names that case too. Before, it said only that the cleanup named more tables
+			// or that their database or server changed, which is not what happened here.
+			self::assertStringContainsString( 'or the mark named no digest of the list, as a script or a page from before an update may send it.', $error['data']['hint'] ?? '' );
 			// The cleanup names another table after the list was read: the mark of what the list
 			// showed is refused, and both stay listed. Before, it let go of both.
 			TestSite::database_binding(

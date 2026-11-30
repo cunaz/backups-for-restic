@@ -474,7 +474,7 @@ final class Messages {
 			],
 			'database_left_changed' => [
 				'message' => __( 'The private tables that this database restore lists are no longer those that were shown, so nothing was marked.', 'backups-for-restic' ),
-				'hint'    => __( 'Its cleanup named more tables after they were listed, or the database or the server that holds them changed. Check the tables as they are listed now, then mark them again: the Restores tab reads the list again by itself, and "wp backups-for-restic database-left" prints it with its new digest.', 'backups-for-restic' ),
+				'hint'    => __( 'Its cleanup named more tables after they were listed, the database or the server that holds them changed, or the mark named no digest of the list, as a script or a page from before an update may send it. Check the tables as they are listed now, then mark them again: the Restores tab reads the list again by itself, and "wp backups-for-restic database-left" prints it with its new digest.', 'backups-for-restic' ),
 			],
 			'database_discard_unexpected' => [
 				'message' => __( 'An unexpected error stopped the review or the discard of this binding, so the binding was not discarded.', 'backups-for-restic' ),
