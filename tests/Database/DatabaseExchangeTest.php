@@ -382,7 +382,7 @@ final class DatabaseExchangeTest extends TestCase {
 				return [ $said, '' ];
 			}
 			$said .= $line;
-			if ( 1 === preg_match( '/\Areached (before|after|waiting)\n\z/', $line, $reached ) ) {
+			if ( 1 === preg_match( '/\Areached (before|after|waiting|look|touched)\n\z/', $line, $reached ) ) {
 				return [ $said, $reached[1] ];
 			}
 		}
@@ -495,10 +495,10 @@ final class DatabaseExchangeTest extends TestCase {
 	 *
 	 * @return array{changes:DatabaseChanges,runner:Runner,jobs:JobStore,staging:Staging,clock:FrozenClock,source:Job,files:string,site:string}
 	 */
-	private function services( ?SessionDrain $drain = null, ?\Closure $refresh = null, ?\Closure $connection = null, ?\Closure $capabilities = null, ?\Closure $admitted = null, ?\Closure $copy = null, ?\Closure $installed = null, ?\Closure $policy = null, ?\Closure $driver = null, ?\Closure $chain = null, ?\Closure $missed = null, ?\Closure $requests = null, ?\Closure $maintenance_clock = null ): array {
+	private function services( ?SessionDrain $drain = null, ?\Closure $refresh = null, ?\Closure $connection = null, ?\Closure $capabilities = null, ?\Closure $admitted = null, ?\Closure $copy = null, ?\Closure $installed = null, ?\Closure $policy = null, ?\Closure $driver = null, ?\Closure $chain = null, ?\Closure $missed = null, ?\Closure $requests = null, ?\Closure $maintenance_clock = null, ?\Closure $observer = null ): array {
 		$clock   = new FrozenClock();
 		$random  = new SystemRandom();
-		$jobs    = new JobStore( $this->directory . '/jobs', new Redactor(), $random );
+		$jobs    = new JobStore( $this->directory . '/jobs', new Redactor(), $random, $observer );
 		$staging = new Staging( $this->directory . '/restores', $jobs, $clock );
 		$source  = $jobs->create( JobType::Restore, 'manual', $clock->seconds - 1, [ 'snapshot' => str_repeat( 'a', 64 ) ] );
 		$root    = $this->directory . '/restores/' . $source->id;
@@ -4133,15 +4133,20 @@ final class DatabaseExchangeTest extends TestCase {
 
 	public function test_a_job_that_cannot_be_read_at_the_first_renewal_ends_the_attempt_counted_and_the_site_leaves_maintenance_at_once(): void {
 		$this->mysql_only();
-		// The same at the attempt's first renewal, between the runner's reading of the job and the
-		// step's own: the attempt is counted and leaves its maintenance as at any later renewal.
+		// The same at the attempt's first renewal, between the attempt's save that it began and the
+		// renewal's own reading of the job: the attempt is counted and leaves its maintenance as at
+		// any later renewal.
 		$store         = new \ArrayObject();
 		$services      = $this->services(
-			admitted: static function ( string $id ) use ( $store ): bool {
-				if ( isset( $store['file'] ) && ! isset( $store['broken'] ) ) {
-					$store['broken'] = file_put_contents( $store['file'], '{' );
+			observer: static function ( string $what, string $path ) use ( $store ): void {
+				if ( 'rename' !== $what || ( $store['file'] ?? null ) !== $path || isset( $store['broken'] ) ) {
+					return;
 				}
-				return true;
+				$saved = json_decode( (string) file_get_contents( $path ), true );
+				if ( isset( $saved['data']['database_admitted'] ) ) {
+					// The save that says that the attempt began is in place: the document breaks.
+					$store['broken'] = file_put_contents( $path, '{' );
+				}
 			}
 		);
 		$job           = self::in_maintenance( $services );
@@ -4278,6 +4283,61 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertNotContains( 'The database exchange ran in a request that WordPress started in maintenance.', array_column( $services['jobs']->log( $after )->read( 50 ), 'message' ), 'Nothing was exchanged in that maintenance.' );
 		// The next attempt's request is admitted by its own maintenance.
 		$next['admitted']           = true;
+		$services['clock']->seconds = $after->not_before + 1;
+		$applied                    = self::advance( $services['runner'], $after );
+		self::assertSame( JobState::Succeeded, $applied->state, $applied->error?->message ?? '' );
+		self::assertSame( 'snapshot-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
+	}
+
+	public function test_an_admitted_request_stopped_right_after_a_late_touch_in_its_first_renewal_is_a_failed_attempt_and_the_job_tries_again(): void {
+		$this->mysql_only();
+		// The request that the maintenance admitted looks at the marker in its first renewal, is
+		// held up past the window, touches the marker late and is stopped before its second reading
+		// of the clock: a host's watchdog, a PHP worker that is recycled. The marker holds the site
+		// again, and nothing recorded the lapse in which requests may have booted with every plugin.
+		// The attempt saved that it began before that renewal, so the next request that the renewed
+		// marker admits ends the maintenance, counted, and the job tries again. Before, the attempt
+		// saved that only after its first renewal, and that request began an attempt of its own in
+		// the same maintenance and exchanged.
+		$services = $this->services();
+		$job      = self::in_maintenance( $services );
+		$marker   = $services['site'] . '/.maintenance';
+		$process  = proc_open(
+			[ PHP_BINARY, dirname( __DIR__ ) . '/Fixtures/Database/admitted-kill.php', $this->database, $this->directory, (string) $services['clock']->seconds, 'renewal' ],
+			[
+				0 => [ 'pipe', 'r' ],
+				1 => [ 'pipe', 'w' ],
+				2 => [ 'redirect', 1 ],
+			],
+			$pipes
+		);
+		self::assertIsResource( $process );
+		try {
+			[ $said, $reached ] = self::follow( $pipes[1] );
+			self::assertSame( 'look', $reached, $said );
+			// Held up past the window: the marker no longer holds the site.
+			self::assertTrue( touch( $marker, time() - DatabaseChanges::WINDOW - 5 ) );
+			fwrite( $pipes[0], "go\n" );
+			fflush( $pipes[0] );
+			[ $more, $reached ] = self::follow( $pipes[1] );
+			self::assertSame( 'touched', $reached, $said . $more );
+			clearstatcache( true, $marker );
+			self::assertGreaterThan( time() - 5, (int) filemtime( $marker ), 'The late touch renewed the marker.' );
+		} finally {
+			self::reap( $process, $pipes );
+		}
+		// The lease of the stopped tick ends; the marker that its late renewal touched holds the site.
+		$services['clock']->seconds += 91;
+		self::assertFileExists( $marker );
+		$after = $services['runner']->tick( 5.0 )->job;
+		self::assertNotNull( $after );
+		self::assertSame( JobState::Running, $after->state, $after->error?->message ?? '' );
+		self::assertSame( 1, $after->consecutive_failures );
+		self::assertSame( 1, $after->data['database_exchange_failures'] ?? null );
+		self::assertFileDoesNotExist( $marker );
+		self::assertSame( 'live-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'], 'Nothing was exchanged in that maintenance.' );
+		$errors = array_values( array_filter( $services['jobs']->log( $after )->read( 50 ), static fn ( array $entry ): bool => 'error' === $entry['level'] ) );
+		self::assertSame( 'An earlier request began the database exchange in this maintenance and stopped before it ran the exchange: the maintenance ends without the exchange, and the job tries again.', $errors[0]['message'] ?? null, (string) json_encode( $errors ) );
 		$services['clock']->seconds = $after->not_before + 1;
 		$applied                    = self::advance( $services['runner'], $after );
 		self::assertSame( JobState::Succeeded, $applied->state, $applied->error?->message ?? '' );

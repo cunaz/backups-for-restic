@@ -1375,16 +1375,19 @@ final readonly class DatabaseChanges implements StepProvider {
 		$attempted = false;
 		$refreshed = false;
 		try {
+			// The attempt of this maintenance has begun, and is saved so before any step of it can
+			// touch the marker: another request that the maintenance admitted ends instead of
+			// waiting for the runner (Cron::run()), and one that comes after this process stopped,
+			// also in its first renewal right after a late touch, ends the maintenance (begun()).
+			// Until 2026-11-30 the attempt saved this after its first renewal.
+			$job->data['database_swapping_at'] = $this->clock->now()[0];
+			$job->data['database_admitted']    = $entered;
+			$this->jobs->save( $job );
 			// The first renewal is a step of the attempt as every later one: whatever ends it, the
 			// attempt is counted and leaves its own maintenance (finally).
 			if ( ! $keep() ) {
 				DatabaseFailed::raise( 'The maintenance for the database exchange had ended when the request that WordPress started in it was to begin the exchange: it came, or was held up, too late.', [ 'code' => 'database_exchange_lapsed' ] );
 			}
-			$job->data['database_swapping_at'] = $this->clock->now()[0];
-			// The attempt of this maintenance has begun: another request that the maintenance
-			// admitted ends instead of waiting for the runner (Cron::run()).
-			$job->data['database_admitted'] = $entered;
-			$this->jobs->save( $job );
 			$this->permitted( $plan, $user );
 			if ( $undo ) {
 				// The heartbeat can then recognise a committed undo after a lost reply, and
