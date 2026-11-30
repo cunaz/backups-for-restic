@@ -567,7 +567,8 @@ maintenance without the exchange and the restore tries again by itself. It does 
 request that put the site into maintenance dies after it sent the one that runs the exchange, and
 a request that finds that an earlier one began the exchange in that maintenance and stopped ends
 that maintenance rather than beginning another attempt in it.
-Before it takes the locks, the job waits for up to a minute until requests that started before
+Before it takes the locks, the job waits for up to a minute, as long as the tick of the request
+that runs the exchange lasts (20 seconds by default), until requests that started before
 maintenance have ended: the site's database account must have had no other connection to the
 site database for a second, so a request that reconnected in between is waited for as well.
 Persistent database connections, long-running WP-CLI processes or another application using
