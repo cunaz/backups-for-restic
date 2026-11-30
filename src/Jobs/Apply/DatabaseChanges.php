@@ -1462,15 +1462,18 @@ final readonly class DatabaseChanges implements StepProvider {
 	 * held them: their names are deleted with the plugin's files. The listing counts for every
 	 * job, so a table that is seen in the connected database refuses uninstall wherever its
 	 * record puts it. A table that the listing does not show is there no longer only where the
-	 * server says so (gone()), which it is asked only for a job whose recorded place is the
-	 * connected database and server, or that records none (DatabaseGeneration::left_place()),
-	 * where an account that cannot see the tables may well be in their database: absence from
-	 * another place proves nothing either way, and an account whose grants are on single tables
-	 * gets 1142 for any table that it has no grant on, so asking about the tables of another
-	 * place refused uninstall there, where it goes on. Until 2026-11-30 such an account, which
-	 * sees none of the tables, let uninstall go on while they were here. Until 2026-11-29
-	 * uninstall refused only while the binding of such tables was there, which the heartbeat's
-	 * expiry forgets in the save that names them.
+	 * server says so (gone()), which it is asked for every job whose tables are not positively
+	 * elsewhere (DatabaseGeneration::left_elsewhere()): one whose recorded place is the
+	 * connected database and server, one that records none, and one on a server whose UUID
+	 * cannot be read, which cannot be told apart from the recorded one. In each of them an
+	 * account that cannot see the tables may well be in their database. It is not asked for a
+	 * job of another database name or another valid server UUID, or on a MariaDB server:
+	 * absence from another place proves nothing either way, and an account whose grants are on
+	 * single tables gets 1142 for any table that it has no grant on, so asking about the tables
+	 * of another place refused uninstall there, where it goes on. Until 2026-11-30 such an
+	 * account, which sees none of the tables, let uninstall go on while they were here. Until
+	 * 2026-11-29 uninstall refused only while the binding of such tables was there, which the
+	 * heartbeat's expiry forgets in the save that names them.
 	 *
 	 * @return JobConflict|null The refusal, with the job and the code database_tables_left, or null.
 	 * @throws DatabaseFailed If the server cannot list its tables.
@@ -1484,13 +1487,8 @@ final readonly class DatabaseChanges implements StepProvider {
 		$connection = ( $this->connection )();
 		$present    = self::present( $connection, array_unique( array_merge( ...array_column( $named, 1 ) ) ) );
 		$facts      = ( new SwapCatalog( $connection ) )->facts();
-		$here       = [
-			'database' => $facts['database'],
-			'server'   => $facts['uuid'],
-		];
 		foreach ( $named as [ $job, $tables ] ) {
-			$recorded = DatabaseGeneration::left_place( $job );
-			if ( [] !== array_intersect_key( array_flip( $tables ), $present ) || ( ( null === $recorded || $here === $recorded ) && ! self::gone( $connection, $tables ) ) ) {
+			if ( [] !== array_intersect_key( array_flip( $tables ), $present ) || ( ! DatabaseGeneration::left_elsewhere( $facts, $job ) && ! self::gone( $connection, $tables ) ) ) {
 				return new JobConflict(
 					'Private tables that the cleanup of a database restore left are still in the database.',
 					[

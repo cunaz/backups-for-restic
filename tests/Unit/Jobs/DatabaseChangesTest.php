@@ -1456,6 +1456,77 @@ final class DatabaseChangesTest extends TestCase {
 		self::assertSame( [ '20260101T000003Z-cccccc', '20260101T000001Z-aaaaaa' ], array_column( $changes->left_listed(), 'job' ) );
 	}
 
+	/**
+	 * The server that the site is connected to, for a job whose left tables are recorded in the
+	 * database `site` of the server self::UUID, and whether uninstall asks about them: not where
+	 * they are elsewhere for certain, by another database name or another valid server UUID. A
+	 * server whose UUID cannot be read cannot be told apart from the recorded one.
+	 *
+	 * @return iterable<string,array{string,string,bool}>
+	 */
+	public static function connected_servers(): iterable {
+		yield 'the recorded server and database' => [ self::UUID, 'site', true ];
+		yield 'a server that tells no UUID, the same database' => [ '', 'site', true ];
+		yield 'a server whose UUID is not one, the same database' => [ 'unknown', 'site', true ];
+		yield 'a server that tells no UUID, another database' => [ '', 'moved', false ];
+		yield 'another server, the same database' => [ self::OTHER, 'site', false ];
+	}
+
+	/**
+	 * @param string $uuid What the connected server gives as its UUID.
+	 * @param string $database The connected database.
+	 * @param bool   $asked Whether uninstall asks the server about the tables.
+	 */
+	#[DataProvider( 'connected_servers' )]
+	public function test_uninstall_asks_about_left_tables_unless_they_are_elsewhere_for_certain( string $uuid, string $database, bool $asked ): void {
+		$table = '_bfr_r_' . str_repeat( 'a', 32 ) . '_t0';
+		$this->owner(
+			'20260101T000001Z-aaaaaa',
+			[
+				'database_left'    => [ $table ],
+				'database_left_on' => [
+					'database' => 'site',
+					'server'   => self::UUID,
+				],
+			]
+		);
+		// An account whose grants are on single tables: the listing shows none of the tables, and
+		// the server refuses the query of any of them, whether or not it is there.
+		$identity = $this->server( $uuid, $database );
+		$queried  = new \ArrayObject();
+		$server   = new class( $identity, $queried ) implements Connection {
+			/**
+			 * @param \ArrayObject<int, string> $queried Tables queried.
+			 */
+			public function __construct( private Connection $identity, private \ArrayObject $queried ) {}
+
+			public function rows( string $sql ): array {
+				if ( str_starts_with( $sql, 'SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (' ) ) {
+					return [];
+				}
+				if ( 1 === preg_match( '/\ASELECT 1 FROM `([^`]+)` LIMIT 0\z/', $sql, $probe ) ) {
+					$this->queried[] = $probe[1];
+					DatabaseFailed::raise( 'SELECT command denied', [ 'code' => 1142 ] );
+				}
+				return $this->identity->rows( $sql );
+			}
+
+			public function execute( string $sql ): int {
+				throw new \LogicException( 'No statement may change this server: ' . $sql );
+			}
+		};
+		$changes  = $this->changes( $server );
+		if ( ! $asked ) {
+			self::assertTrue( $changes->expire( true, microtime( true ) + 5 ) );
+			self::assertSame( [], $queried->getArrayCopy() );
+			return;
+		}
+		// Before, a server without a readable UUID counted as another one than the recorded:
+		// nothing was asked, and uninstall went on while the table may be there.
+		self::refused( 'database_tables_left', fn () => $changes->expire( true, microtime( true ) + 5 ) );
+		self::assertSame( [ $table ], $queried->getArrayCopy() );
+	}
+
 	public function test_each_job_that_names_left_tables_is_let_go_or_refuses_uninstall_by_its_own_tables(): void {
 		$name = static fn ( string $character, string $suffix ): string => '_bfr_r_' . str_repeat( $character, 32 ) . '_' . $suffix;
 		$here = [

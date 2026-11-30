@@ -709,10 +709,11 @@ that it does not exist: an account whose grants are on single tables sees none o
 so where the site's account has such grants, the listing stays and deleting the plugin is
 refused until you mark the tables, which is needed also after you dropped them, or give the
 account the privileges on its database again. That holds for tables that were left in the
-database that the site uses, and for those whose job does not say where. Where the site uses
-another database server than the one that holds them, uninstall cannot see them and goes on,
-also with such an account, and their names are deleted with the plugin's files: drop them on
-that server first.
+database that the site uses, for those whose job does not say where, and where the server does
+not tell its identity, so that it cannot be told apart from the one that held them. Where the
+site uses another database, or another database server, than the one that holds them, uninstall
+does not ask about them and goes on, also with such an account, and their names are deleted with
+the plugin's files: drop them on that server first.
 
 **After the database moved to another server.** A migration, a failover to a replica or a
 restore of the database server's data directory gives the server a new identity, and a site

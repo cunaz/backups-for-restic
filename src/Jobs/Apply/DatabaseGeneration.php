@@ -628,6 +628,26 @@ final readonly class DatabaseGeneration {
 	}
 
 	/**
+	 * Whether the tables that the cleanup of a binding left are positively in another place than
+	 * the connected one, as place() tells it of a binding: the connected server is a MariaDB
+	 * server, or its database has another name than the recorded one, or its server UUID is a
+	 * valid one and another than the recorded one (left_place()). A server without a readable
+	 * UUID cannot be told apart from the recorded one, and a job that records no place names
+	 * none to tell this one apart from: neither is elsewhere, and the tables may be here.
+	 *
+	 * @param Facts $facts Identity of the connected server (SwapCatalog::facts()).
+	 * @param Job   $job Database apply.
+	 * @return bool Whether they are elsewhere for certain.
+	 */
+	public static function left_elsewhere( array $facts, Job $job ): bool {
+		$recorded = self::left_place( $job );
+		if ( null === $recorded ) {
+			return false;
+		}
+		return $facts['mariadb'] || $facts['database'] !== $recorded['database'] || ( $facts['uuid'] !== $recorded['server'] && 1 === preg_match( self::UUID, $facts['uuid'] ) );
+	}
+
+	/**
 	 * Reports the rebuilt private tables that cleanup keeps, each name once.
 	 *
 	 * @param JobStore     $jobs Directory-local store.
