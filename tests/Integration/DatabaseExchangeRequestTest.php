@@ -2064,6 +2064,11 @@ final class DatabaseExchangeRequestTest extends TestCase {
 	 * notes that it asked before its probe goes, so the second, made while the first looks for its
 	 * probe, finds the note, sends none and waits for none. Before, the note was written after the
 	 * first review's look, and the second sent a probe of its own and waited its two seconds too.
+	 * What the test asserts, it asserts of a pair whose second review ended before the first could
+	 * have ended (two_reviews()); where the test was held up so long that the second came later,
+	 * it makes the pair again, up to five times. Before, it asserted of whatever pair it got, and
+	 * one whose second review came after the first had ended passed also where the first wrote its
+	 * note only at its end.
 	 *
 	 * @param array{snapshot:string,restore:string} $setup Backup and rehearsal.
 	 */
@@ -2071,12 +2076,43 @@ final class DatabaseExchangeRequestTest extends TestCase {
 	public function test_a_review_made_while_another_looks_for_its_probe_sends_none( array $setup ): void {
 		self::settings( 'auto' );
 		self::heartbeat_away();
-		TestSite::record_background_loopback( true );
 		TestSite::drop_background_loopback( true );
-		$multi = curl_multi_init();
-		$first = curl_init( TestSite::url() . '/?rest_route=/backups-for-restic/v1/restores/' . $setup['restore'] . '/database/plan' );
 		try {
+			$pairs = [];
+			do {
+				$pair    = self::two_reviews( $setup['restore'] );
+				$pairs[] = $pair;
+				$made    = count( $pairs );
+			} while ( ! $pair['overlapped'] && $made < 5 );
+			self::assertTrue( $pair['overlapped'], 'In none of ' . $made . ' pairs did the second review end before the first could have ended: ' . json_encode( $pairs ) );
+			self::assertNull( $pair['second'] );
+			self::assertLessThan( 2.0, $pair['took'], 'The second review waited for nothing.' );
+			self::assertNull( $pair['first'] );
+			self::assertCount( 1, $pair['sent'], 'The second review sent no probe. ' . json_encode( $pair['sent'] ) );
+		} finally {
+			TestSite::drop_background_loopback( false );
+			TestSite::record_background_loopback( false );
 			self::forget_requests();
+			self::settings( self::$chaining );
+		}
+	}
+
+	/**
+	 * A pair of reviews for the test of two in the same moment, from an empty record and with
+	 * nothing known of the site's requests to itself: the first runs until its probe goes, the
+	 * second is made while it looks for that probe, and the first is awaited. The pair overlapped
+	 * where the second review's answer came before two seconds had passed since the probe went:
+	 * the first review sends its probe before it begins its look of two seconds (Cron::asked()),
+	 * so it ended later, and the second began before its answer came.
+	 *
+	 * @return array{overlapped:bool,probe:float,answered:float,took:float,first:mixed,second:bool|null,sent:list<array{0:float,1:string,2:string,3:string,4:string}>} Whether they overlapped; when the probe went and the second's answer came; the seconds that the second took; what each said of the site's requests to itself; what the plugin sent.
+	 */
+	private static function two_reviews( string $restore ): array {
+		self::forget_requests();
+		TestSite::record_background_loopback( true );
+		$multi = curl_multi_init();
+		$first = curl_init( TestSite::url() . '/?rest_route=/backups-for-restic/v1/restores/' . $restore . '/database/plan' );
+		try {
 			curl_setopt_array(
 				$first,
 				[
@@ -2095,9 +2131,9 @@ final class DatabaseExchangeRequestTest extends TestCase {
 				curl_multi_select( $multi, 0.05 );
 			} while ( [] === self::sent_by_plugin() && $running > 0 && microtime( true ) < $deadline );
 			self::assertCount( 1, self::sent_by_plugin(), 'The first review sent its probe.' );
-			[ $took, $answer ] = self::review( $setup['restore'] );
-			self::assertNull( $answer );
-			self::assertLessThan( 2.0, $took, 'The second review waited for nothing.' );
+			$probe             = self::sent_by_plugin()[0][0];
+			[ $took, $second ] = self::review( $restore );
+			$answered          = microtime( true );
 			do {
 				curl_multi_exec( $multi, $running );
 				curl_multi_select( $multi, 0.1 );
@@ -2105,15 +2141,18 @@ final class DatabaseExchangeRequestTest extends TestCase {
 			$plan = json_decode( (string) curl_multi_getcontent( $first ), true );
 			self::assertIsArray( $plan );
 			self::assertArrayHasKey( 'requests_itself', $plan );
-			self::assertNull( $plan['requests_itself'] );
-			self::assertCount( 1, self::sent_by_plugin(), 'The second review sent no probe.' );
+			return [
+				'overlapped' => $answered < $probe + 2.0,
+				'probe'      => $probe,
+				'answered'   => $answered,
+				'took'       => $took,
+				'first'      => $plan['requests_itself'],
+				'second'     => $second,
+				'sent'       => self::sent_by_plugin(),
+			];
 		} finally {
 			curl_multi_remove_handle( $multi, $first );
 			curl_multi_close( $multi );
-			TestSite::drop_background_loopback( false );
-			TestSite::record_background_loopback( false );
-			self::forget_requests();
-			self::settings( self::$chaining );
 		}
 	}
 
