@@ -368,7 +368,9 @@ final readonly class DatabaseReview {
 	 * that kind of review showed other facts. The reviews of an exchange and its undo
 	 * (summary(), version 2) and of the discard of a binding (DatabaseChanges::discard_review(),
 	 * version 2 since 2026-11-28, which binds the binding's saved prefix and fingerprint as well)
-	 * are bound with it.
+	 * are bound with it, and so is the mark of an entry of the list of tables that cleanups left
+	 * (DatabaseChanges::left_entry(), version 1, DatabaseChanges::LEFT_VERSION), which covers the
+	 * job, the database and the server that held the tables, and their names.
 	 *
 	 * Facts with bytes that are not UTF-8, such as the name of a database that a connection in
 	 * latin1 reports, cannot be encoded as JSON. They are hashed with every key and string
