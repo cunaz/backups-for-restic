@@ -19,11 +19,12 @@ defined( 'ABSPATH' ) || exit;
  * the server that the host lets the site reach, or a longer timeout.
  *
  * And what is known of their arrival, which only the plugin's own requests show: the key of the
- * last one that it sent, when that one, or an earlier one, arrived (a tick of a request to
- * wp-cron.php that carries the key), and when one that it sent for a database exchange went
- * missing. WordPress's own spawn, whose route a filter can give credentials or an address that
- * the plugin's request would lack, carries a key of WordPress's and shows nothing of the
- * plugin's; a cron service's request carries none.
+ * last one that it sent, when that one, or an earlier one, arrived (a tick or heartbeat of a
+ * request to wp-cron.php that carries the key, which WordPress runs only while its lock holds
+ * that key), and when one that it sent for a database exchange went missing; and the key of a
+ * review's probe, which runs nothing, and when it was sent. WordPress's own spawn, whose route a
+ * filter can give credentials or an address that the plugin's request would lack, carries a key
+ * of WordPress's and shows nothing of the plugin's; a cron service's request carries none.
  */
 final readonly class SelfRequests {
 
@@ -39,11 +40,17 @@ final readonly class SelfRequests {
 	/** Transient with the time at which one that it sent, or was to send, was last found not to come. */
 	public const string MISSED = 'backups_for_restic_unchained';
 
-	/** Transient with the time at which a review sent one and saw nothing come within its look. */
+	/** Transient with the time at which a review sent its probe, which it notes before the probe goes. */
 	public const string ASKED = 'backups_for_restic_asked';
 
 	/** Seconds for which a review that asked and saw nothing come keeps the next ones from asking. */
 	public const float ASK_AGAIN = 3600.0;
+
+	/** Transient with the time at which a review sent its probe, and the probe's key. */
+	public const string PROBE = 'backups_for_restic_probe';
+
+	/** Seconds after its sending within which a probe that arrives counts. */
+	public const float PROBE_SECONDS = 60.0;
 
 	/**
 	 * Keeps the record in the given store, the site's transients.
@@ -65,9 +72,23 @@ final readonly class SelfRequests {
 	}
 
 	/**
+	 * Remembers the key of the probe that a review sends now, and when, before it is sent: it can
+	 * arrive before the sending returns (probed()). The probe is no request of the plugin's last
+	 * key: it runs no event, and no tick or heartbeat notes it.
+	 *
+	 * @param string $key Its key.
+	 * @param float  $now Unix time.
+	 */
+	public function probe( string $key, float $now ): void {
+		( $this->write )( self::PROBE, sprintf( '%.6F', $now ) . ' ' . $key );
+	}
+
+	/**
 	 * Records that the request that the plugin was to send now was not sent: the filter pointed it
 	 * away from this site's wp-cron.php, or WordPress answered with an error. It will not arrive, so
-	 * it is recorded as one that went missing, and its key no longer counts.
+	 * it is recorded as one that went missing, and its key no longer counts, in whichever record
+	 * holds it; a review's probe that was not sent leaves no note that the review asked, so that
+	 * the next review may ask again.
 	 *
 	 * @param string|null $key Its key, or null where it never had one that was remembered.
 	 * @param float       $now Unix time.
@@ -75,6 +96,10 @@ final readonly class SelfRequests {
 	public function unsent( ?string $key, float $now ): void {
 		if ( null !== $key && ( $this->read )( self::SENT ) === $key ) {
 			( $this->write )( self::SENT, null );
+		}
+		if ( null !== $key && self::pair( ( $this->read )( self::PROBE ) )[1] === $key ) {
+			( $this->write )( self::PROBE, null );
+			( $this->write )( self::ASKED, null );
 		}
 		( $this->write )( self::MISSED, sprintf( '%.6F', $now ) );
 	}
@@ -106,8 +131,36 @@ final readonly class SelfRequests {
 	}
 
 	/**
-	 * Records that a review sent a request to the site itself and saw nothing come within its
-	 * look. It records no miss: the request may still come, and its arrival then counts.
+	 * Records the arrival of a review's probe, as its request boots: where that request carries
+	 * the key of the review's last probe exactly and began within PROBE_SECONDS of the probe's
+	 * sending, as an arrival of the plugin's requests at the time at which it began. Once: the
+	 * record of the probe goes with its first request, whether that one counted or came too late.
+	 * The probe runs no event, so this is the only place that sees it.
+	 *
+	 * @param string $key The key that the request carries, as it was sent.
+	 * @param float  $began Unix time at which the request began.
+	 * @return bool Whether it counted.
+	 */
+	public function probed( string $key, float $began ): bool {
+		[ $sent, $probe ] = self::pair( ( $this->read )( self::PROBE ) );
+		if ( $probe !== $key || null === $sent ) {
+			return false;
+		}
+		( $this->write )( self::PROBE, null );
+		if ( $began - $sent >= self::PROBE_SECONDS ) {
+			return false;
+		}
+		( $this->write )( self::ARRIVED, sprintf( '%.6F', $began ) . ' ' . $key );
+		( $this->write )( self::ASKED, null );
+		return true;
+	}
+
+	/**
+	 * Records that a review sends its probe now, before the probe goes, so that a review in the
+	 * same moment finds the note and sends none (may_ask()). It records no miss: the probe may
+	 * still come, and its arrival then counts and removes the note. What is left is a window of
+	 * milliseconds between a review's look at the note and its own note, in which a second review
+	 * sends a second probe and waits for it as the first does; no lock is taken for it.
 	 *
 	 * @param float $now Unix time.
 	 */
@@ -116,10 +169,10 @@ final readonly class SelfRequests {
 	}
 
 	/**
-	 * Whether a review may send a request to the site itself to learn whether it requests itself:
-	 * not within ASK_AGAIN seconds after one that saw nothing come (asked()), unless an arrival
-	 * of the plugin's request came since. On a host that drops such requests, only the first
-	 * review of the hour pays for the look, and only it holds WordPress's lock.
+	 * Whether a review may send a probe to the site itself to learn whether it requests itself:
+	 * not within ASK_AGAIN seconds after one was sent (asked()), unless an arrival of a request of
+	 * the plugin's came since. On a host that drops such requests, only the first review of the
+	 * hour pays for the look.
 	 *
 	 * @param float $now Unix time.
 	 * @return bool Whether it may.
@@ -166,12 +219,21 @@ final readonly class SelfRequests {
 	}
 
 	/**
-	 * The last arrival that arrived() recorded.
+	 * The last arrival that arrived() or probed() recorded.
 	 *
 	 * @return array{0:float|null,1:string|null} Its time and key, or nulls for none.
 	 */
 	private function arrival(): array {
-		$stored = ( $this->read )( self::ARRIVED );
+		return self::pair( ( $this->read )( self::ARRIVED ) );
+	}
+
+	/**
+	 * A time and a key, as the record stores an arrival or a probe.
+	 *
+	 * @param mixed $stored Stored value.
+	 * @return array{0:float|null,1:string|null} The time and the key, or nulls for none.
+	 */
+	private static function pair( mixed $stored ): array {
 		if ( ! is_string( $stored ) || 1 !== preg_match( '/\A([0-9]{1,12}\.[0-9]{6}) ([0-9]{1,12}\.[0-9]{1,22})\z/', $stored, $parts ) ) {
 			return [ null, null ];
 		}

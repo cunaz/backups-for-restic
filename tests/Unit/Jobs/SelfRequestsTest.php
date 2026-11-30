@@ -249,6 +249,63 @@ final class SelfRequestsTest extends TestCase {
 		self::assertTrue( $record->requests_itself( 100.0 ) );
 	}
 
+	public function test_a_review_notes_its_probe_before_it_goes_and_the_probe_counts_once_where_it_came_as_sent_within_a_minute(): void {
+		// The probe runs nothing, so its arrival is noted as its request boots, for its own key
+		// alone. A request from outside that carries that key counts as the probe would: once, and
+		// only within a minute of its sending; one that carries the key padded with spaces, an
+		// older key or a key of the plugin's other requests counts for nothing. Before, the review
+		// sent the request of a tick under the plugin's last key, which counted as it booted
+		// whatever WordPress's lock held, for as long as that key was the last one sent.
+		$store  = new \ArrayObject();
+		$record = self::record( $store );
+		$probe  = '1795979650.4000000000000000000000';
+		$record->asked( 1000.0 );
+		$record->probe( $probe, 1000.0 );
+		self::assertFalse( $record->may_ask( 1000.5 ), 'A review in the same moment finds the note and sends none.' );
+		self::assertSame( '1000.000000 ' . $probe, $store[ SelfRequests::PROBE ] );
+		foreach ( [ ' ' . $probe . ' ', $probe . ' ', '1795979590.4000000000000000000000', '' ] as $other ) {
+			self::assertFalse( $record->probed( $other, 1001.0 ), var_export( $other, true ) );
+		}
+		$record->sent( self::KEY );
+		self::assertFalse( $record->probed( self::KEY, 1001.0 ), 'The key of the plugin\'s last request is no probe.' );
+		self::assertSame( [ SelfRequests::ASKED, SelfRequests::PROBE, SelfRequests::SENT ], array_keys( $store->getArrayCopy() ), 'Nothing counted.' );
+		self::assertTrue( $record->probed( $probe, 1006.0 ), 'It came six seconds late, as it was sent.' );
+		self::assertSame( '1006.000000 ' . $probe, $store[ SelfRequests::ARRIVED ] );
+		self::assertArrayNotHasKey( SelfRequests::PROBE, $store->getArrayCopy(), 'It counts once.' );
+		self::assertArrayNotHasKey( SelfRequests::ASKED, $store->getArrayCopy(), 'A review may ask again: something arrived.' );
+		self::assertTrue( $record->requests_itself( 1000.0 ) );
+		// A miss recorded after it is not undone by the same key again.
+		self::assertTrue( $record->missed( null, 1007.0, 1010.0 ) );
+		self::assertFalse( $record->probed( $probe, 1011.0 ) );
+		self::assertFalse( $record->requests_itself( 0.0 ) );
+		// The next probe, which comes a minute after its sending: it counts for nothing, and its
+		// record goes; one that comes within the minute counts.
+		$late = '1795979900.1000000000000000000000';
+		$record->asked( 2000.0 );
+		$record->probe( $late, 2000.0 );
+		self::assertFalse( $record->probed( $late, 2060.0 ) );
+		self::assertArrayNotHasKey( SelfRequests::PROBE, $store->getArrayCopy() );
+		self::assertSame( '1006.000000 ' . $probe, $store[ SelfRequests::ARRIVED ] );
+		self::assertFalse( $record->requests_itself( 0.0 ) );
+		$record->probe( $late, 2000.0 );
+		self::assertTrue( $record->probed( $late, 2059.9 ) );
+		self::assertTrue( $record->requests_itself( 2000.0 ) );
+	}
+
+	public function test_a_probe_that_was_not_sent_goes_missing_and_leaves_no_note_that_a_review_asked(): void {
+		// The filter pointed the probe away from this site's wp-cron.php, or WordPress answered with
+		// an error: it went missing as any request of the plugin's, and the review leaves no note
+		// that it asked, so that the next one may.
+		$store  = new \ArrayObject();
+		$record = self::record( $store );
+		$probe  = '1795979650.4000000000000000000000';
+		$record->asked( 1000.0 );
+		$record->probe( $probe, 1000.0 );
+		$record->unsent( $probe, 1000.5 );
+		self::assertSame( [ SelfRequests::MISSED => '1000.500000' ], $store->getArrayCopy() );
+		self::assertTrue( $record->may_ask( 1001.0 ) );
+	}
+
 	public function test_without_a_key_the_requests_since_a_time_go_missing_where_none_arrived_since(): void {
 		$store  = new \ArrayObject();
 		$record = self::record( $store );

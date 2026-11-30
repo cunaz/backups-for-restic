@@ -1494,6 +1494,88 @@ final class DatabaseExchangeRequestTest extends TestCase {
 		}
 	}
 
+	/** WordPress's lock as WordPress's spawn takes it once the lock is older than a minute and an event is due. */
+	private static function lock_moved_on(): void {
+		TestSite::php( 'set_transient( "doing_cron", sprintf( "%.22F", microtime( true ) ) );' );
+	}
+
+	/**
+	 * Requests from outside that carry the key of a request that the plugin sent to the site
+	 * itself, on a host that drops those requests, after WordPress's lock moved on from that key,
+	 * as WordPress's spawn moves it after a minute: such a request runs no event in wp-cron.php,
+	 * and counts for nothing. The confirmation's key gives the job no request that it could count
+	 * on, so its tick enters nothing; the entry's own key, after its maintenance lapsed, does not
+	 * turn the lapse into one whose request came, and the job ends as unadmitted, as without it.
+	 * Before, every request was noted as it booted: the first made the tick take the site into
+	 * maintenance for a minute for a request that did not come, the second counted the attempt and
+	 * let the job try again, for one more minute of maintenance.
+	 *
+	 * @param array{snapshot:string,restore:string} $setup Backup and rehearsal.
+	 */
+	#[Depends( 'test_a_backup_and_its_rehearsal_without_the_plugin_of_the_earlier_site' )]
+	public function test_a_request_from_outside_with_the_key_of_a_request_of_the_plugin_counts_for_nothing_once_wordpress_lock_moved_on( array $setup ): void {
+		self::settings( 'auto' );
+		self::heartbeat_away();
+		$marker = TestSite::root() . '/.maintenance';
+		$apply  = null;
+		TestSite::record_background_loopback( true );
+		TestSite::drop_background_loopback( true );
+		try {
+			self::forget_requests();
+			[ $apply ]    = self::confirm( '/restores/' . $setup['restore'] . '/database/apply', '/restores/' . $setup['restore'] . '/database/plan' );
+			$confirmation = (string) self::record()['sent'];
+			self::assertNotSame( '', $confirmation, 'The confirmation sent a request to the site itself, which was dropped.' );
+			// The import in ticks of the command, without a chain, up to the exchange, where it waits.
+			self::settings( 'off' );
+			[ $exit, $printed ] = TestSite::wp( [ 'backups-for-restic', 'tick', '--until-idle' ] );
+			self::assertSame( 0, $exit, $printed );
+			self::assertSame( 'waiting', DatabaseChanges::exchange( Job::from_array( TestSite::job_document( $apply ) ) ), $printed );
+			self::settings( 'auto' );
+			// The confirmation's key.
+			self::lock_moved_on();
+			[ $status ] = TestSite::visit( TestSite::url() . '/wp-cron.php?doing_wp_cron=' . rawurlencode( $confirmation ) );
+			self::assertSame( 200, $status );
+			$record = self::record();
+			self::assertFalse( $record['arrived'], 'The confirmation\'s key from outside counted for nothing.' );
+			self::assertNull( $record['requests_itself'] );
+			[ $exit, $printed ] = TestSite::wp( [ 'backups-for-restic', 'tick' ] );
+			self::assertSame( 0, $exit, $printed );
+			self::assertFileDoesNotExist( $marker, 'The tick entered nothing: ' . $printed );
+			self::assertSame( 'waiting', DatabaseChanges::exchange( Job::from_array( TestSite::job_document( $apply ) ) ) );
+			// A request of the plugin's arrives, as on a site that requests itself, and the next tick
+			// enters under loopback; the request that the entry sends is dropped.
+			$arrived            = TestSite::last_line( TestSite::php( '$key = sprintf( "%.22F", microtime( true ) ); set_transient( "backups_for_restic_chain", $key, DAY_IN_SECONDS ); set_transient( "backups_for_restic_chained", sprintf( "%.6F", microtime( true ) ) . " " . $key, DAY_IN_SECONDS ); echo "\n", $key;' ) );
+			[ $exit, $printed ] = TestSite::wp( [ 'backups-for-restic', 'tick' ] );
+			self::assertSame( 0, $exit, $printed );
+			self::assertFileExists( $marker, $printed );
+			$entry = TestSite::job_document( $apply )['data']['database_chain'] ?? null;
+			self::assertIsString( $entry );
+			// Its maintenance lapses; then WordPress's lock moves on, and the entry's key comes from outside.
+			$deadline = time() + DatabaseChanges::WINDOW + 30;
+			do {
+				sleep( 2 );
+				[ $status ] = TestSite::visit( TestSite::url() . '/' );
+			} while ( 503 === $status && time() < $deadline );
+			self::assertSame( 200, $status, 'The maintenance lapsed.' );
+			self::lock_moved_on();
+			[ $status ] = TestSite::visit( TestSite::url() . '/wp-cron.php?doing_wp_cron=' . rawurlencode( $entry ) );
+			self::assertSame( 200, $status );
+			$record = self::record();
+			self::assertStringEndsWith( ' ' . $arrived, (string) $record['arrived'], 'The entry\'s key from outside counted for nothing.' );
+			[ $exit, $printed ] = TestSite::wp( [ 'backups-for-restic', 'tick', '--until-idle' ] );
+			$document           = TestSite::job_document( $apply );
+			self::assertSame( 'failed', $document['state'] ?? null, $printed . self::messages( $apply ) );
+			self::assertSame( 'database_exchange_unadmitted', $document['error']['code'] ?? null );
+			self::assertArrayNotHasKey( 'database_exchange_failures', $document['data'] ?? [], 'No attempt was counted.' );
+		} finally {
+			TestSite::drop_background_loopback( false );
+			TestSite::record_background_loopback( false );
+			self::recover( $apply );
+			self::forget_requests();
+			self::settings( self::$chaining );
+		}
+	}
+
 	/**
 	 * A review on a site where nothing is known of its requests to itself, as between jobs on one
 	 * that runs WP-Cron from a cron service (DISABLE_WP_CRON), where WordPress never spawns. The
@@ -1508,13 +1590,12 @@ final class DatabaseExchangeRequestTest extends TestCase {
 	#[Depends( 'test_a_heartbeat_whose_tick_entered_maintenance_leaves_the_runner_to_the_request_that_runs_the_exchange' )]
 	public function test_a_review_where_nothing_is_known_of_the_sites_requests_to_itself_sends_one_and_says_what_came_of_it( array $setup ): void {
 		self::settings( 'auto' );
-		$forget = 'foreach ( [ "backups_for_restic_chain", "backups_for_restic_chained", "backups_for_restic_unchained", "backups_for_restic_asked" ] as $name ) { delete_transient( $name ); }';
 		try {
-			TestSite::php( $forget );
+			self::forget_requests();
 			[ $status, $plan, $raw ] = TestSite::api( 'POST', '/restores/' . $setup['restore'] . '/database/plan' );
 			self::assertSame( 200, $status, $raw );
 			self::assertTrue( $plan['requests_itself'] ?? null, 'The review sent a request to the site itself, and it arrived.' );
-			TestSite::php( $forget );
+			self::forget_requests();
 			TestSite::drop_background_loopback( true );
 			[ $status, $plan, $raw ] = TestSite::api( 'POST', '/restores/' . $setup['restore'] . '/database/plan' );
 			self::assertSame( 200, $status, $raw );
@@ -1522,65 +1603,265 @@ final class DatabaseExchangeRequestTest extends TestCase {
 			self::assertNull( $plan['requests_itself'], 'Where it does not arrive, nothing is known.' );
 		} finally {
 			TestSite::drop_background_loopback( false );
-			TestSite::php( $forget );
+			self::forget_requests();
 			self::settings( self::$chaining );
 		}
 	}
 
 	/**
-	 * Reviews on a host that drops the site's requests to itself that do not wait, where nothing is
-	 * known of them: the first review sends one, looks for it for two seconds, sees nothing and
-	 * says that nothing is known, and leaves WordPress's lock free; the reviews of the next hour
-	 * send none and wait for none. Where the first one's request comes after all, as late as it
-	 * may, its arrival counts and the next review says that the site requests itself. Before,
-	 * every review sent one and waited its two seconds, and each left WordPress's lock at its key
-	 * for a minute, in which WordPress did not spawn and a cron service's request ran nothing.
+	 * Runs PHP code in the site, also while it is in maintenance, where TestSite::php() gets the
+	 * maintenance page: as WP-CLI runs it, which boots with the site's plugins. $container is the
+	 * plugin's.
+	 *
+	 * @return string The last line that the code printed.
+	 */
+	private static function in_site( string $code ): string {
+		[ $exit, $printed ] = TestSite::wp( [ 'eval', '$container = new BackupsForRestic\WordPress\Container( WP_PLUGIN_DIR . "/' . TestSite::PLUGIN . '" ); echo "\n"; ' . $code ] );
+		self::assertSame( 0, $exit, $printed );
+		return TestSite::last_line( $printed );
+	}
+
+	/**
+	 * What is known of the plugin's requests to the site itself, and WordPress's lock, as stored now.
+	 *
+	 * @return array{sent:mixed,arrived:mixed,missed:mixed,asked:mixed,probe:mixed,entry:mixed,lock:mixed,tick:mixed,requests_itself:mixed}
+	 */
+	private static function record(): array {
+		$printed = self::in_site( 'echo json_encode( [ "sent" => get_transient( "backups_for_restic_chain" ), "arrived" => get_transient( "backups_for_restic_chained" ), "missed" => get_transient( "backups_for_restic_unchained" ), "asked" => get_transient( "backups_for_restic_asked" ), "probe" => get_transient( "backups_for_restic_probe" ), "entry" => get_transient( "backups_for_restic_entry" ), "lock" => get_transient( "doing_cron" ), "tick" => wp_next_scheduled( "backups_for_restic_tick" ), "requests_itself" => BackupsForRestic\WordPress\Cron::requests_itself( $container ) ] );' );
+		$record  = json_decode( $printed, true );
+		self::assertIsArray( $record, $printed );
+		return $record;
+	}
+
+	/** Forgets what is known of the plugin's requests to the site itself, and frees WordPress's lock. */
+	private static function forget_requests(): void {
+		TestSite::php( 'foreach ( [ "backups_for_restic_chain", "backups_for_restic_chained", "backups_for_restic_unchained", "backups_for_restic_asked", "backups_for_restic_entry", "backups_for_restic_probe", "doing_cron" ] as $name ) { delete_transient( $name ); }' );
+	}
+
+	/**
+	 * A review of the rehearsal's apply, as the Restores tab asks for it.
+	 *
+	 * @return array{0:float,1:bool|null} Seconds it took, and whether it says that the site requests itself.
+	 */
+	private static function review( string $restore ): array {
+		$from                    = microtime( true );
+		[ $status, $plan, $raw ] = TestSite::api( 'POST', '/restores/' . $restore . '/database/plan' );
+		self::assertSame( 200, $status, $raw );
+		self::assertTrue( $plan['applicable'] ?? null, $raw );
+		self::assertArrayHasKey( 'requests_itself', $plan, $raw );
+		return [ microtime( true ) - $from, $plan['requests_itself'] ];
+	}
+
+	/**
+	 * The requests that the plugin sent to its own wp-cron.php, as the test site recorded them.
+	 *
+	 * @return list<array{0:float,1:string,2:string,3:string,4:string}>
+	 */
+	private static function sent_by_plugin(): array {
+		return array_values( array_filter( TestSite::background_loopback(), static fn ( array $line ): bool => in_array( $line[1], [ 'sent', 'dropped' ], true ) && 'plugin' === $line[3] ) );
+	}
+
+	/** The key that a request of the test site's record carries. */
+	private static function key_of( string $address ): string {
+		self::assertSame( 1, preg_match( '/[?&]doing_wp_cron=([^&]+)/', $address, $found ), $address );
+		return rawurldecode( $found[1] );
+	}
+
+	/**
+	 * Reviews on a host that drops the site's requests to itself that do not wait, where nothing
+	 * is known of them, on WordPress as installed and with DISABLE_WP_CRON. The first review sends
+	 * a probe and looks for it for two seconds; the probe schedules no event and leaves WordPress's
+	 * lock alone, so that a cron service's request right after the review runs the events that are
+	 * due; the reviews of the next hour send none and wait for none. Before, the review sent the
+	 * request of a tick: it scheduled the plugin's tick event and took WordPress's lock, and on
+	 * WordPress 6.9 and later WordPress spawned again for that event at the end of the review's own
+	 * request, so that the lock was held for a minute in which a cron service's request ran nothing.
 	 *
 	 * @param array{snapshot:string,restore:string} $setup Backup and rehearsal.
 	 */
 	#[Depends( 'test_a_backup_and_its_rehearsal_without_the_plugin_of_the_earlier_site' )]
-	public function test_reviews_on_a_host_that_drops_their_request_ask_once_an_hour_and_leave_wordpress_lock_free( array $setup ): void {
+	public function test_reviews_on_a_host_that_drops_their_probe_ask_once_an_hour_and_leave_wp_cron_to_wordpress( array $setup ): void {
 		self::settings( 'auto' );
-		$forget = 'foreach ( [ "backups_for_restic_chain", "backups_for_restic_chained", "backups_for_restic_unchained", "backups_for_restic_asked", "doing_cron" ] as $name ) { delete_transient( $name ); }';
-		$review = static function () use ( $setup ): array {
-			$from                    = microtime( true );
-			[ $status, $plan, $raw ] = TestSite::api( 'POST', '/restores/' . $setup['restore'] . '/database/plan' );
-			self::assertSame( 200, $status, $raw );
-			self::assertTrue( $plan['applicable'] ?? null, $raw );
-			self::assertArrayHasKey( 'requests_itself', $plan, $raw );
-			return [ microtime( true ) - $from, $plan['requests_itself'] ];
-		};
-		$sent   = static fn (): array => array_values( array_filter( TestSite::background_loopback(), static fn ( array $line ): bool => in_array( $line[1], [ 'sent', 'dropped' ], true ) && 'plugin' === $line[3] ) );
+		self::heartbeat_away();
 		TestSite::record_background_loopback( true );
+		TestSite::drop_background_loopback( true );
 		try {
-			TestSite::php( $forget );
-			TestSite::drop_background_loopback( true );
-			[ $took, $answer ] = $review();
-			self::assertNull( $answer, 'Where the request does not arrive, nothing is known.' );
-			self::assertGreaterThanOrEqual( 2.0, $took, 'The first review looked for its request.' );
-			self::assertCount( 1, $sent(), 'The first review sent one request.' );
-			self::assertSame( 1, preg_match( '/[?&]doing_wp_cron=([^&]+)/', $sent()[0][4], $found ), $sent()[0][4] );
-			$key = rawurldecode( $found[1] );
-			// The lock is free for WordPress: its own spawn may take it again at the next page load.
-			$lock = TestSite::last_line( TestSite::php( 'echo "\n", var_export( get_transient( "doing_cron" ), true );' ) );
-			self::assertNotSame( var_export( $key, true ), $lock, 'WordPress\'s lock no longer holds the review\'s key after the look.' );
-			foreach ( [ 'second', 'third' ] as $which ) {
-				[ $took, $answer ] = $review();
-				self::assertNull( $answer, $which );
-				self::assertLessThan( 2.0, $took, 'The ' . $which . ' review waited for nothing.' );
+			foreach ( [
+				'as installed'         => false,
+				'with DISABLE_WP_CRON' => true,
+			] as $site => $disabled ) {
+				TestSite::disable_wp_cron( $disabled );
+				// Nothing is due, and nothing is known.
+				TestSite::cron();
+				self::forget_requests();
+				$before            = count( self::sent_by_plugin() );
+				[ $took, $answer ] = self::review( $setup['restore'] );
+				self::assertNull( $answer, $site . ': where the probe does not arrive, nothing is known.' );
+				self::assertGreaterThanOrEqual( 2.0, $took, $site . ': the first review looked for its probe.' );
+				$sent = array_slice( self::sent_by_plugin(), $before );
+				self::assertCount( 1, $sent, $site . ': the first review sent one probe. ' . json_encode( $sent ) );
+				$key    = self::key_of( $sent[0][4] );
+				$record = self::record();
+				self::assertNotSame( $key, $record['lock'], $site . ': WordPress\'s lock never held the probe\'s key.' );
+				self::assertFalse( $record['tick'], $site . ': the review scheduled no event of the plugin\'s.' );
+				self::assertNotSame( $key, $record['sent'], $site . ': the probe is not the plugin\'s last request.' );
+				self::assertStringEndsWith( ' ' . $key, (string) $record['probe'], $site );
+				// A cron service's request right after the review runs what is due. The event is
+				// scheduled by a process that does not spawn WP-Cron at its end, as a page load
+				// would where an event is due: only the review's request is to be seen here.
+				TestSite::php( 'wp_schedule_single_event( time() - 1, "bfr_due_after_review" ); remove_action( "shutdown", "_wp_cron" );' );
+				TestSite::cron();
+				self::assertSame( 'false', TestSite::last_line( TestSite::php( 'echo "\n", var_export( wp_next_scheduled( "bfr_due_after_review" ), true );' ) ), $site . ': the cron service\'s request ran the event that was due.' );
+				foreach ( [ 'second', 'third' ] as $which ) {
+					[ $took, $answer ] = self::review( $setup['restore'] );
+					self::assertNull( $answer, $site . ', ' . $which );
+					self::assertLessThan( 2.0, $took, $site . ': the ' . $which . ' review waited for nothing.' );
+				}
+				self::assertCount( $before + 1, self::sent_by_plugin(), $site . ': the later reviews sent nothing.' );
 			}
-			self::assertCount( 1, $sent(), 'The later reviews sent nothing.' );
-			// The first review's request comes after all, when WordPress's lock no longer holds its key.
+		} finally {
+			TestSite::php( 'wp_clear_scheduled_hook( "bfr_due_after_review" );' );
+			TestSite::disable_wp_cron( false );
 			TestSite::drop_background_loopback( false );
+			TestSite::record_background_loopback( false );
+			self::forget_requests();
+			self::settings( self::$chaining );
+		}
+	}
+
+	/**
+	 * Requests from outside that carry the key of a review's probe, which a review on a host that
+	 * drops the site's requests to itself sent and did not see come. Only a request to wp-cron.php
+	 * whose key is exactly the probe's counts, as the probe would: once, and only within a minute
+	 * of the probe's sending; the next review then says that the site requests itself, at once and
+	 * without a probe. A request to another file, one with the key padded with spaces, an older key
+	 * or a key changed in its last digit counts for nothing, and a probe that comes a minute late
+	 * counts for nothing either. Before, every request to wp-cron.php that carried the key of the
+	 * plugin's last request counted as it booted, for as long as that key was the last one sent,
+	 * whatever WordPress's lock held, with the key trimmed.
+	 *
+	 * @param array{snapshot:string,restore:string} $setup Backup and rehearsal.
+	 */
+	#[Depends( 'test_a_backup_and_its_rehearsal_without_the_plugin_of_the_earlier_site' )]
+	public function test_a_probe_counts_once_where_its_key_comes_to_wp_cron_within_a_minute_and_nothing_else_counts( array $setup ): void {
+		self::settings( 'auto' );
+		self::heartbeat_away();
+		TestSite::record_background_loopback( true );
+		TestSite::drop_background_loopback( true );
+		try {
+			self::forget_requests();
+			[ , $answer ] = self::review( $setup['restore'] );
+			self::assertNull( $answer );
+			$sent = self::sent_by_plugin();
+			self::assertCount( 1, $sent, (string) json_encode( $sent ) );
+			$key = self::key_of( $sent[0][4] );
+			TestSite::drop_background_loopback( false );
+			$older = sprintf( '%.22F', (float) $key - 60 );
+			foreach ( [
+				'/?doing_wp_cron=' . rawurlencode( $key ),
+				'/wp-login.php?doing_wp_cron=' . rawurlencode( $key ),
+				'/?rest_route=/&doing_wp_cron=' . rawurlencode( $key ),
+				'/wp-cron.php?doing_wp_cron=' . rawurlencode( ' ' . $key . ' ' ),
+				'/wp-cron.php?doing_wp_cron=' . rawurlencode( $older ),
+				'/wp-cron.php?doing_wp_cron=' . rawurlencode( substr( $key, 0, -1 ) . ( '0' === substr( $key, -1 ) ? '1' : '0' ) ),
+			] as $path ) {
+				TestSite::visit( TestSite::url() . $path );
+				$record = self::record();
+				self::assertFalse( $record['arrived'], $path . ' counted for nothing.' );
+				self::assertStringEndsWith( ' ' . $key, (string) $record['probe'], $path );
+				self::assertNull( $record['requests_itself'], $path );
+			}
+			// The probe itself, six seconds after it was sent.
+			$left = (float) $key + 6.0 - microtime( true );
+			if ( $left > 0.0 ) {
+				usleep( (int) ceil( $left * 1e6 ) );
+			}
 			[ $status ] = TestSite::visit( TestSite::url() . '/wp-cron.php?doing_wp_cron=' . rawurlencode( $key ) );
 			self::assertSame( 200, $status );
-			[ , $answer ] = $review();
-			self::assertTrue( $answer, 'Its arrival counts, and the next review says so.' );
-			self::assertCount( 1, $sent(), 'Nor did that review send one.' );
+			$record = self::record();
+			self::assertTrue( $record['requests_itself'], 'The probe that came six seconds late counts.' );
+			self::assertGreaterThanOrEqual( (float) $key + 6.0, (float) $record['arrived'], 'At the moment its request began.' );
+			self::assertStringEndsWith( ' ' . $key, (string) $record['arrived'] );
+			self::assertFalse( $record['probe'], 'It counts once.' );
+			self::assertFalse( $record['asked'], 'A review may ask again: something arrived.' );
+			[ $took, $answer ] = self::review( $setup['restore'] );
+			self::assertTrue( $answer, 'The next review says that the site requests itself.' );
+			self::assertLessThan( 2.0, $took );
+			self::assertCount( 1, self::sent_by_plugin(), 'Without a probe.' );
+			// Once: after a miss, the same key again does not count.
+			TestSite::php( 'set_transient( "backups_for_restic_unchained", sprintf( "%.6F", microtime( true ) ), DAY_IN_SECONDS );' );
+			TestSite::visit( TestSite::url() . '/wp-cron.php?doing_wp_cron=' . rawurlencode( $key ) );
+			self::assertFalse( self::record()['requests_itself'], 'The probe\'s key counted once.' );
+			// A probe that comes a minute after its sending counts for nothing.
+			$late = sprintf( '%.22F', microtime( true ) - 61 );
+			TestSite::php( 'set_transient( "backups_for_restic_probe", sprintf( "%.6F", (float) $arguments[0] ) . " " . $arguments[0], DAY_IN_SECONDS );', [ $late ] );
+			TestSite::visit( TestSite::url() . '/wp-cron.php?doing_wp_cron=' . rawurlencode( $late ) );
+			$record = self::record();
+			self::assertFalse( $record['requests_itself'], 'A probe that came a minute late counted for nothing.' );
+			self::assertStringEndsWith( ' ' . $key, (string) $record['arrived'] );
+			self::assertFalse( $record['probe'] );
 		} finally {
 			TestSite::drop_background_loopback( false );
 			TestSite::record_background_loopback( false );
-			TestSite::php( $forget );
+			self::forget_requests();
+			self::settings( self::$chaining );
+		}
+	}
+
+	/**
+	 * Two reviews in the same moment on a host that drops the site's requests to itself: the first
+	 * notes that it asked before its probe goes, so the second, made while the first looks for its
+	 * probe, finds the note, sends none and waits for none. Before, the note was written after the
+	 * first review's look, and the second sent a probe of its own and waited its two seconds too.
+	 *
+	 * @param array{snapshot:string,restore:string} $setup Backup and rehearsal.
+	 */
+	#[Depends( 'test_a_backup_and_its_rehearsal_without_the_plugin_of_the_earlier_site' )]
+	public function test_a_review_made_while_another_looks_for_its_probe_sends_none( array $setup ): void {
+		self::settings( 'auto' );
+		self::heartbeat_away();
+		TestSite::record_background_loopback( true );
+		TestSite::drop_background_loopback( true );
+		$multi = curl_multi_init();
+		$first = curl_init( TestSite::url() . '/?rest_route=/backups-for-restic/v1/restores/' . $setup['restore'] . '/database/plan' );
+		try {
+			self::forget_requests();
+			curl_setopt_array(
+				$first,
+				[
+					CURLOPT_RETURNTRANSFER => true,
+					CURLOPT_CUSTOMREQUEST  => 'POST',
+					CURLOPT_TIMEOUT        => 120,
+					CURLOPT_HTTPHEADER     => [ 'Content-Type: application/json' ],
+					CURLOPT_USERPWD        => TestSite::administrator(),
+				]
+			);
+			curl_multi_add_handle( $multi, $first );
+			// The first review runs until its probe goes; the second is made while it looks.
+			$deadline = microtime( true ) + 60;
+			do {
+				curl_multi_exec( $multi, $running );
+				curl_multi_select( $multi, 0.05 );
+			} while ( [] === self::sent_by_plugin() && $running > 0 && microtime( true ) < $deadline );
+			self::assertCount( 1, self::sent_by_plugin(), 'The first review sent its probe.' );
+			[ $took, $answer ] = self::review( $setup['restore'] );
+			self::assertNull( $answer );
+			self::assertLessThan( 2.0, $took, 'The second review waited for nothing.' );
+			do {
+				curl_multi_exec( $multi, $running );
+				curl_multi_select( $multi, 0.1 );
+			} while ( $running > 0 && microtime( true ) < $deadline );
+			$plan = json_decode( (string) curl_multi_getcontent( $first ), true );
+			self::assertIsArray( $plan );
+			self::assertArrayHasKey( 'requests_itself', $plan );
+			self::assertNull( $plan['requests_itself'] );
+			self::assertCount( 1, self::sent_by_plugin(), 'The second review sent no probe.' );
+		} finally {
+			curl_multi_remove_handle( $multi, $first );
+			curl_multi_close( $multi );
+			TestSite::drop_background_loopback( false );
+			TestSite::record_background_loopback( false );
+			self::forget_requests();
 			self::settings( self::$chaining );
 		}
 	}

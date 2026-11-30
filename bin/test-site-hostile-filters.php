@@ -13,12 +13,13 @@
  * tests use it to show that the plugin's repository requests verify certificates all the same.
  *
  * While wp-content/bfr-loopback-log exists, every request that the site sends to its own
- * wp-cron.php without waiting for the answer (the plugin's chain, WordPress's spawn) is written
- * to wp-content/bfr-loopback.log, a line each with the time, whether it was sent or dropped,
- * whether the site was in maintenance then, whether WordPress's spawn sent it, and the address;
- * so is every request to wp-cron.php that arrives with a key, with whether that key is the one of
- * the plugin's last request. Requests are dropped on their way, as hosts drop them, without a
- * word to the site that sent them:
+ * wp-cron.php without waiting for the answer (the plugin's chain and its review's probe,
+ * WordPress's spawn) is written to wp-content/bfr-loopback.log, a line each with the time,
+ * whether it was sent or dropped, whether the site was in maintenance then, whether WordPress's
+ * spawn sent it, and the address; so is every request to wp-cron.php that arrives with a key,
+ * with whether that key is the one of the plugin's last request, of a review's probe, or
+ * another. Requests are dropped on their way, as hosts drop them, without a word to the site
+ * that sent them:
  * - every one while wp-content/bfr-drop-background-loopback exists, as on hosts that answer the
  *   site's own requests only where they wait for the answer; requests that wait, as the plugin's
  *   probe does, still go through;
@@ -40,6 +41,9 @@
  * to the site's own wp-cron.php while the site is in maintenance is killed right after the
  * sending, as a host's watchdog or a recycled worker ends a tick that the transport still holds
  * there: once, and the flag goes.
+ *
+ * While wp-content/bfr-disable-wp-cron exists, the site runs WP-Cron as one with DISABLE_WP_CRON
+ * in its wp-config.php does: WordPress never spawns, and only requests to wp-cron.php run events.
  *
  * @package BackupsForRestic
  */
@@ -71,9 +75,20 @@ if ( is_file( WP_CONTENT_DIR . '/bfr-spawn-route-only' ) ) {
 	);
 }
 
+if ( is_file( WP_CONTENT_DIR . '/bfr-disable-wp-cron' ) && ! defined( 'DISABLE_WP_CRON' ) ) {
+	define( 'DISABLE_WP_CRON', true );
+}
+
 if ( is_file( WP_CONTENT_DIR . '/bfr-loopback-log' ) && defined( 'DOING_CRON' ) && isset( $_GET['doing_wp_cron'] ) && is_string( $_GET['doing_wp_cron'] ) && '' !== $_GET['doing_wp_cron'] ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Development tooling of the test site.
-	// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents, WordPress.Security.NonceVerification.Recommended, WordPress.Security.ValidatedSanitizedInput -- Development tooling of the test site.
-	file_put_contents( WP_CONTENT_DIR . '/bfr-loopback.log', sprintf( "%.6F arrived %s %s %s\n", microtime( true ), is_file( ABSPATH . '.maintenance' ) ? 'maintenance' : 'up', get_transient( 'backups_for_restic_chain' ) === $_GET['doing_wp_cron'] ? 'plugin' : 'other', $_SERVER['REQUEST_URI'] ?? '' ), FILE_APPEND | LOCK_EX );
+	// phpcs:ignore WordPress.Security.NonceVerification.Recommended, WordPress.Security.ValidatedSanitizedInput -- Development tooling of the test site.
+	$bfr_key   = $_GET['doing_wp_cron'];
+	$bfr_probe = get_transient( 'backups_for_restic_probe' );
+	$bfr_who   = get_transient( 'backups_for_restic_chain' ) === $bfr_key ? 'plugin' : ( is_string( $bfr_probe ) && str_ends_with( $bfr_probe, ' ' . $bfr_key ) ? 'probe' : 'other' );
+	$bfr_line  = static function ( string $what ) use ( $bfr_who ): void {
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents, WordPress.Security.ValidatedSanitizedInput -- Development tooling of the test site.
+		file_put_contents( WP_CONTENT_DIR . '/bfr-loopback.log', sprintf( "%.6F %s %s %s %s\n", microtime( true ), $what, is_file( ABSPATH . '.maintenance' ) ? 'maintenance' : 'up', $bfr_who, $_SERVER['REQUEST_URI'] ?? '' ), FILE_APPEND | LOCK_EX );
+	};
+	$bfr_line( 'arrived' );
 }
 
 if ( array_filter( [ 'bfr-loopback-log', 'bfr-drop-background-loopback', 'bfr-spawn-route-only', 'bfr-drop-plugin-loopback' ], static fn ( string $flag ): bool => is_file( WP_CONTENT_DIR . '/' . $flag ) ) ) {

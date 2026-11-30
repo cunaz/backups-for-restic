@@ -465,13 +465,22 @@ final class TestSite {
 	}
 
 	/**
+	 * Lets the test site run WP-Cron as a site with DISABLE_WP_CRON in its wp-config.php does, where
+	 * WordPress never spawns and only requests to wp-cron.php, as a cron service's, run events; or
+	 * stops doing so (bin/test-site-hostile-filters.php).
+	 */
+	public static function disable_wp_cron( bool $active ): void {
+		self::flag( 'bfr-disable-wp-cron', $active );
+	}
+
+	/**
 	 * What the record of the site's requests to its own wp-cron.php holds since it began: each
 	 * that the site sent without waiting, with whether it went or was dropped on its way, and
 	 * whether WordPress's spawn or the plugin sent it; and each that arrived with a key, with
-	 * whether that key was the plugin's last one. For each also whether the site was in
-	 * maintenance then.
+	 * whether that key was the plugin's last one, a review's probe's or another. For each also
+	 * whether the site was in maintenance then.
 	 *
-	 * @return list<array{0:float,1:string,2:string,3:string,4:string}> Time; sent, dropped or arrived; maintenance or up; spawn, plugin or other; the address.
+	 * @return list<array{0:float,1:string,2:string,3:string,4:string}> Time; sent, dropped or arrived; maintenance or up; spawn, plugin, probe or other; the address.
 	 */
 	public static function background_loopback(): array {
 		$lines = @file( self::root() . '/wp-content/bfr-loopback.log', FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES );

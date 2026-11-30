@@ -49,11 +49,9 @@ final class Cron {
 	 * @param Container $container Services.
 	 */
 	public static function register( Container $container ): void {
-		// A request that the plugin sent to the site itself arrived: noted as it boots, before
-		// wp-cron.php looks at WordPress's lock, which a review releases where its request did not
-		// come within its look (asked()); such a request runs no event when it comes later, and
-		// still shows that the site requests itself.
-		self::note_chain();
+		// A review's probe arrived: it runs no event, so it is noted as it boots (note_probe()).
+		// Every other request of the plugin's is noted when its tick or heartbeat begins.
+		self::note_probe();
 		add_filter( 'cron_schedules', [ self::class, 'schedules' ] ); // phpcs:ignore WordPress.WP.CronInterval.CronSchedulesInterval -- The heartbeat runs every five minutes on purpose (ADR 0011).
 		$workers = [
 			self::TICK      => self::tick( ... ),
@@ -241,9 +239,36 @@ final class Cron {
 		if ( false === wp_next_scheduled( self::TICK ) ) {
 			wp_schedule_single_event( time(), self::TICK );
 		}
-		$key   ??= sprintf( '%.22F', microtime( true ) );
-		$cron    = site_url( 'wp-cron.php' );
-		$request = SelfRequests::accepted(
+		$key    ??= sprintf( '%.22F', microtime( true ) );
+		$request  = self::filtered( $key );
+		$requests = self::requests();
+		if ( null === $request ) {
+			$requests->unsent( null, microtime( true ) );
+			return null;
+		}
+		set_transient( 'doing_cron', $key );
+		$requests->sent( $key );
+		if ( is_wp_error( wp_remote_post( $request['url'], $request['args'] ) ) ) {
+			$requests->unsent( $key, microtime( true ) );
+			if ( get_transient( 'doing_cron' ) === $key ) {
+				// The lock would keep WordPress's own spawn out for a minute for a request that did not go.
+				delete_transient( 'doing_cron' );
+			}
+			return null;
+		}
+		return $key;
+	}
+
+	/**
+	 * The request to the site's own wp-cron.php with the given key, as WordPress builds its own
+	 * spawn and as the cron_request filter leaves it (SelfRequests::accepted()).
+	 *
+	 * @param string $key The request's key.
+	 * @return array{url:string,args:array{timeout:float,headers?:array<mixed>|string,cookies?:array<mixed>,sslverify?:bool,user-agent?:string,blocking:false}}|null The address and the arguments, or null if nothing is to be sent.
+	 */
+	private static function filtered( string $key ): ?array {
+		$cron = site_url( 'wp-cron.php' );
+		return SelfRequests::accepted(
 			/** This filter is documented in wp-includes/cron.php */
 			apply_filters(
 				'cron_request', // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Core's filter for the request that starts WP-Cron.
@@ -262,22 +287,6 @@ final class Cron {
 			$key,
 			$cron
 		);
-		$requests = self::requests();
-		if ( null === $request ) {
-			$requests->unsent( null, microtime( true ) );
-			return null;
-		}
-		set_transient( 'doing_cron', $key );
-		$requests->sent( $key );
-		if ( is_wp_error( wp_remote_post( $request['url'], $request['args'] ) ) ) {
-			$requests->unsent( $key, microtime( true ) );
-			if ( get_transient( 'doing_cron' ) === $key ) {
-				// The lock would keep WordPress's own spawn out for a minute for a request that did not go.
-				delete_transient( 'doing_cron' );
-			}
-			return null;
-		}
-		return $key;
 	}
 
 	/**
@@ -550,43 +559,55 @@ final class Cron {
 	}
 
 	/**
-	 * Sends a request to the site itself for a review of a database change that says whether the
+	 * Sends a probe to the site itself for a review of a database change that says whether the
 	 * site requests itself, where nothing is known of it: as between jobs on a site that runs
 	 * WP-Cron from a cron service (DISABLE_WP_CRON), where WordPress never spawns and only the
-	 * plugin's requests during a job are seen. It is the request that a tick sends, and ticks the
-	 * active job, if any, as one would; none is sent while a job is at its exchange, whose entry
-	 * sends the one request for it. Nor is one sent within an hour after a review that sent one
-	 * and saw nothing come (asked()), unless one of the plugin's requests arrived since: on a host
-	 * that drops such requests only the first review of the hour waits for one.
+	 * plugin's requests during a job are seen. The probe goes to wp-cron.php by the route of every
+	 * request of the plugin's (the cron_request filter, SelfRequests::accepted()), but schedules no
+	 * event and leaves WordPress's lock alone: wp-cron.php boots WordPress and the plugin, which
+	 * notes the probe's arrival (note_probe()), and returns at its lock, running nothing. It has a
+	 * key and a record of its own, apart from the key of the plugin's last request, and counts once
+	 * and only within a minute of its sending. None is sent while a job is at its exchange, whose
+	 * entry sends the one request for it; nor within an hour after the last probe
+	 * (SelfRequests::asked(), noted before the probe goes), unless a request of the plugin's
+	 * arrived since: on a host that drops such requests only the first review of the hour waits
+	 * for one. A probe that is not sent counts as a request that did not come, as every request
+	 * of the plugin's, and leaves no note.
 	 *
 	 * @param Container $container Services.
-	 * @return string|null The key of the request that it sent, or null where it sent none.
+	 * @return string|null The key of the probe that it sent, or null where it sent none.
 	 */
 	public static function ask( Container $container ): ?string {
-		if ( null !== self::requests_itself( $container ) || ! self::requests()->may_ask( microtime( true ) ) ) {
+		$requests = self::requests();
+		$now      = microtime( true );
+		if ( null !== self::requests_itself( $container ) || ! $requests->may_ask( $now ) ) {
 			return null;
 		}
 		$active = $container->jobs()->active();
 		if ( null !== $active && null !== DatabaseChanges::exchange( $active ) ) {
 			return null;
 		}
-		return self::chain( $container );
+		$key = sprintf( '%.22F', $now );
+		$requests->asked( $now );
+		$requests->probe( $key, $now );
+		$request = self::filtered( $key );
+		if ( null === $request || is_wp_error( wp_remote_post( $request['url'], $request['args'] ) ) ) {
+			$requests->unsent( $key, microtime( true ) );
+			return null;
+		}
+		return $key;
 	}
 
 	/**
 	 * Whether the site requests itself, as a review answers it once it is made: as
-	 * requests_itself(), and where the review sent a request to the site itself (ask()) and
-	 * nothing is known yet, after looking for its arrival for up to ASKED_SECONDS. That arrival is
-	 * recorded by another request, so each look reads the record again past this request's cache.
-	 * Where it was not seen within the look, the reviews of the next hour send none
-	 * (SelfRequests::asked()), and WordPress's lock is released where it still holds the review's
-	 * key, as after a request that WordPress refused: it would keep WordPress's spawn and a cron
-	 * service's request to wp-cron.php from running anything for a minute. No miss is recorded, so
-	 * the request still counts where it comes later: its arrival is noted as it boots, before
-	 * wp-cron.php looks at the lock (register()).
+	 * requests_itself(), and where the review sent a probe (ask()) and nothing is known yet, after
+	 * looking for its arrival for up to ASKED_SECONDS. That arrival is recorded by another request,
+	 * so each look reads the record again past this request's cache. No miss is recorded where it
+	 * was not seen within the look: the probe still counts where it comes within a minute of its
+	 * sending, and the reviews of the hour after it send none (SelfRequests::asked()).
 	 *
 	 * @param Container   $container Services.
-	 * @param string|null $key The key of the request that the review sent, or null for none.
+	 * @param string|null $key The key of the probe that the review sent, or null for none.
 	 * @return bool|null Whether requests that the site sends to itself carry the next tick, or null if that is not known.
 	 */
 	public static function asked( Container $container, ?string $key ): ?bool {
@@ -600,12 +621,6 @@ final class Cron {
 			}
 			wp_cache_delete( 'notoptions', 'options' );
 			$known = self::requests_itself( $container );
-		}
-		if ( null !== $key && true !== $known ) {
-			self::requests()->asked( microtime( true ) );
-			if ( get_transient( 'doing_cron' ) === $key ) {
-				delete_transient( 'doing_cron' );
-			}
 		}
 		return $known;
 	}
@@ -644,12 +659,32 @@ final class Cron {
 
 	/**
 	 * Records the arrival of this request where it is the last one that the plugin sent to the
-	 * site itself, before anything in it sends the next one: at the time at which the request
-	 * began, which is the same wherever in the request the plugin notes it, as it boots, at its
-	 * heartbeat or at its tick, and once for its key (SelfRequests::arrived()).
+	 * site itself, when its tick or its heartbeat begins, before anything in it sends the next
+	 * one: in wp-cron.php that is only where WordPress's lock holds the request's key. At the time
+	 * at which the request began, which is the same at its heartbeat and at its tick, and once for
+	 * its key (SelfRequests::arrived()). A version of 2026-11-30 noted every request as it booted,
+	 * so that one from outside that carried the key of the plugin's last request counted whatever
+	 * WordPress's lock held.
 	 */
 	private static function note_chain(): void {
 		self::requests()->arrived( self::key_here(), self::began() );
+	}
+
+	/**
+	 * Records the arrival of a review's probe (ask()) as its request boots, since it runs no
+	 * event: where this request is one to wp-cron.php whose doing_wp_cron is exactly the probe's
+	 * key, as it came, without unslashing or trimming, and began within a minute of the probe's
+	 * sending; once (SelfRequests::probed()). Every other request reads nothing here.
+	 */
+	private static function note_probe(): void {
+		if ( ! wp_doing_cron() ) {
+			return;
+		}
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash -- Only compared, as it came, with the key of the review's last probe.
+		$key = $_GET['doing_wp_cron'] ?? null;
+		if ( is_string( $key ) && '' !== $key ) {
+			self::requests()->probed( $key, self::began() );
+		}
 	}
 
 	/**
