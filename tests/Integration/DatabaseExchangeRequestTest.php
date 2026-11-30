@@ -1756,6 +1756,59 @@ final class DatabaseExchangeRequestTest extends TestCase {
 	}
 
 	/**
+	 * A job that waits at its exchange with the site up, where no request of the site to itself has
+	 * arrived since its confirmation: the one that the confirmation sent was lost on its way. A tick
+	 * of WP-Cron's tick event, here in a cron service's request, finds the job waiting and chains
+	 * the next request, as at any other step; that request arrives, its tick takes the site into
+	 * maintenance under loopback, and the request that the entry sends runs the exchange, without
+	 * the tab and without a heartbeat. Before, no request of the plugin's went while a job waited at
+	 * its exchange, and the job waited for a heartbeat, or until its wait ended.
+	 *
+	 * @param array{snapshot:string,restore:string} $setup Backup and rehearsal.
+	 */
+	#[Depends( 'test_a_backup_and_its_rehearsal_without_the_plugin_of_the_earlier_site' )]
+	public function test_a_tick_of_a_job_that_waits_at_its_exchange_with_the_site_up_chains_the_request_that_takes_it_into_maintenance( array $setup ): void {
+		self::settings( 'auto' );
+		self::heartbeat_away();
+		$apply = null;
+		TestSite::record_background_loopback( true );
+		TestSite::drop_background_loopback( true );
+		try {
+			self::forget_requests();
+			[ $apply ] = self::confirm( '/restores/' . $setup['restore'] . '/database/apply', '/restores/' . $setup['restore'] . '/database/plan' );
+			// The import in ticks of the command, without a chain, up to the exchange, where it waits.
+			self::settings( 'off' );
+			[ $exit, $printed ] = TestSite::wp( [ 'backups-for-restic', 'tick', '--until-idle' ] );
+			self::assertSame( 0, $exit, $printed );
+			self::assertSame( 'waiting', DatabaseChanges::exchange( Job::from_array( TestSite::job_document( $apply ) ) ), $printed );
+			self::settings( 'auto' );
+			TestSite::drop_background_loopback( false );
+			self::assertNull( self::record()['requests_itself'], 'No request of the site to itself has arrived since the confirmation.' );
+			$sent = count( self::sent_by_plugin() );
+			// WP-Cron's tick event is due; a cron service's request runs it. The event is scheduled by a
+			// process that does not spawn WP-Cron at its end, so that only that request ticks the job.
+			TestSite::php( 'wp_schedule_single_event( time() - 1, "backups_for_restic_tick" ); remove_action( "shutdown", "_wp_cron" );' );
+			TestSite::cron();
+			$deadline = time() + 90;
+			while ( in_array( TestSite::job_document( $apply )['state'] ?? 'running', [ 'queued', 'running' ], true ) && time() < $deadline ) {
+				sleep( 1 );
+			}
+			$document = TestSite::job_document( $apply );
+			$log      = self::messages( $apply );
+			self::assertSame( 'succeeded', $document['state'] ?? null, 'The waiting tick\'s chain brought the request whose tick entered maintenance: ' . $log );
+			self::assertStringContainsString( '"driver":"loopback","chained":true', $log );
+			$chained = array_values( array_filter( array_slice( self::sent_by_plugin(), $sent ), static fn ( array $line ): bool => 'up' === $line[2] ) );
+			self::assertNotSame( [], $chained, 'A request went while the site was up and the job waited.' );
+		} finally {
+			TestSite::drop_background_loopback( false );
+			TestSite::record_background_loopback( false );
+			self::recover( $apply );
+			self::forget_requests();
+			self::settings( self::$chaining );
+		}
+	}
+
+	/**
 	 * A review on a site where nothing is known of its requests to itself, as between jobs on one
 	 * that runs WP-Cron from a cron service (DISABLE_WP_CRON), where WordPress never spawns. The
 	 * review sends one, and where it arrives while the review is made or shortly after, the review

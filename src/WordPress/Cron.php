@@ -43,6 +43,9 @@ final class Cron {
 	/** Seconds for which a review looks, once it is made, for the request that it sent to the site itself (asked()). */
 	private const float ASKED_SECONDS = 2.0;
 
+	/** The states of a database exchange in which no request of the plugin's goes to the site itself but the entry's: the site is in maintenance for it, or its attempt has begun. */
+	private const array ENTRY_ONLY = [ 'maintenance', 'exchanging' ];
+
 	/**
 	 * Registers the hooks.
 	 *
@@ -122,10 +125,11 @@ final class Cron {
 	}
 
 	/**
-	 * Runs one tick and chains the next one while work remains. While the active job is at its
-	 * database exchange, no tick chains (chain()): the entry into maintenance sends the one request
-	 * that WordPress starts in it for the exchange (DatabaseChanges::swap()), whatever this caller
-	 * asks.
+	 * Runs one tick and chains the next one while work remains. While the site is in maintenance
+	 * for a database exchange, or its attempt has begun, no tick chains (chain()): the entry into
+	 * maintenance sends the one request that WordPress starts in it for the exchange
+	 * (DatabaseChanges::swap()), whatever this caller asks. A tick of a job that waits at its
+	 * exchange with the site up chains as at any other step.
 	 *
 	 * @param Container              $container Services.
 	 * @param float|null             $budget    Shorter budget, for example for admin polling.
@@ -227,14 +231,16 @@ final class Cron {
 	 *
 	 * With advanced.loopback_chaining off this does nothing, wherever it is called from: after
 	 * a tick, and after a job was created. The heartbeat and the polling of an open admin page
-	 * then advance the job. Nor does it while the active job is at its database exchange
-	 * (DatabaseChanges::exchange()), waiting for a driver, in maintenance or exchanging, unless the
-	 * request is the one that the entry into maintenance sends, whose key the job holds: for every
-	 * caller, the connect route, the file preview, the creation of a job, a tick and a review's
-	 * probe (ask()), and without recording anything for it. A request sent between the entry's and
-	 * that one's arrival would take WordPress's lock, and the entry's request would then run
-	 * nothing. What is left is a sender that is already past this check in the same milliseconds
-	 * as the entry: where it takes WordPress's lock after the entry, the entry's request runs
+	 * then advance the job. Nor does it while the site is in maintenance for the active job's
+	 * database exchange, or the exchange's attempt has begun (DatabaseChanges::exchange(),
+	 * maintenance or exchanging), unless the request is the one that the entry into maintenance
+	 * sends, whose key the job holds: for every caller, the connect route, the file preview, the
+	 * creation of a job and a tick, and without recording anything for it. A request sent between
+	 * the entry's and that one's arrival would take WordPress's lock, and the entry's request would
+	 * then run nothing. A job that waits at its exchange with the site up has no such request on its
+	 * way: there a tick chains as at any other step, and the arrival of that request is what lets
+	 * the next tick take the site into maintenance. What is left is a sender that is already past
+	 * this check in the same milliseconds as the entry: where it takes WordPress's lock after the entry, the entry's request runs
 	 * nothing, and its own request, which boots in the maintenance, runs the attempt in its place;
 	 * where that one does not come either, the job ends as unadmitted.
 	 *
@@ -243,7 +249,7 @@ final class Cron {
 	 * @return string|null The key of the request that was sent, or null if none was.
 	 */
 	public static function chain( Container $container, ?string $key = null ): ?string {
-		if ( ! self::may_send( $container, $key ) ) {
+		if ( ! self::may_send( $container, $key, self::ENTRY_ONLY ) ) {
 			return null;
 		}
 		if ( false === wp_next_scheduled( self::TICK ) ) {
@@ -275,16 +281,17 @@ final class Cron {
 
 	/**
 	 * Whether the plugin may send a request to the site itself now (chain(), ask()): not with
-	 * advanced.loopback_chaining off, and, while the active job is at its database exchange, only
-	 * the request with the key that the entry into maintenance saved with the job. Where the jobs
-	 * cannot be read, none: the active job may be at its exchange, and the next tick that reads
-	 * them advances the job.
+	 * advanced.loopback_chaining off, and, while the active job's database exchange stands in one
+	 * of the given states (DatabaseChanges::exchange()), only the request with the key that the
+	 * entry into maintenance saved with the job. Where the jobs cannot be read, none: the active
+	 * job may be in maintenance, and the next tick that reads them advances the job.
 	 *
-	 * @param Container   $container Services.
-	 * @param string|null $key The key of the request, where the caller made it: the entry's.
+	 * @param Container    $container Services.
+	 * @param string|null  $key The key of the request, where the caller made it: the entry's.
+	 * @param list<string> $held The states of the exchange in which no other request goes.
 	 * @return bool Whether it may.
 	 */
-	private static function may_send( Container $container, ?string $key ): bool {
+	private static function may_send( Container $container, ?string $key, array $held ): bool {
 		if ( 'off' === $container->settings()->string( 'advanced.loopback_chaining' ) ) {
 			return false;
 		}
@@ -293,7 +300,7 @@ final class Cron {
 		} catch ( PluginException ) {
 			return false;
 		}
-		if ( null === $active || null === DatabaseChanges::exchange( $active ) ) {
+		if ( null === $active || ! in_array( DatabaseChanges::exchange( $active ), $held, true ) ) {
 			return null === $key;
 		}
 		return null !== $key && ( $active->data['database_chain'] ?? null ) === $key;
@@ -607,12 +614,13 @@ final class Cron {
 	 * event and leaves WordPress's lock alone: wp-cron.php boots WordPress and the plugin, which
 	 * notes the probe's arrival (note_probe()), and returns at its lock, running nothing. It has a
 	 * key and a record of its own, apart from the key of the plugin's last request, and counts once
-	 * and only within a minute of its sending. None is sent where the plugin sends nothing now
-	 * (may_send()), as while a job is at its exchange, whose entry sends the one request for it;
-	 * nor within an hour after the last probe (SelfRequests::asked(), noted before the probe goes),
-	 * unless a request of the plugin's arrived since: on a host that drops such requests only the
-	 * first review of the hour waits for one. A probe that is not sent counts as a request that
-	 * did not come, as every request of the plugin's, and leaves no note.
+	 * and only within a minute of its sending. None is sent while a job is at its exchange, waiting
+	 * with the site up, in maintenance or exchanging (may_send()): its own requests show what a
+	 * probe would, and its entry sends the one request for the exchange; nor within an hour after
+	 * the last probe (SelfRequests::asked(), noted before the probe goes), unless a request of the
+	 * plugin's arrived since: on a host that drops such requests only the first review of the hour
+	 * waits for one. A probe that is not sent counts as a request that did not come, as every
+	 * request of the plugin's, and leaves no note.
 	 *
 	 * @param Container $container Services.
 	 * @return string|null The key of the probe that it sent, or null where it sent none.
@@ -620,7 +628,7 @@ final class Cron {
 	public static function ask( Container $container ): ?string {
 		$requests = self::requests();
 		$now      = microtime( true );
-		if ( null !== self::requests_itself( $container ) || ! $requests->may_ask( $now ) || ! self::may_send( $container, null ) ) {
+		if ( null !== self::requests_itself( $container ) || ! $requests->may_ask( $now ) || ! self::may_send( $container, null, [ 'waiting', ...self::ENTRY_ONLY ] ) ) {
 			return null;
 		}
 		$key = sprintf( '%.22F', $now );
