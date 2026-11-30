@@ -994,8 +994,9 @@ test( 'the advice of the tab that confirmed a database change goes back once the
 	// itself, and then that one arrived, as for a database change in the tab that confirmed it
 	// whose first answer came before the confirmation's request did. A backup stands in for it, and
 	// another request holds the runner lock while the tab looks, so that no tick ends the backup
-	// meanwhile. Before, the advice stayed on the tab and on the command.
-	let answers = 0;
+	// meanwhile. The answers say that one arrived only once the test has seen the first advice.
+	// Before, the advice stayed on the tab and on the command.
+	let arrived = false;
 	const isFollowed = ( requestURL ) => /backups-for-restic\/v1\/jobs\/[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}(?:[?&]|$)/.test( decodeURIComponent( requestURL.href ) );
 	const holder = await holdRunnerLock();
 	let held = true;
@@ -1003,13 +1004,13 @@ test( 'the advice of the tab that confirmed a database change goes back once the
 		await page.route( isFollowed, async ( route ) => {
 			const response = await route.fetch();
 			const answer = await response.json();
-			answers++;
-			await route.fulfill( { response, json: answer.job ? { ...answer, job: { ...answer.job, control: true, requests_itself: answers < 3 ? null : true } } : answer } );
+			await route.fulfill( { response, json: answer.job ? { ...answer, job: { ...answer.job, control: true, requests_itself: arrived ? true : null } } : answer } );
 		} );
 		await openBackups( page );
 		await page.getByRole( 'button', { name: 'Back up now' } ).click();
 		const running = page.locator( '.bfr-running' );
 		await expect( running.getByText( 'Keep this tab open until the database exchange has run: no request that this site sent to itself has arrived during the job' ) ).toBeVisible( { timeout: 60 * 1000 } );
+		arrived = true;
 		await expect( running.getByText( 'Keep this tab open to speed up the job on slow hosts.' ) ).toBeVisible( { timeout: 60 * 1000 } );
 		await expect( running.getByText( 'Keep this tab open until the database exchange has run' ) ).toHaveCount( 0 );
 		await page.unroute( isFollowed );
