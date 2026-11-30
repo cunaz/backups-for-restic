@@ -2156,12 +2156,31 @@ async function listCalls( page ) {
 }
 
 /**
- * Pauses the page's clock, which page.clock.install() made controllable, where it stands.
+ * Pauses the page's clock, which page.clock.install() made controllable, where it stands. Until
+ * the pause reaches the page, the clock runs on in real time: it catches up whenever the page
+ * reads it or one of the page's timers comes due, at the latest every 100 milliseconds. Where it
+ * did so between the reading here and the pause one millisecond after it, pauseAt() refuses the
+ * pause ("Cannot fast-forward to the past"), but only after it has stopped the clock. The clock
+ * stands still from then on, so a second reading is where it stands, and the pause one
+ * millisecond after that moves it by that millisecond only, as a pause in time does. The test
+ * notes each second reading. Before, one reading and one pause: a pause that came too late
+ * failed the test, and the serial suite left the tests after it unrun.
  *
  * @param {import('@playwright/test').Page} page Page.
  */
 async function pauseClock( page ) {
-	await page.clock.pauseAt( await page.evaluate( () => Date.now() ) + 1 );
+	for ( let attempt = 1; ; attempt++ ) {
+		const now = await page.evaluate( () => Date.now() );
+		try {
+			await page.clock.pauseAt( now + 1 );
+			return;
+		} catch ( error ) {
+			if ( attempt >= 3 || ! String( error.message ).includes( 'Cannot fast-forward to the past' ) ) {
+				throw error;
+			}
+			test.info().annotations.push( { type: 'clock', description: 'The page\'s clock had passed the reading when the pause arrived; it was read again and paused.' } );
+		}
+	}
 }
 
 test( 'a reading of the lists that never answers holds the next one for ten times POLL_MS exactly', async ( { page } ) => {

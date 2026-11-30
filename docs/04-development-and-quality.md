@@ -490,7 +490,15 @@ on one site, without retries:
 - the readings of the Restores tab after a lost answer to a discard, on the page's clock: a
   reading that never answers holds the next one for thirty seconds; a refusal of access ends the
   readings; ten failed readings in a row end them with what to do; and a list of bindings that
-  answers after a newer reading failed is shown, with the outcome of the discard.
+  answers after a newer reading failed is shown, with the outcome of the discard. These tests,
+  and the one of an older answer of the list of database changes, install Playwright's clock
+  before the page opens and pause it where it stands before they confirm (`pauseClock()`).
+  Until the pause arrives, the clock runs on in real time and catches up whenever the page
+  reads it or one of its timers comes due, so a pause one millisecond after the test's reading
+  can come too late; Playwright refuses it, but has stopped the clock by then. The test then
+  reads the clock again, which now stands still, and pauses one millisecond after that, and it
+  notes on the test that it did ("clock" in the annotations of a report); a third refusal in a
+  row fails the test.
 
 The restore tests download the selected file, ZIP and report, and a restore of a snapshot
 that another client forgot after the page listed it says so in the restore's own words. On a
