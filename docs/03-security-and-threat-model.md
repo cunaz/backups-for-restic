@@ -581,9 +581,10 @@ apply and undo is issued and scoped as that of a file change: to the confirming 
 the gate admits a request that carries it while the job's marker holds the site to two kinds of
 route only, the job's own, which carry its ID (`GET /jobs/{id}`, `GET /jobs/{id}/log`,
 `POST /jobs/{id}/cancel`), and the plugin's own screen with the shared reading routes that it
-needs (`GET /status`, `GET /restores`, `GET /undo`). That is the gate's admission alone: WordPress
-still authorises each such request as any other, by the administrator's session, the REST nonce and
-the capability that the route requires. The plugin enqueues admin assets
+needs (`GET /status`, `GET /restores`, `GET /undo`). That is the gate's admission alone:
+WordPress's authentication and the capability check of the route apply to each such request as to
+any other; one authenticated by the administrator's cookie needs the REST nonce besides, one with an
+Application Password needs none. The plugin enqueues admin assets
 only on its own screen and uses local WordPress scripts.
 
 The routes and the command that read snapshots (`GET /snapshots…`, `ls`) treat every name,
