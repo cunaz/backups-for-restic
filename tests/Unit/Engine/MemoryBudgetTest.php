@@ -773,6 +773,26 @@ final class MemoryBudgetTest extends TestCase {
 		}
 	}
 
+	/**
+	 * The plain bound: four times the memory of the stored bytes, at least a block each, and for a
+	 * compressed blob four times that of its content and a page, at least a block each, beside the
+	 * reserve that the decoder keeps free. A room of exactly that plainly fits, a byte less not.
+	 */
+	public function test_the_plain_bound_is_four_copies_of_each_string_and_the_decoders_reserve(): void {
+		$id    = Id::of( 'plain' );
+		$own   = static fn ( int $bytes ): int => intdiv( $bytes + MemoryBudget::page() - 1, MemoryBudget::page() ) * MemoryBudget::page();
+		$cases = [
+			'a small blob'                 => [ new PackEntry( BlobType::Data, $id, 0, 1000 ), 4 * self::BLOCK ],
+			'a full chunk'                 => [ new PackEntry( BlobType::Data, $id, 0, 8388640 ), 4 * $own( 8388672 ) ],
+			'a small compressed blob'      => [ new PackEntry( BlobType::Data, $id, 0, 1000, 40000 ), 8 * self::BLOCK + Compression::RESERVE ],
+			'a full chunk that compresses' => [ new PackEntry( BlobType::Data, $id, 0, 2654000, 8388608 ), 4 * $own( 2654032 ) + 4 * $own( 8388640 + 4096 ) + Compression::RESERVE ],
+		];
+		foreach ( $cases as $name => [ $entry, $bound ] ) {
+			self::assertTrue( MemoryBudget::plainly_fits( $entry, $bound ), $name );
+			self::assertFalse( MemoryBudget::plainly_fits( $entry, $bound - 1 ), $name );
+		}
+	}
+
 	public function test_decoding_takes_what_the_decoder_requires_or_what_its_buffers_take(): void {
 		$raw = static fn ( int $bytes ): int => intdiv( $bytes + MemoryBudget::page() - 1, MemoryBudget::page() ) * MemoryBudget::page();
 		// ext-zstd 0.16 to 0.18: the first output buffer in a block, the output of the content and the
