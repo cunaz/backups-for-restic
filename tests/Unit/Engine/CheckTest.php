@@ -471,8 +471,15 @@ final class CheckTest extends TestCase {
 		}
 
 		self::assertGreaterThanOrEqual( $load, $loads );
+		$found = self::codes( $run->result() );
 		foreach ( $codes as $code ) {
-			self::assertContains( $code, self::codes( $run->result() ) );
+			self::assertContains( $code, $found );
+		}
+		// A file that was read is not reported as unreadable when it is gone afterwards.
+		foreach ( [ 'error:index_unreadable', 'error:snapshot_unreadable' ] as $code ) {
+			if ( ! in_array( $code, $codes, true ) ) {
+				self::assertNotContains( $code, $found );
+			}
 		}
 	}
 
@@ -1474,6 +1481,21 @@ final class CheckTest extends TestCase {
 	}
 
 	/**
+	 * The IDs of the blobs that the index lists in a pack.
+	 *
+	 * @return list<string> Blob IDs (hex).
+	 */
+	private function blobs_of( string $pack ): array {
+		$ids = [];
+		foreach ( array_keys( $this->backend->list( ObjectType::Index ) ) as $index ) {
+			foreach ( IndexFile::decode( $this->repository->load_unpacked( ObjectType::Index, Id::from_hex( $index ) ) )[ $pack ] ?? [] as $entry ) {
+				$ids[] = $entry->id->hex();
+			}
+		}
+		return $ids;
+	}
+
+	/**
 	 * Stores a pack whose blobs the index lists, and gives its name. The blobs are random bytes
 	 * of the given sizes, or, with $text, words that zstd compresses, stored compressed. Blobs
 	 * after the first $indexed ones are in the pack's header but not in the index. The header and
@@ -2117,8 +2139,13 @@ final class CheckTest extends TestCase {
 			while ( ! $run->advance( INF ) ) {
 				continue;
 			}
-			$found = array_values( array_filter( $run->result()['findings'], static fn ( array $finding ): bool => $name === $finding['object'] ) );
-			self::assertSame( [ 'error:pack_hash' ], array_map( static fn ( array $finding ): string => $finding['severity'] . ':' . $finding['code'], $found ) );
+			// The findings about the pack and every blob in it: no blob is reported beside the
+			// pack's hash, damaged or not verified. (Packs that the check reads after it meet the
+			// memory that other code keeps, and may report their blobs as not verified.)
+			$objects = [ $name, ...$this->blobs_of( $name ) ];
+			$found   = array_values( array_filter( $run->result()['findings'], static fn ( array $finding ): bool => in_array( $finding['object'], $objects, true ) ) );
+			self::assertSame( [ 'error:pack_hash:' . $name ], array_map( static fn ( array $finding ): string => $finding['severity'] . ':' . $finding['code'] . ':' . $finding['object'], $found ) );
+			self::assertCount( 3, $objects, 'The pack and its two blobs.' );
 			self::assertCount( 1, $kept );
 		} finally {
 			$kept = [];
