@@ -39,9 +39,10 @@ final class SelfRequestsTest extends TestCase {
 			[
 				'url'  => self::CRON . '?doing_wp_cron=' . self::KEY,
 				'args' => [
-					'timeout'   => 0.01,
-					'sslverify' => false,
-					'blocking'  => false,
+					'timeout'     => 0.01,
+					'sslverify'   => false,
+					'blocking'    => false,
+					'redirection' => 0,
 				],
 			],
 			SelfRequests::accepted( self::unfiltered(), self::KEY, self::CRON )
@@ -72,24 +73,30 @@ final class SelfRequestsTest extends TestCase {
 		self::assertSame( 'WordPress/7.1.5', $accepted['args']['user-agent'] );
 		self::assertArrayNotHasKey( 'httpversion', $accepted['args'], 'WordPress does not pass it on to the transport.' );
 		self::assertFalse( $accepted['args']['blocking'] );
+		self::assertSame( 0, $accepted['args']['redirection'] );
 	}
 
-	public function test_the_request_never_waits_and_takes_no_other_argument_of_the_filter(): void {
+	public function test_the_request_never_waits_follows_no_redirect_and_takes_no_other_argument_of_the_filter(): void {
+		// A redirect of the site's answer would take the request to an address that was never
+		// checked; the plugin's own requests follow none. Before, WordPress's default of five
+		// redirects applied.
 		$filtered         = self::unfiltered();
 		$filtered['args'] = [
-			'blocking' => true,
-			'timeout'  => 60,
-			'stream'   => true,
-			'filename' => '/tmp/answer',
-			'method'   => 'GET',
-			'body'     => 'x',
+			'blocking'    => true,
+			'timeout'     => 60,
+			'stream'      => true,
+			'filename'    => '/tmp/answer',
+			'method'      => 'GET',
+			'body'        => 'x',
+			'redirection' => 5,
 		];
 		self::assertSame(
 			[
 				'url'  => $filtered['url'],
 				'args' => [
-					'timeout'  => SelfRequests::TIMEOUT,
-					'blocking' => false,
+					'timeout'     => SelfRequests::TIMEOUT,
+					'blocking'    => false,
+					'redirection' => 0,
 				],
 			],
 			SelfRequests::accepted( $filtered, self::KEY, self::CRON )
@@ -99,8 +106,9 @@ final class SelfRequestsTest extends TestCase {
 		unset( $filtered['args'] );
 		self::assertSame(
 			[
-				'timeout'  => 0.01,
-				'blocking' => false,
+				'timeout'     => 0.01,
+				'blocking'    => false,
+				'redirection' => 0,
 			],
 			SelfRequests::accepted( $filtered, self::KEY, self::CRON )['args'] ?? null
 		);

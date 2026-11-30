@@ -304,7 +304,7 @@ final class Cron {
 	 * spawn and as the cron_request filter leaves it (SelfRequests::accepted()).
 	 *
 	 * @param string $key The request's key.
-	 * @return array{url:string,args:array{timeout:float,headers?:array<mixed>|string,cookies?:array<mixed>,sslverify?:bool,user-agent?:string,blocking:false}}|null The address and the arguments, or null if nothing is to be sent.
+	 * @return array{url:string,args:array{timeout:float,headers?:array<mixed>|string,cookies?:array<mixed>,sslverify?:bool,user-agent?:string,blocking:false,redirection:0}}|null The address and the arguments, or null if nothing is to be sent.
 	 */
 	private static function filtered( string $key ): ?array {
 		$cron = site_url( 'wp-cron.php' );

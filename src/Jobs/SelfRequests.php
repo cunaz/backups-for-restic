@@ -326,16 +326,18 @@ final readonly class SelfRequests {
 	 * path of the site's wp-cron.php and the key as doing_wp_cron, beside any other parameter;
 	 * and of the arguments the headers, the cookies, sslverify, user-agent and a timeout of at most
 	 * TIMEOUT seconds; not httpversion, which WordPress does not pass on to the transport, so that
-	 * taking it would change nothing. It never reads the answer, whatever the filter says, and
-	 * takes no other argument; with cURL, WordPress's transport where PHP has the extension, the
-	 * sending still holds the request that sends it until wp-cron.php ends its answer or the
-	 * timeout passes (Cron::chain()). Where the filter points the request anywhere else or changes
-	 * its key, nothing is sent: such a request would not run this site's next tick.
+	 * taking it would change nothing. It never reads the answer, whatever the filter says, follows
+	 * no redirect, as no request of the plugin's does, so that an answer of the site cannot send it
+	 * to an address that was never checked here, and takes no other argument; with cURL,
+	 * WordPress's transport where PHP has the extension, the sending still holds the request that
+	 * sends it until wp-cron.php ends its answer or the timeout passes (Cron::chain()). Where the
+	 * filter points the request anywhere else or changes its key, nothing is sent: such a request
+	 * would not run this site's next tick.
 	 *
 	 * @param mixed  $filtered What the cron_request filter returned.
 	 * @param string $key The request's key, the lock that WordPress keeps for the run it starts.
 	 * @param string $cron The address of the site's wp-cron.php (site_url( 'wp-cron.php' )).
-	 * @return array{url:string,args:array{timeout:float,headers?:array<mixed>|string,cookies?:array<mixed>,sslverify?:bool,user-agent?:string,blocking:false}}|null The address and the arguments, or null if nothing is to be sent.
+	 * @return array{url:string,args:array{timeout:float,headers?:array<mixed>|string,cookies?:array<mixed>,sslverify?:bool,user-agent?:string,blocking:false,redirection:0}}|null The address and the arguments, or null if nothing is to be sent.
 	 */
 	public static function accepted( mixed $filtered, string $key, string $cron ): ?array {
 		$url  = is_array( $filtered ) ? ( $filtered['url'] ?? null ) : null;
@@ -370,7 +372,8 @@ final readonly class SelfRequests {
 		if ( isset( $args['user-agent'] ) && is_string( $args['user-agent'] ) ) {
 			$taken['user-agent'] = $args['user-agent'];
 		}
-		$taken['blocking'] = false;
+		$taken['blocking']    = false;
+		$taken['redirection'] = 0;
 		return [
 			'url'  => $url,
 			'args' => $taken,
