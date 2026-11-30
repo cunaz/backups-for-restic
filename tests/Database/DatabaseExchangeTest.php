@@ -4072,23 +4072,29 @@ final class DatabaseExchangeTest extends TestCase {
 			sleep: static function ( float $seconds ) use ( $store ): void {
 				usleep( (int) ( $seconds * 1e6 ) );
 				if ( isset( $store['id'] ) && ! isset( $store['next'] ) ) {
-					// The next attempt entered meanwhile: the job's maintenance is another entry.
+					// The next attempt entered meanwhile: the job's maintenance is another entry, and
+					// its marker has a renewal of its own, which still holds the site.
 					$job                               = $store['jobs']->get( $store['id'] );
 					$job->data['database_maintenance'] = (float) $job->data['database_maintenance'] + 100.0;
 					$store['jobs']->save( $job );
-					$store['next'] = $job->data['database_maintenance'];
+					$store['next']    = $job->data['database_maintenance'];
+					$store['renewed'] = time() - 20;
+					touch( $store['site'] . '/.maintenance', $store['renewed'] );
 				}
 			}
 		);
 		$services      = $this->services( $drain );
 		$job           = self::in_maintenance( $services );
 		$store['jobs'] = $services['jobs'];
+		$store['site'] = $services['site'];
 		$store['id']   = $job->id;
 		$after         = $services['runner']->tick( 5.0 )->job;
 		self::assertNotNull( $after );
 		self::assertArrayHasKey( 'next', $store->getArrayCopy() );
 		self::assertSame( 'live-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'], 'No exchange.' );
 		self::assertFileExists( $services['site'] . '/.maintenance', 'The marker of the next attempt stays.' );
+		clearstatcache( true );
+		self::assertSame( $store['renewed'], filemtime( $services['site'] . '/.maintenance' ), 'The old attempt did not renew the next attempt\'s marker.' );
 		$errors = array_values( array_filter( $services['jobs']->log( $after )->read( 50 ), static fn ( array $entry ): bool => 'error' === $entry['level'] ) );
 		self::assertSame( 'Another attempt of the database exchange took the site into maintenance while this request was held up: it ends without the exchange.', $errors[0]['message'] ?? null );
 		( new FileMaintenance( $services['site'] ) )->release( $job->id, $services['jobs']->directory( $job ) );
