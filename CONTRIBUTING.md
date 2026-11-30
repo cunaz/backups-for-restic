@@ -89,9 +89,10 @@ ends whatever an earlier mutant process left on its server, so use servers that 
 needs during the run.
 Each gate's configuration holds its floors, measured with `main` at `e40ab18` (the database
 gate's with one server per process at `932d979`, the same code), or where a pull request has
-since raised them with tests, as for the apply jobs and file restore, at the state that its
-comment names: a pull request keeps them, and one that adds tests may raise them. A new unit
-test of a class that a gate mutates goes into that gate's suite in `tests/Mutation`.
+since raised them with tests, as for the apply jobs, the planner and file restore, at the
+state that its comment names: a pull request keeps them, and one that adds tests may raise
+them. A new unit test of a class that a gate mutates goes into that gate's suite in
+`tests/Mutation`.
 The scripts run Infection through `bin/mutation-gate.sh`, which fails a gate when its mutant
 processes could not write durably, had no database server of their own, or did not all state
 that they could write durably; `.tools/bin/infection` alone does not check that.
