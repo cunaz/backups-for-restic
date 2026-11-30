@@ -1278,6 +1278,9 @@ final readonly class DatabaseChanges implements StepProvider {
 			$exchange->activate( $plan, $undo, $this->continuity( $job ), $this->site->copies( ... ) );
 			$this->permitted( $plan, $user );
 			$this->maintenance->enter( $job->id, $directory, self::grant( $job ), self::WINDOW );
+			// The time since which the job waits, which a sending that fails under loopback below gives
+			// back to the job, so that its wait goes on from there (end_of_wait()).
+			$waiting = $job->data['database_waiting_since'] ?? null;
 			unset( $job->data['database_waiting_since'] );
 			$job->data['database_maintenance'] = microtime( true );
 			// Whatever the driver: where the site requests itself, a request that WordPress starts
@@ -1315,9 +1318,14 @@ final readonly class DatabaseChanges implements StepProvider {
 				return false;
 			}
 			// The one request that this entry counted on was not sent, so none is on its way: the
-			// site leaves maintenance in this tick, and the job waits with the site up.
+			// site leaves maintenance in this tick, and the job waits with the site up, from the time
+			// since which it waited before this entry, if it did. Until 2026-11-30 such an entry began
+			// the wait of WAIT seconds again, so that the job did not stop at the end of its first.
 			self::leave( $job );
 			$this->maintenance->release( $job->id, $directory );
+			if ( is_int( $waiting ) ) {
+				$job->data['database_waiting_since'] = $waiting;
+			}
 			$this->jobs->log( $job )->write( 'info', 'The request that the site sends to itself for the database exchange could not be sent, so the site left maintenance at once.', [ 'driver' => $driver ] );
 			return $this->wait_for_driver( $job, false );
 		}

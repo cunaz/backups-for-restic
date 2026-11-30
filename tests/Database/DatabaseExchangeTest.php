@@ -3440,6 +3440,49 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertSame( 'live-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
 	}
 
+	public function test_an_entry_whose_request_could_not_be_sent_keeps_the_time_since_which_the_job_waits(): void {
+		$this->mysql_only();
+		// The job waits with the site up. At second 899 of its wait a tick finds that the site
+		// requests itself and enters maintenance under loopback, and the request that it counts on
+		// cannot be sent: the site leaves maintenance in that tick, and the wait goes on from where it
+		// was, so that the tick at second 900 ends the job. Before, that entry began the wait of 15
+		// minutes again.
+		$requests = new \ArrayObject( [ 'now' => null ] );
+		$missed   = new \ArrayObject();
+		$services = $this->services(
+			admitted: static fn ( string $job ): bool => false,
+			driver: static fn ( Job $job, bool $known ): ?string => $known ? 'loopback' : null,
+			chain: static fn ( Job $job, string $key ): bool => false,
+			missed: static function ( ?string $key, float $since ) use ( $missed ): bool {
+				$missed[] = [ $key, $since ];
+				return true;
+			},
+			requests: static fn ( Job $job ): ?bool => $requests['now']
+		);
+		$job      = self::before_swap( $services );
+		$job      = $services['runner']->tick( 0.08 )->job;
+		self::assertNotNull( $job );
+		self::assertSame( 'waiting', DatabaseChanges::exchange( $job ) );
+		$since = $job->data['database_waiting_since'] ?? null;
+		self::assertIsInt( $since );
+		$requests['now']            = true;
+		$services['clock']->seconds = $since + DatabaseChanges::WAIT - 1;
+		$job                        = $services['runner']->tick( 0.08 )->job;
+		self::assertNotNull( $job );
+		$log = array_column( $services['jobs']->log( $job )->read( 50 ), 'message' );
+		self::assertContains( 'The request that the site sends to itself for the database exchange could not be sent, so the site left maintenance at once.', $log );
+		self::assertFileDoesNotExist( $services['site'] . '/.maintenance' );
+		self::assertSame( 'waiting', DatabaseChanges::exchange( $job ) );
+		self::assertSame( $since, $job->data['database_waiting_since'] ?? null, 'The wait goes on from the time since which the job waited.' );
+		$services['clock']->seconds = $since + DatabaseChanges::WAIT;
+		$stopped                    = self::advance( $services['runner'], $job );
+		self::assertSame( JobState::Failed, $stopped->state );
+		self::assertSame( 'database_exchange_unadmitted', $stopped->error?->code );
+		self::assertSame( [ [ null, DatabaseChanges::since( $stopped ) ] ], $missed->getArrayCopy() );
+		self::assertFileDoesNotExist( $services['site'] . '/.maintenance' );
+		self::assertSame( 'live-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
+	}
+
 	public function test_the_admitted_request_keeps_the_site_in_maintenance_while_it_waits_for_earlier_requests(): void {
 		$this->mysql_only();
 		// A request from before maintenance keeps its session for three seconds of the wait. At
