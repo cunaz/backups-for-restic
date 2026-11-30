@@ -167,3 +167,7 @@ can operate.
   more before the merge, green checks on the head of the pull request, and every review finding
   fixed or answered. A pull request that uses the waiver says so in its checklist. From the first
   release on the waiting time holds again.
+- 2026-11-30: tests against the mutants that escaped the planner gate, with `main` at `177d10d`,
+  raised what the file planner kills from 87.55 % of its mutants and 89.08 % of the covered ones
+  to 96.82 % and 97.08 %, above this decision's 90 %, and its floors from 87 % and 88 % to 96 %
+  and 97 % ([development guide](../04-development-and-quality.md) §5.6).
