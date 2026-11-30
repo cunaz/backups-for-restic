@@ -502,10 +502,15 @@ final class DatabaseExchangeRequestTest extends TestCase {
 	/**
 	 * Confirms the apply of the rehearsal on a site whose requests to itself are switched off,
 	 * and puts the site into maintenance for its exchange with the plugin's command at a terminal.
+	 * The apply's ID reaches the caller as soon as the confirmation started it, so that the
+	 * caller's cleanup ends the apply also where the entry fails; before, it came back only at the
+	 * end, and a failed entry left the apply at work for the next test.
 	 *
-	 * @return string The apply.
+	 * @param string      $restore The rehearsal.
+	 * @param string|null $apply   Set to the apply's ID once the confirmation started it.
+	 * @param-out string  $apply
 	 */
-	private static function entered_by_terminal( string $restore ): string {
+	private static function entered_by_terminal( string $restore, ?string &$apply ): void {
 		self::settings( 'off' );
 		self::heartbeat_away();
 		[ $apply ]          = self::confirm( '/restores/' . $restore . '/database/apply', '/restores/' . $restore . '/database/plan' );
@@ -513,7 +518,6 @@ final class DatabaseExchangeRequestTest extends TestCase {
 		self::assertSame( 0, $exit, $printed );
 		self::assertFileExists( TestSite::root() . '/.maintenance', $printed );
 		self::assertSame( 'maintenance', DatabaseChanges::exchange( Job::from_array( TestSite::job_document( $apply ) ) ), $printed );
-		return $apply;
 	}
 
 	/**
@@ -852,7 +856,7 @@ final class DatabaseExchangeRequestTest extends TestCase {
 		try {
 			// The request that the confirmation sends finds the runner busy, as where a tick of a
 			// tab holds it in that moment, and ends: the tab's polls drive the job from then on.
-			$apply    = self::confirmed_with_the_runner_held( $setup['restore'] );
+			self::confirmed_with_the_runner_held( $setup['restore'], $apply );
 			$deadline = time() + 600;
 			do {
 				// The page's poll; during maintenance it gets the maintenance page.
@@ -891,8 +895,8 @@ final class DatabaseExchangeRequestTest extends TestCase {
 		$apply   = null;
 		$process = null;
 		try {
-			$apply = self::entered_by_terminal( $setup['restore'] );
-			$lock  = fopen( TestSite::private_dir() . '/runner.lock', 'c' );
+			self::entered_by_terminal( $setup['restore'], $apply );
+			$lock = fopen( TestSite::private_dir() . '/runner.lock', 'c' );
 			self::assertIsResource( $lock );
 			self::assertTrue( flock( $lock, LOCK_EX ) );
 			try {
@@ -936,8 +940,8 @@ final class DatabaseExchangeRequestTest extends TestCase {
 		$apply   = null;
 		$process = null;
 		try {
-			$apply = self::entered_by_terminal( $setup['restore'] );
-			$lock  = fopen( TestSite::private_dir() . '/runner.lock', 'c' );
+			self::entered_by_terminal( $setup['restore'], $apply );
+			$lock = fopen( TestSite::private_dir() . '/runner.lock', 'c' );
 			self::assertIsResource( $lock );
 			self::assertTrue( flock( $lock, LOCK_EX ) );
 			try {
@@ -977,7 +981,7 @@ final class DatabaseExchangeRequestTest extends TestCase {
 		$first  = null;
 		$second = null;
 		try {
-			$apply   = self::entered_by_terminal( $setup['restore'] );
+			self::entered_by_terminal( $setup['restore'], $apply );
 			$session = self::site_session();
 			try {
 				[ $first, $first_output ] = self::background( [ 'tick', '--until-idle' ] );
@@ -1020,7 +1024,7 @@ final class DatabaseExchangeRequestTest extends TestCase {
 		$apply   = null;
 		$process = null;
 		try {
-			$apply                      = self::entered_by_terminal( $setup['restore'] );
+			self::entered_by_terminal( $setup['restore'], $apply );
 			$root                       = self::root();
 			$session                    = self::site_session();
 			$id                         = (int) $session->thread_id;
@@ -1299,11 +1303,16 @@ final class DatabaseExchangeRequestTest extends TestCase {
 	 * the site requests itself, and ends; from then on the polls of a tab without the job's token
 	 * drive the job, and no request that the plugin sends comes before the entry's. The runner stays
 	 * held until that request has ended (ended_while_held()). Before, it was held for three seconds,
-	 * whether the request had come by then or not.
+	 * whether the request had come by then or not. The apply's ID reaches the caller as soon as the
+	 * confirmation started it, so that the caller's cleanup ends the apply also where the wait for
+	 * that request fails; before, it came back only at the end, and such a failure left the apply
+	 * at work for the next test.
 	 *
-	 * @return string The apply.
+	 * @param string      $restore The rehearsal.
+	 * @param string|null $apply   Set to the apply's ID once the confirmation started it.
+	 * @param-out string  $apply
 	 */
-	private static function confirmed_with_the_runner_held( string $restore ): string {
+	private static function confirmed_with_the_runner_held( string $restore, ?string &$apply ): void {
 		$recording = is_file( TestSite::root() . '/wp-content/bfr-loopback-log' );
 		if ( ! $recording ) {
 			TestSite::record_background_loopback( true );
@@ -1321,7 +1330,6 @@ final class DatabaseExchangeRequestTest extends TestCase {
 				TestSite::record_background_loopback( false );
 			}
 		}
-		return $apply;
 	}
 
 	/**
@@ -1362,7 +1370,7 @@ final class DatabaseExchangeRequestTest extends TestCase {
 		$apply  = null;
 		TestSite::record_background_loopback( true );
 		try {
-			$apply = self::confirmed_with_the_runner_held( $setup['restore'] );
+			self::confirmed_with_the_runner_held( $setup['restore'], $apply );
 			TestSite::no_loopback( true );
 			$deadline = time() + 600;
 			do {
@@ -1417,7 +1425,7 @@ final class DatabaseExchangeRequestTest extends TestCase {
 		self::heartbeat_away();
 		$apply = null;
 		try {
-			$apply = self::confirmed_with_the_runner_held( $setup['restore'] );
+			self::confirmed_with_the_runner_held( $setup['restore'], $apply );
 			TestSite::arrival_read_once( true );
 			$deadline = time() + 600;
 			do {
@@ -1458,7 +1466,7 @@ final class DatabaseExchangeRequestTest extends TestCase {
 		try {
 			// The request that the confirmation sends to the site itself arrives, which shows that the
 			// site requests itself, finds the runner held and ticks nothing.
-			$apply = self::confirmed_with_the_runner_held( $setup['restore'] );
+			self::confirmed_with_the_runner_held( $setup['restore'], $apply );
 			// A cron service drives the import; with chaining off the job comes to wait at its exchange.
 			self::settings( 'off' );
 			$deadline = time() + 900;
@@ -1508,7 +1516,7 @@ final class DatabaseExchangeRequestTest extends TestCase {
 		$apply  = null;
 		TestSite::record_background_loopback( true );
 		try {
-			$apply = self::confirmed_with_the_runner_held( $setup['restore'] );
+			self::confirmed_with_the_runner_held( $setup['restore'], $apply );
 			// The import in ticks of the command, without a chain, up to the exchange, where it waits.
 			self::settings( 'off' );
 			[ $exit, $printed ] = TestSite::wp( [ 'backups-for-restic', 'tick', '--until-idle' ] );
@@ -1668,7 +1676,7 @@ final class DatabaseExchangeRequestTest extends TestCase {
 		TestSite::record_background_loopback( true );
 		try {
 			self::forget_requests();
-			$apply = self::confirmed_with_the_runner_held( $setup['restore'] );
+			self::confirmed_with_the_runner_held( $setup['restore'], $apply );
 			self::settings( 'off' );
 			[ $exit, $printed ] = TestSite::wp( [ 'backups-for-restic', 'tick', '--until-idle' ] );
 			self::assertSame( 0, $exit, $printed );
