@@ -80,9 +80,10 @@ define( 'DISABLE_WP_CRON', true );
 This only stops WordPress from starting WP-Cron on page views; the cron job and the plugin's
 own requests to `wp-cron.php` keep working. **Backups → Environment** then reports
 "WP-Cron is disabled" as a reminder that the cron job must keep running. A review of a live
-database restore where nothing is known yet of the site's calls to itself sends one such request
-to `wp-cron.php`, at most once an hour, to learn whether they arrive; that request runs WordPress's
-due events once, as the cron job's next request would.
+database restore where nothing is known yet of the site's calls to itself sends a probe to
+`wp-cron.php`, at most once an hour, to learn whether they arrive. The probe runs nothing: it
+schedules no event and leaves WordPress's cron lock alone, so the cron job's next request runs
+what is due as before.
 
 ## Check that it works
 
