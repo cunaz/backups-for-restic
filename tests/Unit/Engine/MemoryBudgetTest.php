@@ -934,6 +934,10 @@ final class MemoryBudgetTest extends TestCase {
 		// block, so that decoding takes what the decoder requires, beside the three blocks of the
 		// strings (ext-zstd 0.15 has a fourth buffer, which takes a second new block).
 		yield 'decoder buffers in the runs of the stored bytes and the ciphertext' => [ new PackEntry( BlobType::Data, $id, 0, 1048506, 1048461 ), static fn (): int => str_starts_with( (string) phpversion( 'zstd' ), '0.15.' ) ? 5 * $block : 3 * $block + 2 * 1048461 + Compression::RESERVE ];
+		// Stored bytes of 252 pages and a ciphertext of 251: the decoder's first buffer takes the
+		// shorter run, so that its second, of 252 pages, takes the longer one, and only its third a
+		// new block (ext-zstd 0.15's fourth buffer takes a second one).
+		yield 'decoder buffers in the shorter run first' => [ new PackEntry( BlobType::Data, $id, 0, 1028065, 1028097 ), static fn (): int => str_starts_with( (string) phpversion( 'zstd' ), '0.15.' ) ? 4 * $block : 2 * $block + 2 * 1028097 + Compression::RESERVE ];
 		yield 'a blob that claims more than Compression decodes' => [ new PackEntry( BlobType::Tree, $id, 0, 1000, Compression::MAX_DECOMPRESSED_SIZE + 1 ), static fn (): int => $block ];
 		yield 'a blob that claims exactly what Compression decodes' => [ new PackEntry( BlobType::Tree, $id, 0, 1000, Compression::MAX_DECOMPRESSED_SIZE ), static fn (): int => $block + MemoryBudget::decoding( Compression::MAX_DECOMPRESSED_SIZE ) ];
 	}
@@ -966,6 +970,10 @@ final class MemoryBudgetTest extends TestCase {
 		$small = new PackEntry( BlobType::Data, $id, 0, 10000, 1000000 );
 		self::assertSame( 2 * self::BLOCK, $with->invoke( null, $small, 4 ) );
 		self::assertSame( 3 * self::BLOCK, $with->invoke( null, $small, 3 ) );
+		// With the stored bytes and the ciphertext in PHP's free pages, Poly1305's 20 pages and a
+		// plaintext of 483 share the 503 pages of a new block; a plaintext of 484 takes a second.
+		self::assertSame( self::BLOCK, $with->invoke( null, new PackEntry( BlobType::Tree, $id, 0, 1978367 ), 2 ) );
+		self::assertSame( 2 * self::BLOCK, $with->invoke( null, new PackEntry( BlobType::Tree, $id, 0, 1978368 ), 2 ) );
 	}
 
 	public function test_the_room_for_blobs_is_what_the_limit_leaves_beside_the_reserved_memory_and_a_block(): void {
