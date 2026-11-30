@@ -1664,17 +1664,18 @@
 	 * maintenance page that WordPress sends while a live job keeps the site in maintenance, or
 	 * an answer without a list.
 	 *
-	 * @param {string} type  Job type: apply, undo, database_apply or database_undo.
-	 * @param {number} since Server time of the review, from its answer.
+	 * @param {string}      type   Job type: apply, undo, database_apply or database_undo.
+	 * @param {number}      since  Server time of the review, from its answer.
+	 * @param {AbortSignal} signal Aborts the lookup's requests.
 	 * @return {Promise<Object|null>} The job, or null if the list does not have it.
 	 */
-	function startedJob( type, since ) {
+	function startedJob( type, since, signal ) {
 		const started = ( job ) => job && type === job.type && job.created_at >= since;
-		return api( '/status' ).then( ( status ) => status && status.active_job, () => null ).then( function ( active ) {
+		return api( '/status', { signal } ).then( ( status ) => status && status.active_job, () => null ).then( function ( active ) {
 			if ( started( active ) ) {
 				return active;
 			}
-			return api( '/jobs' ).then( function ( response ) {
+			return api( '/jobs', { signal } ).then( function ( response ) {
 				if ( ! response || ! Array.isArray( response.jobs ) ) {
 					throw new Error( 'The answer holds no list of jobs.' );
 				}
@@ -1724,24 +1725,60 @@
 				el( 'a', { href: window.location.href }, [ __( 'Load this page again', 'backups-for-restic' ) ] ),
 			] ), false ) ] );
 		}
-		// Looks for the job until a lookup gets an answer about it: POLL_MS after each lookup that
-		// got none, until the bound. The form stays busy meanwhile, as a second confirmation could
-		// meet the first one still at work.
-		function lookFor( since, until ) {
-			startedJob( options.jobType, since ).then( function ( job ) {
-				if ( job ) {
-					started( job.id );
-				} else {
-					unknown();
+		// Looks for the job until a lookup answers about it, POLL_MS after each lookup that got no
+		// answer, for LOOKUP_MS at most. A timer of its own ends the search at the bound: the page
+		// says that it could not read the list, no lookup begins any more, and the one still under
+		// way is aborted, so that its answer changes nothing. As a reading of the lists, a lookup that
+		// has not answered READING_MS after it began is given up, and the next follows POLL_MS later:
+		// a request that hangs does not use up the bound. The form stays busy meanwhile, as a second
+		// confirmation could meet the first one still at work.
+		function lookFor( since ) {
+			const deadline = Date.now() + LOOKUP_MS;
+			let ended = false;
+			let bound = null;
+			let next = null;
+			let lookup = null;
+			function end() {
+				ended = true;
+				window.clearTimeout( bound );
+				window.clearTimeout( next );
+				if ( lookup ) {
+					lookup.abort();
 				}
-			}, function () {
-				if ( Date.now() >= until ) {
-					unread();
-					return;
-				}
-				replace( message, [ notice( 'info', __( 'The answer to the confirmation did not arrive, and the site does not answer this page\'s questions about its jobs either, as while a job keeps it in maintenance. This page asks again every few seconds and offers nothing meanwhile.', 'backups-for-restic' ), false ) ] );
-				window.setTimeout( () => lookFor( since, until ), POLL_MS );
-			} ).catch( unknown );
+			}
+			function look() {
+				const patience = new window.AbortController();
+				const slow = window.setTimeout( () => patience.abort(), READING_MS );
+				lookup = patience;
+				startedJob( options.jobType, since, patience.signal ).finally( function () {
+					window.clearTimeout( slow );
+					lookup = null;
+				} ).then( function ( job ) {
+					if ( ended ) {
+						return;
+					}
+					end();
+					if ( job ) {
+						started( job.id );
+					} else {
+						unknown();
+					}
+				}, function () {
+					if ( ended ) {
+						return;
+					}
+					replace( message, [ notice( 'info', __( 'The answer to the confirmation did not arrive, and the site does not answer this page\'s questions about its jobs either, as while a job keeps it in maintenance. This page asks again every few seconds and offers nothing meanwhile.', 'backups-for-restic' ), false ) ] );
+					// No lookup begins at the bound or after it.
+					if ( Date.now() + POLL_MS < deadline ) {
+						next = window.setTimeout( look, POLL_MS );
+					}
+				} ).catch( unknown );
+			}
+			bound = window.setTimeout( function () {
+				end();
+				unread();
+			}, LOOKUP_MS );
+			look();
 		}
 		const submit = button( options.submitLabel, function () {
 			submit.disabled = true;
@@ -1782,7 +1819,7 @@
 					// No answer of the REST API: the request may have reached the server.
 					replace( message, [ notice( 'info', __( 'The answer to the confirmation did not arrive. Looking for the job that it may have started…', 'backups-for-restic' ), false ) ] );
 					if ( 'number' === typeof plan.reviewed_at ) {
-						lookFor( plan.reviewed_at, Date.now() + LOOKUP_MS );
+						lookFor( plan.reviewed_at );
 					} else {
 						unknown();
 					}
