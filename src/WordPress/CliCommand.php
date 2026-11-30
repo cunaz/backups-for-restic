@@ -429,9 +429,10 @@ final class CliCommand {
 	 * Reviews and reverses the file changes of an apply job. Each entry is reverted only if it
 	 * still is as the apply left it; an entry that changed since is kept and listed with its
 	 * reason, and stays undoable until the apply's recovery window ends. The command prints the
-	 * review with its totals and its digest. On a terminal it asks before it undoes anything;
-	 * any answer but y ends the command without an error, and nothing is undone. A script
-	 * confirms a review that an earlier run printed, with that review's digest.
+	 * review with its totals and its digest. On a terminal, with its output not redirected, it
+	 * asks before it undoes anything; any answer but y ends the command without an error, and
+	 * nothing is undone. A script confirms a review that an earlier run printed, with that
+	 * review's digest.
 	 *
 	 * ## OPTIONS
 	 *
@@ -442,7 +443,8 @@ final class CliCommand {
 	 * : The digest that an earlier run printed for the review that you confirm. The undo then
 	 * starts without a prompt, and only while the review made again has that digest: while
 	 * every entry is decided as before.
-	 * Without it, the command asks on a terminal, and refuses where there is none.
+	 * Without it, the command asks where its input and its output are both a terminal, and
+	 * refuses elsewhere.
 	 *
 	 * [--yes]
 	 * : Not accepted: a review is confirmed on a terminal or with its digest. A script that
@@ -522,9 +524,10 @@ final class CliCommand {
 				if ( ! hash_equals( $preview['digest'], $given ) ) {
 					\WP_CLI::error( __( 'The live files are not as the review with this digest found them, so nothing was undone. The review above is the current one: confirm it on a terminal, or pass its digest.', 'backups-for-restic' ) );
 				}
-			} elseif ( ! stream_isatty( STDIN ) ) {
-				// Piped input is bound to no review that it was shown.
-				\WP_CLI::error( __( 'There is no terminal to confirm the undo, so nothing was undone. Run the command on a terminal, or run it again with --digest and the digest that this review printed.', 'backups-for-restic' ) );
+			} elseif ( ! self::terminal() ) {
+				// Piped input is bound to no review that it was shown, and an answer typed while the
+				// output goes into a file is given to a review and a prompt that nobody saw.
+				\WP_CLI::error( __( 'There is no terminal to confirm the undo, so nothing was undone: the command asks only where its input and its output are both a terminal, so that you see the review that you confirm. Run the command on a terminal without redirecting its output, or run it again with --digest and the digest that this review printed.', 'backups-for-restic' ) );
 			} else {
 				\WP_CLI::confirm( __( 'Undo these changes on this WordPress installation?', 'backups-for-restic' ) );
 			}
@@ -550,9 +553,10 @@ final class CliCommand {
 	 * Reviews and forgets a database restore binding whose private tables are on another
 	 * database server or in another database, as the Restores tab does: the command prints what
 	 * the discard forgets, what stays and the digest of that review, and the site address has to
-	 * be typed on a terminal to confirm it. A script confirms a review that an earlier run printed,
-	 * with the site address and that review's digest. Nothing is dropped: the command lists the
-	 * tables that a database administrator removes by hand where they are.
+	 * be typed on a terminal, with the output not redirected, to confirm it. A script confirms a
+	 * review that an earlier run printed, with the site address and that review's digest.
+	 * Nothing is dropped: the command lists the tables that a database administrator removes by
+	 * hand where they are.
 	 *
 	 * ## OPTIONS
 	 *
@@ -561,7 +565,8 @@ final class CliCommand {
 	 *
 	 * [--site-url[=<url>]]
 	 * : The site address, which confirms the discard without a prompt, together with --digest.
-	 * Without it, the command asks for the address on a terminal, and refuses where there is none.
+	 * Without it, the command asks for the address where its input and its output are both a
+	 * terminal, and refuses elsewhere.
 	 *
 	 * [--digest[=<digest>]]
 	 * : The digest that an earlier run printed for the review that you confirm; required with
@@ -610,8 +615,8 @@ final class CliCommand {
 			$texts = Messages::job_error( 'database_discard_changed' );
 			\WP_CLI::error( $texts['message'] . ' ' . $texts['hint'] );
 		}
-		if ( ! $scripted && ! stream_isatty( STDIN ) ) {
-			\WP_CLI::error( __( 'There is no terminal to ask for the site address, so nothing was discarded. Run the command on a terminal, or pass --site-url with the site address and --digest with the digest that this review printed.', 'backups-for-restic' ) );
+		if ( ! $scripted && ! self::terminal() ) {
+			\WP_CLI::error( __( 'There is no terminal to ask for the site address, so nothing was discarded: the command asks only where its input and its output are both a terminal, so that you see the review that you confirm. Run the command on a terminal without redirecting its output, or pass --site-url with the site address and --digest with the digest that this review printed.', 'backups-for-restic' ) );
 		}
 		/* translators: %s: the site address. */
 		$typed = $scripted ? $assoc_args['site-url'] : self::typed( sprintf( __( 'Type the site address, %s, to discard this binding, or press Enter to keep it:', 'backups-for-restic' ), home_url() ) );
@@ -630,6 +635,11 @@ final class CliCommand {
 			self::discard_refused( $refused );
 		} finally {
 			$lock->release();
+		}
+		if ( PHP_INT_MAX === $discarded['until'] ) {
+			/* translators: 1: number of private table names, 2: database name, 3: MySQL server UUID. */
+			\WP_CLI::success( sprintf( __( 'The binding was discarded and nothing was dropped. Remove those of the %1$d tables listed above that exist in the database %2$s on the server %3$s by hand, where you can verify them. Until you mark them as taken care of, "wp backups-for-restic database-discarded" lists them.', 'backups-for-restic' ), count( $discarded['tables'] ), SnapshotBrowser::printable( $discarded['database'] ), SnapshotBrowser::printable( $discarded['server'] ) ) );
+			return;
 		}
 		/* translators: 1: number of private table names, 2: database name, 3: MySQL server UUID, 4: date and time until which the tables are listed. */
 		\WP_CLI::success( sprintf( __( 'The binding was discarded and nothing was dropped. Remove those of the %1$d tables listed above that exist in the database %2$s on the server %3$s by hand, where you can verify them. Until %4$s, or until you mark them as taken care of, "wp backups-for-restic database-discarded" lists them.', 'backups-for-restic' ), count( $discarded['tables'] ), SnapshotBrowser::printable( $discarded['database'] ), SnapshotBrowser::printable( $discarded['server'] ), gmdate( 'Y-m-d H:i:s', $discarded['until'] ) . ' UTC' ) );
@@ -704,14 +714,148 @@ final class CliCommand {
 			return;
 		}
 		foreach ( $listed as $entry ) {
-			/* translators: 1: ID of the database apply job, 2: date and time of the discard. */
-			\WP_CLI::line( sprintf( __( 'Database restore %1$s, discarded on %2$s', 'backups-for-restic' ), $entry['job'], gmdate( 'Y-m-d H:i:s', $entry['at'] ) . ' UTC' ) );
-			/* translators: 1: database name, 2: MySQL server UUID, 3: date and time until which the tables are listed. */
-			\WP_CLI::line( sprintf( __( 'Private tables to remove by hand where they exist, in the database %1$s on the server %2$s (listed until %3$s):', 'backups-for-restic' ), SnapshotBrowser::printable( $entry['database'] ), '' === $entry['server'] ? '–' : SnapshotBrowser::printable( $entry['server'] ), gmdate( 'Y-m-d H:i:s', $entry['until'] ) . ' UTC' ) );
+			$at = self::utc( $entry['at'] );
+			if ( null === $at ) {
+				/* translators: %s: ID of the database apply job. */
+				\WP_CLI::line( sprintf( __( 'Database restore %s, discarded; its record states a time of the discard past every date', 'backups-for-restic' ), $entry['job'] ) );
+			} else {
+				/* translators: 1: ID of the database apply job, 2: date and time of the discard. */
+				\WP_CLI::line( sprintf( __( 'Database restore %1$s, discarded on %2$s', 'backups-for-restic' ), $entry['job'], $at ) );
+			}
+			$until = self::utc( $entry['until'] );
+			if ( null === $until ) {
+				/* translators: 1: database name, 2: MySQL server UUID. */
+				\WP_CLI::line( sprintf( __( 'Private tables to remove by hand where they exist, in the database %1$s on the server %2$s (listed until they are marked as taken care of):', 'backups-for-restic' ), SnapshotBrowser::printable( $entry['database'] ), '' === $entry['server'] ? '–' : SnapshotBrowser::printable( $entry['server'] ) ) );
+			} else {
+				/* translators: 1: database name, 2: MySQL server UUID, 3: date and time until which the tables are listed. */
+				\WP_CLI::line( sprintf( __( 'Private tables to remove by hand where they exist, in the database %1$s on the server %2$s (listed until %3$s):', 'backups-for-restic' ), SnapshotBrowser::printable( $entry['database'] ), '' === $entry['server'] ? '–' : SnapshotBrowser::printable( $entry['server'] ), $until ) );
+			}
 			foreach ( $entry['tables'] as $table ) {
 				\WP_CLI::line( '  ' . SnapshotBrowser::printable( $table ) );
 			}
 		}
+	}
+
+	/**
+	 * Lists the private tables that the cleanups of database restores left on the server because
+	 * they could not prove them to be their copies, or because they were rebuilt after the
+	 * exchange, or marks those of one restore as taken care of. The plugin drops none of them,
+	 * and it cannot be deleted while one of them is in the database. They are listed until the
+	 * heartbeat sees them gone from the database that held them, or until they are marked so; the
+	 * job history keeps the job and its log until then.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [<apply-job>]
+	 * : ID of the database apply job whose cleanup left the tables. Without it, every job that
+	 * lists tables is printed.
+	 *
+	 * [--done]
+	 * : Mark the tables of this job as taken care of, for example after you dropped them on a
+	 * database server that the site no longer uses, or for tables that you keep. They are no
+	 * longer listed: afterwards the plugin can be deleted while they are in the database, and the
+	 * job history deletes the job as any other, with its log, the only record of their names.
+	 * Needs --digest.
+	 *
+	 * [--digest=<digest>]
+	 * : With --done: the digest that the listing of this job printed. The mark covers the tables
+	 * that the listing with this digest showed, and is refused where the job names others now.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp backups-for-restic database-left
+	 *     wp backups-for-restic database-left 20261120T000000Z-0a0b0c --done --digest=<digest>
+	 *
+	 * @subcommand database-left
+	 * @param list<string>              $args Apply job.
+	 * @param array<string,string|bool> $assoc_args Options.
+	 */
+	public function database_left( array $args, array $assoc_args ): void {
+		$service = $this->container->database_changes();
+		$id      = $args[0] ?? null;
+		if ( isset( $assoc_args['done'] ) ) {
+			if ( null === $id ) {
+				\WP_CLI::error( __( '--done needs the ID of the database apply job whose tables are taken care of. Nothing was changed.', 'backups-for-restic' ) );
+			}
+			// The mark covers what a listing showed: without its digest, there is nothing it covers.
+			$given = $assoc_args['digest'] ?? null;
+			if ( ! is_string( $given ) || 1 !== preg_match( '/\A[0-9a-f]{64}\z/', $given ) ) {
+				\WP_CLI::error( __( '--done needs --digest with the digest that the listing of this job printed: 64 characters, the digits 0 to 9 and the letters a to f. Nothing was changed.', 'backups-for-restic' ) );
+			}
+			$user = get_current_user_id();
+			if ( $user > 0 && ! RestRoutes::database_writes_allowed() ) {
+				\WP_CLI::error( __( 'The selected WordPress user may not change the database of this site.', 'backups-for-restic' ) );
+			}
+			$lock = $this->container->runner_lock();
+			if ( ! $lock->acquire() ) {
+				$texts = Messages::job_error( 'database_discarded_busy' );
+				\WP_CLI::error( $texts['message'] . ' ' . $texts['hint'] );
+			}
+			try {
+				$entry = $service->left_done( $id, $user, 'wp-cli', $given );
+			} catch ( PluginException $refused ) {
+				self::discard_refused( $refused );
+			} finally {
+				$lock->release();
+			}
+			/* translators: 1: number of private table names, 2: ID of the database apply job. */
+			\WP_CLI::success( sprintf( __( 'The %1$d private tables that the cleanup of %2$s left are no longer listed.', 'backups-for-restic' ), count( $entry['tables'] ), $entry['job'] ) );
+			return;
+		}
+		try {
+			$listed = $service->left_listed();
+		} catch ( PluginException $refused ) {
+			self::discard_refused( $refused );
+		}
+		if ( null !== $id ) {
+			$listed = array_values( array_filter( $listed, static fn ( array $entry ): bool => $id === $entry['job'] ) );
+			if ( [] === $listed ) {
+				$texts = Messages::job_error( 'database_left_missing' );
+				\WP_CLI::error( $texts['message'] . ' ' . $texts['hint'] );
+			}
+		}
+		if ( [] === $listed ) {
+			\WP_CLI::line( __( 'No cleanup left private tables to check by hand.', 'backups-for-restic' ) );
+			return;
+		}
+		foreach ( $listed as $entry ) {
+			/* translators: %s: ID of the database apply job. */
+			\WP_CLI::line( sprintf( __( 'Database restore %s', 'backups-for-restic' ), $entry['job'] ) );
+			\WP_CLI::line(
+				sprintf(
+					/* translators: 1: database name, 2: MySQL server UUID. */
+					__( 'Private tables that its cleanup kept, in the database %1$s on the server %2$s. Drop by hand only those that you have verified to be this restore\'s copies; they are listed until the heartbeat sees them gone from that database, or until they are marked as taken care of, which is needed also after they were dropped where the site\'s database account may not see them:', 'backups-for-restic' ),
+					'' === $entry['database'] ? '–' : SnapshotBrowser::printable( $entry['database'] ),
+					'' === $entry['server'] ? '–' : SnapshotBrowser::printable( $entry['server'] )
+				)
+			);
+			foreach ( $entry['tables'] as $table ) {
+				\WP_CLI::line( '  ' . SnapshotBrowser::printable( $table ) );
+			}
+			/* translators: %s: SHA-256 digest of the listing of one job. */
+			\WP_CLI::line( sprintf( __( 'Digest of this listing: %s', 'backups-for-restic' ), $entry['digest'] ) );
+			\WP_CLI::line(
+				sprintf(
+					/* translators: 1: ID of the database apply job, 2: SHA-256 digest of the listing. */
+					__( 'Once they are taken care of, "wp backups-for-restic database-left %1$s --done --digest=%2$s" marks them so. Afterwards the plugin can be deleted while they are in the database, and the job history deletes this job with its log, the only record of their names.', 'backups-for-restic' ),
+					$entry['job'],
+					$entry['digest']
+				)
+			);
+		}
+	}
+
+	/**
+	 * A time that a job document states, as WP-CLI prints it, in UTC, or null where it lies past
+	 * every date that the Restores tab can show (a JavaScript Date holds 8,640,000,000,000 seconds
+	 * on either side of 1970), as PHP_INT_MAX, no end, does: only a record changed outside the
+	 * plugin states such a time, and gmdate() would print it with a year of up to twelve digits.
+	 *
+	 * @param int $time Unix time.
+	 * @return string|null The time, or null.
+	 */
+	private static function utc( int $time ): ?string {
+		return abs( $time ) > 8640000000000 ? null : gmdate( 'Y-m-d H:i:s', $time ) . ' UTC';
 	}
 
 	/**
@@ -727,9 +871,14 @@ final class CliCommand {
 		\WP_CLI::line( sprintf( __( 'Its private tables are in the database %1$s on the server %2$s.', 'backups-for-restic' ), SnapshotBrowser::printable( $review['database'] ), '' === $review['server'] ? '–' : SnapshotBrowser::printable( $review['server'] ) ) );
 		/* translators: 1: database name, 2: MySQL server UUID. */
 		\WP_CLI::line( sprintf( __( 'This site uses the database %1$s on the server %2$s.', 'backups-for-restic' ), SnapshotBrowser::printable( $review['connected']['database'] ), '' === $review['connected']['server'] ? __( 'that reports no server UUID', 'backups-for-restic' ) : SnapshotBrowser::printable( $review['connected']['server'] ) ) );
-		if ( null !== $review['undo_until'] ) {
+		if ( PHP_INT_MAX === $review['undo_until'] ) {
+			// An end that does not fit into an integer (JobStore::later()): gmdate() would print the year 292277026596.
+			\WP_CLI::line( __( 'Discarding ends the undo of this database restore for good. Its undo window has no end: it could still bring the earlier tables back once the site uses the database that holds them again.', 'backups-for-restic' ) );
+		} elseif ( null !== $review['undo_until'] ) {
 			/* translators: %s: date and time when the undo window of the database restore ends. */
 			\WP_CLI::line( sprintf( __( 'Discarding ends the undo of this database restore for good. Until %s, it could still bring the earlier tables back once the site uses the database that holds them again.', 'backups-for-restic' ), gmdate( 'Y-m-d H:i:s', $review['undo_until'] ) . ' UTC' ) );
+		} elseif ( 'undone' === $review['generation'] && PHP_INT_MAX === $review['retained_until'] ) {
+			\WP_CLI::line( __( 'This database restore was undone. Among these tables are those that the undo replaced, which the plugin would have kept with no end.', 'backups-for-restic' ) );
 		} elseif ( 'undone' === $review['generation'] && null !== $review['retained_until'] ) {
 			/* translators: %s: date and time until which the tables that the undo replaced are kept. */
 			\WP_CLI::line( sprintf( __( 'This database restore was undone. Among these tables are those that the undo replaced, which the plugin would have kept until %s.', 'backups-for-restic' ), gmdate( 'Y-m-d H:i:s', $review['retained_until'] ) . ' UTC' ) );
@@ -780,6 +929,20 @@ final class CliCommand {
 			$extra = ' ' . sprintf( __( 'Details: %1$s (code %2$s)', 'backups-for-restic' ), $cause->getMessage(), (string) $error );
 		}
 		\WP_CLI::error( $texts['message'] . ' ' . $texts['hint'] . $extra );
+	}
+
+	/**
+	 * Whether a typed answer can confirm a review: only where the command's standard input and
+	 * its standard output are both a terminal. The review and the question are printed to the
+	 * output, so with the output redirected into a file or a pipe they reach nobody, while what is
+	 * typed on the terminal still reaches the command. Until 2026-11-28 only the input had to be a
+	 * terminal, and `wp backups-for-restic undo <id> > file` undid the apply on a typed y after a
+	 * review that went into the file. A script confirms with the digest of a review instead.
+	 *
+	 * @return bool True if both are a terminal.
+	 */
+	private static function terminal(): bool {
+		return stream_isatty( STDIN ) && stream_isatty( STDOUT );
 	}
 
 	/**

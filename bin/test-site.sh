@@ -37,6 +37,8 @@
 # A second site can use separate BFR_SITE_TOOLS_DIR, BFR_DB_NAME and BFR_SITE_PORT values.
 # BFR_WP_VERSION selects one of the checksum-pinned releases below.
 # BFR_DISABLE_WP_CRON=1 at install disables automatic cron for measured-worker benchmarks.
+# BFR_SITE_PROCESS=1 at install gives the site's database accounts the global PROCESS privilege,
+# which a database exchange needs; without it install takes the privilege back from them.
 #
 # The WordPress checksum was recorded after verifying the tarball against the SHA-1 that
 # wordpress.org publishes next to it.
@@ -116,6 +118,27 @@ install_site() {
 		GRANT ALL PRIVILEGES ON \`$DB_NAME\`.* TO '$DB_USER'@'localhost';
 		GRANT ALL PRIVILEGES ON \`$DB_NAME\`.* TO '$DB_USER'@'%';
 		FLUSH PRIVILEGES;"
+	# The site's accounts have PROCESS only where the caller asks for it (BFR_SITE_PROCESS=1), as
+	# CI's browser job does, whose reviews of a database exchange have to be applicable. Every
+	# installation of such a run asks for it: the accounts are shared by the second site that a
+	# browser test installs (tests/E2E/site.js), and an installation that took the privilege
+	# back would take it from the first site in the middle of the suite. Otherwise the accounts
+	# are without it, as CI's integration jobs use them and most shared hosts give them, also
+	# after a run that was killed while TestSite::with_process_privilege() held its grant: reset
+	# drops the databases and keeps the accounts with their global privileges, and until
+	# 2026-11-29 such a site kept the grant, so that local runs passed where CI failed. Taken
+	# back only where it is held, and only from the two accounts that this installation creates:
+	# an account of the same user on another host keeps a grant that someone gave it, which until
+	# 2026-11-30 an installation took as well.
+	if [ "${BFR_SITE_PROCESS:-}" = 1 ]; then
+		admin_sql "GRANT PROCESS ON *.* TO '$DB_USER'@'localhost', '$DB_USER'@'%'; FLUSH PRIVILEGES;"
+	else
+		local granted
+		granted="$(admin_sql "SELECT GROUP_CONCAT(CONCAT(QUOTE(User), '@', QUOTE(Host))) FROM mysql.user WHERE User = '$DB_USER' AND Host IN ('localhost', '%') AND Process_priv = 'Y';" | tail -n 1)"
+		if [ -n "$granted" ] && [ "$granted" != "NULL" ]; then
+			admin_sql "REVOKE PROCESS ON *.* FROM $granted; FLUSH PRIVILEGES;"
+		fi
+	fi
 
 	php -r '
 		[ , $site, $host, $name, $user, $password, $url, $memory_limit ] = $argv;

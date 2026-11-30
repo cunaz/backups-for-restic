@@ -5,6 +5,7 @@ namespace BackupsForRestic\Tests\Integration;
 
 use PHPUnit\Framework\Attributes\DependsExternal;
 use PHPUnit\Framework\TestCase;
+use BackupsForRestic\Jobs\Apply\DatabaseReview;
 use BackupsForRestic\Jobs\JobStore;
 use BackupsForRestic\Storage\PrivateDirectory;
 use BackupsForRestic\Tests\Support\TempDir;
@@ -738,7 +739,7 @@ final class CliTest extends TestCase {
 				self::assertStringContainsString( $part, $output );
 			}
 			self::assertSame( 1, preg_match( '/^Digest of this review: ([0-9a-f]{64})$/m', $output, $printed ), $output );
-			self::assertStringContainsString( 'Error: There is no terminal to ask for the site address, so nothing was discarded.', $output );
+			self::assertStringContainsString( 'Error: There is no terminal to ask for the site address, so nothing was discarded: the command asks only where its input and its output are both a terminal', $output );
 			self::assertStringNotContainsString( 'Type the site address', $output );
 			$kept( $jobs[0] );
 			// On a terminal, an empty answer and the answer to the prompt of the earlier form are no site address.
@@ -797,6 +798,156 @@ final class CliTest extends TestCase {
 			foreach ( [ ...$jobs, $here ] as $job ) {
 				TempDir::remove( TestSite::private_dir() . '/jobs/' . $job );
 			}
+			TestSite::wp( [ 'user', 'delete', 'bfr-cli-editor', '--yes' ] );
+		}
+	}
+
+	public function test_an_end_that_does_not_fit_into_a_time_is_printed_as_no_end(): void {
+		// A binding of another server whose undo window has no end, and discards recorded at times
+		// past every date, one whose listing has no end: JobStore::later() gives PHP_INT_MAX for
+		// an end that does not fit into an integer. Before, gmdate() printed it as the year
+		// 292277026596, and the time of the discard as well.
+		$open      = '20261126T130000Z-0d1607';
+		$discarded = '20261126T130000Z-0d1608';
+		$later     = '20261126T130000Z-0d1610';
+		try {
+			TestSite::database_binding(
+				$open,
+				true,
+				[
+					'database_generation' => 'applied',
+					'retained_until'      => PHP_INT_MAX,
+				],
+				'succeeded'
+			);
+			TestSite::database_binding(
+				$discarded,
+				true,
+				[
+					'database_owner'     => null,
+					'database_discarded' => [
+						'at'       => PHP_INT_MAX - 10,
+						'via'      => 'wp-cli',
+						'user'     => 0,
+						'database' => 'bfr_moved',
+						'server'   => '7c4dd2a2-d1b4-11f1-9b6f-0242ac120002',
+						'tables'   => [ '_bfr_r_' . str_repeat( 'c', 32 ) . '_p' ],
+					],
+				],
+				'succeeded'
+			);
+			TestSite::database_binding(
+				$later,
+				true,
+				[
+					'database_owner'     => null,
+					'database_discarded' => [
+						'at'       => 10000000000000,
+						'via'      => 'wp-cli',
+						'user'     => 0,
+						'database' => 'bfr_moved',
+						'server'   => '7c4dd2a2-d1b4-11f1-9b6f-0242ac120002',
+						'tables'   => [ '_bfr_r_' . str_repeat( 'c', 32 ) . '_p' ],
+					],
+				],
+				'succeeded'
+			);
+			[ , $output ] = TestSite::wp_input( [ 'backups-for-restic', 'database-discard', $open ], '' );
+			self::assertStringContainsString( 'Discarding ends the undo of this database restore for good. Its undo window has no end: it could still bring the earlier tables back once the site uses the database that holds them again.', $output );
+			self::assertStringNotContainsString( '292277026596', $output );
+			foreach ( [ $discarded, $later ] as $job ) {
+				[ $status, $output ] = self::command( [ 'database-discarded', $job ] );
+				self::assertSame( [ 0, 'Database restore ' . $job . ", discarded; its record states a time of the discard past every date\nPrivate tables to remove by hand where they exist, in the database bfr_moved on the server 7c4dd2a2-d1b4-11f1-9b6f-0242ac120002 (listed until they are marked as taken care of):\n  _bfr_r_" . str_repeat( 'c', 32 ) . '_p' ], [ $status, $output ] );
+			}
+		} finally {
+			foreach ( [ $open, $discarded, $later ] as $job ) {
+				TempDir::remove( TestSite::private_dir() . '/jobs/' . $job );
+			}
+		}
+	}
+
+	public function test_database_left_lists_the_tables_that_a_cleanup_left_until_they_are_marked_as_taken_care_of(): void {
+		$job   = '20261126T130000Z-0d1609';
+		$table = '_bfr_r_' . str_repeat( 'c', 32 ) . '_b1';
+		$later = '_bfr_r_' . str_repeat( 'c', 32 ) . '_b3';
+		// Kept by a cleanup on a server that the site no longer uses: the heartbeat cannot see them gone.
+		$left = static fn ( array $tables ) => TestSite::database_binding(
+			$job,
+			true,
+			[
+				'database_owner'   => null,
+				'database_rebuilt' => $tables,
+				'database_left_on' => [
+					'database' => 'bfr_moved',
+					'server'   => '7c4dd2a2-d1b4-11f1-9b6f-0242ac120002',
+				],
+			],
+			'succeeded'
+		);
+		// What the listing prints of a job: the names, the digest of what it shows, and the mark with what it gives up.
+		$listing = static function ( array $tables ) use ( $job ): array {
+			$digest = DatabaseReview::digest( 1, [ 'left', $job, 'bfr_moved', '7c4dd2a2-d1b4-11f1-9b6f-0242ac120002', $tables ] );
+			return [ $digest, 'Database restore ' . $job . "\nPrivate tables that its cleanup kept, in the database bfr_moved on the server 7c4dd2a2-d1b4-11f1-9b6f-0242ac120002. Drop by hand only those that you have verified to be this restore's copies; they are listed until the heartbeat sees them gone from that database, or until they are marked as taken care of, which is needed also after they were dropped where the site's database account may not see them:\n  " . implode( "\n  ", $tables ) . "\nDigest of this listing: " . $digest . "\nOnce they are taken care of, \"wp backups-for-restic database-left " . $job . ' --done --digest=' . $digest . '" marks them so. Afterwards the plugin can be deleted while they are in the database, and the job history deletes this job with its log, the only record of their names.' ];
+		};
+		try {
+			[ $status, $output ] = self::command( [ 'database-left' ] );
+			self::assertSame( 0, $status, $output );
+			self::assertStringNotContainsString( $job, $output );
+			$left( [ $table ] );
+			[ $shown, $listed ]  = $listing( [ $table ] );
+			[ $status, $output ] = self::command( [ 'database-left' ] );
+			self::assertSame( 0, $status, $output );
+			self::assertStringContainsString( $listed, $output );
+			[ $status, $output ] = self::command( [ 'database-left', $job ] );
+			self::assertSame( [ 0, $listed ], [ $status, $output ] );
+			[ $status, $output ] = self::command( [ 'database-left', '--done' ] );
+			self::assertSame( 1, $status, $output );
+			self::assertStringContainsString( 'Error: --done needs the ID of the database apply job whose tables are taken care of. Nothing was changed.', $output );
+			// The mark covers what a listing showed: without its digest it covers nothing.
+			foreach ( [ [], [ '--digest' ], [ '--digest=' . strtoupper( $shown ) ] ] as $digest ) {
+				[ $status, $output ] = self::command( [ 'database-left', $job, '--done', ...$digest ] );
+				self::assertSame( 1, $status, $output );
+				self::assertStringContainsString( 'Error: --done needs --digest with the digest that the listing of this job printed: 64 characters, the digits 0 to 9 and the letters a to f. Nothing was changed.', $output );
+			}
+			TestSite::user( 'bfr-cli-editor', 'editor' );
+			[ $status, $output ] = self::command( [ 'database-left', $job, '--done', '--digest=' . $shown, '--user=bfr-cli-editor' ] );
+			self::assertSame( 1, $status, $output );
+			self::assertStringContainsString( 'Error: The selected WordPress user may not change the database of this site.', $output );
+			// Another request holds the runner lock, as the pruning of the job history does.
+			$lock = fopen( TestSite::private_dir() . '/runner.lock', 'c' );
+			self::assertIsResource( $lock );
+			self::assertTrue( flock( $lock, LOCK_EX ) );
+			try {
+				[ $status, $output ] = self::command( [ 'database-left', $job, '--done', '--digest=' . $shown ] );
+				self::assertSame( 1, $status, $output );
+				self::assertStringContainsString( 'Error: Another request is working on the jobs of the plugin right now, so the tables were not marked as taken care of.', $output );
+				self::assertArrayNotHasKey( 'database_left_done', TestSite::job_document( $job )['data'] ?? [] );
+			} finally {
+				flock( $lock, LOCK_UN );
+				fclose( $lock );
+			}
+			// The cleanup names another table after the listing: the mark of what it showed is
+			// refused, and both stay listed, with a new digest. Before, the mark let go of both.
+			// Once the test lets go of the lock, a heartbeat may hold it for a moment.
+			$left( [ $table, $later ] );
+			[ $status, $output ] = self::unless_busy( [ 'database-left', $job, '--done', '--digest=' . $shown ] );
+			self::assertSame( 1, $status, $output );
+			self::assertStringContainsString( 'Error: The private tables that this database restore lists are no longer those that were shown, so nothing was marked.', $output );
+			self::assertArrayNotHasKey( 'database_left_done', TestSite::job_document( $job )['data'] ?? [] );
+			[ $now, $listed ]    = $listing( [ $table, $later ] );
+			[ $status, $output ] = self::command( [ 'database-left', $job ] );
+			self::assertSame( [ 0, $listed ], [ $status, $output ] );
+			[ $status, $output ] = self::unless_busy( [ 'database-left', $job, '--done', '--digest=' . $now ] );
+			self::assertSame( 0, $status, $output );
+			self::assertStringContainsString( 'Success: The 2 private tables that the cleanup of ' . $job . ' left are no longer listed.', $output );
+			self::assertSame( [ 0, 'wp-cli' ], [ TestSite::job_document( $job )['data']['database_left_done']['user'] ?? null, TestSite::job_document( $job )['data']['database_left_done']['via'] ?? null ] );
+			foreach ( [ [ 'database-left', $job ], [ 'database-left', $job, '--done', '--digest=' . $now ] ] as $arguments ) {
+				[ $status, $output ] = self::unless_busy( $arguments );
+				self::assertSame( 1, $status, $output );
+				self::assertStringContainsString( 'Error: This database restore lists no private tables that its cleanup left.', $output );
+			}
+		} finally {
+			TempDir::remove( TestSite::private_dir() . '/jobs/' . $job );
 			TestSite::wp( [ 'user', 'delete', 'bfr-cli-editor', '--yes' ] );
 		}
 	}
@@ -872,10 +1023,58 @@ final class CliTest extends TestCase {
 			// Before, the review ended in a JsonException. The name is printed with Go's escapes, as names in snapshots are.
 			self::assertStringContainsString( 'This site uses the database "' . str_replace( 'ö', '\xf6', $name ) . '" on the server ', $output );
 			self::assertSame( 1, preg_match( '/^Digest of this review: [0-9a-f]{64}$/m', $output ), $output );
-			self::assertStringContainsString( 'Error: There is no terminal to ask for the site address, so nothing was discarded.', $output );
+			self::assertStringContainsString( 'Error: There is no terminal to ask for the site address, so nothing was discarded: the command asks only where its input and its output are both a terminal', $output );
 			self::assertArrayHasKey( 'database_owner', TestSite::job_document( $job )['data'] ?? [] );
 		} finally {
 			TempDir::remove( TestSite::private_dir() . '/jobs/' . $job );
+		}
+	}
+
+	/**
+	 * A confirmation that is typed needs a terminal for the command's input and for its output:
+	 * with the output redirected, the review and the prompt go into the file, where nobody reads
+	 * them before typing. Needs a site whose plugin is a copy of the package (TestSite::applied_file()).
+	 */
+	public function test_a_typed_confirmation_needs_a_terminal_for_both_the_input_and_the_output(): void {
+		$binding = '20261128T130000Z-0d2810';
+		$restore = '20261128T130000Z-0d2811';
+		$file    = TestSite::root() . '/bfr-undo-redirected.txt';
+		$apply   = '';
+		try {
+			$apply = TestSite::applied_file( $restore, $file, 'installed by the apply' );
+			// An import of another server that the heartbeat recorded as such, which holds no other job.
+			TestSite::database_binding( $binding, true, [ 'database_foreign' => time() ] );
+			// Before, what was typed still reached the command: the site address discarded the
+			// binding, and y undid the apply, after reviews that went into the file unseen.
+			[ $status, $shown, $written ] = TestSite::wp_redirected_on_terminal( [ 'backups-for-restic', 'database-discard', $binding ], TestSite::url() . "\n" );
+			self::assertSame( 1, $status, $shown . "\n" . $written );
+			self::assertStringContainsString( 'Error: There is no terminal to ask for the site address, so nothing was discarded: the command asks only where its input and its output are both a terminal', $shown );
+			self::assertSame( 1, preg_match( '/^Digest of this review: [0-9a-f]{64}$/m', $written ), $written );
+			self::assertStringNotContainsString( 'Type the site address', $shown . $written );
+			self::assertArrayHasKey( 'database_owner', TestSite::job_document( $binding )['data'] ?? [], 'Nothing was discarded.' );
+			[ $status, $shown, $written ] = TestSite::wp_redirected_on_terminal( [ 'backups-for-restic', 'undo', $apply ], "y\n" );
+			self::assertSame( 1, $status, $shown . "\n" . $written );
+			self::assertStringContainsString( 'Error: There is no terminal to confirm the undo, so nothing was undone: the command asks only where its input and its output are both a terminal', $shown );
+			self::assertSame( 1, preg_match( '/^Digest of this review: [0-9a-f]{64}$/m', $written ), $written );
+			self::assertStringNotContainsString( 'Undo these changes', $shown . $written );
+			self::assertFileExists( $file, 'Nothing was undone.' );
+			// On a terminal for both, the answer confirms the review that the terminal showed.
+			[ $status, $output ] = TestSite::wp_terminal( [ 'backups-for-restic', 'undo', $apply ], "y\n" );
+			self::assertSame( 0, $status, $output );
+			self::assertStringContainsString( 'Undo these changes on this WordPress installation? [y/n]', $output );
+			self::assertFileDoesNotExist( $file );
+		} finally {
+			if ( is_file( $file ) ) {
+				unlink( $file );
+			}
+			$folders = glob( TestSite::private_dir() . '/jobs/*', GLOB_ONLYDIR );
+			foreach ( false === $folders ? [] : $folders as $folder ) {
+				$document = TestSite::job_document( basename( $folder ) );
+				if ( in_array( basename( $folder ), [ $apply, $restore, $binding ], true ) || ( '' !== $apply && in_array( $apply, [ $document['data']['apply'] ?? null, $document['data']['subject'] ?? null ], true ) ) ) {
+					TempDir::remove( $folder );
+				}
+			}
+			TempDir::remove( TestSite::private_dir() . '/restores/' . $restore );
 		}
 	}
 }
