@@ -2673,7 +2673,7 @@
 		] : [ notice( 'info', leftRefused( entry, entry.job ), false ) ];
 		return el( 'section', { className: 'bfr-card bfr-left-tables' }, [
 			el( 'h3', {}, [ entry.job ] ),
-			el( 'p', {}, [ __( 'Its cleanup kept these tables: it could not prove them to be its copies, or they were rebuilt after the exchange. The plugin drops none of them. They are listed until the heartbeat sees them gone from the database that held them, or until they are marked as taken care of.', 'backups-for-restic' ) ] ),
+			el( 'p', {}, [ __( 'Its cleanup kept these tables: it could not prove them to be its copies, or they were rebuilt after the exchange. The plugin drops none of them. They are listed until the heartbeat sees them gone from the database that held them, or until they are marked as taken care of, which is needed also after they were dropped where the site’s database account may not see them.', 'backups-for-restic' ) ] ),
 			detailTable( 'bfr-left-tables', [
 				[ __( 'Database of the private tables', 'backups-for-restic' ), entry.database ? untrusted( entry.database ) : '–' ],
 				[ __( 'Server of the private tables (UUID)', 'backups-for-restic' ), entry.server ? untrusted( entry.server ) : '–' ],
@@ -2823,7 +2823,7 @@
 		const foreignHeading = el( 'h2', {}, [ __( 'Private tables on another database server', 'backups-for-restic' ) ] );
 		const foreignIntro = el( 'p', {}, [ __( 'These database restores keep private tables on a database server or in a database that this site does not use now, for example after a migration or a failover. Backups go on, but no other database restore can start until each binding is discarded.', 'backups-for-restic' ) ] );
 		const leftHeading = el( 'h2', {}, [ __( 'Private tables left by a cleanup', 'backups-for-restic' ) ] );
-		const leftIntro = el( 'p', {}, [ __( 'The cleanups of these database restores kept private tables that they could not prove to be their copies, or that were rebuilt after the exchange. The plugin cannot be deleted while one of them is in the database. Drop by hand only those that you have verified to be the restore’s copies; a table with one of these names may be another one.', 'backups-for-restic' ) ] );
+		const leftIntro = el( 'p', {}, [ __( 'The cleanups of these database restores kept private tables that they could not prove to be their copies, or that were rebuilt after the exchange. The plugin cannot be deleted while one of them is in the database, or while the site’s database account may not see whether it is: mark them then, also after you dropped them. Drop by hand only those that you have verified to be the restore’s copies; a table with one of these names may be another one.', 'backups-for-restic' ) ] );
 		const discardedHeading = el( 'h3', {}, [ __( 'Discarded bindings', 'backups-for-restic' ) ] );
 		const discardedIntro = el( 'p', {}, [
 			sprintf(

@@ -1428,6 +1428,9 @@ test( 'the tables that a cleanup left are listed on the Restores tab until they 
 		await openBackups( page, 'restores' );
 		await expect( page.getByRole( 'heading', { name: 'Private tables left by a cleanup', exact: true } ) ).toBeVisible();
 		await expect( entry.locator( '.bfr-left-tables-names code' ) ).toHaveText( [ table ] );
+		// With grants on single tables the heartbeat never sees them gone: only the mark ends it.
+		await expect( entry ).toContainText( 'or until they are marked as taken care of, which is needed also after they were dropped where the site’s database account may not see them.' );
+		await expect( page.getByText( 'The plugin cannot be deleted while one of them is in the database, or while the site’s database account may not see whether it is: mark them then, also after you dropped them.' ) ).toBeVisible();
 		await expect( entry ).toContainText( 'bfr_moved' );
 		await expect( entry ).toContainText( '7c4dd2a2-d1b4-11f1-9b6f-0242ac120002' );
 		await expect( entry ).toContainText( 'so this page cannot mark these tables as taken care of here. On the command line, "wp backups-for-restic database-left ' + job + '" lists them with the command that marks them, run without --user.' );

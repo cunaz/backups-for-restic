@@ -824,7 +824,7 @@ final class CliCommand {
 			\WP_CLI::line(
 				sprintf(
 					/* translators: 1: database name, 2: MySQL server UUID. */
-					__( 'Private tables that its cleanup kept, in the database %1$s on the server %2$s. Drop by hand only those that you have verified to be this restore\'s copies; they are listed until the heartbeat sees them gone from that database, or until they are marked as taken care of:', 'backups-for-restic' ),
+					__( 'Private tables that its cleanup kept, in the database %1$s on the server %2$s. Drop by hand only those that you have verified to be this restore\'s copies; they are listed until the heartbeat sees them gone from that database, or until they are marked as taken care of, which is needed also after they were dropped where the site\'s database account may not see them:', 'backups-for-restic' ),
 					'' === $entry['database'] ? '–' : SnapshotBrowser::printable( $entry['database'] ),
 					'' === $entry['server'] ? '–' : SnapshotBrowser::printable( $entry['server'] )
 				)

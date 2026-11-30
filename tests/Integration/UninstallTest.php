@@ -184,6 +184,50 @@ final class UninstallTest extends TestCase {
 		}
 	}
 
+	public function test_deleting_the_plugin_beside_a_table_that_a_cleanup_left_says_that_the_mark_may_be_needed_after_a_drop(): void {
+		// Newer than every other job of the site: a job whose cleanup left a table that is in the
+		// site's database, with no binding any more.
+		$id    = '20361126T150000Z-0c3004';
+		$table = '_bfr_r_' . str_repeat( 'd', 32 ) . '_t0';
+		TestSite::php( 'global $wpdb; $wpdb->query( "CREATE TABLE `" . $arguments[0] . "` (id INT PRIMARY KEY) ENGINE=InnoDB" );', [ $table ] );
+		TestSite::database_binding(
+			$id,
+			false,
+			[
+				'database_owner' => null,
+				'database_left'  => [ $table ],
+			],
+			'succeeded'
+		);
+		try {
+			$refusal = TestSite::last_line(
+				TestSite::php(
+					'
+					require_once ABSPATH . "wp-admin/includes/plugin.php";
+					add_filter( "wp_doing_ajax", "__return_true" );
+					add_filter( "wp_die_ajax_handler", static fn () => static function ( $message ) {
+						throw new RuntimeException( "refused: " . ( is_string( $message ) ? $message : "" ) );
+					} );
+					try {
+						uninstall_plugin( $arguments[0] );
+						echo "\nreturned";
+					} catch ( RuntimeException $e ) {
+						echo "\n", $e->getMessage();
+					}
+					',
+					[ TestSite::PLUGIN ]
+				)
+			);
+			self::assertStringStartsWith( 'refused: Backups for restic cannot be deleted yet: private tables that the cleanup of the database restore ' . $id . " left are still in the database, or the site's database account may not see whether they are.", $refusal );
+			// Before, it said to drop them or to mark those that are kept, and with grants on single
+			// tables an administrator who dropped them met the same refusal again.
+			self::assertStringEndsWith( "Drop by hand only those that you have verified to be this restore's copies, and mark the tables there as taken care of if you keep them; where the site's database account may not see them, the mark is needed also after you dropped them. Then retry deletion.", $refusal );
+		} finally {
+			TempDir::remove( TestSite::private_dir() . '/jobs/' . $id );
+			TestSite::php( 'global $wpdb; $wpdb->query( "DROP TABLE IF EXISTS `" . $arguments[0] . "`" );', [ $table ] );
+		}
+	}
+
 	#[DependsExternal( WordPressSiteTest::class, 'test_setup_and_backup_through_wp_cron_restore_with_restic' )]
 	public function test_deleting_the_plugin_on_an_older_php_is_refused_and_removes_nothing(): void {
 		$copy = TempDir::create( 'uninstall-older-php' );

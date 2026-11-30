@@ -445,7 +445,7 @@ final class Messages {
 			],
 			'database_tables_left' => [
 				'message' => __( 'Private tables that the cleanup of a database restore left are still in the database, and the plugin cannot prove them to be its copies.', 'backups-for-restic' ),
-				'hint'    => __( 'They carry the token of its private tables, are tables that its saved exchange plan names, or were rebuilt after the exchange, and the plugin does not drop them. “Private tables left by a cleanup” on the Restores tab and "wp backups-for-restic database-left" list them, and the warnings of that job say why. Drop by hand only those that you have verified to be this restore\'s copies. The plugin lets their names go once the heartbeat sees them gone from the database that held them, or once you mark them as taken care of.', 'backups-for-restic' ),
+				'hint'    => __( 'They carry the token of its private tables, are tables that its saved exchange plan names, or were rebuilt after the exchange, and the plugin does not drop them. “Private tables left by a cleanup” on the Restores tab and "wp backups-for-restic database-left" list them, and the warnings of that job say why. Drop by hand only those that you have verified to be this restore\'s copies. The plugin lets their names go once the heartbeat sees them gone from the database that held them, or once you mark them as taken care of, which is needed also after they were dropped where the site\'s database account may not see them.', 'backups-for-restic' ),
 			],
 			'database_binding_unasked' => [
 				'message' => __( 'The plugin could not ask the database server whether it holds the private tables of an earlier database restore, so no database restore can start now.', 'backups-for-restic' ),
