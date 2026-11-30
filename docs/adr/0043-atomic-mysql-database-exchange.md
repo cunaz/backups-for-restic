@@ -253,9 +253,12 @@ once (`ExchangeSite::$driver`, since 2026-11-28), not where it hopes for one:
   who can know a key and what that allows. The arrival is the time at which the request began
   (`REQUEST_TIME_FLOAT`, or `REQUEST_TIME` in whole seconds, which is never later, where PHP gives
   no other; none where it gives neither, since an unknown start proves nothing), the same at the
-  heartbeat and at the tick, and the first record of a key stays. The request whose tick decides
-  counts by the same comparison with the confirmation as every other: one that began before the
-  job was confirmed waits one tick, whose chain brings the next. A version of 2026-11-30 noted
+  heartbeat and at the tick, and the first record of a key stays. The record of the last arrival
+  moves only forward: a request that began before the arrival that it holds, a probe's included,
+  leaves it as it is (until 2026-11-30 the last one noted replaced it, so that a probe noted late
+  could take back a later arrival). The request whose tick decides counts by the same comparison
+  with the confirmation as every other: one that began before the job was confirmed waits one
+  tick, whose chain brings the next. A version of 2026-11-30 noted
   every request as it booted, before
   `wp-cron.php` looked at the lock, so that a request from outside with the key of the plugin's
   last request counted whatever the lock held, for as long as that key was the last one sent, and
@@ -408,8 +411,12 @@ waits before the exchange, says once in its log what it waits for and what is kn
 requests to itself, that it does not request itself or that none of them arrived during the job
 yet, and its step says so on the page and in the command (`DatabaseChanges::exchange()`); after 15
 minutes without a request that can run the exchange (`DatabaseChanges::WAIT`) it ends with
-`database_exchange_unadmitted`, and the site was never in maintenance for it. A run of
-`tick --until-idle` ends while the job waits. Where the site is not known to request itself, the
+`database_exchange_unadmitted` at its next tick, whatever driver that tick has: no live table was
+changed, and the site is up (it was in maintenance for a moment only where an entry's request
+could not be sent, and left it in the same tick). Until 2026-11-30 a tick with a driver entered
+maintenance after the 15 minutes all the same, and the text said that the site was never in
+maintenance for the job. A run of `tick --until-idle` ends while the job waits. Where the site is
+not known to request itself, the
 review of a database apply and of an undo says before the confirmation that the tab has to stay
 open until the exchange has run, or that `wp backups-for-restic tick --until-idle` has to run at a
 terminal, which runs the job up to its exchange, and `wp backups-for-restic tick` again when it
