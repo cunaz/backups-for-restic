@@ -68,6 +68,12 @@ final class DatabaseMessagesTest extends TestCase {
 		// A single tick may not bring the job to its exchange; the run until idle does, and says when
 		// to run the command again. The plugin counts on its own requests to the site itself only.
 		$text = self::text( 'database_exchange_unadmitted' );
+		// What every path to it has in common, also the entry under loopback whose request could not
+		// be sent, which left maintenance in its own tick. Before, the message said that the site
+		// stayed up or left maintenance, one way for each path, and the job's error that the site was
+		// not in maintenance for the exchange.
+		self::assertStringStartsWith( 'No request that could run the table exchange came in time, so the job stopped: no live table was changed, and the site is up.', $text );
+		self::assertStringNotContainsString( 'stayed up', $text );
 		self::assertStringContainsString( 'Or run "wp backups-for-restic tick --until-idle" at a terminal, and "wp backups-for-restic tick" again when it says so.', $text );
 		self::assertStringNotContainsString( 'twice', $text );
 		self::assertStringContainsString( 'where the one that the plugin sent for the exchange did not, the plugin counts on none until one of its own arrives again', $text );

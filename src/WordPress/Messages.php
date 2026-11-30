@@ -412,7 +412,7 @@ final class Messages {
 				'hint'    => __( 'See the job\'s log for the cause: the request stopped, or was held up for longer than the maintenance lasts, also before it began the exchange, as on a host that holds up or ends PHP requests (a watchdog, PHP workers that are recycled or too few), or the job\'s record could not be read while the site was in maintenance. Remove the cause, then review and confirm the database change again.', 'backups-for-restic' ),
 			],
 			'database_exchange_unadmitted' => [
-				'message' => __( 'No request that could run the table exchange came in time, so the job stopped before it changed the live tables: none was started, and the site stayed up, or the one that was started did not come, and the site left maintenance without the exchange.', 'backups-for-restic' ),
+				'message' => __( 'No request that could run the table exchange came in time, so the job stopped: no live table was changed, and the site is up.', 'backups-for-restic' ),
 				'hint'    => __( 'Review and confirm the database change again, and keep the Restores tab open in the browser that confirms it until the exchange has run: the exchange runs only in a request that loads Backups for restic alone, and the next tick of that tab is one. Or run "wp backups-for-restic tick --until-idle" at a terminal, and "wp backups-for-restic tick" again when it says so. The WP-Cron request that the plugin sends to the site itself runs it too where it arrives; where the one that the plugin sent for the exchange did not, the plugin counts on none until one of its own arrives again.', 'backups-for-restic' ),
 			],
 			'performance_schema' => [

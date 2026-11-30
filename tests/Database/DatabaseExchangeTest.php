@@ -3858,6 +3858,13 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertSame( [ $entered, $unsent[0]['message'], $waits[0]['message'] ], array_slice( $messages, $failed - 1, 3 ), (string) json_encode( $messages ) );
 		self::assertCount( 1, array_keys( $messages, $entered, true ) );
 		self::assertSame( 'live-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
+		// Its wait ends without a request. The site was in maintenance for a moment, so the error
+		// says what holds on every path to it: no live table was changed, and the site is up.
+		// Before, it said that the site had not been in maintenance for the exchange.
+		$services['clock']->seconds = (int) $job->data['database_waiting_since'] + DatabaseChanges::WAIT;
+		$stopped                    = self::advance( $services['runner'], $job );
+		self::assertSame( 'database_exchange_unadmitted', $stopped->error?->code );
+		self::assertSame( 'No request that could run the database exchange came in time; no live table was changed, and the site is up.', $stopped->error->message );
 	}
 
 	public function test_the_admitted_request_saves_that_it_began_the_attempt_before_it_waits(): void {

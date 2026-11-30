@@ -1590,7 +1590,7 @@ final readonly class DatabaseChanges implements StepProvider {
 		// None of the requests that the site sent to itself for the job arrived, or the last that it
 		// sent for an exchange did not: the next review says so.
 		( $this->site->missed )( null, self::since( $job ) );
-		JobConflict::raise( 'No request that could run the database exchange came in time; the site was not in maintenance for it.', [ 'code' => 'database_exchange_unadmitted' ] );
+		JobConflict::raise( 'No request that could run the database exchange came in time; no live table was changed, and the site is up.', [ 'code' => 'database_exchange_unadmitted' ] );
 	}
 
 	/**
