@@ -968,7 +968,7 @@ All notable changes are documented here. The format follows
   added in this release reported 98 % covered for file restore, 100 % for the apply jobs and
   99.87 % for ZIP downloads; they killed 81.84 %, 83.58 % and 84.98 %, and the database gate
   about 86 %, which varies between runs. With the tests that this release adds for the code that
-  changes live files, file restore kills 91.13 %, and 89.01 % counting code that no test
+  changes live files, file restore kills 91.13 %, and 89.04 % counting code that no test
   reaches. The tests of a mutant now run with PHP's own wrapper, a canary fails a gate whose
   mutant processes cannot write durably, and the floors are the measured scores. Section 5.6 of
   `docs/04-development-and-quality.md` lists the escaped mutants by class.
