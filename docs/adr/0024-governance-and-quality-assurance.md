@@ -160,6 +160,13 @@ can operate.
   80.69 % of its mutants and 84.59 % of the covered ones, not the 81.58 % to 81.86 % and 85.52 %
   to 85.81 % that CI reported, and the floors of 80 % and 84 % stay, now below what the tests
   kill instead of below an upper bound.
+- 2026-11-28: the owner waived the 24 hours of point 5 until the first release, as on 2026-11-12
+  for the work of that handoff ([milestone plan](../07-milestone-3-plan.md)). Until then a change
+  to `Crypto`, `Format` or `Engine` is merged without the waiting time and with everything else
+  that point 5 and the merge rule ask for: the self-review checklist, the whole diff read once
+  more before the merge, green checks on the head of the pull request, and every review finding
+  fixed or answered. A pull request that uses the waiver says so in its checklist. From the first
+  release on the waiting time holds again.
 - 2026-11-30: tests against the mutants that escaped the planner gate, with `main` at `177d10d`,
   raised what the file planner kills from 87.55 % of its mutants and 89.08 % of the covered ones
   to 96.82 % and 97.08 %, above this decision's 90 %, and its floors from 87 % and 88 % to 96 %

@@ -52,6 +52,15 @@ final class InMemoryBackend implements Backend {
 		return null === $length ? substr( $data, $offset ) : substr( $data, $offset, $length );
 	}
 
+	public function load_to_file( ObjectType $type, string $name, int $offset, int $length, string $file ): void {
+		++$this->requests;
+		$data = $this->objects[ $type->value ][ $this->key( $type, $name ) ] ?? null;
+		if ( null === $data ) {
+			throw new NotFound( 'The object does not exist on the server.' );
+		}
+		StreamedRange::write( $file, $data, $offset, $length );
+	}
+
 	public function save( ObjectType $type, string $name, string $body ): void {
 		++$this->requests;
 		$key = $this->key( $type, $name );

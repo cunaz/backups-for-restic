@@ -3,6 +3,7 @@ declare( strict_types=1 );
 
 namespace BackupsForRestic\Tests\Unit\WordPress;
 
+use BackupsForRestic\Engine\RangeFile;
 use BackupsForRestic\Exception\PluginException;
 use BackupsForRestic\Jobs\Job;
 use BackupsForRestic\Jobs\JobError;
@@ -113,8 +114,8 @@ final class JobMessagesTest extends TestCase {
 		'unlock'         => [ 'wrong_password', 'authentication_failed', 'repository_unsupported_version', 'upload_rejected', 'unauthorized', 'repository_missing', 'repository_unreachable', 'secrets_undecryptable', 'environment', 'configuration', 'repository_damaged', 'internal' ],
 		'forget'         => [ 'wrong_password', 'authentication_failed', 'repository_unsupported_version', 'repository_locked', 'index_too_large', 'quota_exceeded', 'upload_rejected', 'unauthorized', 'repository_missing', 'repository_exists', 'repository_unreachable', 'secrets_undecryptable', 'environment', 'configuration', 'repository_damaged', 'decompression_limit', 'key_missing', 'internal' ],
 		'prune'          => [ 'wrong_password', 'authentication_failed', 'repository_unsupported_version', 'repository_locked', 'repository_changed', 'no_snapshots', 'index_too_large', 'quota_exceeded', 'upload_rejected', 'unauthorized', 'repository_missing', 'repository_exists', 'repository_unreachable', 'secrets_undecryptable', 'environment', 'configuration', 'repository_damaged', 'decompression_limit', 'key_missing', 'internal' ],
-		'check'          => [ 'wrong_password', 'authentication_failed', 'repository_unsupported_version', 'repository_locked', 'repository_changed', 'index_too_large', 'quota_exceeded', 'upload_rejected', 'unauthorized', 'repository_missing', 'repository_exists', 'repository_unreachable', 'secrets_undecryptable', 'environment', 'configuration', 'repository_damaged', 'decompression_limit', 'key_missing', 'internal' ],
-		'restore'        => [ 'wrong_password', 'authentication_failed', 'repository_unsupported_version', 'repository_locked', 'repository_changed', 'index_too_large', 'quota_exceeded', 'upload_rejected', 'unauthorized', 'repository_missing', 'repository_exists', 'repository_unreachable', 'secrets_undecryptable', 'environment', 'database_dump_failed', 'configuration', 'repository_damaged', 'decompression_limit', 'key_missing', 'setup_incomplete', 'restore_snapshot_missing', 'staging_unverified', 'staging_space', 'staging_write', 'restore_path_missing', 'database_preview_missing', 'database_restore_prefix', 'database_restore_collation', 'database_restore_privilege', 'database_restore_format', 'database_restore_failed', 'database_restore_packet', 'database_restore_busy', 'database_restore_too_large', 'database_restore_packet_limit', 'database_restore_duplicate', 'database_restore_name', 'database_not_in_snapshot', 'database_restore_notes', 'internal' ],
+		'check'          => [ 'wrong_password', 'authentication_failed', 'repository_unsupported_version', 'repository_locked', 'repository_changed', 'index_too_large', 'quota_exceeded', 'upload_rejected', 'unauthorized', 'repository_missing', 'repository_exists', 'repository_unreachable', 'secrets_undecryptable', 'environment', 'configuration', 'repository_damaged', 'decompression_limit', 'key_missing', 'internal', 'download_write' ],
+		'restore'        => [ 'wrong_password', 'authentication_failed', 'repository_unsupported_version', 'repository_locked', 'repository_changed', 'index_too_large', 'quota_exceeded', 'upload_rejected', 'unauthorized', 'repository_missing', 'repository_exists', 'repository_unreachable', 'secrets_undecryptable', 'environment', 'database_dump_failed', 'configuration', 'repository_damaged', 'decompression_limit', 'key_missing', 'setup_incomplete', 'restore_snapshot_missing', 'staging_unverified', 'staging_space', 'staging_write', 'restore_path_missing', 'database_preview_missing', 'database_restore_prefix', 'database_restore_collation', 'database_restore_privilege', 'database_restore_format', 'database_restore_failed', 'database_restore_packet', 'database_restore_busy', 'database_restore_too_large', 'database_restore_packet_limit', 'database_restore_duplicate', 'database_restore_name', 'database_not_in_snapshot', 'database_restore_notes', 'internal', 'restore_blob_memory', 'download_write' ],
 		'file_plan'      => [ 'file_preview_failed', 'file_staging_gone', 'file_plan_too_large', 'file_folder_changing', 'protected_path_invalid', 'internal' ],
 		'undo_review'    => [ 'file_preview_failed', 'file_staging_gone', 'file_plan_too_large', 'protected_path_invalid', 'undo_unavailable', 'undo_records_unreadable', 'internal' ],
 		'apply'          => [ 'file_apply_failed', 'file_changed_after_review', 'file_staging_gone', 'file_plan_too_large', 'file_folder_changing', 'file_space', 'file_writes_refused', 'maintenance_opcache', 'maintenance_busy', 'maintenance_failed', 'maintenance_stuck', 'protected_path_invalid', 'internal' ],
@@ -256,6 +257,26 @@ final class JobMessagesTest extends TestCase {
 		self::assertSame( 'The snapshot of this restore is not in the repository.', $snapshot['message'] );
 		self::assertStringContainsString( 'The restore stopped and kept no files.', $snapshot['hint'] );
 		self::assertStringContainsString( 'Backups, restores and maintenance start after that.', Messages::job_error( 'setup_incomplete', 'restore' )['hint'] );
+		// A restore that cannot read the next part of a file in the memory left says what to raise.
+		$memory = Messages::job_error( 'restore_blob_memory', 'restore' );
+		self::assertSame( 'PHP has too little memory left to restore the next part of a file.', $memory['message'] );
+		self::assertStringContainsString( 'Raise the memory limit for WordPress (WP_MAX_MEMORY_LIMIT) or ask your host to increase memory_limit, then start the restore again.', $memory['hint'] );
+		self::assertStringContainsString( 'restore the snapshot with restic on another computer', $memory['hint'] );
+		self::assertStringContainsString( 'which are downloaded into a private file and opened one at a time', $memory['hint'], 'No part is held in memory while it arrives.' );
+		self::assertStringContainsString( 'so even a part of a few kilobytes can need a block, and a compressed one about 4 MiB', $memory['hint'], 'What a small part takes, which is what refuses it.' );
+		self::assertStringContainsString( 'three times its decoded size with version 0.15 of PHP\'s zstd extension', $memory['hint'] );
+		// A part of a pack that cannot be written to the private file: the disk, not memory.
+		foreach ( [ 'restore', 'check' ] as $kind ) {
+			$download = Messages::job_error( RangeFile::WRITE_FAILED, $kind );
+			self::assertSame( 'The data downloaded from the repository could not be written to the plugin\'s private working directory, read back from it, or removed from it.', $download['message'] );
+			// A private file that cannot be removed ends the job with this code too (RangeFile::discard()).
+			self::assertStringContainsString( 'or PHP may not write, read or delete there.', $download['hint'] );
+			self::assertStringContainsString( 'up to 16 MiB at a time for a restore, about 8 MiB for a check, or one blob of up to 64 MiB where a blob is larger.', $download['hint'] );
+			// What is asked for before every download, whichever way the answer then comes.
+			self::assertStringContainsString( 'Before each download the plugin asks for a little more than twice that of free space there, because an answer that the server sends in chunks is decoded into a second copy for a moment.', $download['hint'] );
+			self::assertStringContainsString( 'Check the free disk space and the quota with your host', $download['hint'] );
+		}
+		self::assertStringContainsString( 'the restore keeps one more block free for what PHP and other code take meanwhile', $memory['hint'], 'The block that a read keeps beyond what it counts.' );
 		// A restore takes up its work again after a lock that did not hold; it never starts over.
 		self::assertStringContainsString( 'took up its work again three times', Messages::job_error( 'repository_changed', 'restore' )['hint'] );
 		self::assertStringContainsString( 'started over three times', Messages::job_error( 'repository_changed', 'prune' )['hint'] );
@@ -296,6 +317,36 @@ final class JobMessagesTest extends TestCase {
 		self::assertStringContainsString( 'Without them this apply cannot be undone.', Messages::job_failure( $job )['hint'] );
 		$job->error = null;
 		self::assertSame( Messages::job_error( 'internal' ), Messages::job_failure( $job ) );
+	}
+
+	/**
+	 * A check reads every sampled pack whole once its header is read, whatever memory is left:
+	 * only blobs that cannot be opened are left unverified, and the finding of a pack that could
+	 * not be read at all (pack_unread) is gone.
+	 */
+	#[RunInSeparateProcess]
+	public function test_blobs_that_a_check_could_not_open_in_the_memory_left_have_a_label_of_their_own(): void {
+		self::text( 'internal' );
+		$label = Messages::check_finding( 'pack_memory' );
+		self::assertNotSame( Messages::check_finding( 'some_other_finding' ), $label );
+		self::assertSame( 'Some blobs of a sampled pack could not be verified in the memory that PHP has left. The pack matches its name, but those blobs may still be damaged. Raise PHP\'s memory limit and check again, or verify them with "restic check --read-data" on another computer.', $label );
+		self::assertSame( Messages::check_finding( 'some_other_finding' ), Messages::check_finding( 'pack_unread' ) );
+	}
+
+	/**
+	 * The findings of a check that have a label have one of their own, not the one of an unknown
+	 * code, and no two share one.
+	 */
+	#[RunInSeparateProcess]
+	public function test_the_findings_of_a_check_have_labels_of_their_own(): void {
+		self::text( 'internal' );
+		$unknown = Messages::check_finding( 'some_other_finding' );
+		$labels  = [];
+		foreach ( [ 'index_unreadable', 'pack_in_several_indexes', 'pack_missing', 'pack_size', 'pack_unindexed', 'snapshot_unreadable', 'blob_missing', 'tree_unreadable', 'pack_hash', 'pack_header', 'blob_corrupt', 'compressed_unverified', 'pack_memory' ] as $code ) {
+			$labels[ $code ] = Messages::check_finding( $code );
+			self::assertNotSame( $unknown, $labels[ $code ], $code );
+		}
+		self::assertSame( $labels, array_unique( $labels ), 'No two findings share a label.' );
 	}
 
 	#[RunInSeparateProcess]
