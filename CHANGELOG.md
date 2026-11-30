@@ -286,12 +286,13 @@ All notable changes are documented here. The format follows
   entry that its attempt began in: no ordinary request boots before the last look, and one that
   boots after it waits for the write barrier and reads the restored generation, since no exchange
   runs where a persistent object cache is in use. Where the marker lapsed while that request was
-  held up, or the request stopped in its attempt, or came and began none, the site leaves
-  maintenance without the exchange and the job tries again (`database_exchange_lapsed`, whose hint
+  held up, or the request stopped in its attempt before its RENAME, or came and began none, the
+  site leaves maintenance without the exchange and the job tries again (`database_exchange_lapsed`, whose hint
   points to the job's log for the cause); so does a request that finds an attempt begun in its
   maintenance, which is the only attempt of it, also one that stopped in its first renewal, since
   an attempt is recorded before it, and one that cannot read the job when it is to renew the
-  marker; where no
+  marker; an attempt whose RENAME committed and whose reply was lost changed the tables, and the
+  next tick recognises that exchange and completes the job (below); where no
   request comes, the next tick leaves maintenance and stops the job before it changes a table. While a database apply or
   undo waits for its exchange, another job is refused with a text that names it and what it
   waits for, not as if a backup were running; that text and the job's step say that it waits for
