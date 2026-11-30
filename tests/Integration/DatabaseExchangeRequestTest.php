@@ -580,9 +580,19 @@ final class DatabaseExchangeRequestTest extends TestCase {
 	 */
 	#[Depends( 'test_a_backup_and_its_rehearsal_without_the_plugin_of_the_earlier_site' )]
 	public function test_an_apply_runs_its_exchange_only_in_a_wp_cron_request_that_loads_this_plugin_alone( array $setup ): array {
-		$restore   = $setup['restore'];
-		[ $apply ] = self::confirm( '/restores/' . $restore . '/database/apply', '/restores/' . $restore . '/database/plan' );
-		$job       = self::drive( $apply, 1800 );
+		$restore = $setup['restore'];
+		$apply   = null;
+		$job     = null;
+		try {
+			[ $apply ] = self::confirm( '/restores/' . $restore . '/database/apply', '/restores/' . $restore . '/database/plan' );
+			$job       = self::drive( $apply, 1800 );
+		} finally {
+			// A job that drive() left at work is ended here, as the next test would find it active
+			// and the site perhaps in maintenance. Before, it stayed.
+			if ( null === $job ) {
+				self::recover( $apply );
+			}
+		}
 		self::assertSame( 'succeeded', $job['state'], (string) json_encode( $job['error'] ?? null ) );
 		self::assertFileDoesNotExist( TestSite::root() . '/.maintenance' );
 		self::assertSame(
@@ -773,6 +783,8 @@ final class DatabaseExchangeRequestTest extends TestCase {
 		);
 		self::assertContains( $hello, array_column( $plan['plugins']['activated']['entries'], 'plugin' ) );
 		$active_before = 'yes' === TestSite::last_line( TestSite::php( 'require_once ABSPATH . "wp-admin/includes/plugin.php"; echo "\n", is_plugin_active( "hello.php" ) ? "yes" : "no";' ) );
+		$undo          = null;
+		$job           = null;
 		try {
 			[ $undo ] = self::confirm( '/database-changes/' . $apply . '/undo', '/database-changes/' . $apply . '/undo-plan' );
 			$job      = self::drive( $undo, 1800 );
@@ -785,6 +797,11 @@ final class DatabaseExchangeRequestTest extends TestCase {
 			self::assertSame( realpath( $plugins . '/backups-for-restic/src/Plugin.php' ), realpath( (string) $file ), 'The running copy gives the classes.' );
 			self::assertSame( 1, $ticks );
 		} finally {
+			// A job that drive() left at work is ended first: the fixture below needs WordPress,
+			// which its maintenance would answer with 503. Before, it stayed.
+			if ( null === $job ) {
+				self::recover( $undo );
+			}
 			// The undo brought back a list that names it; the classes after this one find it as it was.
 			if ( ! $active_before ) {
 				TestSite::php( 'require_once ABSPATH . "wp-admin/includes/plugin.php"; deactivate_plugins( "hello.php", true );' );
