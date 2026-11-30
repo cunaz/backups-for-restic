@@ -204,9 +204,9 @@ final class RestoreRunTest extends TestCase {
 		$content  = [ $this->store->save( BlobType::Data, 'one' ), $this->store->save( BlobType::Data, 'two' ), $this->store->save( BlobType::Data, 'six' ) ];
 		$snapshot = $this->snapshot( [ new Node( 'three.bin', NodeType::File, 0644, '2026-01-01T00:00:00Z', size: 9, content: $content ) ] );
 		$this->plan( $this->start( $snapshot ) );
-		$target   = $this->target . '/three.bin';
-		$sizes    = [];
-		$throttle = new Throttle(
+		$target     = $this->target . '/three.bin';
+		$sizes      = [];
+		$throttle   = new Throttle(
 			0.0,
 			0.0,
 			static fn (): float => 1.0,
@@ -215,9 +215,21 @@ final class RestoreRunTest extends TestCase {
 				$sizes[] = is_file( $target ) ? filesize( $target ) : null;
 			}
 		);
-		self::assertTrue( RestoreRun::resume( $this->repository, $this->work, $this->clock, $throttle )->advance( INF ) );
+		$range      = $this->range_file();
+		$downloads  = 0;
+		$repository = $this->hooked(
+			static function ( string $method, ?ObjectType $type ) use ( $range, &$downloads ): void {
+				clearstatcache();
+				if ( 'load' === $method && ObjectType::Data === $type && is_file( $range ) ) {
+					++$downloads;
+				}
+			}
+		);
+		self::assertTrue( RestoreRun::resume( $repository, $this->work, $this->clock, $throttle )->advance( INF ) );
 		self::assertSame( 'onetwosix', file_get_contents( $target ) );
-		// The three blobs are one group; the run rests after each, with three and six bytes written.
+		// The three blobs are one group, downloaded in one range of the pack; the run rests after
+		// each blob, with three and six bytes written.
+		self::assertSame( 1, $downloads, 'One range holds the three blobs.' );
 		self::assertSame( [ 3, 6, 9 ], array_values( array_unique( array_filter( $sizes, 'is_int' ) ) ) );
 	}
 
