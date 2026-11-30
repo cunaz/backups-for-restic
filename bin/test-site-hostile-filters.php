@@ -35,7 +35,8 @@
  *
  * While wp-content/bfr-slow-notifier exists, the plugin's notifier takes seven seconds to read
  * its option in a WP-Cron request that the maintenance of a database exchange did not admit, while
- * the site is in that maintenance, as a notifier with slow mail would: once, and the flag goes.
+ * the site is in that maintenance, as a notifier with slow mail would: once, in the request that
+ * removes the flag.
  *
  * While wp-content/bfr-die-after-sending exists, a WP-CLI process that sends the plugin's request
  * to the site's own wp-cron.php while the site is in maintenance is killed right after the
@@ -136,9 +137,10 @@ if ( is_file( WP_CONTENT_DIR . '/bfr-arrival-read-once' ) ) {
 
 if ( is_file( WP_CONTENT_DIR . '/bfr-slow-notifier' ) ) {
 	$bfr_slow_notifier = static function ( $value ) {
-		if ( is_file( WP_CONTENT_DIR . '/bfr-slow-notifier' ) && wp_doing_cron() && is_file( ABSPATH . '.maintenance' ) && class_exists( BackupsForRestic\WordPress\FileMaintenanceGate::class ) && null === BackupsForRestic\WordPress\FileMaintenanceGate::admitted_for() ) {
-			// phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink -- Development tooling of the test site.
-			unlink( WP_CONTENT_DIR . '/bfr-slow-notifier' );
+		// Only the request that removed the flag is slow: another that found it in the same moment
+		// fails to remove it, and goes on.
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink, WordPress.PHP.NoSilencedErrors.Discouraged -- Development tooling of the test site; the loser of the race gets no warning.
+		if ( is_file( WP_CONTENT_DIR . '/bfr-slow-notifier' ) && wp_doing_cron() && is_file( ABSPATH . '.maintenance' ) && class_exists( BackupsForRestic\WordPress\FileMaintenanceGate::class ) && null === BackupsForRestic\WordPress\FileMaintenanceGate::admitted_for() && @unlink( WP_CONTENT_DIR . '/bfr-slow-notifier' ) ) {
 			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents -- Development tooling of the test site.
 			file_put_contents( WP_CONTENT_DIR . '/bfr-slow-notifier.log', sprintf( "%.6F slow\n", microtime( true ) ), FILE_APPEND | LOCK_EX );
 			sleep( 7 );
