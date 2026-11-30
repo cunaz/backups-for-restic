@@ -228,6 +228,7 @@ final class SelfRequestsTest extends TestCase {
 		$entry  = '1795979660.1000000000000000000000';
 		$record->sent( self::KEY );
 		self::assertTrue( $record->arrived( self::KEY, 200.0 ) );
+		$record->entry_sent( $entry );
 		$record->sent( $entry );
 		// WordPress's spawn arrives meanwhile, through a route that the plugin's request lacks.
 		self::assertFalse( $record->arrived( '1795979661.1000000000000000000000', 230.0 ) );
@@ -242,11 +243,47 @@ final class SelfRequestsTest extends TestCase {
 	public function test_the_request_that_the_entry_sent_and_that_arrived_did_not_go_missing(): void {
 		$store  = new \ArrayObject();
 		$record = self::record( $store );
+		$record->entry_sent( self::KEY );
 		$record->sent( self::KEY );
 		self::assertTrue( $record->arrived( self::KEY, 200.0 ) );
+		self::assertSame( '200.000000 ' . self::KEY, $store[ SelfRequests::ENTRY ] );
 		self::assertFalse( $record->missed( self::KEY, 300.0, 310.0 ), 'It came, earlier than the time given.' );
 		self::assertArrayNotHasKey( SelfRequests::MISSED, $store->getArrayCopy() );
 		self::assertTrue( $record->requests_itself( 100.0 ) );
+	}
+
+	public function test_the_entrys_request_is_known_to_have_come_whatever_the_plugin_sent_before_it_came_or_what_arrived_after(): void {
+		// Two requests of the plugin's in the moment of an entry: a sender that was past its look at
+		// the job when the entry saved it sends after the entry, and the key of the plugin's last
+		// request is that one's when the entry's arrives; a request of another key arrives after
+		// it. Before, the arrival was compared with the plugin's last key alone: the entry's was not
+		// recorded, and the later arrival made it count as missing, so a request that came and
+		// began nothing ended the job as one that no request had come for.
+		$store  = new \ArrayObject();
+		$record = self::record( $store );
+		$entry  = '1795979660.1000000000000000000000';
+		$other  = '1795979660.2000000000000000000000';
+		$record->entry_sent( $entry );
+		$record->sent( $entry );
+		self::assertSame( $entry, $store[ SelfRequests::ENTRY ], 'The entry\'s key is in its own record before its request goes.' );
+		$record->sent( $other );
+		self::assertTrue( $record->arrived( $entry, 200.0 ), 'The entry\'s request is the plugin\'s.' );
+		self::assertSame( '200.000000 ' . $entry, $store[ SelfRequests::ENTRY ] );
+		self::assertArrayNotHasKey( SelfRequests::ARRIVED, $store->getArrayCopy(), 'The record of the plugin\'s last key stays as it is.' );
+		self::assertTrue( $record->arrived( $other, 210.0 ) );
+		self::assertTrue( $record->arrived( $entry, 250.0 ) );
+		self::assertSame( '200.000000 ' . $entry, $store[ SelfRequests::ENTRY ], 'The first record of the entry\'s key stays.' );
+		self::assertFalse( $record->missed( $entry, 150.0, 300.0 ), 'It came, whatever arrived after it.' );
+		self::assertArrayNotHasKey( SelfRequests::MISSED, $store->getArrayCopy() );
+		// The next entry's request, which did not come, though another key arrived after it was sent.
+		$next = '1795979700.1000000000000000000000';
+		$record->entry_sent( $next );
+		$record->sent( $next );
+		$record->sent( '1795979700.2000000000000000000000' );
+		self::assertTrue( $record->arrived( '1795979700.2000000000000000000000', 310.0 ) );
+		self::assertTrue( $record->missed( $next, 300.0, 320.0 ) );
+		self::assertSame( '320.000000', $store[ SelfRequests::MISSED ] );
+		self::assertTrue( $record->missed( $entry, 150.0, 330.0 ), 'A key of an earlier entry is not the one that the record holds now.' );
 	}
 
 	public function test_a_review_notes_its_probe_before_it_goes_and_the_probe_counts_once_where_it_came_as_sent_within_a_minute(): void {
@@ -304,6 +341,15 @@ final class SelfRequestsTest extends TestCase {
 		$record->unsent( $probe, 1000.5 );
 		self::assertSame( [ SelfRequests::MISSED => '1000.500000' ], $store->getArrayCopy() );
 		self::assertTrue( $record->may_ask( 1001.0 ) );
+	}
+
+	public function test_an_entrys_request_that_was_not_sent_goes_missing_and_leaves_no_record_of_its_own(): void {
+		$store  = new \ArrayObject();
+		$record = self::record( $store );
+		$record->entry_sent( self::KEY );
+		$record->sent( self::KEY );
+		$record->unsent( self::KEY, 1002.0 );
+		self::assertSame( [ SelfRequests::MISSED => '1002.000000' ], $store->getArrayCopy() );
 	}
 
 	public function test_without_a_key_the_requests_since_a_time_go_missing_where_none_arrived_since(): void {

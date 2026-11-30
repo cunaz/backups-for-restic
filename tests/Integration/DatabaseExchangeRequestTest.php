@@ -1562,6 +1562,7 @@ final class DatabaseExchangeRequestTest extends TestCase {
 			self::assertSame( 200, $status );
 			$record = self::record();
 			self::assertStringEndsWith( ' ' . $arrived, (string) $record['arrived'], 'The entry\'s key from outside counted for nothing.' );
+			self::assertSame( $entry, $record['entry'], 'Nor in the entry\'s own record.' );
 			[ $exit, $printed ] = TestSite::wp( [ 'backups-for-restic', 'tick', '--until-idle' ] );
 			$document           = TestSite::job_document( $apply );
 			self::assertSame( 'failed', $document['state'] ?? null, $printed . self::messages( $apply ) );

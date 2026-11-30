@@ -21,10 +21,12 @@ defined( 'ABSPATH' ) || exit;
  * And what is known of their arrival, which only the plugin's own requests show: the key of the
  * last one that it sent, when that one, or an earlier one, arrived (a tick or heartbeat of a
  * request to wp-cron.php that carries the key, which WordPress runs only while its lock holds
- * that key), and when one that it sent for a database exchange went missing; and the key of a
- * review's probe, which runs nothing, and when it was sent. WordPress's own spawn, whose route a
- * filter can give credentials or an address that the plugin's request would lack, carries a key
- * of WordPress's and shows nothing of the plugin's; a cron service's request carries none.
+ * that key), and when one that it sent for a database exchange went missing; the key of the
+ * request that the last entry into a database exchange's maintenance sent, and when it arrived,
+ * in a record of its own; and the key of a review's probe, which runs nothing, and when it was
+ * sent. WordPress's own spawn, whose route a filter can give credentials or an address that the
+ * plugin's request would lack, carries a key of WordPress's and shows nothing of the plugin's; a
+ * cron service's request carries none.
  */
 final readonly class SelfRequests {
 
@@ -45,6 +47,9 @@ final readonly class SelfRequests {
 
 	/** Seconds for which a review that asked and saw nothing come keeps the next ones from asking. */
 	public const float ASK_AGAIN = 3600.0;
+
+	/** Transient with the key of the request that the last entry into maintenance sent, and the time at which it arrived. */
+	public const string ENTRY = 'backups_for_restic_entry';
 
 	/** Transient with the time at which a review sent its probe, and the probe's key. */
 	public const string PROBE = 'backups_for_restic_probe';
@@ -69,6 +74,17 @@ final readonly class SelfRequests {
 	 */
 	public function sent( string $key ): void {
 		( $this->write )( self::SENT, $key );
+	}
+
+	/**
+	 * Remembers the key of the request that the entry into a database exchange's maintenance
+	 * sends now, before it is sent, in a record that no other request writes: whether that request
+	 * came is known from it alone (missed()), whatever the plugin sends or what arrives after it.
+	 *
+	 * @param string $key Its key.
+	 */
+	public function entry_sent( string $key ): void {
+		( $this->write )( self::ENTRY, $key );
 	}
 
 	/**
@@ -97,6 +113,9 @@ final readonly class SelfRequests {
 		if ( null !== $key && ( $this->read )( self::SENT ) === $key ) {
 			( $this->write )( self::SENT, null );
 		}
+		if ( null !== $key && $this->entry()[1] === $key ) {
+			( $this->write )( self::ENTRY, null );
+		}
 		if ( null !== $key && self::pair( ( $this->read )( self::PROBE ) )[1] === $key ) {
 			( $this->write )( self::PROBE, null );
 			( $this->write )( self::ASKED, null );
@@ -105,22 +124,32 @@ final readonly class SelfRequests {
 	}
 
 	/**
-	 * Records the arrival of a request to wp-cron.php, where it carries the key of the last
-	 * request that the plugin sent, at the time at which that request began. The first record of
-	 * a key stays: a second note of it, as by the request's heartbeat and then its tick, writes
-	 * nothing, so that no note that comes later in the request makes it count as one that arrived
-	 * after a confirmation that it began before. Until 2026-11-30 each note wrote the moment at
-	 * which it ran. One consequence, on the safe side: a miss that another process records while
-	 * such a request boots then counts as later than its arrival, so the site counts as one that
-	 * does not request itself until the next arrival.
+	 * Records the arrival of a request to wp-cron.php whose tick or heartbeat begins, which
+	 * WordPress runs only while its lock holds the request's key, at the time at which that
+	 * request began: where it carries the key of the last request that the plugin sent, as an
+	 * arrival of the plugin's requests; and where it carries the key of the request that the last
+	 * entry into maintenance sent, in that entry's record, whatever the plugin sent since. The
+	 * first record of a key stays: a second note of it, as by the request's heartbeat and then its
+	 * tick, writes nothing, so that no note that comes later in the request makes it count as one
+	 * that arrived after a confirmation that it began before. Until 2026-11-30 each note wrote the
+	 * moment at which it ran. One consequence, on the safe side: a miss that another process
+	 * records while such a request boots then counts as later than its arrival, so the site counts
+	 * as one that does not request itself until the next arrival.
 	 *
 	 * @param string $key The key that the request carries, empty for none.
 	 * @param float  $began Unix time at which the request began.
-	 * @return bool Whether it was the plugin's request.
+	 * @return bool Whether it was a request of the plugin's.
 	 */
 	public function arrived( string $key, float $began ): bool {
-		if ( '' === $key || ( $this->read )( self::SENT ) !== $key ) {
+		if ( '' === $key ) {
 			return false;
+		}
+		[ $came, $entry ] = $this->entry();
+		if ( $entry === $key && null === $came ) {
+			( $this->write )( self::ENTRY, sprintf( '%.6F', $began ) . ' ' . $key );
+		}
+		if ( ( $this->read )( self::SENT ) !== $key ) {
+			return $entry === $key;
 		}
 		if ( $this->arrival()[1] !== $key ) {
 			( $this->write )( self::ARRIVED, sprintf( '%.6F', $began ) . ' ' . $key );
@@ -201,17 +230,24 @@ final readonly class SelfRequests {
 
 	/**
 	 * Records that a request that the plugin sent did not come where that is so: the one with the
-	 * given key, where it is not the one that arrived last, whatever else arrived meanwhile; or,
-	 * without a key, those that it sent since the given time, where none arrived since.
+	 * given key, which the entry into maintenance sent, where the entry's record does not show its
+	 * arrival, whatever else the plugin sent or arrived meanwhile; or, without a key, those that it
+	 * sent since the given time, where none arrived since.
 	 *
-	 * @param string|null $key The key of the request, or null for every one since the time.
+	 * @param string|null $key The key of the request that the entry sent, or null for every one since the time.
 	 * @param float       $since Unix time from which on an arrival counts without a key.
 	 * @param float       $now Unix time.
 	 * @return bool Whether it recorded that one went missing.
 	 */
 	public function missed( ?string $key, float $since, float $now ): bool {
-		[ $arrived, $which ] = $this->arrival();
-		if ( null === $key ? null !== $arrived && $arrived >= $since : $which === $key ) {
+		if ( null === $key ) {
+			[ $arrived ] = $this->arrival();
+			$came        = null !== $arrived && $arrived >= $since;
+		} else {
+			[ $arrived, $entry ] = $this->entry();
+			$came                = null !== $arrived && $entry === $key;
+		}
+		if ( $came ) {
 			return false;
 		}
 		( $this->write )( self::MISSED, sprintf( '%.6F', $now ) );
@@ -225,6 +261,19 @@ final readonly class SelfRequests {
 	 */
 	private function arrival(): array {
 		return self::pair( ( $this->read )( self::ARRIVED ) );
+	}
+
+	/**
+	 * The request that the last entry into maintenance sent (entry_sent()), and when it arrived.
+	 *
+	 * @return array{0:float|null,1:string|null} The time of its arrival, or null where it has not arrived, and its key, or null for none.
+	 */
+	private function entry(): array {
+		$stored = ( $this->read )( self::ENTRY );
+		if ( is_string( $stored ) && 1 === preg_match( '/\A[0-9]{1,12}\.[0-9]{1,22}\z/', $stored ) ) {
+			return [ null, $stored ];
+		}
+		return self::pair( $stored );
 	}
 
 	/**

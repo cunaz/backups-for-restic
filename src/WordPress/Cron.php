@@ -239,6 +239,7 @@ final class Cron {
 		if ( false === wp_next_scheduled( self::TICK ) ) {
 			wp_schedule_single_event( time(), self::TICK );
 		}
+		$entry    = null !== $key;
 		$key    ??= sprintf( '%.22F', microtime( true ) );
 		$request  = self::filtered( $key );
 		$requests = self::requests();
@@ -247,6 +248,9 @@ final class Cron {
 			return null;
 		}
 		set_transient( 'doing_cron', $key );
+		if ( $entry ) {
+			$requests->entry_sent( $key );
+		}
 		$requests->sent( $key );
 		if ( is_wp_error( wp_remote_post( $request['url'], $request['args'] ) ) ) {
 			$requests->unsent( $key, microtime( true ) );
@@ -628,11 +632,12 @@ final class Cron {
 	/**
 	 * Records that a request that the plugin sent to the site itself for a database exchange did
 	 * not come where that is so: the one with the given key, which the entry into maintenance
-	 * sent, where it did not arrive, whatever else arrived meanwhile; or, without a key, those that
-	 * it sent since the given time, where none arrived since. The job ended without a request
-	 * that could run its exchange (DatabaseChanges, database_exchange_unadmitted). Until one
-	 * arrives again no tick counts on such a request (requests_itself()), and the next review says
-	 * so. Nothing is recorded while chaining is off: no such request was sent.
+	 * sent, where the entry's own record does not show its arrival, whatever else the plugin sent
+	 * or arrived meanwhile; or, without a key, those that it sent since the given time, where none
+	 * arrived since. The job ended without a request that could run its exchange (DatabaseChanges,
+	 * database_exchange_unadmitted). Until one arrives again no tick counts on such a request
+	 * (requests_itself()), and the next review says so. Nothing is recorded while chaining is off:
+	 * no such request was sent.
 	 *
 	 * @param Container   $container Services.
 	 * @param string|null $key The key of the request that the entry sent, or null for every one since the time.
@@ -652,18 +657,19 @@ final class Cron {
 	 * @return string Key.
 	 */
 	private static function key_here(): string {
-		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Only compared with the key of the plugin's last request to the site itself.
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Only compared with the keys of the plugin's last request to the site itself and of the entry's.
 		$key = isset( $_GET['doing_wp_cron'] ) && is_string( $_GET['doing_wp_cron'] ) ? sanitize_text_field( wp_unslash( $_GET['doing_wp_cron'] ) ) : '';
 		return wp_doing_cron() ? $key : '';
 	}
 
 	/**
-	 * Records the arrival of this request where it is the last one that the plugin sent to the
-	 * site itself, when its tick or its heartbeat begins, before anything in it sends the next
-	 * one: in wp-cron.php that is only where WordPress's lock holds the request's key. At the time
-	 * at which the request began, which is the same at its heartbeat and at its tick, and once for
-	 * its key (SelfRequests::arrived()). A version of 2026-11-30 noted every request as it booted,
-	 * so that one from outside that carried the key of the plugin's last request counted whatever
+	 * Records the arrival of this request where it carries the key of the last request that the
+	 * plugin sent to the site itself, or of the one that the last entry into maintenance sent,
+	 * when its tick or its heartbeat begins, before anything in it sends the next one: in
+	 * wp-cron.php that is only where WordPress's lock holds the request's key. At the time at which
+	 * the request began, which is the same at its heartbeat and at its tick, and once for its key
+	 * (SelfRequests::arrived()). A version of 2026-11-30 noted every request as it booted, so that
+	 * one from outside that carried the key of the plugin's last request counted whatever
 	 * WordPress's lock held.
 	 */
 	private static function note_chain(): void {
