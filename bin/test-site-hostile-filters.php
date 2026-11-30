@@ -41,7 +41,7 @@
  * While wp-content/bfr-die-after-sending exists, a WP-CLI process that sends the plugin's request
  * to the site's own wp-cron.php while the site is in maintenance is killed right after the
  * sending, as a host's watchdog or a recycled worker ends a tick that the transport still holds
- * there: once, and the flag goes.
+ * there: once, and the flag goes. A sending that WordPress answers with an error is left alone.
  *
  * While wp-content/bfr-disable-wp-cron exists, the site runs WP-Cron as one with DISABLE_WP_CRON
  * in its wp-config.php does: WordPress never spawns, and only requests to wp-cron.php run events.
@@ -157,7 +157,8 @@ if ( is_file( WP_CONTENT_DIR . '/bfr-die-after-sending' ) && 'cli' === PHP_SAPI 
 		static function ( $response, $context, $transport, $arguments, $url ): void {
 			$query = is_string( $url ) ? (string) wp_parse_url( $url, PHP_URL_QUERY ) : '';
 			parse_str( $query, $parameters );
-			if ( is_string( $url ) && str_starts_with( $url, site_url( 'wp-cron.php' ) ) && false === ( $arguments['blocking'] ?? true ) && is_file( ABSPATH . '.maintenance' ) && ( $parameters['doing_wp_cron'] ?? null ) === get_transient( 'backups_for_restic_chain' ) && is_file( WP_CONTENT_DIR . '/bfr-die-after-sending' ) ) {
+			// A sending that failed is left to the plugin: WordPress calls this hook for an error too.
+			if ( ! is_wp_error( $response ) && is_string( $url ) && str_starts_with( $url, site_url( 'wp-cron.php' ) ) && false === ( $arguments['blocking'] ?? true ) && is_file( ABSPATH . '.maintenance' ) && ( $parameters['doing_wp_cron'] ?? null ) === get_transient( 'backups_for_restic_chain' ) && is_file( WP_CONTENT_DIR . '/bfr-die-after-sending' ) ) {
 				// phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink -- Development tooling of the test site.
 				unlink( WP_CONTENT_DIR . '/bfr-die-after-sending' );
 				posix_kill( getmypid(), SIGKILL );
