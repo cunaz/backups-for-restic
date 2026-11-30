@@ -538,8 +538,9 @@ the same route, with a key and a record of its own, which schedules no event and
 lock alone, so that it runs nothing. It is noted as its request boots, where `doing_wp_cron` is
 exactly its key, once, and only within a minute of its sending. The review notes that it asked
 before the probe goes and looks for it for two seconds; the reviews of the next hour send none
-unless a request of the plugin's arrived since. While the active job is at its database exchange
-the plugin sends no request to the site itself but the entry's.
+unless a request of the plugin's arrived since, and none while a job is at its exchange. While
+the site is in maintenance for a database exchange, or its attempt has begun, the plugin sends no
+request to the site itself but the entry's.
 
 Who can know a key: a key is the time of its sending to 22 decimals, so that a second of
 uncertainty leaves about a million values, each a WordPress boot to try. It is in no answer of the

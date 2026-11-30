@@ -266,8 +266,8 @@ All notable changes are documented here. The format follows
   saves the key of the request that it sends with the job before the request goes, so that a
   tick that dies after the sending is counted and tried again, keeps that key in a record of its
   own, whatever the plugin sends or what arrives after it, and where that request could not be
-  sent, the site leaves maintenance at once; while a job is at its exchange the plugin sends no
-  other request to the site itself. Any other tick, such as a cron
+  sent, the site leaves maintenance at once; while the site is in maintenance for an exchange the
+  plugin sends no other request to the site itself. Any other tick, such as a cron
   service's request to a site that does not request itself while the tab is closed, leaves the
   site up: the job waits, says what for, and stops with `database_exchange_unadmitted` after 15
   minutes, after which the next review says that the site does not request itself. Where the
