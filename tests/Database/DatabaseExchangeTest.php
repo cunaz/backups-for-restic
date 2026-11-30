@@ -3641,10 +3641,18 @@ final class DatabaseExchangeTest extends TestCase {
 		$this->mysql_only();
 		// The request comes in the last two seconds of the window, with time for the step from its
 		// start to the look at the marker; the wait begins with its grace of two seconds, in which
-		// the drain neither looks nor renews.
-		$seen         = new \ArrayObject();
-		$site         = new \ArrayObject( [ 'root' => '' ] );
-		$drain        = new SessionDrain(
+		// the drain neither looks nor renews. The drain's first pause comes before its keeper can
+		// renew anything, so the marker's time must have changed from the one that the test gave it
+		// by then. Before, the test only looked whether the marker still held, which it did without
+		// the first renewal too where a second had passed between the entry and the backdating.
+		$seen              = new \ArrayObject();
+		$site              = new \ArrayObject(
+			[
+				'root'      => '',
+				'backdated' => 0,
+			]
+		);
+		$drain             = new SessionDrain(
 			2.0,
 			10.0,
 			5.0,
@@ -3654,16 +3662,20 @@ final class DatabaseExchangeTest extends TestCase {
 				usleep( (int) ( $seconds * 1e6 ) );
 				if ( ! isset( $seen['held'] ) ) {
 					clearstatcache( true );
-					$seen['held'] = time() - (int) filemtime( $site['root'] . '/.maintenance' ) < DatabaseChanges::WINDOW;
+					$renewed         = (int) filemtime( $site['root'] . '/.maintenance' );
+					$seen['renewed'] = $renewed > $site['backdated'];
+					$seen['held']    = time() - $renewed < DatabaseChanges::WINDOW;
 				}
 			}
 		);
-		$services     = $this->services( $drain );
-		$site['root'] = $services['site'];
-		$job          = self::in_maintenance( $services );
-		self::assertTrue( touch( $services['site'] . '/.maintenance', time() - DatabaseChanges::WINDOW + 2 ) );
+		$services          = $this->services( $drain );
+		$site['root']      = $services['site'];
+		$job               = self::in_maintenance( $services );
+		$site['backdated'] = time() - DatabaseChanges::WINDOW + 2;
+		self::assertTrue( touch( $services['site'] . '/.maintenance', $site['backdated'] ) );
 		$applied = self::advance( $services['runner'], $job );
 		self::assertSame( JobState::Succeeded, $applied->state, $applied->error?->message ?? '' );
+		self::assertTrue( $seen['renewed'] ?? false, 'The first renewal had renewed the marker by the drain\'s first pause.' );
 		self::assertTrue( $seen['held'] ?? false, 'The marker still held the site after the grace.' );
 	}
 
