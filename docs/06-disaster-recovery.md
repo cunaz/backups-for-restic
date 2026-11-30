@@ -582,7 +582,12 @@ that is active now and not in the backup stops without its deactivation routine,
 WordPress skips a plugin of the backup whose file is missing on this site; the review lists
 both. Install the plugins that you need before the restore. Another copy of Backups for restic
 that the backup lists as active, for example one in the folder of an earlier installation,
-stays inactive, also where its folder is not on this site: the review names it.
+stays inactive, also where its folder is not on this site: the review names it. A copy whose
+main file had another name than `backups-for-restic.php` and whose folder is not on this site
+cannot be told from another plugin: it stays in the restored list, WordPress skips it while its
+file is missing, and it starts beside this one if its folder is put back. Before you put such a
+folder back, open **Plugins** once: WordPress removes an active plugin whose file is missing from
+the list, and says so.
 
 **What the review reads, and its limits.** The review reads the backup's user roles (at most
 1 MiB), its list of active plugins (at most 256 KiB, also with Backups for restic added to it)
