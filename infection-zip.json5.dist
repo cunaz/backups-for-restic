@@ -1,9 +1,11 @@
-// Mutation testing of the streamed ZIP writer of downloads (docs/04 §5.6). composer
-// mutation:zip counts code that no test reaches (--with-uncovered).
+// Mutation testing of the streamed ZIP writer of downloads and of Storage\Files, the atomic and
+// durable writes, the markers and the removal of trees in the private directory (docs/04 §5.6).
+// composer mutation:zip selects src/Storage/Zip and src/Storage/Files.php from this source root
+// and counts code that no test reaches (--with-uncovered).
 {
     "$schema": "https://raw.githubusercontent.com/infection/infection/0.35.10/resources/schema.json",
     "source": {
-        "directories": ["src/Storage/Zip"]
+        "directories": ["src/Storage"]
     },
     "bootstrap": "tests/bootstrap.php",
     "phpUnit": {
