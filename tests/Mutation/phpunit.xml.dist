@@ -34,6 +34,7 @@
             <file>../Unit/Restore/PlannerFreshReadingTest.php</file>
             <file>../Unit/Restore/PlannerIdentityTest.php</file>
             <file>../Unit/Restore/PlannerPolicyTest.php</file>
+            <file>../Unit/Restore/PlannerSpellingIndexTest.php</file>
             <file>../Unit/Restore/PlannerSpoolTest.php</file>
             <file>../Unit/Restore/SiteLayoutTest.php</file>
         </testsuite>
