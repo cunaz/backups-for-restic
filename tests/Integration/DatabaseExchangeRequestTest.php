@@ -366,7 +366,9 @@ final class DatabaseExchangeRequestTest extends TestCase {
 	 * Brings a test's job and the maintenance for it to an end, as a test that ended early leaves
 	 * them, before anything goes through REST, which the maintenance does not admit: the live
 	 * marker goes as its expiry would take it, the job is cancelled, and ticks of WP-Cron run its
-	 * cleanup, which removes its private marker.
+	 * cleanup, which removes its private marker. It returns only once the job has ended: the next
+	 * test would find it active and could not confirm its own. Before, a cancellation that failed
+	 * and a job still running at the deadline went unnoticed.
 	 */
 	private static function recover( ?string $job ): void {
 		$marker = TestSite::root() . '/.maintenance';
@@ -376,17 +378,19 @@ final class DatabaseExchangeRequestTest extends TestCase {
 		if ( null === $job ) {
 			return;
 		}
-		if ( in_array( TestSite::job_document( $job )['state'] ?? null, [ 'succeeded', 'failed', 'cancelled' ], true ) ) {
-			self::marker_gone();
-			return;
+		$ended = static fn (): bool => in_array( TestSite::job_document( $job )['state'] ?? null, [ 'succeeded', 'failed', 'cancelled' ], true );
+		if ( ! $ended() ) {
+			[ $status, , $raw ] = TestSite::api( 'POST', '/jobs/' . $job . '/cancel' );
+			// A job that ended in the meantime needs no cancellation.
+			self::assertTrue( 200 === $status || $ended(), 'The job could not be cancelled: ' . $raw );
+			$deadline = time() + 180;
+			while ( ! $ended() && time() < $deadline ) {
+				// The heartbeat ticks the active job; a lease that a stopped tick left runs out first.
+				TestSite::heartbeat();
+				sleep( 2 );
+			}
 		}
-		TestSite::api( 'POST', '/jobs/' . $job . '/cancel' );
-		$deadline = time() + 180;
-		do {
-			// The heartbeat ticks the active job; a lease that a stopped tick left runs out first.
-			TestSite::heartbeat();
-			sleep( 2 );
-		} while ( ! in_array( TestSite::job_document( $job )['state'] ?? null, [ 'succeeded', 'failed', 'cancelled' ], true ) && time() < $deadline );
+		self::assertTrue( $ended(), 'The job ended: ' . json_encode( TestSite::job_document( $job ) ) );
 		self::marker_gone();
 	}
 
