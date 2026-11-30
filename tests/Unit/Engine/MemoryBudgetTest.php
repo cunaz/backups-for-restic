@@ -821,6 +821,29 @@ final class MemoryBudgetTest extends TestCase {
 	}
 
 	/**
+	 * In a process of its own, as above, with the run cut into two runs of free pages, of 32 and of
+	 * 37, apart: stored bytes and ciphertext of 16 pages each fill the first, Poly1305's 20 pages
+	 * and a plaintext of 17 the second. Once the strings but the plaintext are let go, the first
+	 * run takes the decoder's first buffer of exactly 32 pages, and no run takes one more: the
+	 * other two buffers, of 245 pages each, take one new block, and decoding takes what the
+	 * decoder requires (with ext-zstd 0.15 its three buffers take two blocks).
+	 */
+	#[RunInSeparateProcess]
+	public function test_asking_php_makes_the_decoders_first_buffer_as_long_as_the_decoder_makes_it(): void {
+		self::warm();
+		$entry = new PackEntry( BlobType::Data, Id::of( 'first' ), 0, 65504, 1000000 );
+		$fill  = array_fill( 0, 4096, '' );
+		self::assertTrue( self::fill_runs( $fill ), 'PHP reserved a new block before the room for the strings ran out.' );
+		$first   = str_repeat( 'a', self::filling( 32 ) );
+		$between = str_repeat( 'x', self::filling( 16 ) );
+		$second  = str_repeat( 'b', self::filling( 37 ) );
+		$rest    = str_repeat( 'y', self::filling( 410 ) );
+		unset( $first, $second );
+		self::assertSame( str_starts_with( (string) phpversion( 'zstd' ), '0.15.' ) ? 2 * self::BLOCK : 2 * 1000000 + Compression::RESERVE, MemoryBudget::blob( $entry, self::BLOCK - 1, self::BLOCK ) );
+		self::assertSame( self::filling( 16 ) + self::filling( 410 ), strlen( $between ) + strlen( $rest ) );
+	}
+
+	/**
 	 * In a process of its own, as above: no run of PHP's free pages takes the stored bytes of a
 	 * blob of 500 pages, so PHP takes a block for them, and the asking stops there: no string of
 	 * the blob counts as taken, and the count stays.
