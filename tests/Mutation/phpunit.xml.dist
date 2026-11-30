@@ -30,6 +30,7 @@
         </testsuite>
         <testsuite name="planner">
             <file>../Unit/Restore/ApplyPlanTest.php</file>
+            <file>../Unit/Restore/PlannerAdmissionTest.php</file>
             <file>../Unit/Restore/PlannerPolicyTest.php</file>
             <file>../Unit/Restore/SiteLayoutTest.php</file>
         </testsuite>
