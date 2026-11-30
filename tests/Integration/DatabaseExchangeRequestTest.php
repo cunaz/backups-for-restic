@@ -1816,10 +1816,14 @@ final class DatabaseExchangeRequestTest extends TestCase {
 			self::settings( 'auto' );
 			TestSite::drop_background_loopback( false );
 			self::assertNull( self::record()['requests_itself'], 'No request of the site to itself has arrived since the confirmation.' );
-			$sent = count( self::sent_by_plugin() );
-			// WP-Cron's tick event is due; a cron service's request runs it. The event is scheduled by a
-			// process that does not spawn WP-Cron at its end, so that only that request ticks the job.
-			TestSite::php( 'wp_schedule_single_event( time() - 1, "backups_for_restic_tick" ); remove_action( "shutdown", "_wp_cron" );' );
+			$sent  = count( self::sent_by_plugin() );
+			$ticks = (int) ( TestSite::job_document( $apply )['ticks'] ?? 0 );
+			// WP-Cron's tick event is due; a cron service's request runs it. The confirmation's request,
+			// lost on its way, left WordPress's lock at its key, which keeps a cron service's request
+			// from running anything for a minute (WP_CRON_LOCK_TIMEOUT): the lock is freed here, as
+			// that minute frees it. The event is scheduled by a process that does not spawn WP-Cron at
+			// its end, so that only that request ticks the job.
+			TestSite::php( 'delete_transient( "doing_cron" ); wp_schedule_single_event( time() - 1, "backups_for_restic_tick" ); remove_action( "shutdown", "_wp_cron" );' );
 			TestSite::cron();
 			$deadline = time() + 90;
 			while ( in_array( TestSite::job_document( $apply )['state'] ?? 'running', [ 'queued', 'running' ], true ) && time() < $deadline ) {
@@ -1827,10 +1831,11 @@ final class DatabaseExchangeRequestTest extends TestCase {
 			}
 			$document = TestSite::job_document( $apply );
 			$log      = self::messages( $apply );
+			self::assertGreaterThan( $ticks, (int) ( $document['ticks'] ?? 0 ), 'The cron service\'s request ticked the waiting job.' );
+			$chained = array_values( array_filter( array_slice( self::sent_by_plugin(), $sent ), static fn ( array $line ): bool => 'up' === $line[2] ) );
+			self::assertNotSame( [], $chained, 'A request went while the site was up and the job waited: the waiting tick chained it. ' . json_encode( self::sent_by_plugin() ) );
 			self::assertSame( 'succeeded', $document['state'] ?? null, 'The waiting tick\'s chain brought the request whose tick entered maintenance: ' . $log );
 			self::assertStringContainsString( '"driver":"loopback","chained":true', $log );
-			$chained = array_values( array_filter( array_slice( self::sent_by_plugin(), $sent ), static fn ( array $line ): bool => 'up' === $line[2] ) );
-			self::assertNotSame( [], $chained, 'A request went while the site was up and the job waited.' );
 		} finally {
 			TestSite::drop_background_loopback( false );
 			TestSite::record_background_loopback( false );
