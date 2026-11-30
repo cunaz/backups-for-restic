@@ -483,6 +483,10 @@ All notable changes are documented here. The format follows
   Plugins page, which deletes by AJAX and escapes the answer itself, and in what
   `wp plugin uninstall` prints, whose handler decodes double quotes and not apostrophes. Both
   now get the text as it is; a page that shows the refusal as HTML gets it escaped, as before.
+- After a staged restore was deleted on the Restores tab, a list of staged restores that the tab
+  had asked for before the deletion answered could put the deleted restore back, and its Delete
+  then answered that the restore was not found. The tab now reads its lists again after a
+  deletion, as after a discard, and an answer to an earlier reading changes nothing.
 - The review and the discard of a database binding ask the server who it is once. Before, they
   asked once for the answer and the check of the binding asked again, so a connection that
   answered the first time and failed the second ended the review with `database_discard_failed`,

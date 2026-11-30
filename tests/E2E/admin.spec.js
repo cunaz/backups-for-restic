@@ -1484,6 +1484,78 @@ test( 'the mark of the tables that a cleanup left covers what the card showed, a
 	}
 } );
 
+test( 'a list of staged restores from a reading sent before a deletion does not put the deleted restore back', async ( { page } ) => {
+	// Answers made up by the page's routes: a staged restore, a left entry whose mark makes the
+	// tab read its lists again, and the deletion of the restore. The list of staged restores of
+	// that reading, sent before the deletion answered, is held until after it.
+	const staged = '20261130T010000Z-0e5101';
+	const left = '20261130T010000Z-0e5102';
+	const now = Math.floor( Date.now() / 1000 );
+	const restore = { job: staged, snapshot: 'a'.repeat( 64 ), finished: now - 60, expires: now + 86400, files: 1, bytes: 10, staging: 'complete', report: null, archive: null, file: '', database_report: null, fresh_install: false };
+	const isRestores = ( requestURL ) => /\/backups-for-restic\/v1\/restores(?:[?&]|$)/.test( decodeURIComponent( requestURL.href ) );
+	const held = [];
+	let listed = [ restore ];
+	let readings = 0;
+	let marked = false;
+	let deletions = 0;
+	try {
+		await page.route( '**/*', ( route ) => route.fallback() );
+		await page.route( isRestores, async ( route ) => {
+			if ( 'GET' !== route.request().method() ) {
+				return route.fallback();
+			}
+			const answer = { restores: listed, removing: [], expiry_hours: 24 };
+			if ( 2 === ++readings ) {
+				await new Promise( ( resolve ) => held.push( resolve ) );
+			}
+			await route.fulfill( { status: 200, json: answer } );
+		} );
+		await page.route( isList, async ( route ) => {
+			const response = await route.fetch();
+			const json = await response.json();
+			json.left = marked ? [] : [ { job: left, restore: '20261130T000000Z-0e50ff', database: 'bfr_moved', server: '7c4dd2a2-d1b4-11f1-9b6f-0242ac120002', tables: [ '_bfr_r_' + 'c'.repeat( 32 ) + '_b1' ], digest: 'f'.repeat( 64 ) } ];
+			await route.fulfill( { response, json: { ...json, write_allowed: true, write_lacking: [] } } );
+		} );
+		await page.route( ( requestURL ) => /\/left-done(?:[?&]|$)/.test( decodeURIComponent( requestURL.href ) ), async ( route ) => {
+			marked = true;
+			await route.fulfill( { status: 200, json: { done: { job: left, tables: [] } } } );
+		} );
+		await page.route( ( requestURL ) => new RegExp( '/restores/' + staged + '(?:[?&]|$)' ).test( decodeURIComponent( requestURL.href ) ), async ( route ) => {
+			const method = ( route.request().headers()[ 'x-http-method-override' ] || route.request().method() ).toUpperCase();
+			if ( 'DELETE' !== method && ! route.request().url().includes( '_method=DELETE' ) ) {
+				return route.fallback();
+			}
+			listed = [];
+			await route.fulfill( 1 === ++deletions
+				? { status: 200, json: { removed: { job: staged, complete: true }, restores: [], removing: [], expiry_hours: 24 } }
+				: { status: 404, json: { code: 'backups_for_restic_restore_not_found', message: 'This restore was not found.', data: { status: 404 } } } );
+		} );
+		await openBackups( page, 'restores' );
+		const calls = await listCalls( page );
+		const shown = card( page, staged );
+		await expect( shown ).toHaveCount( 1 );
+		// The mark reads the lists again; that reading's list of staged restores is held.
+		const entry = page.locator( '.bfr-left-tables' ).filter( { has: page.getByRole( 'heading', { name: left, exact: true } ) } );
+		await entry.getByRole( 'checkbox', { name: LEFT_CONFIRMATION } ).check();
+		await entry.getByRole( 'button', { name: 'Mark these tables as taken care of' } ).click();
+		await expect.poll( async () => held.length ).toBe( 1 );
+		// Meanwhile the restore is deleted, and the answer shows the list without it.
+		await shown.getByRole( 'button', { name: 'Delete staged files' } ).click();
+		await shown.getByRole( 'button', { name: 'Confirm deletion' } ).click();
+		await expect( shown ).toHaveCount( 0 );
+		// The held list of the reading sent before the deletion arrives and is handled. Before, it
+		// put the deleted restore back, whose Delete then answered "This restore was not found."
+		held.shift()();
+		await expect.poll( async () => ( await calls() ).open ).toBe( 0 );
+		await expect( shown ).toHaveCount( 0 );
+		expect( deletions ).toBe( 1 );
+	} finally {
+		while ( held.length ) {
+			held.shift()();
+		}
+	}
+} );
+
 /**
  * Counts in the page the requests to a route whose answer the page has not handled yet, and
  * those that it has: a request leaves the first count one task after its answer settled, when the

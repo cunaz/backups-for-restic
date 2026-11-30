@@ -2684,7 +2684,15 @@
 		] );
 	}
 
-	function stagedRestore( staged, render ) {
+	/**
+	 * The card of a staged restore, with its downloads, its live changes and the deletion of its
+	 * staged files.
+	 *
+	 * @param {Object}           staged  Entry of the list of staged restores.
+	 * @param {(Object) => void} deleted Called with the answer of a deletion, the list after it.
+	 * @return {Element} Card.
+	 */
+	function stagedRestore( staged, deleted ) {
 		const endpoint = '/restores/' + encodeURIComponent( staged.job );
 		// The field holds the stored name; a name with what does not print is shown escaped beside it.
 		const shownFile = staged.file && printable( staged.file ) !== staged.file
@@ -2731,7 +2739,7 @@
 			const confirm = button( __( 'Confirm deletion', 'backups-for-restic' ), function () {
 				confirm.disabled = true;
 				keep.disabled = true;
-				api( endpoint, { method: 'DELETE' } ).then( render ).catch( function ( error ) {
+				api( endpoint, { method: 'DELETE' } ).then( deleted ).catch( function ( error ) {
 					remove.disabled = false;
 					replace( message, [ notice( 'error', errorText( error ) ) ] );
 				} );
@@ -2833,8 +2841,15 @@
 			),
 		] );
 		function render( response ) {
-			const cards = keyedCards( stagedCards, response.restores, ( staged ) => stagedRestore( staged, render ) );
+			const cards = keyedCards( stagedCards, response.restores, ( staged ) => stagedRestore( staged, deleted ) );
 			place( list, cards.length ? cards : [ noStaged ] );
+		}
+		// The answer of a deletion is the list after it. The readings of the lists that were sent
+		// before count for nothing, as after a discard: a list of such a reading put the deleted
+		// restore back until 2026-11-30, whose deletion then answered that it was not found.
+		function deleted( response ) {
+			render( response );
+			load();
 		}
 		function undoCard( job ) {
 			return el( 'section', { className: 'bfr-card' }, [
