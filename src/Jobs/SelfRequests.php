@@ -197,7 +197,12 @@ final readonly class SelfRequests {
 	 * arrival that the record holds, or it holds none: the record only moves forward, so that a
 	 * request noted late, as a probe whose request was held up before it booted, never takes the
 	 * place of one that began after it, and requests_itself() never forgets an arrival after a
-	 * given time that it knew. Until 2026-11-30 the last note won.
+	 * given time that it knew. It looks and then writes, and a transient has no step that does
+	 * both: two notes in the same moment can both find the record older than their own request,
+	 * and the one that writes last stays, which can be the earlier arrival. The window is the
+	 * overlap of two notes, and the cost is on the safe side: a job that needed the later arrival
+	 * waits for a driver or for the next arrival; it is left so. Until 2026-11-30 the last note
+	 * won.
 	 *
 	 * @param string $key The request's key.
 	 * @param float  $began Unix time at which the request began.
@@ -226,8 +231,16 @@ final readonly class SelfRequests {
 	 * whether it found the key. Where a cache cannot tell and answers yes to every caller, both
 	 * count, the later one with its own start, which can lie after a confirmation that the first
 	 * began before; where it answers no although it took the key, the probe counts for nothing, as
-	 * one that did not come within its minute. The probe runs no event, so this is the only place
-	 * that sees it. Until 2026-11-30 every request that read the record before it went counted.
+	 * one that did not come within its minute. The claim does not look at the key: between two
+	 * requests that both read probe A's record, a review that passed its look before the first of
+	 * them counted can write probe B's, and the second request's removal then takes B's record and
+	 * counts A's request again. That needs three parties in the same milliseconds, and two requests
+	 * with a probe's key come only from a duplicate or from one who knows the key: the second
+	 * counts, with a key that docs/03 already lets count once within its minute for one who knows
+	 * it, and probe B is lost, so that its review learns nothing. A record under a name per key
+	 * would close it, and would leave uninstall with names that it cannot list; it is left so. The
+	 * probe runs no event, so this is the only place that sees it. Until 2026-11-30 every request
+	 * that read the record before it went counted.
 	 *
 	 * @param string $key The key that the request carries, as it was sent.
 	 * @param float  $began Unix time at which the request began.

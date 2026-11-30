@@ -558,7 +558,12 @@ entry's own request, replayed after its maintenance lapsed while the lock still 
 job try again with a new entry, one more minute for each such key, up to the job's attempts.
 Nothing else changes by it: a request from outside with the entry's key, while the lock still
 holds that key and the marker the site, is admitted and runs the job's confirmed exchange, as the
-entry's own request would.
+entry's own request would. Two interleavings are left, and neither gives more than the above
+(ADR 0043): where two requests with a probe's key come in the same milliseconds as a review that
+writes the next probe's record, the second can take that record and count once more, and that
+review learns nothing from its probe; and two arrivals noted in the same moment can leave the
+earlier one in the record, after which a job that needed the later one waits for a driver or for
+the next arrival.
 
 A database marker stops holding the site and admitting requests a minute after its last renewal.
 The admitted request saves that its attempt began, then renews it, and renews it every second while

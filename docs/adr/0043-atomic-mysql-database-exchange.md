@@ -548,6 +548,21 @@ What the steps leave open, and why it is harmless or accepted:
   hold, another attempt's next step finds the marker gone and ends, or exchanges past its last step
   with the site out of maintenance, harmless under the condition above. Until 2026-11-30 the attempt
   said that another attempt had taken over, and the marker stayed until the window ended.
+- The claim of a probe by the removal of its record does not look at the key
+  (`SelfRequests::probed()`). Between two requests that both read probe A's record, a review that
+  passed its look before the first of them counted can write probe B's, and the second request's
+  removal then takes B's record and counts A's request again. It needs three parties in the same
+  milliseconds; two requests with a probe's key come only from a duplicate or from one who knows
+  the key. It costs that the second request counts, with a key that docs/03 already lets count
+  once within its minute for one who knows it, and that probe B is lost, so that its review learns
+  nothing. A record under a name per key would close it, and would leave uninstall with names that
+  it cannot list.
+- The record of the last arrival moves forward by a look and then a write
+  (`SelfRequests::forward()`), and a transient has no step that does both: two notes in the same
+  moment can both find the record older than their own request, and the one that writes last
+  stays, which can be the earlier arrival. Its window is the overlap of two notes, and its cost is
+  on the safe side: a job that needed the later arrival waits for a driver or for the next
+  arrival.
 
 What it costs, on the local test site, PHP's built-in server, WordPress 7.1.5 and MySQL 8.4.11,
 from the publication of the marker to the end of the exchange (the job's log says how long, in
