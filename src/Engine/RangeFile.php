@@ -164,15 +164,16 @@ final class RangeFile {
 	}
 
 	/**
-	 * The free space that downloading a range takes at most: the range, and once more while a
-	 * chunked answer is decoded into a copy beside it (Backend\Http\StreamedBody), whose framing
-	 * the client allows for up to 4 KiB and a 64th of the range (WordPress\WpHttpClient).
+	 * The free space that downloading a range takes at most: the answer as the client writes it,
+	 * which it reads up to the range, a byte, 4 KiB and a 64th of the range, room for the framing
+	 * of a chunked answer (WordPress\WpHttpClient), and the copy that a chunked answer is decoded
+	 * into beside it, up to the range and a byte (Backend\Http\StreamedBody).
 	 *
 	 * @param int $length Bytes of the range.
 	 * @return int Bytes.
 	 */
 	public static function room( int $length ): int {
-		return $length > intdiv( PHP_INT_MAX - 4097, 3 ) ? PHP_INT_MAX : 2 * $length + intdiv( $length, 64 ) + 4097;
+		return $length > intdiv( PHP_INT_MAX - 4098, 3 ) ? PHP_INT_MAX : 2 * $length + intdiv( $length, 64 ) + 4098;
 	}
 
 	/**

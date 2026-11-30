@@ -233,7 +233,7 @@ final class RangeFileTest extends TestCase {
 
 	public function test_without_free_space_for_the_range_nothing_is_downloaded(): void {
 		// The range twice, as a chunked answer is decoded into a copy beside it, and its framing.
-		self::assertSame( 2 * 50000 + 781 + 4097, RangeFile::room( 50000 ) );
+		self::assertSame( 2 * 50000 + 781 + 4098, RangeFile::room( 50000 ) );
 		$file  = new RangeFile( $this->path, static fn (): float => (float) ( RangeFile::room( 50000 ) - 1 ) );
 		$error = self::assert_refused( fn () => $file->load( $this->backend, $this->pack_name(), 0, 50000 ), 'The private working directory has no free space for the next range of the pack.' );
 		self::assertSame( RangeFile::room( 50000 ), $error->context()['bytes'] ?? null );
@@ -293,13 +293,16 @@ final class RangeFileTest extends TestCase {
 	}
 
 	/**
-	 * The room of a range: twice its length, a 64th of it and a page and a byte for the framing,
-	 * up to the largest length whose room is a figure; above it the largest figure.
+	 * The room of a range: the answer as the client writes it, up to the range, a byte, a page and
+	 * a 64th of the range, and the copy that a chunked answer is decoded into, up to the range and
+	 * a byte; for a group of 16 MiB 33,820,674 bytes. Up to the largest length whose room is a
+	 * figure; above it the largest figure.
 	 */
 	public function test_the_room_of_a_range_is_twice_its_length_and_its_framing_up_to_the_largest_figure(): void {
-		self::assertSame( 2 * 1000 + 15 + 4097, RangeFile::room( 1000 ) );
-		$largest = intdiv( PHP_INT_MAX - 4097, 3 );
-		self::assertSame( 2 * $largest + intdiv( $largest, 64 ) + 4097, RangeFile::room( $largest ) );
+		self::assertSame( ( 1000 + 1 + 4096 + 15 ) + ( 1000 + 1 ), RangeFile::room( 1000 ) );
+		self::assertSame( 33820674, RangeFile::room( 16 * 1048576 ) );
+		$largest = intdiv( PHP_INT_MAX - 4098, 3 );
+		self::assertSame( 2 * $largest + intdiv( $largest, 64 ) + 4098, RangeFile::room( $largest ) );
 		self::assertSame( PHP_INT_MAX, RangeFile::room( $largest + 1 ) );
 		self::assertSame( PHP_INT_MAX, RangeFile::room( PHP_INT_MAX ) );
 	}
@@ -310,7 +313,7 @@ final class RangeFileTest extends TestCase {
 	 */
 	public function test_a_link_that_another_process_removed_since_php_looked_is_not_removed_again(): void {
 		// Loaded first: PHP remembers one look at a time, and loading the class looks at others.
-		self::assertSame( 6146, RangeFile::room( 1000 ) - 2 * 1000 + 2049 - 15 );
+		self::assertSame( 6113, RangeFile::room( 1000 ) );
 		symlink( $this->directory . '/elsewhere', $this->path );
 		self::assertTrue( is_link( $this->path ) );
 		self::remove_elsewhere( $this->path );
