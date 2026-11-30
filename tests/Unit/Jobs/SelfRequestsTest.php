@@ -390,6 +390,37 @@ final class SelfRequestsTest extends TestCase {
 		self::assertArrayNotHasKey( SelfRequests::PROBE, $store->getArrayCopy() );
 	}
 
+	public function test_the_record_of_the_last_arrival_only_moves_forward_whichever_request_is_noted_last(): void {
+		// A probe whose request began at 101 and is noted after one that began at 104: it counts,
+		// takes its record away and lets a review ask again, but the record keeps 104, so that a
+		// confirmation at 103 still finds an arrival after it. And the other way round. Before, the
+		// last note won, and requests_itself( 103.0 ) knew nothing.
+		$store  = new \ArrayObject();
+		$record = self::record( $store );
+		$probe  = SelfRequests::probe_key( 100.0 );
+		$record->asked( 100.0 );
+		$record->probe( $probe, 100.0 );
+		$record->sent( self::KEY );
+		self::assertTrue( $record->arrived( self::KEY, 104.0 ) );
+		self::assertTrue( $record->probed( $probe, 101.0 ), 'The probe counts.' );
+		self::assertSame( '104.000000 ' . self::KEY, $store[ SelfRequests::ARRIVED ] );
+		self::assertArrayNotHasKey( SelfRequests::PROBE, $store->getArrayCopy() );
+		self::assertArrayNotHasKey( SelfRequests::ASKED, $store->getArrayCopy() );
+		self::assertTrue( $record->requests_itself( 103.0 ) );
+		$store->exchangeArray( [] );
+		$probe = SelfRequests::probe_key( 100.5 );
+		$record->probe( $probe, 100.5 );
+		self::assertTrue( $record->probed( $probe, 104.0 ) );
+		$record->sent( self::KEY );
+		self::assertTrue( $record->arrived( self::KEY, 101.0 ), 'The plugin\'s request counts.' );
+		self::assertSame( '104.000000 ' . $probe, $store[ SelfRequests::ARRIVED ] );
+		self::assertTrue( $record->requests_itself( 103.0 ) );
+		// A request that began later moves the record forward.
+		$record->sent( '1795979700.1000000000000000000000' );
+		self::assertTrue( $record->arrived( '1795979700.1000000000000000000000', 105.0 ) );
+		self::assertSame( '105.000000 1795979700.1000000000000000000000', $store[ SelfRequests::ARRIVED ] );
+	}
+
 	public function test_a_probe_that_was_not_sent_goes_missing_and_leaves_no_note_that_a_review_asked(): void {
 		// The filter pointed the probe away from this site's wp-cron.php, or WordPress answered with
 		// an error: it went missing as any request of the plugin's, and the review leaves no note

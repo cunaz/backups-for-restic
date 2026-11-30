@@ -160,9 +160,11 @@ final readonly class SelfRequests {
 	 * first record of a key stays: a second note of it, as by the request's heartbeat and then its
 	 * tick, writes nothing, so that no note that comes later in the request makes it count as one
 	 * that arrived after a confirmation that it began before. Until 2026-11-30 each note wrote the
-	 * moment at which it ran. One consequence, on the safe side: a miss that another process
-	 * records while such a request boots then counts as later than its arrival, so the site counts
-	 * as one that does not request itself until the next arrival.
+	 * moment at which it ran. And the record of the last arrival only moves forward (forward()):
+	 * a request that began before the arrival that it holds counts, and changes nothing. One
+	 * consequence, on the safe side: a miss that another process records while such a request
+	 * boots then counts as later than its arrival, so the site counts as one that does not request
+	 * itself until the next arrival.
 	 *
 	 * @param string $key The key that the request carries, empty for none.
 	 * @param float  $began Unix time at which the request began.
@@ -179,8 +181,7 @@ final readonly class SelfRequests {
 		if ( ( $this->read )( self::SENT ) !== $key ) {
 			return $entry === $key;
 		}
-		if ( $this->arrival()[1] !== $key ) {
-			( $this->write )( self::ARRIVED, sprintf( '%.6F', $began ) . ' ' . $key );
+		if ( $this->arrival()[1] !== $key && $this->forward( $key, $began ) ) {
 			// A review may ask again: something arrived.
 			( $this->write )( self::ASKED, null );
 		}
@@ -188,9 +189,31 @@ final readonly class SelfRequests {
 	}
 
 	/**
+	 * Writes an arrival into the record of the last one where the request began later than the
+	 * arrival that the record holds, or it holds none: the record only moves forward, so that a
+	 * request noted late, as a probe whose request was held up before it booted, never takes the
+	 * place of one that began after it, and requests_itself() never forgets an arrival after a
+	 * given time that it knew. Until 2026-11-30 the last note won.
+	 *
+	 * @param string $key The request's key.
+	 * @param float  $began Unix time at which the request began.
+	 * @return bool Whether it wrote.
+	 */
+	private function forward( string $key, float $began ): bool {
+		$last = $this->arrival()[0];
+		if ( null !== $last && $began <= $last ) {
+			return false;
+		}
+		( $this->write )( self::ARRIVED, sprintf( '%.6F', $began ) . ' ' . $key );
+		return true;
+	}
+
+	/**
 	 * Records the arrival of a review's probe, as its request boots: where that request carries
 	 * the key of the review's last probe exactly and began within PROBE_SECONDS of the probe's
-	 * sending, as an arrival of the plugin's requests at the time at which it began. Once: the
+	 * sending, as an arrival of the plugin's requests at the time at which it began, written where
+	 * that is later than the arrival that the record holds (forward()); it counts either way, and a
+	 * review may ask again. Once: the
 	 * record of the probe goes with its first request, whether that one counted or came too late,
 	 * and the removal is the claim. Two requests that carry the key in the same moment can both
 	 * read the record before either removes it; only the one whose own removal took the record
@@ -214,7 +237,8 @@ final readonly class SelfRequests {
 		if ( ! ( $this->write )( self::PROBE, null ) || $began - $sent >= self::PROBE_SECONDS ) {
 			return false;
 		}
-		( $this->write )( self::ARRIVED, sprintf( '%.6F', $began ) . ' ' . $key );
+		// It counts, and a review may ask again, also where the record holds a later arrival.
+		$this->forward( $key, $began );
 		( $this->write )( self::ASKED, null );
 		return true;
 	}
