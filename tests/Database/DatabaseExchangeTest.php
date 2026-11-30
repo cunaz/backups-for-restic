@@ -2941,8 +2941,8 @@ final class DatabaseExchangeTest extends TestCase {
 		// The window passes. The marker no longer holds the site nor admits a request; core
 		// gets a time ten minutes old.
 		$entered = $job->data['database_maintenance'] ?? null;
-		self::assertIsFloat( $entered );
-		$job->data['database_maintenance'] = $entered - DatabaseChanges::WINDOW;
+		self::assertTrue( is_float( $entered ) || is_int( $entered ), 'The entry is a number; one made at an exact second comes back as an integer.' );
+		$job->data['database_maintenance'] = (float) $entered - DatabaseChanges::WINDOW;
 		$services['jobs']->save( $job );
 		self::assertTrue( touch( $marker, time() - DatabaseChanges::WINDOW ) );
 		clearstatcache( true );
@@ -4433,12 +4433,12 @@ final class DatabaseExchangeTest extends TestCase {
 		);
 		$job      = self::in_maintenance( $services );
 		$entered  = $job->data['database_maintenance'] ?? null;
-		self::assertIsFloat( $entered );
+		self::assertTrue( is_float( $entered ) || is_int( $entered ), 'The entry is a number; one made at an exact second comes back as an integer.' );
 		self::assertTrue( touch( $services['site'] . '/.maintenance', time() - DatabaseChanges::WINDOW ) );
 		$stopped = self::advance( $services['runner'], $job );
 		self::assertSame( 'database_exchange_unadmitted', $stopped->error?->code );
 		self::assertCount( 1, $services['keys'] );
-		self::assertSame( [ [ $services['keys'][0], $entered ] ], $missed->getArrayCopy(), 'The key of the request that the entry sent, which did not come.' );
+		self::assertSame( [ [ $services['keys'][0], (float) $entered ] ], $missed->getArrayCopy(), 'The key of the request that the entry sent, which did not come.' );
 	}
 
 	public function test_an_entry_whose_request_came_but_began_no_attempt_is_a_failed_attempt_and_the_job_tries_again(): void {
