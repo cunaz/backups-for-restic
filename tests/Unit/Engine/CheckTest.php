@@ -2257,8 +2257,10 @@ final class CheckTest extends TestCase {
 	 * runs once before. A pack of a chunk of 8 MiB, which does not fit into the 6 MiB left, and
 	 * eight blobs of 400 KiB, which do. PHP is asked to give back what it keeps for the chunk, and
 	 * again for a later blob that small strings, which other code made and let go while the piece
-	 * before arrived, left short of room: they are made until PHP keeps three blocks more for them,
-	 * the whole room, wherever its free slots lie.
+	 * before arrived, left short of room: they are made until PHP keeps three blocks more for them
+	 * and less than a block is left below the limit, wherever its free slots lie. With less than a
+	 * block left, PHP's free pages are not asked about (MemoryBudget::kept()), in every history of
+	 * the blocks that the check took before.
 	 */
 	#[RunInSeparateProcess]
 	public function test_php_is_asked_to_give_back_for_each_blob_that_would_not_fit_otherwise(): void {
@@ -2266,23 +2268,28 @@ final class CheckTest extends TestCase {
 		$this->warm_up();
 		$gives      = new GiveBacks();
 		$loads      = 0;
+		$limit      = 0;
 		$repository = null;
 		$backend    = new HookedBackend(
 			$this->backend,
-			static function ( string $method, ?ObjectType $type, string $requested = '', int $offset = 0, ?int $length = null ) use ( $name, $gives, &$loads, &$repository ): void {
+			static function ( string $method, ?ObjectType $type, string $requested = '', int $offset = 0, ?int $length = null ) use ( $name, $gives, &$loads, &$limit, &$repository ): void {
 				if ( ObjectType::Data !== $type || $name !== $requested ) {
 					return;
 				}
 				if ( 'size' === $method ) {
 					gc_mem_caches();
-					$repository?->limit_memory( $gives->budget( memory_get_usage( true ) + 6 * 1048576 + MemoryBudget::MARGIN ) );
+					$limit = memory_get_usage( true ) + 6 * 1048576 + MemoryBudget::MARGIN;
+					$repository?->limit_memory( $gives->budget( $limit ) );
 				} elseif ( 'load' === $method && null !== $length && $length > 4096 && ++$loads > 1 ) {
 					// The holder is made first: an array that grows while it is filled takes memory of
-					// its own, which goes with it, and only the strings' blocks are to stay kept.
+					// its own, which goes with it, and only the strings' blocks are to stay kept. Its
+					// memory is not counted against the limit, as it is gone when the blob is counted.
+					$start  = memory_get_usage( true );
 					$small  = array_fill( 0, 600000, '' );
 					$before = memory_get_usage( true );
+					$holder = $before - $start;
 					$made   = 0;
-					while ( memory_get_usage( true ) - $before < 3 * MemoryBudget::BLOCK && $made < 600000 ) {
+					while ( ( memory_get_usage( true ) - $before < 3 * MemoryBudget::BLOCK || $limit - memory_get_usage( true ) + $holder >= MemoryBudget::BLOCK ) && $made < 600000 ) {
 						$small[ $made ] = str_repeat( 's', 60 ) . $made;
 						++$made;
 					}
