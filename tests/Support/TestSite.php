@@ -476,11 +476,11 @@ final class TestSite {
 	/**
 	 * What the record of the site's requests to its own wp-cron.php holds since it began: each
 	 * that the site sent without waiting, with whether it went or was dropped on its way, and
-	 * whether WordPress's spawn or the plugin sent it; and each that arrived with a key, with
-	 * whether that key was the plugin's last one, a review's probe's or another. For each also
-	 * whether the site was in maintenance then.
+	 * whether WordPress's spawn or the plugin sent it; and each that arrived with a key, as it
+	 * arrived and as it ended, with whether that key was the plugin's last one, a review's probe's
+	 * or another. For each also whether the site was in maintenance then.
 	 *
-	 * @return list<array{0:float,1:string,2:string,3:string,4:string}> Time; sent, dropped or arrived; maintenance or up; spawn, plugin, probe or other; the address.
+	 * @return list<array{0:float,1:string,2:string,3:string,4:string}> Time; sent, dropped, arrived or ended; maintenance or up; spawn, plugin, probe or other; the address.
 	 */
 	public static function background_loopback(): array {
 		$lines = @file( self::root() . '/wp-content/bfr-loopback.log', FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES );

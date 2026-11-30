@@ -799,16 +799,7 @@ final class DatabaseExchangeRequestTest extends TestCase {
 		try {
 			// The request that the confirmation sends finds the runner busy, as where a tick of a
 			// tab holds it in that moment, and ends: the tab's polls drive the job from then on.
-			$lock = fopen( TestSite::private_dir() . '/runner.lock', 'c' );
-			self::assertIsResource( $lock );
-			self::assertTrue( flock( $lock, LOCK_EX ) );
-			try {
-				[ $apply ] = self::confirm( '/restores/' . $setup['restore'] . '/database/apply', '/restores/' . $setup['restore'] . '/database/plan' );
-				sleep( 3 );
-			} finally {
-				flock( $lock, LOCK_UN );
-				fclose( $lock );
-			}
+			$apply    = self::confirmed_with_the_runner_held( $setup['restore'] );
 			$deadline = time() + 600;
 			do {
 				// The page's poll; during maintenance it gets the maintenance page.
@@ -828,7 +819,7 @@ final class DatabaseExchangeRequestTest extends TestCase {
 		self::assertStringContainsString( '"driver":"loopback","chained":true', $log );
 		self::assertSame( 1, preg_match( '/The database exchange ran in a request that WordPress started in maintenance\.".*"seconds":([0-9.]+)/', $log, $ran ), $log );
 		self::assertLessThan( 10.0, (float) $ran[1], 'The site was in maintenance for seconds, not a minute.' );
-		self::assertCount( 1, array_filter( $sent, static fn ( array $request ): bool => 'arrived' !== $request[1] && 'maintenance' === $request[2] ), 'One request to itself while the site was in maintenance: the one that the entry sent. ' . json_encode( $sent ) );
+		self::assertCount( 1, array_filter( $sent, static fn ( array $request ): bool => in_array( $request[1], [ 'sent', 'dropped' ], true ) && 'maintenance' === $request[2] ), 'One request to itself while the site was in maintenance: the one that the entry sent. ' . json_encode( $sent ) );
 	}
 
 	/**
@@ -1242,22 +1233,50 @@ final class DatabaseExchangeRequestTest extends TestCase {
 	 * Confirms the apply of the rehearsal while a tick holds the runner, as a tab's tick does in that
 	 * moment: the request that the confirmation sends to the site itself arrives, which shows that
 	 * the site requests itself, and ends; from then on the polls of a tab without the job's token
-	 * drive the job, and no request that the plugin sends comes before the entry's.
+	 * drive the job, and no request that the plugin sends comes before the entry's. The runner stays
+	 * held until that request has ended (ended_while_held()). Before, it was held for three seconds,
+	 * whether the request had come by then or not.
 	 *
 	 * @return string The apply.
 	 */
 	private static function confirmed_with_the_runner_held( string $restore ): string {
+		$recording = is_file( TestSite::root() . '/wp-content/bfr-loopback-log' );
+		if ( ! $recording ) {
+			TestSite::record_background_loopback( true );
+		}
 		$lock = fopen( TestSite::private_dir() . '/runner.lock', 'c' );
 		self::assertIsResource( $lock );
 		self::assertTrue( flock( $lock, LOCK_EX ) );
 		try {
 			[ $apply ] = self::confirm( '/restores/' . $restore . '/database/apply', '/restores/' . $restore . '/database/plan' );
-			sleep( 3 );
+			self::ended_while_held( (string) self::record()['sent'] );
 		} finally {
 			flock( $lock, LOCK_UN );
 			fclose( $lock );
+			if ( ! $recording ) {
+				TestSite::record_background_loopback( false );
+			}
 		}
 		return $apply;
+	}
+
+	/**
+	 * Waits, for up to the window of a maintenance and a margin, until the request to wp-cron.php
+	 * with the given key, which the plugin sent to the site itself, has ended, while the test holds
+	 * the runner: its arrival is noted when its tick begins, right before it asks for the runner,
+	 * so the runner is released only once it found the runner busy and ended. The test site records
+	 * the end (TestSite::background_loopback()); the record of the plugin's requests holds the
+	 * arrival.
+	 */
+	private static function ended_while_held( string $key ): void {
+		self::assertNotSame( '', $key, 'The plugin sent a request to the site itself.' );
+		$ended    = static fn (): array => array_values( array_filter( TestSite::background_loopback(), static fn ( array $line ): bool => 'ended' === $line[1] && str_contains( $line[4], 'doing_wp_cron=' . $key ) ) );
+		$deadline = microtime( true ) + DatabaseChanges::WINDOW + 30;
+		while ( [] === $ended() && microtime( true ) < $deadline ) {
+			usleep( 200000 );
+		}
+		self::assertNotSame( [], $ended(), 'The request with the key ' . $key . ' did not end while the runner was held: ' . json_encode( TestSite::background_loopback() ) );
+		self::assertStringEndsWith( ' ' . $key, (string) self::record()['arrived'], 'Its arrival was recorded when its tick began.' );
 	}
 
 	/**

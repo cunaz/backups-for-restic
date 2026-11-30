@@ -16,10 +16,10 @@
  * wp-cron.php without waiting for the answer (the plugin's chain and its review's probe,
  * WordPress's spawn) is written to wp-content/bfr-loopback.log, a line each with the time,
  * whether it was sent or dropped, whether the site was in maintenance then, whether WordPress's
- * spawn sent it, and the address; so is every request to wp-cron.php that arrives with a key,
- * with whether that key is the one of the plugin's last request, of a review's probe, or
- * another. Requests are dropped on their way, as hosts drop them, without a word to the site
- * that sent them:
+ * spawn sent it, and the address; so is every request to wp-cron.php that arrives with a key, as
+ * it arrives and as it ends, with whether that key is the one of the plugin's last request, of a
+ * review's probe, or another. Requests are dropped on their way, as hosts drop them, without a
+ * word to the site that sent them:
  * - every one while wp-content/bfr-drop-background-loopback exists, as on hosts that answer the
  *   site's own requests only where they wait for the answer; requests that wait, as the plugin's
  *   probe does, still go through;
@@ -89,6 +89,8 @@ if ( is_file( WP_CONTENT_DIR . '/bfr-loopback-log' ) && defined( 'DOING_CRON' ) 
 		file_put_contents( WP_CONTENT_DIR . '/bfr-loopback.log', sprintf( "%.6F %s %s %s %s\n", microtime( true ), $what, is_file( ABSPATH . '.maintenance' ) ? 'maintenance' : 'up', $bfr_who, $_SERVER['REQUEST_URI'] ?? '' ), FILE_APPEND | LOCK_EX );
 	};
 	$bfr_line( 'arrived' );
+	// Its end, also where wp-cron.php returns at WordPress's lock or a tick waits for the runner.
+	register_shutdown_function( $bfr_line, 'ended' );
 }
 
 if ( array_filter( [ 'bfr-loopback-log', 'bfr-drop-background-loopback', 'bfr-spawn-route-only', 'bfr-drop-plugin-loopback' ], static fn ( string $flag ): bool => is_file( WP_CONTENT_DIR . '/' . $flag ) ) ) {
