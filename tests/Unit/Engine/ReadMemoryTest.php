@@ -314,7 +314,7 @@ final class ReadMemoryTest extends TestCase {
 	 * @param string             $job   restore or check.
 	 * @param list<string>       $blobs The blobs, as kind:bytes.
 	 * @param string             $state The state of PHP's allocator.
-	 * @param array<string, int> $more  What else the fixture is told: taken, taken_at, piece, freed.
+	 * @param array<string, int> $more  What else the fixture is told: taken, taken_at, piece, freed, extra.
 	 * @return array{outcome: string, need?: int, peak?: int, loads?: int, findings?: list<string>, verified?: int, gave?: list<int>}
 	 */
 	private static function boundary( string $job, array $blobs, string $state, array $more = [] ): array {
@@ -401,6 +401,58 @@ final class ReadMemoryTest extends TestCase {
 			$refused = str_starts_with( $result['outcome'], 'restore_blob_memory:' ) && 0 === ( $result['loads'] ?? null );
 			self::assertTrue( $read || $refused, 'Read in one request, or refused before the download: ' . $said );
 		}
+	}
+
+	/**
+	 * Controls of the boundary with one answer each, for an uncompressed blob and a compressed
+	 * one: the limit leaves a block more than the count and the block kept free (the state
+	 * quiet), or a block less than the least that opening the blob takes, its strings in PHP's
+	 * free pages, at least a block (the state probed).
+	 *
+	 * @return iterable<string, array{string, string, string, int}>
+	 */
+	public static function controls(): iterable {
+		foreach ( [ 'restore', 'check' ] as $job ) {
+			foreach ( [
+				'raw:600000' => 'an uncompressed blob',
+				'ztext:2000' => 'a compressed blob',
+			] as $blob => $kind ) {
+				yield $job . ': ' . $kind . ', a block more than its count' => [ $job, $blob, 'quiet', MemoryBudget::BLOCK ];
+				yield $job . ': ' . $kind . ', a block less than it takes at least' => [ $job, $blob, 'probed', -MemoryBudget::BLOCK ];
+			}
+		}
+	}
+
+	/**
+	 * Beside the boundary, where the history of PHP's heap decides between two right answers, one
+	 * answer each: with a block more than the count and the block kept free, a restore reads the
+	 * blob in one request and a check verifies it; with a block less than the blob takes at least,
+	 * the restore refuses it before the download and the check opens none. A budget that refused
+	 * every blob at the boundary, or opened every one, would pass the matrix above, not these.
+	 */
+	#[DataProvider( 'controls' )]
+	public function test_a_block_more_than_the_count_is_read_and_a_block_less_refused_before_the_download( string $job, string $blob, string $state, int $extra ): void {
+		if ( ! str_starts_with( $blob, 'raw:' ) && ! Compression::available() ) {
+			self::markTestSkipped( 'Needs the zstd extension.' );
+		}
+		$result = self::boundary( $job, [ $blob ], $state, [ 'extra' => $extra ] );
+		$said   = (string) json_encode( $result );
+		if ( 'check' === $job ) {
+			self::assertSame( 'read', $result['outcome'], $said );
+			if ( $extra > 0 ) {
+				self::assertSame( [ [], 2 ], [ $result['findings'] ?? null, $result['verified'] ?? null ], 'The tree and the blob were verified: ' . $said );
+				return;
+			}
+			self::assertSame( 1, $result['verified'] ?? null, 'The tree; the blob was not opened: ' . $said );
+			self::assertStringStartsWith( 'warning:pack_memory: The only blob of the pack could not be opened', ( $result['findings'] ?? [ '' ] )[0] ?? '', $said );
+			return;
+		}
+		if ( $extra > 0 ) {
+			self::assertSame( [ 'read', 1 ], [ $result['outcome'], $result['loads'] ?? null ], 'Read in one request: ' . $said );
+			return;
+		}
+		self::assertStringStartsWith( 'restore_blob_memory:', $result['outcome'], $said );
+		self::assertSame( 0, $result['loads'] ?? null, 'Refused before the download: ' . $said );
 	}
 
 	/**

@@ -43,6 +43,9 @@
  * The read's budget then notes, for each time PHP is asked to give back, how many data downloads
  * of the read came before (gave).
  *
+ * With extra, the limit leaves that many bytes more, or fewer where it is negative: controls
+ * with one answer, the blob read or refused before the download.
+ *
  * Blobs are given as kind:bytes: raw (stored uncompressed, random), zraw (random in raw zstd
  * blocks, as restic stores a chunk that does not compress), ztext (text that compresses
  * about three times, zstd level 3), ztiny (no declared size and a window of 1 KiB, as restic
@@ -338,7 +341,7 @@ $tighten = static function ( Repository $repository ) use ( $need, $request, $sh
 		gc_mem_caches();
 	}
 	$reserved = memory_get_usage( true );
-	$limit    = $reserved + ( 'short' === $request['state'] ? MemoryBudget::BLOCK - 1 : $need ) + MemoryBudget::MARGIN;
+	$limit    = $reserved + ( 'short' === $request['state'] ? MemoryBudget::BLOCK - 1 : $need ) + MemoryBudget::MARGIN + (int) ( $request['extra'] ?? 0 );
 	$budget   = MemoryBudget::from_ini( (string) $limit );
 	if ( ! empty( $request['freed'] ) ) {
 		// Made again after PHP gave back: PHP keeps their pages until the read asks it to give back.
