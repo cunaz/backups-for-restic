@@ -104,13 +104,17 @@ final class DatabaseExchangeRequestTest extends TestCase {
 			foreach ( [ self::EARLIER, self::RESTORED, dirname( self::COPY ), dirname( self::RENAMED ) ] as $folder ) {
 				TempDir::remove( TestSite::root() . '/wp-content/plugins/' . $folder );
 			}
-			self::settings( self::$chaining );
+			// Both settings are put back before their answers are looked at, and after the rest of
+			// the cleanup, which a failure of either would leave undone; the grants go last. Before, a
+			// chaining setting that could not be put back skipped the schedule, the stagings and the
+			// private generations, whose removal needs the grants.
+			$chaining = TestSite::api( 'PUT', '/settings', [ 'values' => [ 'advanced.loopback_chaining' => self::$chaining ] ] );
 			$schedule = null === self::$frequency ? null : TestSite::api( 'PUT', '/settings', [ 'values' => [ 'schedule.backup.frequency' => self::$frequency ] ] );
 			foreach ( (array) glob( TestSite::private_dir() . '/restores/*', GLOB_ONLYDIR ) as $staging ) {
 				TempDir::remove( (string) $staging );
 			}
 			self::remove_generations();
-			// After the rest of the cleanup, which a failure here would leave undone.
+			self::assertSame( 200, $chaining[0], 'Loopback chaining could not be put back to "' . self::$chaining . '" after the class: ' . $chaining[2] );
 			if ( null !== $schedule ) {
 				self::assertSame( 200, $schedule[0], 'The schedule could not be put back to "' . self::$frequency . '" after the class: ' . $schedule[2] );
 			}
