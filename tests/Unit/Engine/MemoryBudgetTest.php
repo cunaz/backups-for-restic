@@ -787,11 +787,13 @@ final class MemoryBudgetTest extends TestCase {
 		// what the decoder requires (with ext-zstd 0.15 its three buffers take two blocks).
 		yield 'the strings and the first buffer in a run of 103 pages' => [ 69600, 1000000, 103, 2 * 1000000 + Compression::RESERVE, 2 * $block ];
 		// In a run of 71 pages the same for content of 252 pages: the second buffer of 252 and the
-		// third of 253 take two new blocks, more than the decoder requires.
-		yield 'the strings in a run of 71 pages' => [ 69600, 1032192, 71, 2 * $block, 2 * $block ];
+		// third of 253 take two new blocks, more than the decoder requires; with ext-zstd 0.15 its
+		// fourth, of 252 pages, takes a third, as no two of them share the 503 pages of a block.
+		yield 'the strings in a run of 71 pages' => [ 69600, 1032192, 71, 2 * $block, 3 * $block ];
 		// The strings and a run of 252 pages after them: content one byte beyond 252 pages makes a
-		// second buffer of 253, which does not fit there, and it and the third take two blocks.
-		yield 'a buffer a byte beyond its pages' => [ 69600, 1032193, 323, 2 * $block, 2 * $block ];
+		// second buffer of 253, which does not fit there, and it and the third take two blocks
+		// (with ext-zstd 0.15 three, with its fourth buffer).
+		yield 'a buffer a byte beyond its pages' => [ 69600, 1032193, 323, 2 * $block, 3 * $block ];
 		// A plaintext of 18 pages, a page beyond its ciphertext of 17, does not fit beside stored
 		// bytes of 18 and Poly1305's 20 in a run of 72: it counts in a new block.
 		yield 'a plaintext a page beyond its ciphertext' => [ 69632, 0, 72, $block, $block ];
