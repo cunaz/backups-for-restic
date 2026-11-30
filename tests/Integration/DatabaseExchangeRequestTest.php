@@ -56,6 +56,9 @@ final class DatabaseExchangeRequestTest extends TestCase {
 	/** Loopback chaining as the site had it. */
 	private static string $chaining = 'auto';
 
+	/** How often the site backed up by its schedule before this class, or null where it was not read. */
+	private static ?string $frequency = null;
+
 	public static function setUpBeforeClass(): void {
 		if ( ! TestSite::available() ) {
 			self::markTestSkipped( 'Run bin/install-test-tools.sh, bin/test-site.sh install and bin/test-site.sh start first.' );
@@ -63,6 +66,14 @@ final class DatabaseExchangeRequestTest extends TestCase {
 		$root = self::root();
 		if ( null === $root || str_contains( strtolower( $root->rows( 'SELECT VERSION() AS version' )[0]['version'] ?? '' ), 'mariadb' ) ) {
 			self::markTestSkipped( 'The live exchange needs MySQL; MariaDB has the manual procedure.' );
+		}
+		// The test site keeps the default schedule, a daily backup at 03:17 UTC: a run of this class
+		// that crossed that slot met the scheduled backup, whose job kept a test's confirmation out.
+		// The class backs up by hand only, and puts the schedule back, as ScheduleTest does.
+		[ $status, $settings ] = TestSite::api( 'GET', '/settings' );
+		if ( 200 === $status ) {
+			self::$frequency = (string) ( $settings['values']['schedule.backup.frequency'] ?? 'daily' );
+			TestSite::api( 'PUT', '/settings', [ 'values' => [ 'schedule.backup.frequency' => 'manual' ] ] );
 		}
 		foreach ( self::ACCOUNT as $account ) {
 			$grants = implode( "\n", array_map( static fn ( array $row ): string => (string) reset( $row ), $root->rows( 'SHOW GRANTS FOR ' . $account ) ) );
@@ -87,6 +98,9 @@ final class DatabaseExchangeRequestTest extends TestCase {
 			TempDir::remove( TestSite::root() . '/wp-content/plugins/' . $folder );
 		}
 		self::settings( self::$chaining );
+		if ( null !== self::$frequency ) {
+			TestSite::api( 'PUT', '/settings', [ 'values' => [ 'schedule.backup.frequency' => self::$frequency ] ] );
+		}
 		foreach ( (array) glob( TestSite::private_dir() . '/restores/*', GLOB_ONLYDIR ) as $staging ) {
 			TempDir::remove( (string) $staging );
 		}
