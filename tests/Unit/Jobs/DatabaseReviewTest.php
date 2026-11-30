@@ -71,7 +71,7 @@ final class DatabaseReviewTest extends TestCase {
 				static fn ( string $job ): bool => false,
 				static fn ( Job $job ): ?bool => null,
 				static fn ( Job $job, bool $requests ): ?string => null,
-				static fn ( Job $job ): ?string => null,
+				static fn ( Job $job, string $key ): bool => false,
 				static fn ( ?string $key, float $since ): bool => true
 			)
 		);

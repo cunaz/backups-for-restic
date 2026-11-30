@@ -1410,6 +1410,77 @@ final class DatabaseExchangeRequestTest extends TestCase {
 	}
 
 	/**
+	 * The tick that enters maintenance under loopback dies right after it sent its request to the
+	 * site itself, as where a host's watchdog or a recycled worker ends it while the transport still
+	 * holds it there. The key of that request is in the job, saved with the entry before the request
+	 * went, and the entry's line is in the log: the request arrives, waits while the marker holds and
+	 * ends, the dead tick's lease runs out, and the next tick finds that the request came, counts the
+	 * attempt and tries again, and the exchange runs. Before, the key reached the job only when the
+	 * tick ended, which that tick never reached, and the job ended as if no request had come.
+	 *
+	 * @param array{snapshot:string,restore:string} $setup Backup and rehearsal.
+	 */
+	#[Depends( 'test_a_backup_and_its_rehearsal_without_the_plugin_of_the_earlier_site' )]
+	public function test_an_entering_tick_that_dies_after_it_sent_its_request_is_counted_and_the_job_tries_again( array $setup ): void {
+		self::settings( 'auto' );
+		self::heartbeat_away();
+		$marker = TestSite::root() . '/.maintenance';
+		$apply  = null;
+		TestSite::record_background_loopback( true );
+		try {
+			$apply = self::confirmed_with_the_runner_held( $setup['restore'] );
+			// The import in ticks of the command, without a chain, up to the exchange, where it waits.
+			self::settings( 'off' );
+			[ $exit, $printed ] = TestSite::wp( [ 'backups-for-restic', 'tick', '--until-idle' ] );
+			self::assertSame( 0, $exit, $printed );
+			self::assertArrayHasKey( 'database_waiting_since', TestSite::job_document( $apply )['data'] ?? [], $printed );
+			// The command without a terminal enters under loopback, sends the request and is killed.
+			self::settings( 'auto' );
+			TestSite::die_after_sending( true );
+			[ $exit, $printed ] = TestSite::wp( [ 'backups-for-restic', 'tick', '--until-idle' ] );
+			self::assertNotSame( 0, $exit, 'The command was killed after the sending: ' . $printed );
+			$document = TestSite::job_document( $apply );
+			$key      = $document['data']['database_chain'] ?? null;
+			self::assertIsString( $key, 'The key of the request reached the job before the request went: ' . json_encode( $document['data'] ?? null ) );
+			self::assertStringContainsString( '"driver":"loopback","chained":true', self::messages( $apply ), 'The entry\'s line stands in the log before the sending.' );
+			self::assertGreaterThan( time(), (int) ( $document['lease_expires_at'] ?? 0 ), 'The dead tick holds the runner for its lease.' );
+			self::assertFileExists( $marker );
+			$sent = array_values( array_filter( TestSite::background_loopback(), static fn ( array $line ): bool => 'sent' === $line[1] && 'plugin' === $line[3] && str_contains( $line[4], (string) $key ) ) );
+			self::assertCount( 1, $sent, 'The request with that key was sent.' );
+			// The request arrives, waits while the marker holds and ends; then the lease runs out.
+			$deadline = time() + 200;
+			while ( (int) ( TestSite::job_document( $apply )['lease_expires_at'] ?? 0 ) >= time() && time() < $deadline ) {
+				sleep( 2 );
+			}
+			[ $exit, $printed ] = TestSite::wp( [ 'backups-for-restic', 'tick' ] );
+			self::assertSame( 0, $exit, $printed );
+			$document = TestSite::job_document( $apply );
+			$log      = self::messages( $apply );
+			self::assertSame( 'running', $document['state'] ?? null, $log );
+			self::assertSame( 1, $document['data']['database_exchange_failures'] ?? null, $log );
+			self::assertStringContainsString( 'The request that the site sent to itself for the database exchange came, but did not begin the exchange before the maintenance for it ended.', $log );
+			self::assertFileDoesNotExist( $marker );
+			// After its back-off the job enters maintenance again, and the request that the entry sends
+			// runs the exchange.
+			while ( (int) ( TestSite::job_document( $apply )['not_before'] ?? 0 ) > time() && time() < $deadline ) {
+				sleep( 2 );
+			}
+			[ $exit, $printed ] = TestSite::wp( [ 'backups-for-restic', 'tick' ] );
+			self::assertSame( 0, $exit, $printed );
+			$deadline = time() + 90;
+			while ( in_array( TestSite::job_document( $apply )['state'] ?? 'running', [ 'queued', 'running' ], true ) && time() < $deadline ) {
+				sleep( 1 );
+			}
+			self::assertSame( 'succeeded', TestSite::job_document( $apply )['state'] ?? null, self::messages( $apply ) );
+		} finally {
+			TestSite::die_after_sending( false );
+			TestSite::record_background_loopback( false );
+			self::recover( $apply );
+			self::settings( self::$chaining );
+		}
+	}
+
+	/**
 	 * A review on a site where nothing is known of its requests to itself, as between jobs on one
 	 * that runs WP-Cron from a cron service (DISABLE_WP_CRON), where WordPress never spawns. The
 	 * review sends one, and where it arrives while the review is made or shortly after, the review

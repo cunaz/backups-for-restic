@@ -58,9 +58,6 @@ final class DatabaseExchangeTest extends TestCase {
 	/** A plugin activated on the site after the backup. */
 	private const string LATER_PLUGIN = 'activated-later/activated-later.php';
 
-	/** The key of the request that an entry into maintenance sends to the site itself, unless a test says. */
-	private const string CHAIN = '1795979648.5361869335174560546875';
-
 	private MysqliConnection $admin;
 	private MysqliConnection $db;
 	private string $database  = '';
@@ -528,6 +525,7 @@ final class DatabaseExchangeTest extends TestCase {
 		$jobs->save( $source );
 		$site = $this->directory . '/site';
 		mkdir( $site );
+		$keys    = new \ArrayObject();
 		$changes = new DatabaseChanges(
 			$jobs,
 			$staging,
@@ -543,7 +541,20 @@ final class DatabaseExchangeTest extends TestCase {
 			// WordPress booted in it and that the maintenance gate admitted, and every tick that
 			// may enter it for one whose driver the plugin starts at once, on a site that requests
 			// itself, unless a test says.
-			new ExchangeSite( self::OWN, $capabilities ?? static fn (): array => [ 'manage_options', ...WordPressRoles::DATABASE ], $installed ?? static fn ( string $plugin ): bool => self::LATER_PLUGIN === $plugin, $copy ?? static fn ( string $path ): bool => false, $admitted ?? static fn ( string $job ): bool => true, $requests ?? static fn ( Job $job ): ?bool => true, $driver ?? static fn ( Job $job, bool $requests ): ?string => 'loopback', $chain ?? static fn ( Job $job ): ?string => self::CHAIN, $missed ?? static fn ( ?string $key, float $since ): bool => true ),
+			new ExchangeSite(
+				self::OWN,
+				$capabilities ?? static fn (): array => [ 'manage_options', ...WordPressRoles::DATABASE ],
+				$installed ?? static fn ( string $plugin ): bool => self::LATER_PLUGIN === $plugin,
+				$copy ?? static fn ( string $path ): bool => false,
+				$admitted ?? static fn ( string $job ): bool => true,
+				$requests ?? static fn ( Job $job ): ?bool => true,
+				$driver ?? static fn ( Job $job, bool $requests ): ?string => 'loopback',
+				$chain ?? static function ( Job $job, string $key ) use ( $keys ): bool {
+					$keys[] = $key;
+					return true;
+				},
+				$missed ?? static fn ( ?string $key, float $since ): bool => true
+			),
 			$drain ?? new SessionDrain( 0.05, 10.0, 5.0, 0.02, 0.1 )
 		);
 		return [
@@ -555,6 +566,7 @@ final class DatabaseExchangeTest extends TestCase {
 			'source'  => $source,
 			'files'   => $files,
 			'site'    => $site,
+			'keys'    => $keys,
 		];
 	}
 
@@ -3327,7 +3339,8 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertNotNull( $job );
 		self::assertSame( 'maintenance', DatabaseChanges::exchange( $job ), 'The next tick, in a request that arrived after the confirmation, entered.' );
 		self::assertArrayNotHasKey( 'database_waiting_since', $job->data );
-		self::assertSame( self::CHAIN, $job->data['database_chain'] ?? null );
+		self::assertCount( 1, $services['keys'] );
+		self::assertSame( $services['keys'][0], $job->data['database_chain'] ?? null );
 	}
 
 	public function test_a_job_on_a_site_that_does_not_request_itself_says_so_while_it_waits(): void {
@@ -3632,10 +3645,17 @@ final class DatabaseExchangeTest extends TestCase {
 		$services      = $this->services(
 			admitted: static fn ( string $job ): bool => $admitted['job'] === $job,
 			driver: static fn ( Job $job ): ?string => $driver,
-			chain: static function ( Job $job ) use ( $store, $sent ): ?string {
-				// The request reads the job when it arrives: the entry is saved before it is sent.
-				$sent[] = $store['jobs']->get( $job->id )?->data['database_maintenance'] ?? null;
-				return self::CHAIN;
+			chain: static function ( Job $job, string $key ) use ( $store, $sent ): bool {
+				// The request reads the job when it arrives: the entry is saved before it is sent, with
+				// the key that the request carries and the entry's line in the log.
+				$saved  = $store['jobs']->get( $job->id );
+				$sent[] = [
+					$saved?->data['database_maintenance'] ?? null,
+					$saved?->data['database_chain'] ?? null,
+					$key,
+					null === $saved ? [] : array_column( $store['jobs']->log( $saved )->read( 50 ), 'message' ),
+				];
+				return true;
 			}
 		);
 		$store['jobs'] = $services['jobs'];
@@ -3648,9 +3668,12 @@ final class DatabaseExchangeTest extends TestCase {
 			self::assertSame( 'maintenance', DatabaseChanges::exchange( $job ) );
 		}
 		self::assertCount( 1, $sent );
-		self::assertIsFloat( $sent[0], 'The entry was saved when its request was sent.' );
-		self::assertSame( $job->data['database_maintenance'] ?? null, $sent[0] );
-		self::assertSame( self::CHAIN, $job->data['database_chain'] ?? null, 'The entry remembers the key of the request that it sent.' );
+		[ $entered, $saved, $key, $lines ] = $sent[0];
+		self::assertTrue( is_float( $entered ) || is_int( $entered ), 'The entry was saved when its request was sent.' );
+		self::assertSame( $job->data['database_maintenance'] ?? null, $entered );
+		self::assertSame( $key, $saved, 'The key of the request was saved with the entry before the request went.' );
+		self::assertContains( 'The site is in maintenance; the database exchange waits for a request that WordPress starts in it, which loads only this plugin.', $lines, 'The entry\'s line stands in the log before the request goes.' );
+		self::assertSame( $key, $job->data['database_chain'] ?? null, 'The entry remembers the key of the request that it sent.' );
 		$admitted['job'] = $job->id;
 		$applied         = self::advance( $services['runner'], $job );
 		self::assertSame( JobState::Succeeded, $applied->state, $applied->error?->message ?? '' );
@@ -3666,6 +3689,27 @@ final class DatabaseExchangeTest extends TestCase {
 			],
 			array_column( $entries, 'context' )
 		);
+	}
+
+	public function test_an_entry_of_the_page_whose_request_was_not_sent_stays_in_maintenance_for_the_page_and_says_so(): void {
+		$this->mysql_only();
+		// The page with the token entered on a site that requests itself, and the request that every
+		// entry then sends could not be sent: the key that the entry saved with it counts for
+		// nothing, the log says so after the entry's line, and the page's next tick runs the exchange.
+		$services = $this->services(
+			driver: static fn ( Job $job, bool $requests ): ?string => 'page',
+			chain: static fn ( Job $job, string $key ): bool => false
+		);
+		$job      = self::in_maintenance( $services );
+		self::assertArrayNotHasKey( 'database_chain', $job->data, 'The key of a request that did not go counts for nothing.' );
+		$messages = array_column( $services['jobs']->log( $job )->read( 50 ), 'message' );
+		$entered  = array_search( 'The site is in maintenance; the database exchange waits for a request that WordPress starts in it, which loads only this plugin.', $messages, true );
+		self::assertIsInt( $entered, (string) json_encode( $messages ) );
+		self::assertSame( 'The request that the site sends to itself for the database exchange could not be sent.', $messages[ $entered + 1 ] ?? null );
+		self::assertSame( [ 'driver' => 'page' ], $services['jobs']->log( $job )->read( 50 )[ $entered + 1 ]['context'] ?? null );
+		$applied = self::advance( $services['runner'], $job );
+		self::assertSame( JobState::Succeeded, $applied->state, $applied->error?->message ?? '' );
+		self::assertSame( 'snapshot-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
 	}
 
 	public function test_an_entry_on_a_site_that_does_not_request_itself_says_that_it_sent_no_request(): void {
@@ -3702,16 +3746,16 @@ final class DatabaseExchangeTest extends TestCase {
 				$given[] = $requests;
 				return $requests ? 'loopback' : null;
 			},
-			chain: static function ( Job $job ) use ( $sent ): ?string {
-				$sent[] = $job->id;
-				return self::CHAIN;
+			chain: static function ( Job $job, string $key ) use ( $sent ): bool {
+				$sent[ $key ] = $job->id;
+				return true;
 			}
 		);
 		$job      = self::in_maintenance( $services );
 		self::assertCount( 1, $asked, 'The entry asked once.' );
 		self::assertSame( [ true ], $given->getArrayCopy() );
-		self::assertSame( [ $job->id ], $sent->getArrayCopy(), 'The request that the entry counted on was sent.' );
-		self::assertSame( self::CHAIN, $job->data['database_chain'] ?? null );
+		self::assertSame( [ $job->id ], array_values( $sent->getArrayCopy() ), 'The request that the entry counted on was sent.' );
+		self::assertSame( array_keys( $sent->getArrayCopy() )[0], $job->data['database_chain'] ?? null );
 	}
 
 	public function test_an_entry_under_loopback_whose_request_was_not_sent_leaves_maintenance_at_once_and_waits(): void {
@@ -3724,9 +3768,9 @@ final class DatabaseExchangeTest extends TestCase {
 		$services = $this->services(
 			admitted: static fn ( string $job ): bool => false,
 			driver: static fn ( Job $job, bool $requests ): ?string => $requests ? 'loopback' : null,
-			chain: static function ( Job $job ) use ( $unsent ): ?string {
+			chain: static function ( Job $job, string $key ) use ( $unsent ): bool {
 				$unsent['unsent'] = true;
-				return null;
+				return false;
 			},
 			requests: static fn ( Job $job ): ?bool => true !== $unsent['unsent']
 		);
@@ -3746,11 +3790,13 @@ final class DatabaseExchangeTest extends TestCase {
 		$waits = array_values( array_filter( $entries, static fn ( array $entry ): bool => str_starts_with( $entry['message'], 'The database exchange waits for the Restores tab' ) ) );
 		self::assertCount( 1, $waits, (string) json_encode( $entries ) );
 		self::assertStringContainsString( ': the site does not request itself, and no other request starts the one that runs the exchange.', $waits[0]['message'] );
-		// The wait begins in the tick whose sending failed, and nothing says that the site is in
-		// maintenance.
+		// The entry's line stands before the sending, once, and the wait begins in the tick whose
+		// sending failed.
 		$messages = array_column( $entries, 'message' );
-		self::assertSame( $waits[0]['message'], $messages[ (int) array_search( $unsent[0]['message'], $messages, true ) + 1 ] ?? null );
-		self::assertNotContains( 'The site is in maintenance; the database exchange waits for a request that WordPress starts in it, which loads only this plugin.', $messages );
+		$failed   = (int) array_search( $unsent[0]['message'], $messages, true );
+		$entered  = 'The site is in maintenance; the database exchange waits for a request that WordPress starts in it, which loads only this plugin.';
+		self::assertSame( [ $entered, $unsent[0]['message'], $waits[0]['message'] ], array_slice( $messages, $failed - 1, 3 ), (string) json_encode( $messages ) );
+		self::assertCount( 1, array_keys( $messages, $entered, true ) );
 		self::assertSame( 'live-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
 	}
 
@@ -4214,7 +4260,8 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertTrue( touch( $services['site'] . '/.maintenance', time() - DatabaseChanges::WINDOW ) );
 		$stopped = self::advance( $services['runner'], $job );
 		self::assertSame( 'database_exchange_unadmitted', $stopped->error?->code );
-		self::assertSame( [ [ self::CHAIN, $entered ] ], $missed->getArrayCopy(), 'The key of the request that the entry sent, which did not come.' );
+		self::assertCount( 1, $services['keys'] );
+		self::assertSame( [ [ $services['keys'][0], $entered ] ], $missed->getArrayCopy(), 'The key of the request that the entry sent, which did not come.' );
 	}
 
 	public function test_an_entry_whose_request_came_but_began_no_attempt_is_a_failed_attempt_and_the_job_tries_again(): void {
@@ -4235,7 +4282,8 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertTrue( touch( $services['site'] . '/.maintenance', time() - DatabaseChanges::WINDOW ) );
 		$after = $services['runner']->tick( 5.0 )->job;
 		self::assertNotNull( $after );
-		self::assertSame( [ self::CHAIN ], $asked->getArrayCopy() );
+		self::assertSame( $services['keys']->getArrayCopy(), $asked->getArrayCopy() );
+		self::assertCount( 1, $asked );
 		self::assertSame( JobState::Running, $after->state, $after->error?->message ?? '' );
 		self::assertSame( 1, $after->data['database_exchange_failures'] ?? null );
 		self::assertGreaterThan( $services['clock']->seconds, $after->not_before );
@@ -4256,7 +4304,7 @@ final class DatabaseExchangeTest extends TestCase {
 		$services = $this->services(
 			admitted: static fn ( string $job ): bool => false,
 			driver: static fn ( Job $job ): ?string => 'page',
-			chain: static fn ( Job $job ): ?string => null,
+			chain: static fn ( Job $job, string $key ): bool => false,
 			missed: static function ( ?string $key, float $since ) use ( $missed ): bool {
 				$missed[] = [ $key, $since ];
 				return true;

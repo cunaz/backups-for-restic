@@ -459,7 +459,7 @@ final class Container {
 				static fn ( string $job ): bool => FileMaintenanceGate::admitted_for() === $job,
 				fn ( Job $job ): ?bool => Cron::requests_itself( $this, DatabaseChanges::since( $job ) ),
 				$this->exchange_driver( ... ),
-				fn (): ?string => Cron::chain( $this ),
+				fn ( Job $job, string $key ): bool => null !== Cron::chain( $this, $key ),
 				fn ( ?string $key, float $since ): bool => Cron::missed( $this, $key, $since )
 			)
 		);

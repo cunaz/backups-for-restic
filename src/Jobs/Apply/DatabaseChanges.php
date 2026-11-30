@@ -1278,33 +1278,45 @@ final readonly class DatabaseChanges implements StepProvider {
 			$this->maintenance->enter( $job->id, $directory, self::grant( $job ), self::WINDOW );
 			unset( $job->data['database_waiting_since'] );
 			$job->data['database_maintenance'] = microtime( true );
-			// The request that the site sends to itself reads the job when it arrives.
-			$this->jobs->save( $job );
 			// Whatever the driver: where the site requests itself, a request that WordPress starts
 			// in this maintenance is on its way also when the page is closed in this second or the
 			// command is not run again. No other tick sends one while the site is in maintenance
 			// (Cron::tick()), and the request that finds the runner busy waits for it (Cron::run()).
-			$chain = true === $requests ? ( $this->site->chain )( $job ) : null;
-			if ( null !== $chain ) {
-				// Whether that request came is known by its key alone (Cron::missed()).
-				$job->data['database_chain'] = $chain;
-			} elseif ( 'loopback' === $driver ) {
-				// The one request that this entry counted on was not sent, so none is on its way: the
-				// site leaves maintenance in this tick, and the job waits with the site up.
-				self::leave( $job );
-				$this->maintenance->release( $job->id, $directory );
-				$this->jobs->log( $job )->write( 'info', 'The request that the site sends to itself for the database exchange could not be sent, so the site left maintenance at once.', [ 'driver' => $driver ] );
-				return $this->wait_for_driver( $job, false );
+			// Its key goes into the job with the entry, before the request goes: whether it came is
+			// known by its key alone (Cron::missed()), also where this tick dies after the sending,
+			// as the transport can hold it there for seconds. Until 2026-11-30 the key reached the
+			// job only when the tick ended, which such a tick never reached.
+			$key = true === $requests ? sprintf( '%.22F', microtime( true ) ) : null;
+			if ( null !== $key ) {
+				$job->data['database_chain'] = $key;
 			}
+			// The request that the site sends to itself reads the job when it arrives.
+			$this->jobs->save( $job );
 			$this->jobs->log( $job )->write(
 				'info',
 				'The site is in maintenance; the database exchange waits for a request that WordPress starts in it, which loads only this plugin.',
 				[
 					'driver'  => $driver,
-					'chained' => null !== $chain,
+					'chained' => null !== $key,
 				]
 			);
-			return false;
+			if ( null === $key || ( $this->site->chain )( $job, $key ) ) {
+				return false;
+			}
+			// Not sent: a filter pointed it away, or WordPress answered with an error. Nothing is on
+			// its way, and its key counts for nothing.
+			unset( $job->data['database_chain'] );
+			if ( 'loopback' !== $driver ) {
+				// The page's next tick, or the command run again, brings the request that runs it.
+				$this->jobs->log( $job )->write( 'info', 'The request that the site sends to itself for the database exchange could not be sent.', [ 'driver' => $driver ] );
+				return false;
+			}
+			// The one request that this entry counted on was not sent, so none is on its way: the
+			// site leaves maintenance in this tick, and the job waits with the site up.
+			self::leave( $job );
+			$this->maintenance->release( $job->id, $directory );
+			$this->jobs->log( $job )->write( 'info', 'The request that the site sends to itself for the database exchange could not be sent, so the site left maintenance at once.', [ 'driver' => $driver ] );
+			return $this->wait_for_driver( $job, false );
 		}
 		$admitted = ( $this->site->admitted )( $job->id );
 		if ( ! $admitted ) {

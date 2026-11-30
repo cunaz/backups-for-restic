@@ -221,17 +221,18 @@ final class Cron {
 	 * a tick, and after a job was created. The heartbeat and the polling of an open admin page
 	 * then advance the job.
 	 *
-	 * @param Container $container Services.
+	 * @param Container   $container Services.
+	 * @param string|null $key The key of the request, as WordPress makes one, where the caller made it first: the entry into a database exchange's maintenance saves it with the job before the request goes.
 	 * @return string|null The key of the request that was sent, or null if none was.
 	 */
-	public static function chain( Container $container ): ?string {
+	public static function chain( Container $container, ?string $key = null ): ?string {
 		if ( 'off' === $container->settings()->string( 'advanced.loopback_chaining' ) ) {
 			return null;
 		}
 		if ( false === wp_next_scheduled( self::TICK ) ) {
 			wp_schedule_single_event( time(), self::TICK );
 		}
-		$key     = sprintf( '%.22F', microtime( true ) );
+		$key   ??= sprintf( '%.22F', microtime( true ) );
 		$cron    = site_url( 'wp-cron.php' );
 		$request = SelfRequests::accepted(
 			/** This filter is documented in wp-includes/cron.php */

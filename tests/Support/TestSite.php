@@ -445,6 +445,15 @@ final class TestSite {
 		return array_map( static fn ( string $line ): float => (float) $line, false === $lines ? [] : $lines );
 	}
 
+	/**
+	 * Lets the test site kill the next WP-CLI process that sends the plugin's request to its own
+	 * wp-cron.php while the site is in maintenance, right after the sending, once
+	 * (bin/test-site-hostile-filters.php).
+	 */
+	public static function die_after_sending( bool $active ): void {
+		self::flag( 'bfr-die-after-sending', $active );
+	}
+
 	/** Creates or removes a flag file of the test site's must-use plugin. */
 	private static function flag( string $name, bool $active ): void {
 		$flag = self::root() . '/wp-content/' . $name;
