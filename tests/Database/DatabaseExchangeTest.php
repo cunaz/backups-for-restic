@@ -4090,6 +4090,76 @@ final class DatabaseExchangeTest extends TestCase {
 		( new FileMaintenance( $services['site'] ) )->release( $job->id, $services['jobs']->directory( $job ) );
 	}
 
+	public function test_a_job_that_cannot_be_read_at_a_renewal_ends_the_attempt_and_the_site_leaves_maintenance_at_once(): void {
+		$this->mysql_only();
+		// The job's document cannot be read when the keeper of the wait is to renew the marker, as
+		// after a write that the storage lost. Nothing says which entry holds the marker, and the
+		// runner lock keeps every other attempt out: the marker goes. Before, the attempt said that
+		// another attempt had taken over, and the site stayed in maintenance until the window ended.
+		$store         = new \ArrayObject();
+		$drain         = new SessionDrain(
+			0.05,
+			10.0,
+			5.0,
+			0.02,
+			0.1,
+			sleep: static function ( float $seconds ) use ( $store ): void {
+				if ( isset( $store['file'] ) && ! isset( $store['broken'] ) ) {
+					$store['broken'] = file_put_contents( $store['file'], '{' );
+				}
+				usleep( (int) ( $seconds * 1e6 ) );
+			}
+		);
+		$services      = $this->services( $drain );
+		$job           = self::in_maintenance( $services );
+		$store['file'] = $this->directory . '/jobs/' . $job->id . '/job.json';
+		self::assertFileExists( $store['file'] );
+		$after = $services['runner']->tick( 5.0 )->job;
+		self::assertNotNull( $after );
+		self::assertSame( 1, $store['broken'] ?? null, 'The document was broken in the wait.' );
+		self::assertFileDoesNotExist( $services['site'] . '/.maintenance', 'The site left maintenance at once.' );
+		self::assertSame( JobState::Running, $after->state, $after->error?->message ?? '' );
+		self::assertSame( 1, $after->data['database_exchange_failures'] ?? null );
+		self::assertSame( 'live-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
+		$errors = array_values( array_filter( $services['jobs']->log( $after )->read( 50 ), static fn ( array $entry ): bool => 'error' === $entry['level'] ) );
+		self::assertSame( 'database_exchange_lapsed', $errors[0]['context']['code'] ?? null, (string) json_encode( $errors ) );
+		self::assertSame( 'The job could not be read when this request was to renew the maintenance for the database exchange: it ends without the exchange, and the site leaves maintenance.', $errors[0]['message'] ?? null );
+		// The runner saved the job again, and after its back-off the next attempt runs.
+		$services['clock']->seconds = $after->not_before + 1;
+		$applied                    = self::advance( $services['runner'], $after );
+		self::assertSame( JobState::Succeeded, $applied->state, $applied->error?->message ?? '' );
+		self::assertSame( 'snapshot-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
+	}
+
+	public function test_a_job_that_cannot_be_read_at_the_first_renewal_ends_the_attempt_counted_and_the_site_leaves_maintenance_at_once(): void {
+		$this->mysql_only();
+		// The same at the attempt's first renewal, between the runner's reading of the job and the
+		// step's own: the attempt is counted and leaves its maintenance as at any later renewal.
+		$store         = new \ArrayObject();
+		$services      = $this->services(
+			admitted: static function ( string $id ) use ( $store ): bool {
+				if ( isset( $store['file'] ) && ! isset( $store['broken'] ) ) {
+					$store['broken'] = file_put_contents( $store['file'], '{' );
+				}
+				return true;
+			}
+		);
+		$job           = self::in_maintenance( $services );
+		$store['file'] = $this->directory . '/jobs/' . $job->id . '/job.json';
+		$after         = $services['runner']->tick( 5.0 )->job;
+		self::assertNotNull( $after );
+		self::assertSame( 1, $store['broken'] ?? null, 'The document was broken before the first renewal.' );
+		self::assertFileDoesNotExist( $services['site'] . '/.maintenance', 'The site left maintenance at once.' );
+		self::assertSame( JobState::Running, $after->state, $after->error?->message ?? '' );
+		self::assertSame( 1, $after->data['database_exchange_failures'] ?? null, 'The attempt was counted.' );
+		self::assertArrayNotHasKey( 'database_maintenance', $after->data, 'The attempt left its maintenance.' );
+		$errors = array_values( array_filter( $services['jobs']->log( $after )->read( 50 ), static fn ( array $entry ): bool => 'error' === $entry['level'] ) );
+		self::assertSame( 'The job could not be read when this request was to renew the maintenance for the database exchange: it ends without the exchange, and the site leaves maintenance.', $errors[0]['message'] ?? null, (string) json_encode( $errors ) );
+		$services['clock']->seconds = $after->not_before + 1;
+		$applied                    = self::advance( $services['runner'], $after );
+		self::assertSame( JobState::Succeeded, $applied->state, $applied->error?->message ?? '' );
+	}
+
 	public function test_a_request_that_boots_in_a_lapse_while_the_write_barrier_stands_reads_only_the_restored_generation(): void {
 		$this->mysql_only();
 		// The plugin takes no look at the marker after the RENAME. A request that boots after the

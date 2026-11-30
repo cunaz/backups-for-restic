@@ -1371,16 +1371,15 @@ final readonly class DatabaseChanges implements StepProvider {
 		// Where a renewal comes too late, as after a hold-up of this request for longer than the
 		// window, requests may have booted with every plugin meanwhile: the attempt ends there,
 		// without the exchange, and the job tries again.
-		$keep = fn (): bool => $this->kept( $job, $directory, (float) $entered );
-		if ( ! $keep() ) {
-			self::leave( $job );
-			$this->release_own( $job, $directory, (float) $entered );
-			self::counted( $job );
-			DatabaseFailed::raise( 'The maintenance for the database exchange had ended when the request that WordPress started in it was to begin the exchange: it came, or was held up, too late.', [ 'code' => 'database_exchange_lapsed' ] );
-		}
+		$keep      = fn (): bool => $this->kept( $job, $directory, (float) $entered );
 		$attempted = false;
 		$refreshed = false;
 		try {
+			// The first renewal is a step of the attempt as every later one: whatever ends it, the
+			// attempt is counted and leaves its own maintenance (finally).
+			if ( ! $keep() ) {
+				DatabaseFailed::raise( 'The maintenance for the database exchange had ended when the request that WordPress started in it was to begin the exchange: it came, or was held up, too late.', [ 'code' => 'database_exchange_lapsed' ] );
+			}
 			$job->data['database_swapping_at'] = $this->clock->now()[0];
 			// The attempt of this maintenance has begun: another request that the maintenance
 			// admitted ends instead of waiting for the runner (Cron::run()).
@@ -1442,43 +1441,57 @@ final readonly class DatabaseChanges implements StepProvider {
 	 * attempt began in. On hosts where the runner lock does not hold, the process of an attempt
 	 * held up beyond its lease and the back-off would find the marker of the next attempt, which
 	 * links the same private file, holding the site: it ends there, and neither renews that marker
-	 * nor takes the next attempt's maintenance for its own.
+	 * nor takes the next attempt's maintenance for its own. Where the job's document cannot be
+	 * read, nothing says which entry holds the marker: the attempt ends there too, and the marker
+	 * goes when it leaves (release_own()). Until 2026-11-30 that case said that another attempt
+	 * had taken over, and the marker stayed until the window ended.
 	 *
 	 * @param Job    $job Database apply or undo.
 	 * @param string $directory Private job directory.
 	 * @param float  $entered The entry that the attempt began in.
 	 * @return bool Whether the marker held the site without a gap until this renewal.
-	 * @throws DatabaseFailed With the code database_exchange_lapsed where another attempt's maintenance holds the site.
+	 * @throws DatabaseFailed With the code database_exchange_lapsed where another attempt's maintenance holds the site, or where the job cannot be read.
 	 */
 	private function kept( Job $job, string $directory, float $entered ): bool {
-		if ( ! $this->ours( $job->id, $entered ) ) {
+		$stored = $this->jobs->get( $job->id );
+		if ( null === $stored ) {
+			DatabaseFailed::raise( 'The job could not be read when this request was to renew the maintenance for the database exchange: it ends without the exchange, and the site leaves maintenance.', [ 'code' => 'database_exchange_lapsed' ] );
+		}
+		if ( ! self::entered_in( $stored, $entered ) ) {
 			DatabaseFailed::raise( 'Another attempt of the database exchange took the site into maintenance while this request was held up: it ends without the exchange.', [ 'code' => 'database_exchange_lapsed' ] );
 		}
 		return $this->maintenance->renews( $job->id, $directory, self::WINDOW );
 	}
 
 	/**
-	 * Whether the job's maintenance, as stored now, is the given entry.
+	 * Whether the job's maintenance, as the given document of it holds it, is the given entry. An
+	 * entry made at an exact second comes back from the document as an integer.
 	 *
-	 * @param string $id Job ID.
-	 * @param float  $entered Entry.
+	 * @param Job   $stored The job as stored.
+	 * @param float $entered Entry.
 	 * @return bool Whether it is.
 	 */
-	private function ours( string $id, float $entered ): bool {
-		$stored = $this->jobs->get( $id )?->data['database_maintenance'] ?? null;
-		return ( is_float( $stored ) || is_int( $stored ) ) && (float) $stored === $entered;
+	private static function entered_in( Job $stored, float $entered ): bool {
+		$recorded = $stored->data['database_maintenance'] ?? null;
+		return ( is_float( $recorded ) || is_int( $recorded ) ) && (float) $recorded === $entered;
 	}
 
 	/**
-	 * Releases the marker of the job's maintenance where it is still the entry that the attempt
-	 * began in; another attempt's marker stays.
+	 * Releases the marker of the job's maintenance unless the job's document names another entry
+	 * than the one that the attempt began in: another attempt's marker stays. Where the document
+	 * cannot be read, it names none, and the marker goes: on one server the runner lock keeps
+	 * every other attempt of the job out, and on a host where it does not hold, another attempt's
+	 * next step finds the marker gone and ends, or, past its last step, exchanges with the site
+	 * out of maintenance, which is harmless where no persistent object cache is in use, the only
+	 * sites where the plugin exchanges (ADR 0043).
 	 *
 	 * @param Job    $job Database apply or undo.
 	 * @param string $directory Private job directory.
 	 * @param float  $entered The entry that the attempt began in.
 	 */
 	private function release_own( Job $job, string $directory, float $entered ): void {
-		if ( $this->ours( $job->id, $entered ) ) {
+		$stored = $this->jobs->get( $job->id );
+		if ( null === $stored || self::entered_in( $stored, $entered ) ) {
 			$this->maintenance->release( $job->id, $directory );
 		}
 	}
