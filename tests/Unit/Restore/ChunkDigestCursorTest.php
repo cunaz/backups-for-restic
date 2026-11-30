@@ -16,13 +16,19 @@ use PHPUnit\Framework\TestCase;
  */
 final class ChunkDigestCursorTest extends TestCase {
 
+	/**
+	 * The block of the documented format, written out: a sealed review of another version holds
+	 * digests over blocks of this size, so a changed ChunkDigest::BLOCK must fail these tests.
+	 */
+	private const int MEBIBYTE = 1048576;
+
 	private string $directory;
 	private string $path;
 
 	protected function setUp(): void {
 		$this->directory = TempDir::create( 'chunk-cursor' );
 		$this->path      = $this->directory . '/file';
-		file_put_contents( $this->path, str_repeat( 'a', ChunkDigest::BLOCK ) . str_repeat( 'b', ChunkDigest::BLOCK ) . 'end' );
+		file_put_contents( $this->path, str_repeat( 'a', self::MEBIBYTE ) . str_repeat( 'b', self::MEBIBYTE ) . 'end' );
 	}
 
 	protected function tearDown(): void {
@@ -32,7 +38,7 @@ final class ChunkDigestCursorTest extends TestCase {
 	/** The documented digest: a chain over the length and the SHA-256 of each block of 1 MiB. */
 	private static function documented( string $content ): string {
 		$chain = hash( 'sha256', "backups-for-restic file v1\0" . strlen( $content ) );
-		foreach ( str_split( $content, ChunkDigest::BLOCK ) as $block ) {
+		foreach ( str_split( $content, self::MEBIBYTE ) as $block ) {
 			$chain = hash( 'sha256', $chain . pack( 'N', strlen( $block ) ) . hash( 'sha256', $block, true ) );
 		}
 		return 'c1:' . $chain;
@@ -41,7 +47,7 @@ final class ChunkDigestCursorTest extends TestCase {
 	public function test_the_digest_is_the_documented_chain_over_blocks_of_one_mebibyte(): void {
 		$cursor = [];
 		self::assertSame( self::documented( (string) file_get_contents( $this->path ) ), ChunkDigest::advance( $this->path, INF, $cursor ) );
-		self::assertSame( 2 * ChunkDigest::BLOCK + 3, $cursor['offset'] );
+		self::assertSame( 2 * self::MEBIBYTE + 3, $cursor['offset'] );
 	}
 
 	public function test_a_file_that_grew_in_place_after_its_verification_is_read_to_its_new_end(): void {
