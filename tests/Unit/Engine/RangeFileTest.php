@@ -292,6 +292,18 @@ final class RangeFileTest extends TestCase {
 		self::assertFileDoesNotExist( $this->path );
 	}
 
+	/**
+	 * The room of a range: twice its length, a 64th of it and a page and a byte for the framing,
+	 * up to the largest length whose room is a figure; above it the largest figure.
+	 */
+	public function test_the_room_of_a_range_is_twice_its_length_and_its_framing_up_to_the_largest_figure(): void {
+		self::assertSame( 2 * 1000 + 15 + 4097, RangeFile::room( 1000 ) );
+		$largest = intdiv( PHP_INT_MAX - 4097, 3 );
+		self::assertSame( 2 * $largest + intdiv( $largest, 64 ) + 4097, RangeFile::room( $largest ) );
+		self::assertSame( PHP_INT_MAX, RangeFile::room( $largest + 1 ) );
+		self::assertSame( PHP_INT_MAX, RangeFile::room( PHP_INT_MAX ) );
+	}
+
 	public function test_no_free_space_at_all_is_a_refusal_and_without_a_figure_the_host_is_asked(): void {
 		$none = new RangeFile( $this->path, static fn (): float => 0.0 );
 		self::assert_refused( fn () => $none->load( $this->backend, $this->pack_name(), 0, 1 ), 'The private working directory has no free space for the next range of the pack.' );
