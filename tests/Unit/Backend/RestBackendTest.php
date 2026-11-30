@@ -296,6 +296,19 @@ final class RestBackendTest extends TestCase {
 			self::assertSame( $bytes, file_get_contents( $file ) );
 			self::assertSame( str_repeat( 'r', 15904 ), $backend->load( ObjectType::Data, self::NAME, 4096 ), 'The rest of the object from an offset.' );
 			self::assertCount( 2, $log );
+			// The unit in any case and space around the value, as HTTP allows them.
+			[ $backend ] = $this->backend( [ new HttpResponse( 206, [ 'content-range' => ' Bytes 4096-4195/20000 ' ], $bytes ), new HttpResponse( 206, [ 'content-range' => 'BYTES 4096-4195/*' ], $bytes ) ] );
+			$backend->load_to_file( ObjectType::Data, self::NAME, 4096, 100, $file );
+			self::assertSame( $bytes, $backend->load( ObjectType::Data, self::NAME, 4096, 100 ) );
+			// What a long header names is kept in the context, printable and cut to 80 characters.
+			$long        = "bytes 1-2/\x01" . str_repeat( '9', 100 );
+			[ $backend ] = $this->backend( [ new HttpResponse( 206, [ 'content-range' => $long ], $bytes ) ] );
+			try {
+				$backend->load( ObjectType::Data, self::NAME, 4096, 100 );
+				self::fail( 'A header that names no range of the request is refused.' );
+			} catch ( BackendException $error ) {
+				self::assertSame( 'bytes 1-2/' . str_repeat( '9', 70 ), $error->context()['received'] ?? null );
+			}
 		} finally {
 			\BackupsForRestic\Tests\Support\TempDir::remove( $directory );
 		}
