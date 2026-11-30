@@ -439,22 +439,55 @@ final class RestBackendTest extends TestCase {
 		}
 	}
 
+	/**
+	 * A download that is tried again goes to the client with the same private file each time: an
+	 * attempt that the server answered with an error, and one that wrote part of an answer before
+	 * the connection broke, are each followed by another, and the file holds the last answer
+	 * alone. Emptying the file before an attempt is the client's part (HttpClient::request(),
+	 * WpHttpClientTest); the client here empties it as a client must, then writes.
+	 */
 	public function test_a_retried_range_download_holds_only_the_bytes_of_the_last_attempt(): void {
 		$directory = \BackupsForRestic\Tests\Support\TempDir::create( 'range-download' );
 		try {
-			$file              = self::range_file( $directory );
-			$attempts          = [];
-			[ $backend, $log ] = $this->backend(
-				[ new HttpResponse( 503, [], str_repeat( 'failed', 100 ) ), new BackendException( 'Connection reset.' ), new HttpResponse( 206, [], 'range' ) ],
-				'user',
-				static function ( string $written ) use ( &$attempts ): void {
-					$attempts[] = (string) file_get_contents( $written );
+			$file    = self::range_file( $directory );
+			$client  = new class() implements HttpClient {
+				/** @var list<array{string|null, string}> The file of each attempt, and what it held when the attempt ended. */
+				public array $attempts = [];
+
+				public function request( string $method, string $url, array $headers = [], string $body = '', int $limit = 0, ?string $file = null ): HttpResponse {
+					TestCase::assertNotNull( $file );
+					// As a client must: the file emptied before the answer is written into it.
+					$handle = fopen( $file, 'r+b' );
+					TestCase::assertNotFalse( $handle );
+					TestCase::assertTrue( ftruncate( $handle, 0 ) );
+					$attempt = count( $this->attempts );
+					$written = match ( $attempt ) {
+						0       => str_repeat( 'failed', 100 ),
+						1       => 'ran',
+						default => 'range',
+					};
+					fwrite( $handle, $written );
+					fclose( $handle );
+					$this->attempts[] = [ $file, (string) file_get_contents( $file ) ];
+					return match ( $attempt ) {
+						0       => new HttpResponse( 503, [], '' ),
+						1       => throw new BackendException( 'Connection reset.' ),
+						default => new HttpResponse( 206, [], '' ),
+					};
 				}
-			);
+			};
+			$backend = new RestBackend( $client, 'https://repo.example.com/site/', 'user', 'secret', 'test-agent', sleep: static function ( int $ms ): void {} );
 			$backend->load_to_file( ObjectType::Data, self::NAME, 10, 5, $file );
 			self::assertSame( 'range', file_get_contents( $file ) );
-			self::assertSame( [ str_repeat( 'failed', 100 ), 'range' ], $attempts, 'Each answer was written into the emptied file.' );
-			self::assertCount( 3, $log );
+			self::assertSame(
+				[
+					[ $file, str_repeat( 'failed', 100 ) ],
+					[ $file, 'ran' ],
+					[ $file, 'range' ],
+				],
+				$client->attempts,
+				'Three attempts with the same file: an error answer, part of an answer, the answer.'
+			);
 		} finally {
 			\BackupsForRestic\Tests\Support\TempDir::remove( $directory );
 		}
