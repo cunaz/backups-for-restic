@@ -966,16 +966,20 @@ final class RestRoutes {
 	/**
 	 * What the review of a database apply answers for the restore that a refused confirmation
 	 * names, where it refuses that restore: the confirmation of a restore that cannot be reviewed
-	 * says what is the case, as the review route does.
+	 * says what is the case, as the review route does. A review that fails is answered as the
+	 * review route answers it (database_failure()); until 2026-11-30 such a failure was answered
+	 * with the code of its class, as the review route was until 2026-11-28.
 	 *
 	 * @param \WP_REST_Request<array<string, mixed>> $request Request.
-	 * @return \WP_Error|null The review's refusal, or null where the review accepts the restore.
+	 * @return \WP_Error|null The review's refusal or failure, or null where the review accepts the restore.
 	 */
 	private function unreviewable( \WP_REST_Request $request ): ?\WP_Error {
 		try {
 			$this->container->database_changes()->preview( Decoded::string( $request->get_url_params()['id'] ?? null ), get_current_user_id() );
 		} catch ( InvalidArgument | JobConflict $refused ) {
 			return $this->plan_error( $refused );
+		} catch ( PluginException $failure ) {
+			return $this->database_failure( $failure );
 		}
 		return null;
 	}

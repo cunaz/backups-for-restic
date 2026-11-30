@@ -576,6 +576,69 @@ final class RestoreJobTest extends TestCase {
 		self::assertSame( 200, $status, $raw );
 	}
 
+	/**
+	 * A confirmation without the digest and token of a review is answered with what the review
+	 * says of its restore (RestRoutes::unreviewable()); where that review fails, as for a staged
+	 * manifest that cannot be read, with the answer of a failed review. Before, only a refusal was
+	 * answered there, and that failure got the code of its class, `repository_damaged`, whose texts
+	 * advise a check of the repository, as the review route did before main's discard follow-up.
+	 *
+	 * @param string $restore Restore job ID.
+	 */
+	#[Depends( 'test_a_database_preview_verifies_the_dump_and_removes_its_private_tables' )]
+	public function test_a_confirmation_without_a_review_whose_review_fails_answers_as_the_failed_review( string $restore ): void {
+		$report = json_decode( (string) file_get_contents( TestSite::private_dir() . '/restores/' . $restore . '/database-preview.json' ), true, flags: JSON_THROW_ON_ERROR );
+		$staged = TestSite::private_dir() . '/restores/' . $restore . '/files' . $report['source_directory'] . '/manifest.json';
+		$saved  = (string) file_get_contents( $staged );
+		try {
+			self::assertNotFalse( file_put_contents( $staged, '{' ) );
+			$answer = self::uncaught_or_answered(
+				'$confirm = new WP_REST_Request( "POST", "/backups-for-restic/v1/restores/" . $arguments[0] . "/database/apply" );
+				$confirm->set_header( "content-type", "application/json" );
+				$confirm->set_body( wp_json_encode( [ "reviewed" => true, "site_url" => home_url() ] ) );',
+				'$confirm',
+				[ $restore ]
+			);
+			self::assertSame( [ 500, 'backups_for_restic_database_review_failed' ], [ $answer[0], $answer[1] ], $answer[2] );
+			self::assertStringContainsString( 'Nothing recorded what failed: a review has no job and no log.', $answer[2] );
+		} finally {
+			file_put_contents( $staged, $saved );
+		}
+		[ $status, , $raw ] = TestSite::api( 'POST', '/restores/' . $restore . '/database/plan' );
+		self::assertSame( 200, $status, $raw );
+	}
+
+	/**
+	 * Runs one REST request in a request of the test site, after the given set-up, and answers
+	 * its status, code and texts, or what escaped the route uncaught.
+	 *
+	 * @param string       $setup PHP that defines the request in the variable named next.
+	 * @param string       $variable That variable, with its dollar sign.
+	 * @param list<string> $arguments Arguments of the script.
+	 * @param string       $after PHP that runs after the request, whatever its outcome.
+	 * @return array{0:int,1:string|null,2:string} Status (0 for an uncaught failure), code and texts.
+	 */
+	private static function uncaught_or_answered( string $setup, string $variable, array $arguments, string $after = '' ): array {
+		$output = TestSite::php(
+			'wp_set_current_user( 1 );
+			' . $setup . '
+			try {
+				$response = rest_do_request( ' . $variable . ' );
+				$data     = $response->get_data();
+				$answer   = [ $response->get_status(), $data["code"] ?? null, ( $data["message"] ?? "" ) . " " . ( $data["data"]["hint"] ?? "" ) ];
+			} catch ( Throwable $uncaught ) {
+				$answer = [ 0, null, "uncaught " . get_class( $uncaught ) . ": " . $uncaught->getMessage() ];
+			} finally {
+				' . $after . '
+			}
+			echo "\n", wp_json_encode( $answer );',
+			$arguments
+		);
+		$answer = json_decode( TestSite::last_line( $output ), true, flags: JSON_THROW_ON_ERROR );
+		self::assertIsArray( $answer, $output );
+		return [ (int) $answer[0], is_string( $answer[1] ) ? $answer[1] : null, (string) $answer[2] ];
+	}
+
 	#[Depends( 'test_a_backup_for_the_restore' )]
 	public function test_a_schedule_slot_waits_while_a_restore_is_active( string $snapshot ): void {
 		TestSite::idle( 600 );
