@@ -262,7 +262,8 @@ All notable changes are documented here. The format follows
   authentication; a request that the filter points away from the site's `wp-cron.php` is not
   sent, and none follows a redirect. A request counts from the moment at which it began, and
   only where `wp-cron.php` ran its tick or heartbeat, which needs WordPress's lock of WP-Cron to
-  hold its key. The entry into maintenance asks once whether the site requests itself,
+  hold its key; a review's probe, which runs nothing, counts by its own key without that lock,
+  once and within a minute of its sending. The entry into maintenance asks once whether the site requests itself,
   saves the key of the request that it sends with the job before the request goes, so that a
   tick that dies after the sending is counted and tried again, keeps that key in a record of its
   own, whatever the plugin sends or what arrives after it, and where that request could not be
