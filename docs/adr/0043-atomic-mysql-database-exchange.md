@@ -246,13 +246,21 @@ once (`ExchangeSite::$driver`, since 2026-11-28), not where it hopes for one:
   one of the plugin's own requests to the site's `wp-cron.php` arrived after the job was
   confirmed, and none that it sent, or was to send, went missing since. The plugin keeps the key
   of the last request that it sent (`SelfRequests`), and a request to `wp-cron.php` that carries
-  that key records its arrival as it boots, before `wp-cron.php` looks at WordPress's lock and
-  before anything in it sends the next one (`Cron::note_chain()`), so an import that the chain
-  drives shows it with every tick. The arrival is the time at which the request began
-  (`REQUEST_TIME_FLOAT`), the same wherever the plugin notes it, and the first record of a key
-  stays. The request whose tick decides counts by the same comparison with the confirmation as
-  every other: one that began before the job was confirmed waits one tick, whose chain brings
-  the next. Until 2026-11-30 the record took the moment at which the plugin noted the request, at
+  that key records its arrival when its tick or heartbeat begins, before anything in it sends the
+  next one (`Cron::note_chain()`), so an import that the chain drives shows it with every tick.
+  `wp-cron.php` runs the plugin's events only while WordPress's lock holds the request's key, so
+  a request from outside that carries a key counts only while the lock holds it; docs/03 says
+  who can know a key and what that allows. The arrival is the time at which the request began
+  (`REQUEST_TIME_FLOAT`, or `REQUEST_TIME` in whole seconds, which is never later, where PHP gives
+  no other; none where it gives neither, since an unknown start proves nothing), the same at the
+  heartbeat and at the tick, and the first record of a key stays. The request whose tick decides
+  counts by the same comparison with the confirmation as every other: one that began before the
+  job was confirmed makes the job wait one tick for the next request, as the one that the
+  confirmation sent. A version of 2026-11-30 noted every request as it booted, before
+  `wp-cron.php` looked at the lock, so that a request from outside with the key of the plugin's
+  last request counted whatever the lock held, for as long as that key was the last one sent, and
+  it took the moment of the note where PHP gave no start. Until 2026-11-30 the record took the
+  moment at which the plugin noted the request, at
   its heartbeat and again at its tick, later still after another plugin's event, so a request
   that began before a confirmation could count as one that arrived after it. One consequence, on
   the safe side: a miss that another process records while such a request boots counts as later
@@ -289,10 +297,24 @@ The entry into maintenance asks once whether the site requests itself (`Exchange
 and its driver and the request that it sends rest on that answer. It sends the request that the
 site sends to itself (`ExchangeSite::$chain`, `Cron::chain()`) where the site requests itself,
 whatever the driver, once: it takes the request's key first, saves it with the job and the entry
-(`database_chain`), writes its line in the log, and then sends the request, so that the request
+(`database_chain`), writes its line in the log, and then sends the request, keeping its key in a
+record of its own that no other request writes (`SelfRequests::entry_sent()`), so that the request
 finds the marker and the entry, and the job knows the request by its key also where the tick dies
-after the sending. No other tick sends one while the site is in maintenance (`Cron::tick()`), and
-the command sends none. It covers the page that is closed in the second after its tick entered
+after the sending. Its arrival is recorded there when its tick begins, whatever the key
+of the plugin's last request is by then and whatever arrives after it, and whether it came is
+known from that record alone (`Cron::missed()`). While the job is at its exchange, waiting with
+the site up, in maintenance or exchanging, the plugin sends no other request to the site itself,
+whoever asks for one, the routes that send one, a tick or a review's probe (`Cron::chain()`), and
+records nothing for it: another request would take WordPress's lock, and the entry's request would run
+nothing. What is left: a sender that is past that check in the same milliseconds as the entry and
+takes the lock after it; the entry's request then runs nothing, the other one, which boots in the
+maintenance, runs the attempt in its place, and where that one does not come either, the job ends
+as unadmitted. The command sends none. A version of 2026-11-30 compared the arrival of the entry's
+request with the plugin's last key alone: a request sent between the entry's and its arrival kept
+it from being recorded, and a later arrival of another key made it count as missing, so that a
+request that came and began nothing ended the job as unadmitted instead of being counted and tried
+again; and only a tick's own chain was held back, and only in maintenance. It covers the page that
+is closed in the second after its tick entered
 maintenance and the command that is not run again. A request that the filter points away from this
 site's `wp-cron.php`, or that WordPress answers with an error, as one that a filter refused or a
 connection that failed with the streams transport, is not sent and is recorded as one that did not
@@ -338,8 +360,9 @@ after five seconds, and it ends with the window. A heartbeat whose tick left the
 maintenance for an exchange ends there: its notifier, the expiry of staging and the cleanup of
 previews, which would take the runner again and keep its session open, wait for the next
 heartbeat; before the tick they would hold up the job, and the notifier would report the state
-from before it. The attempt saves that it began right after its first renewal (`database_admitted`,
-and the job's `exchange` reads `exchanging`); every other admitted request then ends at once: the
+from before it. The attempt saves that it began before its first renewal (`database_admitted`,
+and the job's `exchange` reads `exchanging`), so that every step that can touch the marker belongs
+to a recorded attempt; every other admitted request then ends at once: the
 page's next tick, or the request that the site sent to itself where the page's tick won the
 runner, or a second run of the command, which says so. Their sessions end within the wait's grace
 or a moment after it, and none of them is an attempt; the page then polls at its normal pace.
@@ -351,7 +374,10 @@ is recorded as committed and not counted, and the job tries again from a new ent
 wait have everything from before it behind them. The chain of renewals that one process made and
 checked is then all that an exchange rests on: a process stopped between the `touch()` of its
 renewal and its second reading of the clock leaves a fresh marker and no record of the lapse
-(`FileMaintenance::renews()`). Until 2026-11-30 a later admitted request began an attempt of its
+(`FileMaintenance::renews()`), also in its first renewal, which comes after the attempt's save. A
+version of 2026-11-30 saved the attempt after its first renewal, so that a process stopped there
+left no begun attempt, and the next admitted request exchanged in that maintenance. Until
+2026-11-30 a later admitted request began an attempt of its
 own in that maintenance, whose grace ran from the entry, not from the late renewal, so a request
 that passed WordPress's maintenance check in the last moment of the unrecorded lapse and had not
 connected yet was not waited for. On one server the rule only ever meets an attempt whose process
@@ -386,19 +412,31 @@ open until the exchange has run, or that `wp backups-for-restic tick --until-idl
 terminal, which runs the job up to its exchange, and `wp backups-for-restic tick` again when it
 says so (`requests_itself`: false where chaining is off or the last request that the plugin sent,
 or was to send, did not come; null where none arrived in the last day). Where nothing is known,
-an applicable review sends such a request itself and looks for it for up to two seconds once it is
-made (`Cron::ask()`, `Cron::asked()`): on a site that runs WP-Cron from a cron service
+an applicable review sends a probe and looks for it for up to two seconds once it is made
+(`Cron::ask()`, `Cron::asked()`): on a site that runs WP-Cron from a cron service
 (`DISABLE_WP_CRON`), where WordPress never spawns, a site that requests itself is then known as one
-between jobs too. That request runs WordPress's due events once, as a tick's chain does. A review
-that refuses the change sends none: it leads to no exchange. Where the review sees nothing come
-within its look, the reviews of the next hour send none and wait for none, and say that nothing is
-known (`SelfRequests::asked()`), until one of the plugin's requests arrives; and WordPress's lock
-is released where it still holds the review's key, as after a request that WordPress refused,
-since it would keep WordPress's spawn and a cron service's request to `wp-cron.php` from running
-anything for a minute. No miss is recorded: the request still counts where it comes later, since
-its arrival is noted as it boots, before `wp-cron.php` looks at the lock. Until 2026-11-30 every
-review on a host that drops such requests sent one and waited its two seconds again, and each left
-the lock at its key for a minute. The page no longer says that the tab only speeds the job up; in a
+between jobs too. The probe goes by the route of every request of the plugin's, but schedules no
+event and leaves WordPress's lock alone: `wp-cron.php` boots WordPress and the plugin, which notes
+the probe's arrival as it boots (`Cron::register()`), and returns at its lock, running nothing. Its
+key and its record are its own (`SelfRequests::probe()`, `SelfRequests::probed()`), apart from the
+plugin's last key: it counts where `doing_wp_cron` is exactly its key, once, and only within a
+minute of its sending, at the time at which its request began. A review that refuses the change
+sends none, since it leads to no exchange, and no review sends one while a job is at its exchange.
+The review
+notes that it asked before the probe goes (`SelfRequests::asked()`), so that a review in the same
+moment finds the note and sends none; what is left is a window of milliseconds between a review's
+look at the note and its own, in which a second review sends a second probe and waits for it too,
+for which no lock is taken. Where the review sees nothing come within its look, the reviews of the
+next hour send none and wait for none, and say that nothing is known, until a request of the
+plugin's arrives. No miss is recorded: the probe still counts where it comes within its minute. A
+probe that the filter points away or that WordPress refuses counts as a request that did not come,
+as every request of the plugin's, and leaves no note. Until 2026-11-30 every review on a host that
+drops such requests sent one and waited its two seconds again, and each left WordPress's lock at
+its key for a minute. A version of 2026-11-30 sent the request of a tick, which scheduled the
+plugin's tick event and took the lock, and released the lock after a look that saw nothing: on
+WordPress 6.9 and later WordPress spawned again for that event at the end of the review's own
+request, so the lock was held for a minute in which a cron service's request ran nothing. The page
+no longer says that the tab only speeds the job up; in a
 tab that carries the job's token it says so again while the job runs, and goes back to that once the
 job's answer says that the site requests itself. A job that ends with `database_exchange_unadmitted`
 while chaining is on, where the request that its entry sent did not arrive, whatever else arrived
@@ -1677,5 +1715,20 @@ the marker is gone; a heartbeat whose tick entered maintenance, with a notifier 
 which leaves the runner to the request that runs the exchange; and a review where nothing is known
 of the site's requests to itself, which sends one. The browser test shows the tab's advice going
 back once the site is known to request itself.
+
+After the fifth reviews of pull request 74 the MySQL tests also cover an admitted request stopped
+right after a late `touch()` in its first renewal, whose attempt the next admitted request finds
+begun and ends as a counted lapse. Unit tests cover the probe's record (counted once, as sent,
+within a minute), the entry's own record whatever the plugin sent before its arrival or what
+arrived after it, a probe or an entry's request that was not sent, the start of a request where
+PHP gives only its second or nothing, and the request that follows no redirect. On a real
+WordPress the integration suite shows three reviews on a host that drops the site's requests to
+itself, as installed and with `DISABLE_WP_CRON`, whose probe never holds WordPress's lock nor
+schedules an event, so that a cron service's request right after the first runs what is due;
+requests from outside with the probe's key to other files, padded, older, twice and a minute late;
+two reviews in the same moment, of which the second sends nothing; the keys of the confirmation's
+and of the entry's request replayed after WordPress's lock moved on, which count for nothing; and
+an entry whose request is on its way, while nothing else is sent, and which comes late and begins
+nothing while another key arrives after it, counted and tried again.
 
 The server behavior is described in the MySQL manual. [RENAME TABLE](https://dev.mysql.com/doc/refman/8.4/en/rename-table.html), [LOCK TABLES](https://dev.mysql.com/doc/refman/8.4/en/lock-tables.html), [atomic DDL](https://dev.mysql.com/doc/refman/8.4/en/atomic-ddl.html).
