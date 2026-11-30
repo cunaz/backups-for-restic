@@ -3063,6 +3063,9 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertSame( JobState::Failed, $stopped->state );
 		self::assertSame( 'database_exchange_changed', $stopped->error?->code );
 		self::assertFileDoesNotExist( $services['site'] . '/.maintenance' );
+		// A marker that the cleanup removed would leave no file either: the log says that the site
+		// never went into maintenance for the exchange.
+		self::assertNotContains( 'The site is in maintenance; the database exchange waits for a request that WordPress starts in it, which loads only this plugin.', array_column( $services['jobs']->log( $stopped )->read( 50 ), 'message' ), 'The site never went into maintenance for it.' );
 		self::assertSame( 'live-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
 	}
 
