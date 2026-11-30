@@ -682,7 +682,10 @@ final class DatabaseExchangeRequestTest extends TestCase {
 		$plugins = TestSite::root() . '/wp-content/plugins';
 		$copy    = TempDir::create( 'plugin-copy' );
 		try {
-			exec( 'git -C ' . escapeshellarg( dirname( __DIR__, 2 ) ) . ' archive HEAD backups-for-restic.php src | tar -x -C ' . escapeshellarg( $copy ), $output, $status );
+			// Copies of the installation under test, with whatever its main file and its sources hold
+			// now. Before, they came from the repository's last commit, which can differ from it.
+			$installed = $plugins . '/' . dirname( TestSite::PLUGIN );
+			exec( 'cp -RL ' . escapeshellarg( $installed . '/' . basename( TestSite::PLUGIN ) ) . ' ' . escapeshellarg( $installed . '/src' ) . ' ' . escapeshellarg( $copy ), $output, $status );
 			self::assertSame( 0, $status, implode( "\n", $output ) );
 			foreach ( [ dirname( self::COPY ), dirname( self::RENAMED ) ] as $folder ) {
 				exec( 'cp -R ' . escapeshellarg( $copy ) . ' ' . escapeshellarg( $plugins . '/' . $folder ), $output, $status );
