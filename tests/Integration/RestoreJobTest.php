@@ -609,16 +609,18 @@ final class RestoreJobTest extends TestCase {
 	}
 
 	/**
-	 * Where nothing is known of the site's requests to itself, the review asks the site with a
-	 * request of its own, which reads the jobs to find the active one; that reading fails as the
-	 * review's own can, here for a jobs directory that is a link, which the store refuses to list,
-	 * and the review answers as a failed review. Before, that request was asked for before the
-	 * review's own failures were answered, and the failure got the code of its class, `environment`.
+	 * A review whose jobs cannot be listed, here for a jobs directory that is a link, which the
+	 * store refuses to list, where nothing is known of the site's requests to itself: the review's
+	 * own preview lists the jobs that may hold the database first and fails there, and the review
+	 * answers as a failed review. The probe that such a review sends comes after the preview, and
+	 * sends nothing where the jobs cannot be read (Cron::ask()). Before, the review asked the site
+	 * first, outside its own handling of failures, and the failure got the code of its class,
+	 * `environment`.
 	 *
 	 * @param string $restore Restore job ID.
 	 */
 	#[Depends( 'test_a_database_preview_verifies_the_dump_and_removes_its_private_tables' )]
-	public function test_a_review_that_cannot_read_the_jobs_to_ask_the_site_answers_as_a_failed_review( string $restore ): void {
+	public function test_a_review_whose_jobs_cannot_be_listed_answers_as_a_failed_review( string $restore ): void {
 		[ , $settings ] = TestSite::api( 'GET', '/settings' );
 		$chaining       = (string) ( $settings['values']['advanced.loopback_chaining'] ?? 'auto' );
 		$jobs           = TestSite::private_dir() . '/jobs';
