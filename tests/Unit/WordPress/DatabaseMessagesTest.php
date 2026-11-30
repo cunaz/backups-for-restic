@@ -47,6 +47,18 @@ final class DatabaseMessagesTest extends TestCase {
 	}
 
 	#[RunInSeparateProcess]
+	public function test_a_lapsed_exchange_points_to_the_jobs_log_and_names_a_slow_host_as_one_cause_among_others(): void {
+		// The code ends an attempt as lapsed where its request stopped or was held up, and where the
+		// job's record could not be read at a renewal. Before, the hint named the host alone.
+		require_once dirname( __DIR__, 2 ) . '/Fixtures/WordPress/translate.php';
+		$hint = Messages::job_error( 'database_exchange_lapsed' )['hint'];
+		self::assertStringStartsWith( 'The job\'s log says why:', $hint );
+		self::assertStringContainsString( 'as on a host that holds up or ends PHP requests', $hint );
+		self::assertStringContainsString( 'the job\'s record could not be read while the site was in maintenance', $hint );
+		self::assertStringNotContainsString( 'Ask the host about it', $hint );
+	}
+
+	#[RunInSeparateProcess]
 	public function test_the_hint_after_no_request_came_names_the_run_up_to_the_exchange_first_and_what_the_plugin_counts_on(): void {
 		// A single tick may not bring the job to its exchange; the run until idle does, and says when
 		// to run the command again. The plugin counts on its own requests to the site itself only.
