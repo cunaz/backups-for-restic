@@ -530,7 +530,7 @@ counted as killed that way. The gate runs that test again.
 | --- | --- | --- | ---: | ---: |
 | Core (`mutation`, `infection.json5.dist`) | `Crypto`, `Format`, `Engine\Forget` and `Database\Restore` without the ten classes whose tests need the database server | `ci.yml` | 89 % | 92 % |
 | Planner (`mutation:planner`) | `Restore\ApplyPlan`, `Restore\SiteLayout` | `ci.yml` | 87 % | 88 % |
-| File restore (`mutation:restore`) | the rest of `src/Restore` | `ci.yml` | 77 % | 81 % |
+| File restore (`mutation:restore`) | the rest of `src/Restore` | `ci.yml` | 89 % | 91 % |
 | File apply jobs (`mutation:apply`) | `src/Jobs/Apply` without its database half: the three `Database*` classes and `ExchangeSite` | `ci.yml` | 94 % | 95 % |
 | ZIP downloads (`mutation:zip`) | `src/Storage/Zip` | `ci.yml` | 83 % | 84 % |
 | Database (`mutation:database`) | all of `Database\Restore` and the database half of `src/Jobs/Apply`, killed by `tests/Unit/Database`, the unit tests of `DatabaseChanges` and `DatabaseReview`, and `tests/Database` against MySQL | `database-mutation.yml` | 80 % | 84 % |
@@ -543,7 +543,8 @@ Every threshold is a floor: the score measured on 2026-11-23 with `main` at `e40
 or for the database gate on 2026-11-26 with one server per process on the same code, rounded
 down, and never above the score over the mutants that every run of the gate killed.
 Pull requests merged after that keep them: a floor may only rise, and the pull request that
-adds the tests raises it. ADR 0024's 90 % is the minimum that the core's covered MSI may never
+adds the tests raises it, as for the apply jobs on 2026-11-27 and file restore on 2026-11-30
+(below). ADR 0024's 90 % is the minimum that the core's covered MSI may never
 fall below, and the goal for the other gates; the core's covered floor is its measured 92 %.
 The planner had a covered threshold of 90 % as well; it scores 88.99 % and has a floor like the
 others until tests raise it. Each gate's suite in `tests/Mutation` holds the unit tests of the
@@ -657,7 +658,7 @@ four cores; its minutes are those of the Infection step.
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Core | 2 | 4,748 | 118 | 360 | 65 | 89.93 % | 92.22 % | 15.4, 15.7 | 92.22 %, 62.9 |
 | Planner | 1 | 749 | 13 | 81 | 2 | 87.45 % | 88.99 % | 1.1 | 88.99 %, 2.4 |
-| File restore | 1 | 3,707 | 178 | 641 | 27 | 77.91 % | 81.84 % | 28.4 | 81.81 %, 71.7 |
+| File restore | 1 | 3,785 | 88 | 328 | 23 | 89.01 % | 91.13 % | 67.6 | – |
 | File apply jobs | 1 | 1,798 | 9 | 85 | 3 | 94.77 % | 95.25 % | 14.0 | 95.25 %, 15.6 |
 | ZIP downloads | 1 | 794 | 15 | 117 | 14 | 83.38 % | 84.98 % | 0.5 | 84.98 %, 1.7 |
 | Database | 2 | 4,278 | 197 | 566, 567 | 9 | 82.16 %, 82.14 % | 86.13 %, 86.11 % | 52.5, 48.5 | 85.98 %, 107.3 |
@@ -670,6 +671,30 @@ code had 1,798 mutants, 75 of them not covered, 274 escaped and 3 timed out: 80.
 84.10 % covered in 27.8 minutes on three threads, and 80.65 % and 84.16 % in CI's run of
 `5308b0b` (27 minutes). The gate takes less time with the tests: a mutant that a test kills
 stops at that test, while an escaped one runs every test that covers it.
+
+The file restore gate was measured again on 2026-11-30, with `main` at `50269dd` and the tests
+of the code that changes live files (`FileChange`, `DiskFilePlan`, `ApplyManifest`, `KeptList`,
+`FileVerification`, `ChunkDigest` and `FileSpace`), fifteen test classes in `tests/Unit/Restore`
+whose names begin with those of the classes, on three threads: its row gives that run, which CI
+has not repeated yet. The floors are those scores rounded down. Before those tests the same code
+had 3,785 mutants, 171 of them not covered, 608 escaped and 23 timed out: 79.42 % and 83.18 %
+covered in 100.6 minutes on three threads. In the seven classes 370 mutants escaped and 106 were
+not covered; 90 and 23 are left. One mutant elsewhere escaped that the run before the tests had
+killed, the `Plus` mutant of `DirectorySpellings::slot()` (line 386): the new tests reach no
+`DirectorySpellings`, and of the suite only the large apply into one wide folder of
+`FileChangesTest` kills it, as it did in three runs of three against that mutant alone. Six of
+the new tests run in a process of their own, where `tests/Fixtures/restore-file-host.php` stands
+in for `function_exists()`, `opcache_invalidate()`, `disk_free_space()` and `time()` as the
+classes of `BackupsForRestic\Restore` call them: a host with and without an opcode cache, one
+that disables `link()` or the free-space probe, a probe that reports what the test says, and a
+worker clock behind the file system's. Four make a change in another process, as another request
+would: PHP keeps the status of the last file that it looked at and what `realpath()` found, and
+a change by another process does not reach them. One needs a folder on another file system than
+the temporary directory's, `/dev/shm`, `/tmp` or `/var/tmp`, to show that a journal there is
+refused. Without coverage the gate's suite took 87.9 s instead of 87.4 s. The apply gate's suite
+holds `tests/Unit/Restore` as well; the new tests reach no class of `src/Jobs/Apply`, so they
+add only to its initial run: with the coverage of that folder its suite took 153.8 s instead of
+146.6 s.
 
 The database gate's figures in this table come from one server that all its processes shared;
 with a server per process the same code scores 80.69 % and 84.59 % ("One server per process",
@@ -686,7 +711,9 @@ included (on `5308b0b` the one in `PlanBuild::apply()` escaped locally and was k
 run; since the tests of `tests/Unit/Jobs/Apply` a report that names its first path again in a
 later tick kills it whatever the run: the lowered claim is read back from its bucket and refused),
 and so were one mutant of `ApplyManifest` between two local runs of the file restore
-gate and one of `DirectorySpellings` (line 304) in CI's. So CI scored 79.31 % and 83.52 % for
+gate (it orders the rows by snapshot path instead of destination; since 2026-11-30 a test of
+two links that a fresh site maps in the other order kills it in every run) and one of
+`DirectorySpellings` (line 304) in CI's. So CI scored 79.31 % and 83.52 % for
 the apply gate and 77.88 % and 81.81 % for file restore, which are also the scores over the
 mutants that every run on the same code killed. On `662c8b1` CI scored the same for the planner,
 ZIP and core gates, 79.37 % and 83.58 % for the apply gate and 77.93 % and 81.86 % for file
@@ -864,9 +891,13 @@ The escaped mutants by class with `main` at `e40ab18`, the work of a later packa
   `Format\Index\IndexSet` 22, `Engine\Forget\Forget` 20, `Crypto\Scrypt` 16,
   `Format\ZstdFrame` 14, `Format\Index\IndexFile` 13 and 53 in fifteen other classes.
 - Planner: `ApplyPlan` 80, `SiteLayout` 1.
-- File restore: `FileChange` 146, `Staging` 97, `DiskFilePlan` 83, `DirectorySpellings` 53,
-  `ApplyManifest` 52, `FileMaintenance` 51, `LiveSpellings` 44, `KeptList` 32, `ChunkDigest` 28,
-  `SnapshotBrowser` 25, `FileVerification` 17, `FileSpace` 11, `StagedRestore` 2.
+- File restore, with `main` at `50269dd` and the tests of 2026-11-30: `Staging` 79,
+  `FileMaintenance` 51, `LiveSpellings` 43, `FileChange` 37, `DirectorySpellings` 37,
+  `SnapshotBrowser` 26, `DiskFilePlan` 20, `KeptList` 10, `ApplyManifest` 8,
+  `FileVerification` 7, `ChunkDigest` 5, `FileSpace` 3, `StagedRestore` 2; no test covers 88
+  more, 23 of them in `FileChange`, `DiskFilePlan`, `ApplyManifest` and `ChunkDigest`. The
+  pull request that added those tests names each mutant of its seven classes that is left with
+  the reason why no test can kill it, or with what a test would need.
 - File apply jobs, with `main` at `3651682` and the tests of `tests/Unit/Jobs/Apply`
   (2026-11-27): `FileChanges` 40, `FilePlans` 22, `PlanBuild` 18, `ApplyJournal` 5. The pull
   request that added those tests names each with the reason why no test can kill it, or with
