@@ -173,7 +173,8 @@ Final-head CI remains the merge gate.
     not exactly the range is refused, a short one, a longer one and the whole object of a server
     that ignores the range alike (`BackendException`), and so are an answer whose
     `Content-Range` names another part of the object (since 2026-11-29, as for `load()`; an
-    answer that names the range and holds other bytes is told when its blobs are opened), a
+    answer that names the range and holds other bytes is told by a restore when it opens its
+    blobs, and by a check by the pack's hash, also for a blob that it does not open), a
     status that is not a success and a write that the disk refuses (`StorageFailed`). Every test
     double implements it, the in-memory backend in the pieces that WordPress writes.
     Measured through the integration site with both transports: a range of 16 MiB takes no
@@ -279,7 +280,17 @@ Final-head CI remains the merge gate.
   that the count gave the plaintext. Poly1305's pages kept and the 8 pages for bins cost a block
   for stored lengths of 659,425 to 696,319, 1,028,097 to 1,044,480 and 1,978,369 to 2,093,055
   bytes, measured over the review's sweep of 115,765 index entries (no entry counts less than
-  before); full chunks, which have memory of their own, and small blobs cost nothing more.
+  before); full chunks, which have memory of their own, and small blobs cost nothing more. The
+  fifth review's sweep found 49 entries more: compressed blobs with about 1 MB of content count
+  25,216 to 169,120 bytes more (stored 120,534 bytes, content 964,016: 6,122,336 before,
+  6,291,456 now), because the decoder's buffers no longer share the pages of one block.
+
+  With memory enough a restore takes 3 to 21 % longer than before this change and a check 4 to
+  14 % (the fifth review's benchmark, median of three, alternating with the version before):
+  each range goes through the private file, about 0.19 ms a range for removing the old file,
+  asking for the free space, creating the file and reading it back, which shows most where many
+  small files take a range each (2,000 files of one blob of 4 KiB: +10 % in format 1, +16 % in
+  format 2) and where blobs alternate between two packs (+19 % and +21 %).
 
   The count stays this detailed, and is no plain bound: the review measured three copies of the
   stored length, or the frame beside the decoder's need where that is more, and two blocks, and
@@ -339,11 +350,31 @@ Final-head CI remains the merge gate.
   group at the boundary of its largest blob could be refused after its download because of that
   block: the fourth review measured it in heaps whose free pages were used up (8 blobs of
   600,000 bytes, 16 of 300,000), and on some builds of PHP 8.4 to 8.6 in this repository's own
-  boundary case; a check left those blobs unverified. A check measures each blob the same way
-  (`CheckRun::fits()`). The decoder still measures before it
-  decodes, and its refusal is `restore_blob_memory` as well: for a frame without a declared
-  size whose window takes more than its content, which restic writes only below 256 bytes,
-  with a window of 1 KiB. Only when a blob would not fit does PHP first give back the pages
+  boundary case; a check left those blobs unverified. Until 2026-11-30 the same happened where
+  the plan, or a check at a piece's first blob, fitted only once PHP gave back: the read's mark
+  was taken before, the giving back lowered the reserved memory below it, and a block that a
+  blob of the group then emptied and PHP kept brought it back only to the mark (the fifth
+  review: 7 to 8 of 34 such restores refused after the download, 1 to 8 of 34 checks with
+  blobs unverified). Every giving back now lowers the mark to what PHP reserves afterwards
+  (`MemoryBudget::lowered()`); `ReadMemoryTest` makes that history in 16 cases (the fixture's
+  `freed`), which read in one request or verify every blob on PHP 8.3 to 8.6. A check measures
+  each blob the same way (`CheckRun::fits()`), and opens a blob only where its count and the
+  block kept free fit what PHP has left after the piece's one giving back: in a pack of blobs
+  of different sizes, where that lies between their counts, it verifies the smaller ones and
+  reports the others as not verified (`pack_memory`). With no memory kept by other code, that
+  happens where the check's own data, made after other code let small strings go, took slots
+  among them, so that PHP keeps their block through the giving back: the fifth review's case on
+  PHP 8.6 (4 MiB left after the giving back, two blobs of 1.5 MB counting 6 MiB each left
+  unverified beside two of 100,000 bytes). The decoder still measures before it
+  decodes, and its refusal is `restore_blob_memory` as well, the third moment of that code
+  with no other code involved: the count is that of a blob as restic writes it, one frame that
+  declares its size, and for any other frame the decoder's own guard decides once the range is
+  there, as for a frame without a declared size whose window takes more than its content (restic
+  writes one only below 256 bytes, with a window of 1 KiB) or a blob of several frames
+  (`RestoreBlobBatchTest`, `CheckTest`: a second frame of 64 MiB window refused, a check's
+  `pack_memory`, no damage). The job's log names the moment of a refusal (`moment`:
+  `before_download`, `after_download` or `decoding`, 2026-11-30). Only when a blob would not
+  fit does PHP first give back the pages
   that freed strings keep for reuse (`gc_mem_caches()`), as it does itself before it refuses an
   allocation: that call walks every free slot of the heap and took up to 5 ms in a heap that
   many small strings had cut up. The plaintext of a blob is handed to the writer, which keeps no

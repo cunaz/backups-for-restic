@@ -450,7 +450,9 @@ All notable changes are documented here. The format follows
   pack of full chunks. With memory short, a restore and a check now send the requests that they
   send with memory enough, and staged files are unchanged. A blob that does not fit ends the
   restore with `restore_blob_memory` and its own text, before its group is downloaded, or once
-  it is when other code took memory meanwhile; the text says to raise the memory limit or to
+  it is when other code took memory meanwhile or the decoder finds a frame that takes more than
+  its entry's count (one without a declared size, or a blob of several frames, which restic does
+  not write); the job's log names the moment; the text says to raise the memory limit or to
   restore with restic on another computer. A range that cannot be written to the private file,
   for want of free space or because the disk refuses the write, or that cannot be read back from
   it, and a private file that cannot be removed, end the job with the new code `download_write`;
@@ -494,7 +496,8 @@ All notable changes are documented here. The format follows
   index is the error `pack_header`, as restic reports it; the check compared offset and stored
   length only.
 - What the memory budget lets a restore or a check open is no longer refused for memory once it
-  is downloaded, unless other code took memory meanwhile. The budget counted lengths, and a blob
+  is downloaded, unless other code took memory meanwhile, also where PHP had to give back memory
+  before the group fitted (the read's mark is lowered then). The budget counted lengths, and a blob
   read with that much left could end a restore with `decompression_limit` after the download or
   with PHP's fatal error, and a check reported it as damaged (`blob_corrupt`). The budget now
   counts each string of opening a blob at most as PHP reserves it: whole pages of the system for

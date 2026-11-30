@@ -1100,11 +1100,15 @@ chunks at 102 MiB, and the small files of a repository that restic wrote at 124 
 ([ADR 0036](adr/0036-selected-file-staging.md) has the measurements).
 
 `restore_blob_memory` means that a part does not fit into what PHP has left; the restore stops
-before the group of that part is downloaded and keeps no files. The same code can come once a
-group is downloaded: when the memory left no longer takes what opening a part takes, because
-other code took memory meanwhile, or when the decompressor finds that a part needs more than its
-size says (a frame without a declared size that decodes through a larger window; restic declares
-the size of every part of 256 bytes or more). The restore then stops in the same way. It is the
+before the group of that part is downloaded and keeps no files. The same code can come at two
+more moments once a group is downloaded: when the memory left no longer takes what opening a
+part takes, because other code took memory meanwhile, and when the decompressor finds that a part
+needs more than counted for it, with no other code involved. The count is that of a part as
+restic writes it, one compressed frame that declares its size; for any other part the
+decompressor's own check decides, such as a frame without a declared size that decodes through
+a larger window (restic declares the size of every part of 256 bytes or more) or a part of
+several frames. The restore then stops in the same way, and the job's log says at which moment
+(`before_download`, `after_download` or `decoding`). It is the
 same capacity limit as `index_too_large`, not damage, and the same guidance applies: raise the
 memory limit for WordPress (`WP_MAX_MEMORY_LIMIT`) or PHP's `memory_limit`, deactivate plugins
 that hold much memory, or restore the snapshot with restic and the recovery kit on another
@@ -1127,8 +1131,12 @@ and start the job again.
 
 A check downloads every sampled pack completely into its private file, in pieces of 8 MiB that
 never split a blob, whatever memory is left, and compares its content with its name and its
-header with the index, the content length of every compressed blob included; damage is reported
-as errors, as before. Memory keeps the check only from opening a blob. When blobs of a pack whose
+header with the index, the content length of every compressed blob included (for a blob that the
+index lists in more than one pack, its place and lengths only in the pack of the location that
+the index keeps; the number of entries for every pack); damage is reported as errors, as before.
+Memory keeps the check only from opening a blob, which it opens only where it fits what PHP has
+left: in a pack of blobs of different sizes it can verify the smaller ones and not the larger
+ones. When blobs of a pack whose
 name and header are right could not be opened, the check reports the warning `pack_memory`: those
 blobs were not verified, and they may still be damaged. Raise the memory limit for WordPress or
 PHP's `memory_limit` and check again; or verify such a pack with `restic check --read-data` on

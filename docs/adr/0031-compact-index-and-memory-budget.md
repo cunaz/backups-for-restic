@@ -124,10 +124,19 @@ ends the same way.
   takes 26.0 MiB so counted, a full chunk that restic stored compressed in 2.5 MiB 22.5 MiB
   (30.5 MiB with ext-zstd 0.15, which copies its output once more), and the budget for the
   index leaves at least 32 MiB. A restore whose next blob does not fit is refused with
-  `restore_blob_memory`, before its group is downloaded, or once it is where other code took
-  memory meanwhile: a block that the group's own earlier blobs emptied is free for the next
-  blob's strings that go into blocks (2026-11-29, `MemoryBudget::kept()`). A check hashes such a
-  blob with its piece of the pack but does not open it (`pack_memory`). From 2026-11-26 to
+  `restore_blob_memory` at one of three moments, which the job's log names (`moment`, since
+  2026-11-30): before its group is downloaded (`before_download`); once it is, where other code
+  took memory meanwhile (`after_download`): a block that the group's own earlier blobs emptied
+  is free for the next blob's strings that go into blocks (2026-11-29, `MemoryBudget::kept()`),
+  also where the plan fitted only once PHP gave back, which lowers the read's mark to what PHP
+  reserves afterwards (2026-11-30, `MemoryBudget::lowered()`); and where the decoder finds that
+  a frame takes more than the count of its entry (`decoding`), with no other code involved: the
+  count is that of a blob as restic writes it, one frame that declares its size, and a frame
+  without a declared size and with a large window, or a blob of several frames, is the
+  decoder's own guard's to decide. A check hashes such a blob with its piece of the pack but
+  does not open it (`pack_memory`). For a blob that the index lists in more than one pack, the
+  check compares the place and lengths of its header entry only in the pack of the location
+  that the index keeps for it; the number of a pack's entries is compared for every pack. From 2026-11-26 to
   2026-11-28 the budget counted a whole range instead, three copies of the response and every
   blob before the last beside it (`RangePlan`); ADR 0036 says why that was given up. What
   decodes outside the reads of blobs does not count ext-zstd 0.15's third copy yet: the

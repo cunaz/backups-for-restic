@@ -321,7 +321,9 @@ and, while it runs, a current step. The steps of each type come from `Jobs\JobTy
   before it, and as the first blob of a group it ends the job with `restore_blob_memory` before
   the group is downloaded; so does, once a group is downloaded, a blob whose opening no longer
   fits into the memory left because other code took memory meanwhile (a block that the group's
-  own earlier blobs emptied is free for it, `MemoryBudget::kept()`), or that the decoder cannot
+  own earlier blobs emptied is free for it, `MemoryBudget::kept()`, also where the plan fitted
+  only once PHP gave back, which lowers the read's mark, `MemoryBudget::lowered()`), or that the
+  decoder cannot
   decode in it, as a frame without a declared size and with a large window can be. A group that cannot be written to the private
   file, read back from it or removed from it ends the job with `download_write`; a failure
   before the removal stays the one reported where the file cannot be removed either, and the
