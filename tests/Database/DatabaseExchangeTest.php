@@ -3315,8 +3315,9 @@ final class DatabaseExchangeTest extends TestCase {
 	public function test_a_job_whose_tick_finds_no_request_of_the_site_to_itself_since_its_confirmation_waits_one_tick_and_says_so(): void {
 		$this->mysql_only();
 		// Its first tick ran in a request that arrived before the job was confirmed, which says
-		// nothing of this job. The next request that the site sends to itself, which that tick
-		// chains, arrives after the confirmation, and its tick takes the site into maintenance.
+		// nothing of this job. The next request of the site to itself, as the one that the
+		// confirmation sent, arrives after the confirmation, and its tick takes the site into
+		// maintenance; a tick of a job that waits at its exchange chains none (Cron::chain()).
 		// Before, the request counted for itself whenever it arrived, and the line of a job that
 		// waited said that the site did not request itself.
 		$asked    = new \ArrayObject();

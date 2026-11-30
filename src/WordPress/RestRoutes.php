@@ -872,10 +872,10 @@ final class RestRoutes {
 		try {
 			$service = $this->container->database_changes();
 			$plan    = $undo ? $service->preview_undo( $id, get_current_user_id() ) : $service->preview( $id, get_current_user_id() );
-			// Where nothing is known of the site's requests to itself, an applicable review sends
-			// one and looks for it once it is made (Cron::asked()); a review that refuses the change
-			// leads to no exchange, and sends none. It reads the jobs, which can fail as the review
-			// can, and is answered as the review's failure is.
+			// Where nothing is known of the site's requests to itself, an applicable review sends a
+			// probe and looks for it once it is made (Cron::asked()); a review that refuses the
+			// change leads to no exchange, and sends none. Nor does one whose jobs cannot be read,
+			// which the preview has read before.
 			$asked = true === $plan['applicable'] ? Cron::ask( $this->container ) : null;
 		} catch ( InvalidArgument | JobConflict $refused ) {
 			return $this->plan_error( $refused );

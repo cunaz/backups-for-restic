@@ -1368,40 +1368,23 @@ final class DatabaseExchangeRequestTest extends TestCase {
 	#[Depends( 'test_a_backup_and_its_rehearsal_without_the_plugin_of_the_earlier_site' )]
 	#[Depends( 'test_an_entry_reads_once_whether_the_site_requests_itself_and_sends_the_request_that_it_counts_on' )]
 	public function test_a_heartbeat_whose_tick_entered_maintenance_leaves_the_runner_to_the_request_that_runs_the_exchange( array $setup ): void {
-		self::settings( 'off' );
+		self::settings( 'auto' );
 		self::heartbeat_away();
 		$apply = null;
 		$slow  = [];
 		try {
-			[ $apply ] = self::confirm( '/restores/' . $setup['restore'] . '/database/apply', '/restores/' . $setup['restore'] . '/database/plan' );
-			$deadline  = time() + 900;
+			// The request that the confirmation sends to the site itself arrives, which shows that the
+			// site requests itself, finds the runner held and ticks nothing.
+			$apply = self::confirmed_with_the_runner_held( $setup['restore'] );
+			// A cron service drives the import; with chaining off the job comes to wait at its exchange.
+			self::settings( 'off' );
+			$deadline = time() + 900;
 			do {
-				// A cron service drives the import; with chaining off the job comes to wait at its exchange.
 				TestSite::heartbeat();
 				$document = TestSite::job_document( $apply );
 			} while ( ! isset( $document['data']['database_waiting_since'] ) && in_array( $document['state'] ?? 'queued', [ 'queued', 'running' ], true ) && time() < $deadline );
 			self::assertArrayHasKey( 'database_waiting_since', $document['data'], (string) json_encode( $document['error'] ?? null ) );
-			// Chaining on, and a request that the plugin sent to the site itself arrives, as one does
-			// where the chain ran earlier in the job; it finds the runner held and ticks nothing.
 			self::settings( 'auto' );
-			$lock = fopen( TestSite::private_dir() . '/runner.lock', 'c' );
-			self::assertIsResource( $lock );
-			self::assertTrue( flock( $lock, LOCK_EX ) );
-			try {
-				$key = TestSite::last_line( TestSite::php( 'echo "\n", (string) BackupsForRestic\WordPress\Cron::chain( new BackupsForRestic\WordPress\Container( WP_PLUGIN_DIR . "/" . $arguments[0] ) );', [ TestSite::PLUGIN ] ) );
-				self::assertNotSame( '', $key, 'The plugin sent its request.' );
-				// The lock is released only once the plugin has recorded that request's arrival.
-				$deadline = microtime( true ) + 30;
-				$arrived  = TestSite::last_line( TestSite::php( 'echo "\n", (string) get_transient( "backups_for_restic_chained" );' ) );
-				while ( ! str_ends_with( $arrived, ' ' . $key ) && microtime( true ) < $deadline ) {
-					usleep( 200000 );
-					$arrived = TestSite::last_line( TestSite::php( 'echo "\n", (string) get_transient( "backups_for_restic_chained" );' ) );
-				}
-				self::assertStringEndsWith( ' ' . $key, $arrived, 'The request that the plugin sent did not arrive within 30 seconds while the runner was held.' );
-			} finally {
-				flock( $lock, LOCK_UN );
-				fclose( $lock );
-			}
 			TestSite::slow_notifier( true );
 			// The cron service's next request runs the heartbeat, whose tick enters maintenance.
 			TestSite::heartbeat();
@@ -1569,6 +1552,126 @@ final class DatabaseExchangeRequestTest extends TestCase {
 			self::assertSame( 'database_exchange_unadmitted', $document['error']['code'] ?? null );
 			self::assertArrayNotHasKey( 'database_exchange_failures', $document['data'] ?? [], 'No attempt was counted.' );
 		} finally {
+			TestSite::drop_background_loopback( false );
+			TestSite::record_background_loopback( false );
+			self::recover( $apply );
+			self::forget_requests();
+			self::settings( self::$chaining );
+		}
+	}
+
+	/**
+	 * While the request that the entry into maintenance sent is on its way, no other request of the
+	 * plugin's goes: not a tick's chain, nor a review's probe, which would take WordPress's lock or
+	 * replace the key that an arrival is compared with. That request comes late, as one that a host
+	 * held up, while a tick holds the runner, so it begins nothing; a request of another key
+	 * arrives after it, as one of a sender that was past its look at the job when the entry saved
+	 * it would. The entry's own record shows that its request came: the next tick counts the
+	 * attempt, the job tries again, and the retry exchanges. Before, Cron::chain() sent whatever its
+	 * caller asked, and a later arrival of another key made the entry's request count as missing,
+	 * which ended the job as one that no request had come for.
+	 *
+	 * @param array{snapshot:string,restore:string} $setup Backup and rehearsal.
+	 */
+	#[Depends( 'test_a_backup_and_its_rehearsal_without_the_plugin_of_the_earlier_site' )]
+	public function test_nothing_else_is_sent_while_the_entrys_request_is_on_its_way_and_one_that_came_and_began_nothing_is_counted( array $setup ): void {
+		self::settings( 'auto' );
+		self::heartbeat_away();
+		$marker = TestSite::root() . '/.maintenance';
+		$apply  = null;
+		$multi  = curl_multi_init();
+		$late   = null;
+		$lock   = null;
+		TestSite::record_background_loopback( true );
+		try {
+			self::forget_requests();
+			$apply = self::confirmed_with_the_runner_held( $setup['restore'] );
+			self::settings( 'off' );
+			[ $exit, $printed ] = TestSite::wp( [ 'backups-for-restic', 'tick', '--until-idle' ] );
+			self::assertSame( 0, $exit, $printed );
+			self::assertSame( 'waiting', DatabaseChanges::exchange( Job::from_array( TestSite::job_document( $apply ) ) ), $printed );
+			self::settings( 'auto' );
+			// The command without a terminal enters under loopback; its request is held up on its way.
+			TestSite::drop_background_loopback( true );
+			[ $exit, $printed ] = TestSite::wp( [ 'backups-for-restic', 'tick' ] );
+			self::assertSame( 0, $exit, $printed );
+			self::assertFileExists( $marker, $printed );
+			$entry = TestSite::job_document( $apply )['data']['database_chain'] ?? null;
+			self::assertIsString( $entry );
+			$sent = count( self::sent_by_plugin() );
+			// A review's probe is asked for where nothing is known of the site's requests to itself.
+			$printed = self::in_site( '$known = get_transient( "backups_for_restic_chained" ); $chained = BackupsForRestic\WordPress\Cron::chain( $container ); delete_transient( "backups_for_restic_chained" ); $probe = BackupsForRestic\WordPress\Cron::ask( $container ); set_transient( "backups_for_restic_chained", $known, DAY_IN_SECONDS ); echo json_encode( [ $chained, $probe ] );' );
+			self::assertSame( [ null, null ], json_decode( $printed, true ), 'Neither a tick\'s chain nor a review\'s probe was sent: ' . $printed );
+			$record = self::record();
+			self::assertSame( $entry, $record['sent'], 'The key of the plugin\'s last request is the entry\'s.' );
+			self::assertSame( $entry, $record['lock'], 'WordPress\'s lock holds the entry\'s key.' );
+			self::assertFalse( $record['missed'], 'Nothing was recorded for the requests that were not sent.' );
+			self::assertFalse( $record['asked'] );
+			self::assertFalse( $record['probe'] );
+			self::assertCount( $sent, self::sent_by_plugin() );
+			// The entry's request comes late, while a tick holds the runner.
+			TestSite::drop_background_loopback( false );
+			$lock = fopen( TestSite::private_dir() . '/runner.lock', 'c' );
+			self::assertIsResource( $lock );
+			self::assertTrue( flock( $lock, LOCK_EX ) );
+			$late = curl_init( TestSite::url() . '/wp-cron.php?doing_wp_cron=' . rawurlencode( $entry ) );
+			curl_setopt_array(
+				$late,
+				[
+					CURLOPT_RETURNTRANSFER => true,
+					CURLOPT_TIMEOUT        => DatabaseChanges::WINDOW + 60,
+				]
+			);
+			curl_multi_add_handle( $multi, $late );
+			$deadline = microtime( true ) + 30;
+			do {
+				curl_multi_exec( $multi, $running );
+				curl_multi_select( $multi, 0.2 );
+				$arrived = self::in_site( 'echo (string) get_transient( "backups_for_restic_entry" );' );
+			} while ( ! str_ends_with( $arrived, ' ' . $entry ) && microtime( true ) < $deadline );
+			self::assertStringEndsWith( ' ' . $entry, $arrived, 'The entry\'s request came, and its own record says so.' );
+			// A request of another key arrives after it.
+			self::in_site( '$key = sprintf( "%.22F", microtime( true ) ); set_transient( "backups_for_restic_chain", $key, DAY_IN_SECONDS ); set_transient( "backups_for_restic_chained", sprintf( "%.6F", microtime( true ) ) . " " . $key, DAY_IN_SECONDS );' );
+			// The marker lapses, and the request that waited for the runner ends.
+			$deadline = microtime( true ) + DatabaseChanges::WINDOW + 60;
+			do {
+				curl_multi_exec( $multi, $running );
+				curl_multi_select( $multi, 0.5 );
+			} while ( $running > 0 && microtime( true ) < $deadline );
+			self::assertSame( 0, $running, 'The entry\'s request ended once the maintenance was over.' );
+			flock( $lock, LOCK_UN );
+			fclose( $lock );
+			$lock               = null;
+			[ $exit, $printed ] = TestSite::wp( [ 'backups-for-restic', 'tick' ] );
+			self::assertSame( 0, $exit, $printed );
+			$document = TestSite::job_document( $apply );
+			$log      = self::messages( $apply );
+			self::assertSame( 'running', $document['state'] ?? null, $log );
+			self::assertSame( 1, $document['data']['database_exchange_failures'] ?? null, $log );
+			self::assertStringContainsString( 'The request that the site sent to itself for the database exchange came, but did not begin the exchange before the maintenance for it ended.', $log );
+			self::assertFileDoesNotExist( $marker );
+			// After its back-off the job enters maintenance again, and the request that the entry sends
+			// runs the exchange.
+			$deadline = time() + 120;
+			while ( (int) ( TestSite::job_document( $apply )['not_before'] ?? 0 ) > time() && time() < $deadline ) {
+				sleep( 2 );
+			}
+			[ $exit, $printed ] = TestSite::wp( [ 'backups-for-restic', 'tick' ] );
+			self::assertSame( 0, $exit, $printed );
+			$deadline = time() + 90;
+			while ( in_array( TestSite::job_document( $apply )['state'] ?? 'running', [ 'queued', 'running' ], true ) && time() < $deadline ) {
+				sleep( 1 );
+			}
+			self::assertSame( 'succeeded', TestSite::job_document( $apply )['state'] ?? null, self::messages( $apply ) );
+		} finally {
+			if ( is_resource( $lock ) ) {
+				flock( $lock, LOCK_UN );
+				fclose( $lock );
+			}
+			if ( null !== $late ) {
+				curl_multi_remove_handle( $multi, $late );
+			}
+			curl_multi_close( $multi );
 			TestSite::drop_background_loopback( false );
 			TestSite::record_background_loopback( false );
 			self::recover( $apply );

@@ -1280,8 +1280,9 @@ final readonly class DatabaseChanges implements StepProvider {
 			$job->data['database_maintenance'] = microtime( true );
 			// Whatever the driver: where the site requests itself, a request that WordPress starts
 			// in this maintenance is on its way also when the page is closed in this second or the
-			// command is not run again. No other tick sends one while the site is in maintenance
-			// (Cron::tick()), and the request that finds the runner busy waits for it (Cron::run()).
+			// command is not run again. No other request of the plugin's goes while the job is at
+			// its exchange (Cron::chain()), and the request that finds the runner busy waits for it
+			// (Cron::run()).
 			// Its key goes into the job with the entry, before the request goes: whether it came is
 			// known by its key alone (Cron::missed()), also where this tick dies after the sending,
 			// as the transport can hold it there for seconds. Until 2026-11-30 the key reached the
