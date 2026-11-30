@@ -268,7 +268,9 @@ final class JobMessagesTest extends TestCase {
 		// A part of a pack that cannot be written to the private file: the disk, not memory.
 		foreach ( [ 'restore', 'check' ] as $kind ) {
 			$download = Messages::job_error( RangeFile::WRITE_FAILED, $kind );
-			self::assertSame( 'The data downloaded from the repository could not be written to the plugin\'s private working directory, or not read back from it.', $download['message'] );
+			self::assertSame( 'The data downloaded from the repository could not be written to the plugin\'s private working directory, read back from it, or removed from it.', $download['message'] );
+			// A private file that cannot be removed ends the job with this code too (RangeFile::discard()).
+			self::assertStringContainsString( 'or PHP may not write, read or delete there.', $download['hint'] );
 			self::assertStringContainsString( 'up to 16 MiB at a time for a restore, about 8 MiB for a check, or one blob of up to 64 MiB where a blob is larger.', $download['hint'] );
 			// What is asked for before every download, whichever way the answer then comes.
 			self::assertStringContainsString( 'Before each download the plugin asks for a little more than twice that of free space there, because an answer that the server sends in chunks is decoded into a second copy for a moment.', $download['hint'] );

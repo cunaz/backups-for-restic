@@ -453,7 +453,9 @@ All notable changes are documented here. The format follows
   it is when other code took memory meanwhile; the text says to raise the memory limit or to
   restore with restic on another computer. A range that cannot be written to the private file,
   for want of free space or because the disk refuses the write, or that cannot be read back from
-  it, ends the job with the new code `download_write`; a check reports no blob as damaged for it.
+  it, and a private file that cannot be removed, end the job with the new code `download_write`;
+  a check reports no blob as damaged for it. A failure of the download itself stays the one
+  reported where the file cannot be removed after it either, so the job tries it again.
   The free space is asked for twice the range before it is downloaded, as an answer that the server
   sends in chunks is decoded into a copy beside it. Under 128 MiB beside WordPress, measured in
   steps of 2 MiB of memory in use,

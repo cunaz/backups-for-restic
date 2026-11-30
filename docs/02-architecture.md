@@ -323,7 +323,9 @@ and, while it runs, a current step. The steps of each type come from `Jobs\JobTy
   fits into the memory left because other code took memory meanwhile (a block that the group's
   own earlier blobs emptied is free for it, `MemoryBudget::kept()`), or that the decoder cannot
   decode in it, as a frame without a declared size and with a large window can be. A group that cannot be written to the private
-  file ends the job with `download_write`. The job's progress
+  file, read back from it or removed from it ends the job with `download_write`; a failure
+  before the removal stays the one reported where the file cannot be removed either, and the
+  next request removes it. The job's progress
   holds `phase`, `files`, `bytes`, `total_files`, `total_bytes`, `skipped`
   and `percent`. A run whose repository lock did not hold gives up its tick and is resumed
   by the next one, at most three times; a snapshot that the repository does not hold fails
@@ -1577,7 +1579,7 @@ translated message and a hint. The codes:
 | `environment` | the private directory cannot be used, too little disk space or memory, an exposed private directory |
 | `staging_space` | the free space where a restore stages is known to be too little for the selected files and a reserve ([ADR 0036](adr/0036-selected-file-staging.md)); free space that the host does not report is no refusal |
 | `staging_write` | a file operation of a restore in the private directory failed (a write, flush, close, directory, permission or rename): a full disk, a quota or missing permissions |
-| `download_write` | a range of a pack that a restore or a check downloads could not be written to its private file in the working directory or read back from it, or the directory has no free space for it, a little more than twice the range, which is asked for before every download because a chunked answer is decoded into a second copy: a full disk, a quota or missing permissions ([ADR 0036](adr/0036-selected-file-staging.md)) |
+| `download_write` | a range of a pack that a restore or a check downloads could not be written to its private file in the working directory, read back from it or removed from it, or the directory has no free space for it, a little more than twice the range, which is asked for before every download because a chunked answer is decoded into a second copy: a full disk, a quota or missing permissions ([ADR 0036](adr/0036-selected-file-staging.md)) |
 | `restore_path_missing` | a path selected for a restore is not in the snapshot |
 | `database_dump_failed` | a query of the dump failed |
 | `database_dump_locked` | another connection kept a table locked for longer than the dump waits, five seconds; retryable ([ADR 0021](adr/0021-database-streaming.md)) |

@@ -204,10 +204,13 @@ Final-head CI remains the merge gate.
     chunked answer is decoded into a copy beside the downloaded file, so a range takes about
     twice its size for a moment. Free space that the host does not report, or reports as no
     number, is unknown, as for staging. A range that cannot be written, a file that is not the
-    one written, and a file that cannot be read back end the step with `StorageFailed` and the
-    code `download_write` (`RangeFile::WRITE_FAILED`), with a text of its own that names the
-    disk, the quota and the working directory: a problem of the site's disk, not of the
-    repository, also in a check, which reports no blob as damaged for it.
+    one written, a file that cannot be read back, and a file that cannot be removed end the step
+    with `StorageFailed` and the code `download_write` (`RangeFile::WRITE_FAILED`), with a text
+    of its own that names the disk, the quota and the working directory: a problem of the site's
+    disk, not of the repository, also in a check, which reports no blob as damaged for it. A
+    removal that fails after another failure of the step does not replace that failure (a
+    transport error stays one that the job tries again); the next request removes what is left
+    before it downloads.
 
 - What memory decides is whether one blob can be opened (`MemoryBudget::blob()`), measured
   right before the blob (`MemoryBudget::measure()`). The bound is the count and the block kept
