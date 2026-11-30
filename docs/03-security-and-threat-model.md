@@ -514,14 +514,29 @@ names this site's `wp-cron.php` and still carries the request's key: http or htt
 the site's address or a loopback address (`localhost`, 127.0.0.0/8, `::1`) with any port, the path
 of the site's `wp-cron.php` and the key as `doing_wp_cron`; and of the arguments the headers, the
 cookies, `sslverify`, `user-agent` and a timeout of at most five seconds, each of the type that
-WordPress takes (not `httpversion`, which WordPress does not pass on to the transport). It never waits for the answer, whatever the filter says, and takes no
-other argument. A request that the filter points anywhere else, or whose key it changes, is not
-sent: the key of WordPress's cron lock does not leave for another host, and the site then counts as
-one that does not request itself. Only the plugin's own requests count as evidence that the site
-requests itself: a request to `wp-cron.php` that carries the key of the last one that it sent, not
-WordPress's spawn, whose key is WordPress's, nor a cron service's request, which carries none; a
-request that replays that key within WordPress's minute can at worst give one entry a minute of
-maintenance for nothing. A database marker stops holding the site and admitting requests a minute
+WordPress takes (not `httpversion`, which WordPress does not pass on to the transport). It never
+reads the answer, whatever the filter says, and takes no other argument; with cURL, WordPress's
+transport where PHP has the extension, the sending still holds the tick until `wp-cron.php` ends its
+answer or the timeout passes, at least a second there, and a connection that fails is seen only with
+the streams transport: with cURL such a request counts as sent, and its miss is found by its key a
+minute later. A request that the filter points anywhere else, or whose key it changes, is not sent:
+the plugin sends its key to no other host, and the site then counts as one that does not request
+itself, so that such a site, as one whose filter names a container's web server, needs the tab or
+the command. What WordPress itself does holds as before: it sends its own spawn, with its own key,
+wherever the filter points, also to run the plugin's tick event that a refused request scheduled;
+and on a site with an HTTP proxy it sends a request to a loopback address, or to the site's host
+spelt otherwise than in the site's address, through the proxy, which then sees the key, the plugin's
+too (`WP_HTTP_Proxy::send_through_proxy()` exempts only `localhost` and the site's host as written).
+Only the plugin's own requests count as evidence that the site requests itself: a request to
+`wp-cron.php` that carries the key of the last one that it sent, noted at the time at which the
+request began and once for its key, not WordPress's spawn, whose key is WordPress's, nor a cron
+service's request, which carries none. A request that replays that key counts only where the
+plugin's own request with it did not arrive (the first record of a key stays), and can at worst give
+one entry a minute of maintenance for nothing, after which that entry's own key is found missing. A
+review where nothing is known sends one such request, only where it is applicable, and looks for it
+for two seconds; where nothing came, the reviews of the next hour send none, and WordPress's lock is
+released where it still holds the review's key. A database marker stops holding the site and
+admitting requests a minute
 after its last renewal. The admitted request renews it when it begins and every second while it
 waits, and once more before it accepts a quiet interval and under the write barrier right before
 the RENAME, each time in one step with a look at it: the step reads the time of the last renewal,

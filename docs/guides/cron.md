@@ -61,9 +61,12 @@ open, in the browser in which you confirmed the restore, until the exchange has 
 `wp backups-for-restic tick --until-idle` at a terminal, which runs the restore up to its exchange
 and then tells you to run `wp backups-for-restic tick` once more. The review says so before you
 confirm. Where the site's own calls to itself need a `cron_request` filter, as behind HTTP
-authentication, the plugin's calls go through that filter too. Without either, the restore waits with the site up and stops after
-15 minutes, before it changes the live database, and the next review says that the site does
-not call itself; backups and file restores are not affected.
+authentication, the plugin's calls go through that filter too. A filter that sends them to
+another host than the site's or a loopback address, as to the name of a container's web server,
+is not followed: such a site counts as one that does not call itself, and needs the tab or the
+command. Without either, the restore waits with the site up and stops after 15 minutes, before
+it changes the live database, and the next review says that the site does not call itself;
+backups and file restores are not affected.
 
 ## Optional: turn off WP-Cron on visits
 
@@ -76,7 +79,10 @@ define( 'DISABLE_WP_CRON', true );
 
 This only stops WordPress from starting WP-Cron on page views; the cron job and the plugin's
 own requests to `wp-cron.php` keep working. **Backups → Environment** then reports
-"WP-Cron is disabled" as a reminder that the cron job must keep running.
+"WP-Cron is disabled" as a reminder that the cron job must keep running. A review of a live
+database restore where nothing is known yet of the site's calls to itself sends one such request
+to `wp-cron.php`, at most once an hour, to learn whether they arrive; that request runs WordPress's
+due events once, as the cron job's next request would.
 
 ## Check that it works
 

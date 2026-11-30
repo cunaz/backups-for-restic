@@ -563,7 +563,10 @@ itself. If the request that the plugin brings does not come, as when the browser
 that moment on a site that cannot request itself, the site leaves maintenance after a minute and
 the restore stops before it changes the live tables, with a message that says what to do. If the
 request that runs the exchange stops, or is held up for longer than that minute, the site leaves
-maintenance without the exchange and the restore tries again by itself.
+maintenance without the exchange and the restore tries again by itself. It does so too where the
+request that put the site into maintenance dies after it sent the one that runs the exchange, and
+a request that finds that an earlier one began the exchange in that maintenance and stopped ends
+that maintenance rather than beginning another attempt in it.
 Before it takes the locks, the job waits for up to a minute until requests that started before
 maintenance have ended: the site's database account must have had no other connection to the
 site database for a second, so a request that reconnected in between is waited for as well.

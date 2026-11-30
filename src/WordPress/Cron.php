@@ -218,9 +218,13 @@ final class Cron {
 	 * filter as WordPress's own spawn does, so that it reaches wp-cron.php wherever the spawn
 	 * does; where the filter points it away from this site's wp-cron.php, nothing is sent
 	 * (SelfRequests::accepted()). Nor is anything where WordPress answers with an error, as for a
-	 * request that a filter refused or a connection that failed at once. Either is recorded as a
-	 * request that did not come: until one arrives again, no tick counts on one
-	 * (requests_itself()).
+	 * request that a filter refused, or a connection that failed with the streams transport. Either
+	 * is recorded as a request that did not come: until one arrives again, no tick counts on one
+	 * (requests_itself()). The answer is never read, but with cURL, WordPress's transport where PHP
+	 * has the extension, the sending holds this request until wp-cron.php ends its answer or the
+	 * timeout passes, at least a second there and up to the five that SelfRequests takes from a
+	 * filter, and a connection that fails is not reported: such a request counts as sent, and where
+	 * an entry into maintenance counted on it, its miss is found by its key when that ends.
 	 *
 	 * With advanced.loopback_chaining off this does nothing, wherever it is called from: after
 	 * a tick, and after a job was created. The heartbeat and the polling of an open admin page
