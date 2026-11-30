@@ -732,6 +732,48 @@ final class MemoryBudgetTest extends TestCase {
 	}
 
 	/**
+	 * In a process of its own, as above: the run of 495 free pages takes the four strings of a
+	 * blob of 10,000 stored bytes and 1 MB of content, 29 pages, and the decoder's first two
+	 * buffers, of 32 and 245 pages, but not its third: that one alone counts in a new block, and
+	 * decoding takes what the decoder requires, twice the content and 2 MiB, not the two blocks
+	 * that its three buffers would take.
+	 */
+	#[RunInSeparateProcess]
+	public function test_php_is_asked_whether_its_free_pages_take_the_decoders_buffers(): void {
+		self::warm();
+		$entry = new PackEntry( BlobType::Data, Id::of( 'buffers' ), 0, 10000, 1000000 );
+		$fill  = array_fill( 0, 4096, '' );
+		$new   = self::fill_runs( $fill );
+		self::assertSame( self::BLOCK + 2 * self::BLOCK, MemoryBudget::blob( $entry ), 'Counted in new blocks: one for the strings, two for the buffers.' );
+		$before = memory_get_usage( true );
+		self::assertSame( 2 * 1000000 + Compression::RESERVE, MemoryBudget::blob( $entry, self::BLOCK ) );
+		self::assertSame( $before, memory_get_usage( true ), 'Asking took no block.' );
+		self::assertTrue( $new, 'PHP reserved a new block before the room for the strings ran out.' );
+	}
+
+	/**
+	 * In a process of its own, as above, with all but 20 pages of the run taken: Poly1305's pages,
+	 * the only string of a blob whose stored bytes, ciphertext and plaintext have memory of their
+	 * own that goes into a block, fit there, and count no block; with 19 of those taken they do not.
+	 */
+	#[RunInSeparateProcess]
+	public function test_php_is_asked_whether_a_run_of_its_free_pages_takes_poly1305s_pages(): void {
+		self::warm();
+		$entry   = new PackEntry( BlobType::Tree, Id::of( 'poly' ), 0, 2200000 );
+		$fill    = array_fill( 0, 4096, '' );
+		$new     = self::fill_runs( $fill );
+		$counted = self::BLOCK + MemoryBudget::own( 2200000 ) + MemoryBudget::own( 2199968 ) + MemoryBudget::own( 2199969 );
+		self::assertSame( $counted, MemoryBudget::blob( $entry ) );
+		$taken = str_repeat( 't', self::filling( 475 ) );
+		self::assertSame( $counted - self::BLOCK, MemoryBudget::blob( $entry, $counted - 1 ), 'A run of 20 free pages takes them.' );
+		// Only that run takes 19 pages: PHP puts a string into the shortest run that takes it.
+		$more = str_repeat( 'm', self::filling( 19 ) );
+		self::assertSame( $counted, MemoryBudget::blob( $entry, $counted - 1 ), 'A run of one page does not.' );
+		self::assertTrue( $new, 'PHP reserved a new block before the room for the strings ran out.' );
+		self::assertSame( strlen( $taken ) + strlen( $more ), self::filling( 475 ) + self::filling( 19 ) );
+	}
+
+	/**
 	 * In a process of its own, as above: no run of PHP's free pages takes the stored bytes of a
 	 * blob of 500 pages, so PHP takes a block for them, and the asking stops there: no string of
 	 * the blob counts as taken, and the count stays.
