@@ -52,6 +52,42 @@ final class StreamedBodyTest extends TestCase {
 		self::assertSame( 0600, fileperms( $this->directory . '/body' ) & 0777 );
 	}
 
+	/**
+	 * A request killed while it decoded leaves the decoded copy beside the file; the next chunked
+	 * answer at that path is decoded all the same, and no copy is left.
+	 */
+	public function test_a_decoded_copy_that_a_killed_request_left_does_not_stop_the_next_decoding(): void {
+		file_put_contents( $this->directory . '/body.decoded', 'left by a killed request' );
+		file_put_contents( $this->directory . '/body', "2\r\n[]\r\n0\r\n\r\n" );
+		StreamedBody::decode_chunked( $this->directory . '/body', 100 );
+		self::assertSame( '[]', file_get_contents( $this->directory . '/body' ) );
+		self::assertFileDoesNotExist( $this->directory . '/body.decoded' );
+	}
+
+	/**
+	 * What PHP remembers of an earlier look at the decoded copy's path is dropped first: a link
+	 * there that another process removed since is not taken for one that is still there.
+	 */
+	public function test_a_link_at_the_decoded_copy_that_another_process_removed_is_not_removed_again(): void {
+		// Loaded first: PHP remembers one look at a time, and loading the class looks at others.
+		self::assertSame( '.decoded', StreamedBody::DECODED );
+		file_put_contents( $this->directory . '/body', "2\r\n[]\r\n0\r\n\r\n" );
+		symlink( $this->directory . '/elsewhere', $this->directory . '/body.decoded' );
+		self::assertTrue( is_link( $this->directory . '/body.decoded' ) );
+		self::remove_elsewhere( $this->directory . '/body.decoded' );
+		StreamedBody::decode_chunked( $this->directory . '/body', 100 );
+		self::assertSame( '[]', file_get_contents( $this->directory . '/body' ) );
+	}
+
+	/**
+	 * Removes a path in another process, as PHP's stat cache does not see it go.
+	 */
+	private static function remove_elsewhere( string $path ): void {
+		$process = proc_open( [ 'rm', '-f', $path ], [], $pipes );
+		self::assertIsResource( $process );
+		self::assertSame( 0, proc_close( $process ) );
+	}
+
 	public function test_oversized_decoded_body_retains_one_byte_beyond_the_callers_limit(): void {
 		file_put_contents( $this->directory . '/body', "10000\r\n" . str_repeat( 'x', 65536 ) );
 		StreamedBody::decode_chunked( $this->directory . '/body', 100 );

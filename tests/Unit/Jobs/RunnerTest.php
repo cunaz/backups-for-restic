@@ -8,6 +8,7 @@ use BackupsForRestic\Crypto\RandomSource;
 use BackupsForRestic\Crypto\SystemRandom;
 use BackupsForRestic\Exception\BackendException;
 use BackupsForRestic\Exception\DatabaseFailed;
+use BackupsForRestic\Exception\IndexTooLarge;
 use BackupsForRestic\Exception\JobConflict;
 use BackupsForRestic\Exception\StorageFailed;
 use BackupsForRestic\Exception\WrongPassword;
@@ -255,6 +256,41 @@ final class RunnerTest extends TestCase {
 				'code'   => 'file_folder_changing',
 				'step'   => 'planning',
 				'folder' => '/srv/site/wp-content/uploads/2026/11',
+			],
+			$errors[0]['context'] ?? null
+		);
+	}
+
+	/**
+	 * A restore's blob that does not fit into the memory left is refused before its group's
+	 * download, once the group has arrived, or by the decoder: one code and one text for the
+	 * user, and the log says which.
+	 */
+	public function test_the_log_of_a_failure_names_the_moment_at_which_a_restore_refused_a_blob(): void {
+		$store                     = $this->store();
+		$this->script['restoring'] = [
+			new IndexTooLarge(
+				'The next blob of the restore does not fit beside the memory already in use.',
+				[
+					'memory_limit' => 134217728,
+					'available'    => 0,
+					'blob_bytes'   => 2097152,
+					'moment'       => 'after_download',
+					'code'         => 'restore_blob_memory',
+				]
+			),
+		];
+		$job                       = $store->create( JobType::Restore, 'manual', $this->clock->seconds );
+
+		$this->runner( $store )->tick( 10 );
+
+		self::assertSame( 'restore_blob_memory', $store->get( $job->id )?->error?->code );
+		$errors = array_values( array_filter( $store->log( $job )->read( 100 ), static fn ( array $event ): bool => 'error' === $event['level'] ) );
+		self::assertSame(
+			[
+				'code'   => 'restore_blob_memory',
+				'step'   => 'restoring',
+				'moment' => 'after_download',
 			],
 			$errors[0]['context'] ?? null
 		);

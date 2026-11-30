@@ -62,6 +62,10 @@ final class SmokeBackend implements Backend {
 		return $this->remote->list( $type );
 	}
 
+	public function load_to_file( ObjectType $type, string $name, int $offset, int $length, string $file ): void {
+		$this->remote->load_to_file( $type, $name, $offset, $length, $file );
+	}
+
 	public function list_to_file( ObjectType $type, string $file ): void {
 		$this->remote->list_to_file( $type, $file );
 	}

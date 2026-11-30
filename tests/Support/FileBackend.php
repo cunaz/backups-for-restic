@@ -6,6 +6,7 @@ namespace BackupsForRestic\Tests\Support;
 use BackupsForRestic\Backend\Backend;
 use BackupsForRestic\Backend\ObjectType;
 use BackupsForRestic\Exception\AlreadyExists;
+use BackupsForRestic\Exception\BackendException;
 use BackupsForRestic\Exception\NotFound;
 use BackupsForRestic\Format\Id;
 
@@ -50,6 +51,31 @@ final readonly class FileBackend implements Backend {
 			throw new \RuntimeException( 'Cannot read a fixture object.' );
 		}
 		return $bytes;
+	}
+
+	public function load_to_file( ObjectType $type, string $name, int $offset, int $length, string $file ): void {
+		$path = $this->path( $type, $name );
+		if ( ! is_file( $path ) ) {
+			throw new NotFound( 'The fixture object does not exist.' );
+		}
+		$source = fopen( $path, 'rb' );
+		$target = fopen( $file, 'r+b' );
+		if ( false === $source || false === $target || ! ftruncate( $target, 0 ) ) {
+			throw new \RuntimeException( 'Cannot copy a fixture range.' );
+		}
+		// Copied by the stream layer, as a streamed answer is written: no PHP string of the range.
+		$copied = stream_copy_to_stream( $source, $target, $length, $offset );
+		fclose( $source );
+		fclose( $target );
+		if ( $copied !== $length ) {
+			BackendException::raise(
+				'The server did not return the number of bytes that were requested.',
+				[
+					'expected' => $length,
+					'received' => (int) $copied,
+				]
+			);
+		}
 	}
 
 	public function save( ObjectType $type, string $name, string $body ): void {

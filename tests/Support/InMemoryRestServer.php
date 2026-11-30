@@ -5,6 +5,7 @@ namespace BackupsForRestic\Tests\Support;
 
 use BackupsForRestic\Backend\Http\HttpClient;
 use BackupsForRestic\Backend\Http\HttpResponse;
+use BackupsForRestic\Exception\StorageFailed;
 
 /**
  * A rest-server in memory, for code that reaches its repository through RestBackend: one
@@ -50,10 +51,13 @@ final class InMemoryRestServer implements HttpClient {
 		$answer ??= $this->answer( $method, $path, $query, $headers, $body );
 		$replaced = null === $this->after ? null : ( $this->after )( $method, $path );
 		$answer   = $replaced ?? $answer;
-		// As a client has to: nothing beyond one byte more than the caller accepts.
+		// As a client that counts no framing: nothing beyond one byte more than the caller accepts.
 		$answer = $limit > 0 && strlen( $answer->body ) > $limit + 1 ? new HttpResponse( $answer->status, $answer->headers, substr( $answer->body, 0, $limit + 1 ) ) : $answer;
 		if ( null !== $file ) {
-			file_put_contents( $file, $answer->body );
+			// As WordPress' client does (StreamedBody::verify()): a write that the disk refuses fails.
+			if ( false === file_put_contents( $file, $answer->body ) ) {
+				StorageFailed::raise( 'The downloaded answer could not be written completely.' );
+			}
 			return new HttpResponse( $answer->status, $answer->headers, '' );
 		}
 		return $answer;
