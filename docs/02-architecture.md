@@ -1253,7 +1253,13 @@ usual. Once it succeeds, send the same preview request with its `plan_job` ID an
 expired or is gone is refused with 409 `file_preview_expired`. Every review answer, of
 files and of tables, has `reviewed_at`, the server's time of the review: a job that its
 confirmation starts is created then or later, and the admin page looks for it by its type
-and that time when the answer to the confirmation is lost or is not JSON. Other refusals
+and that time when the answer to the confirmation is lost or is not JSON. A lookup that gets
+no list of jobs is no answer about the job: while the job keeps the site in maintenance,
+WordPress answers each request of that page with its maintenance page, since the control
+token came with the lost answer. The page then looks again every three seconds, for at most
+eleven minutes: WordPress honours a file job's marker for ten minutes after its last renewal,
+a database exchange keeps the site in maintenance for about two, and one is to spare. Then it
+says that it could not read the list and that the change may have been started. Other refusals
 of the file routes: 409 `live_plan_changed` when a file changed after the review, 409
 `undo_unavailable` for an apply past its recovery window or undone completely, 409
 `undo_records_unreadable` for one whose undo records cannot be looked up, 400

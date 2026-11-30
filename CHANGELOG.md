@@ -445,6 +445,14 @@ All notable changes are documented here. The format follows
   space of the entries again to what the document had counted so far, so that it refused the
   apply for lack of space on a volume with the room that its review found needed. Only a
   damaged document has that shape.
+- After a confirmation of a live file change or a database exchange whose answer was lost, as
+  behind a proxy that timed out, the Restores tab looks for the job that it may have started
+  again while it gets no list of jobs, every three seconds for up to eleven minutes: while that
+  job keeps the site in maintenance, WordPress answers each request of the page with its
+  maintenance page, since the page's control token came with the lost answer. The tab follows
+  the job once the site answers, and where no lookup gets the list, it says that it could not
+  read the list of jobs and that the change may have been started. Before, it looked once and
+  then said that no job of the confirmation was listed, although the job was running.
 - The review and the discard of a database binding answer what is the case: a binding that was
   discarded already, one whose job or undo has not ended, a server that reports no server UUID,
   a damaged record and an unreadable job document each have a code and text of their own, and a
