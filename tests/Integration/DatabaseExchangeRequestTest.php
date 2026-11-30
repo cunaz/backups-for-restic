@@ -1374,8 +1374,16 @@ final class DatabaseExchangeRequestTest extends TestCase {
 			self::assertIsResource( $lock );
 			self::assertTrue( flock( $lock, LOCK_EX ) );
 			try {
-				TestSite::php( 'BackupsForRestic\WordPress\Cron::chain( new BackupsForRestic\WordPress\Container( WP_PLUGIN_DIR . "/" . $arguments[0] ) );', [ TestSite::PLUGIN ] );
-				sleep( 3 );
+				$key = TestSite::last_line( TestSite::php( 'echo "\n", (string) BackupsForRestic\WordPress\Cron::chain( new BackupsForRestic\WordPress\Container( WP_PLUGIN_DIR . "/" . $arguments[0] ) );', [ TestSite::PLUGIN ] ) );
+				self::assertNotSame( '', $key, 'The plugin sent its request.' );
+				// The lock is released only once the plugin has recorded that request's arrival.
+				$deadline = microtime( true ) + 30;
+				$arrived  = TestSite::last_line( TestSite::php( 'echo "\n", (string) get_transient( "backups_for_restic_chained" );' ) );
+				while ( ! str_ends_with( $arrived, ' ' . $key ) && microtime( true ) < $deadline ) {
+					usleep( 200000 );
+					$arrived = TestSite::last_line( TestSite::php( 'echo "\n", (string) get_transient( "backups_for_restic_chained" );' ) );
+				}
+				self::assertStringEndsWith( ' ' . $key, $arrived, 'The request that the plugin sent did not arrive within 30 seconds while the runner was held.' );
 			} finally {
 				flock( $lock, LOCK_UN );
 				fclose( $lock );
