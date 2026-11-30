@@ -995,11 +995,19 @@ test( 'the advice of the tab that confirmed a database change goes back once the
 	// whose first answer came before the confirmation's request did. A backup stands in for it, and
 	// another request holds the runner lock while the tab looks, so that no tick ends the backup
 	// meanwhile. The answers say that one arrived only once the test has seen the first advice.
-	// Before, the advice stayed on the tab and on the command. A backup that the test started and
-	// did not see end is cancelled, so that the next test finds no job at work.
+	// Before, the advice stayed on the tab and on the command. The backup that the test started, by
+	// the ID that its start answered, is cancelled where the test did not see it end, so that the
+	// next test finds no job at work; none is where the test started none. A cleanup that leaves it
+	// at work is reported with the test's own failure.
 	let arrived = false;
 	let ended = false;
-	const began = Math.floor( Date.now() / 1000 );
+	let failure = null;
+	let started = null;
+	page.on( 'response', ( response ) => {
+		if ( null === started && 'POST' === response.request().method() && /backups-for-restic\/v1\/jobs(?:[?&]|$)/.test( decodeURIComponent( response.url() ) ) ) {
+			started = 201 === response.status() ? response.json().then( ( answer ) => answer.job?.id ?? null, () => null ) : Promise.resolve( null );
+		}
+	} );
 	const isFollowed = ( requestURL ) => /backups-for-restic\/v1\/jobs\/[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}(?:[?&]|$)/.test( decodeURIComponent( requestURL.href ) );
 	const holder = await holdRunnerLock();
 	let held = true;
@@ -1023,12 +1031,29 @@ test( 'the advice of the tab that confirmed a database change goes back once the
 		const jobs = page.locator( 'table' ).filter( { has: page.getByRole( 'columnheader', { name: 'Result' } ) } );
 		await expect( jobs.locator( 'tbody tr' ).first() ).toContainText( 'Cancelled', { timeout: 3 * 60 * 1000 } );
 		ended = true;
+	} catch ( error ) {
+		failure = error;
+		throw error;
 	} finally {
 		if ( held ) {
 			await holder.release();
 		}
-		if ( ! ended ) {
-			cancelBackupSince( began );
+		const id = ended || null === started ? null : await started;
+		if ( null !== id ) {
+			let left;
+			try {
+				const state = cancelBackup( id );
+				left = [ 'cancelled', 'succeeded', 'failed' ].includes( state ) ? null : 'was ' + state + ' after its cleanup';
+			} catch ( error ) {
+				left = 'could not be cancelled: ' + error.message;
+			}
+			if ( null !== left ) {
+				const report = 'The backup ' + id + ' that this test started ' + left + '; the next test finds it at work.';
+				if ( null === failure ) {
+					throw new Error( report );
+				}
+				failure.message += '\n' + report;
+			}
 		}
 	}
 } );
@@ -1242,16 +1267,17 @@ async function holdRunnerLock( root = siteRoot() ) {
 }
 
 /**
- * Cancels the backup that is at work on the test site where a test started it, that is, where it
- * was created at the time given or later, as `wp backups-for-restic cancel` does, and runs ticks
- * until it has ended, at most ten of five seconds each. A test calls it in its cleanup where it
- * did not see its backup end, so that the next test finds no job at work.
+ * Cancels the job with the given ID on the test site, as `wp backups-for-restic cancel` does, and
+ * runs ticks until it has ended, at most ten of five seconds each. A test calls it in its cleanup
+ * for the backup that it started, by the ID that the start answered, where it did not see that
+ * backup end, so that the next test finds no job at work. Before, it cancelled whatever backup was
+ * at work since the test began, also one that a schedule started.
  *
- * @param {number} since Unix time at which the test began.
- * @return {string} The backup's state at the end, or "none" where no such backup was at work.
+ * @param {string} id Job ID.
+ * @return {string} The job's state at the end, or "gone" where it is no longer stored.
  */
-function cancelBackupSince( since ) {
-	return wordpress( siteRoot(), '$container = new BackupsForRestic\\WordPress\\Container( WP_PLUGIN_DIR . "/backups-for-restic/backups-for-restic.php" ); $job = $container->jobs()->active(); if ( null === $job || BackupsForRestic\\Jobs\\JobType::Backup !== $job->type || $job->created_at < (int) $argv[2] ) { echo "none"; return; } $id = $job->id; $job = $container->runner()->cancel( $id, [ "user" => "e2e" ] ); for ( $i = 0; $i < 10 && null !== $job && ! $job->state->is_terminal(); ++$i ) { BackupsForRestic\\WordPress\\Cron::tick( $container, 5.0, false ); $job = $container->jobs()->get( $id ); } echo null === $job ? "gone" : $job->state->value;', [ String( since ) ] );
+function cancelBackup( id ) {
+	return wordpress( siteRoot(), '$container = new BackupsForRestic\\WordPress\\Container( WP_PLUGIN_DIR . "/backups-for-restic/backups-for-restic.php" ); $id = $argv[2]; $job = $container->runner()->cancel( $id, [ "user" => "e2e" ] ); for ( $i = 0; $i < 10 && null !== $job && ! $job->state->is_terminal(); ++$i ) { BackupsForRestic\\WordPress\\Cron::tick( $container, 5.0, false ); $job = $container->jobs()->get( $id ); } echo null === $job ? "gone" : $job->state->value;', [ id ] );
 }
 
 const isDiscard = ( requestURL ) => /\/database-changes\/[^/?&]+\/discard(?:[?&]|$)/.test( decodeURIComponent( requestURL.href ) );
