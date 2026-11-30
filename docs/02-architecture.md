@@ -1839,7 +1839,8 @@ and schedules are slots in the site's time zone.
   private tables of a database restore would stay behind with no record that names them: a
   record that cannot be read (`database_binding_unreadable`, `database_cleanup_unreadable`),
   and a table that a cleanup left and that a job still names, while it is in the connected
-  database, or the server does not say that it is gone, as to an account whose grants are on
+  database, or, for a job whose recorded place is the connected database and server or is not
+  known, while the server does not say that it is gone, as to an account whose grants are on
   single tables (`database_tables_left`), whether or not the binding of that table is still
   there.
   Its text names the job and says what to do. Where none of those tables is in the connected

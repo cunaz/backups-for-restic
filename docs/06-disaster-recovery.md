@@ -707,9 +707,11 @@ heartbeat has forgotten their binding, since afterwards no record would name the
 mark those that you keep, then retry. A table counts as gone only where the database server says
 that it does not exist: an account whose grants are on single tables sees none of the others,
 so where the site's account has such grants, the listing stays and deleting the plugin is
-refused until you mark the tables, or give the account the privileges on its database again. Where the site uses another database server than the one
-that holds them, uninstall cannot see them and goes on, and their names are deleted with the
-plugin's files: drop them on that server first.
+refused until you mark the tables, or give the account the privileges on its database again. That holds for tables that were left in the
+database that the site uses, and for those whose job does not say where. Where the site uses
+another database server than the one that holds them, uninstall cannot see them and goes on,
+also with such an account, and their names are deleted with the plugin's files: drop them on
+that server first.
 
 **After the database moved to another server.** A migration, a failover to a replica or a
 restore of the database server's data directory gives the server a new identity, and a site

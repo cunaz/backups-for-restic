@@ -4116,4 +4116,78 @@ final class DatabaseExchangeTest extends TestCase {
 			$this->admin->execute( 'DROP USER ' . $account );
 		}
 	}
+
+	/**
+	 * Where uninstall asks the server about the tables that the listing does not show: for a job
+	 * whose recorded place is the connected database and server, or that records none, and not
+	 * for one of another place, whatever the session's account may see.
+	 */
+	public function test_uninstall_asks_about_unlisted_tables_only_of_this_place_or_of_none(): void {
+		$this->mysql_only();
+		$user     = 'bfr_elsewhere_' . bin2hex( random_bytes( 5 ) );
+		$host     = $this->admin->rows( "SELECT SUBSTRING_INDEX(USER(), '@', -1) AS host" )[0]['host'];
+		$account  = "'" . $user . "'@'" . $host . "'";
+		$password = bin2hex( random_bytes( 24 ) );
+		$endpoint = getenv( 'BFR_TEST_MYSQL_HOST' );
+		$endpoint = is_string( $endpoint ) && '' !== $endpoint ? $endpoint : 'localhost';
+		$this->admin->execute( 'CREATE USER ' . $account . " IDENTIFIED BY '" . $password . "'" );
+		try {
+			// Grants on one table of the site: a query of any other table answers 1142, also of
+			// one that is not there.
+			$this->admin->execute( 'GRANT SELECT, INSERT, UPDATE, DELETE ON `' . $this->database . '`.`wp_options` TO ' . $account );
+			$narrow   = new Direct( new \mysqli( $endpoint, $user, $password, $this->database ) );
+			$which    = new \ArrayObject( [ 'narrow' => false ] );
+			$direct   = $this->direct;
+			$services = $this->services( null, null, static fn (): Direct => $which['narrow'] ? $narrow : $direct );
+			// A table that a cleanup left on another server, after a migration: not here.
+			$job              = new Job( '20260101T000000Z-cccccc', JobType::DatabaseApply, 'manual', $services['clock']->seconds );
+			$job->state       = JobState::Succeeded;
+			$job->finished_at = $services['clock']->seconds;
+			$job->data        = [
+				'restore'          => $services['source']->id,
+				'database_left'    => [ '_bfr_r_' . str_repeat( '7', 32 ) . '_t0' ],
+				'database_left_on' => [
+					'database' => 'bfr_moved',
+					'server'   => '7c4dd2a2-d1b4-11f1-9b6f-0242ac120002',
+				],
+			];
+			$services['jobs']->save( $job );
+			$released = static fn (): bool => isset( $services['jobs']->get( $job->id )?->data['database_left_done'] );
+			// Uninstall goes on for both accounts, and the heartbeat lets nothing go: absence from
+			// here proves nothing. Before, the account with grants on single tables refused
+			// uninstall with database_tables_left, as the server answered 1142 for the table that
+			// the record puts on the other server.
+			foreach ( [
+				'the database'  => false,
+				'single tables' => true,
+			] as $grants => $narrowed ) {
+				$which['narrow'] = $narrowed;
+				self::assertTrue( $services['changes']->expire( false, microtime( true ) + 30 ), $grants );
+				self::assertFalse( $released(), $grants );
+				self::assertTrue( $services['changes']->expire( true, microtime( true ) + 30 ), $grants );
+			}
+			// Names that record no place: the account that cannot see the tables may well be in
+			// their database, so uninstall refuses for it, and goes on for one that sees.
+			unset( $job->data['database_left_on'] );
+			$services['jobs']->save( $job );
+			self::assertNull( DatabaseGeneration::left_place( $job ) );
+			$which['narrow'] = true;
+			try {
+				$services['changes']->expire( true, microtime( true ) + 30 );
+				self::fail( 'Uninstall went on while a table of a record without a place may be here.' );
+			} catch ( JobConflict $refused ) {
+				self::assertSame(
+					[
+						'job'  => $job->id,
+						'code' => 'database_tables_left',
+					],
+					$refused->context()
+				);
+			}
+			$which['narrow'] = false;
+			self::assertTrue( $services['changes']->expire( true, microtime( true ) + 30 ) );
+		} finally {
+			$this->admin->execute( 'DROP USER ' . $account );
+		}
+	}
 }

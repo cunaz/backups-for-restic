@@ -851,8 +851,14 @@ single tables sees none of the others, and the server refuses it a query of such
 `ER_TABLEACCESS_DENIED_ERROR` (1142) whether or not the table is there; any other answer says
 nothing either. The heartbeat then keeps the names, and uninstall refuses with
 `database_tables_left` (since 2026-11-30; before, a listing that showed none of them let the
-names go and uninstall go on while the tables were there). Where the site uses another database
-or server, the query fails with 1146 as well, and uninstall goes on as before.
+names go and uninstall go on while the tables were there). The question is asked only for a job
+whose recorded place is the connected database and server, or that records none
+(`left_place()` null), where an account that cannot see the tables may well be in their
+database. For a job of another database or server it is not asked, whatever the account may
+see, and uninstall goes on as before: absence from another place proves nothing either way, and
+such an account would get 1142 there for a table that is not there either. The listing counts
+for every job, so a table that is seen in the connected database refuses uninstall wherever its
+record puts it.
 
 The names are let go (`database_left_done`) only when the heartbeat, connected to the database
 and the server that held them, sees none of them there, or when the administrator marks them as

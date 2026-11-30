@@ -318,7 +318,8 @@ All notable changes are documented here. The format follows
   held them, which the server has to say of each, or once the administrator marks them as taken
   care of; their absence from another server proves nothing, and so does a listing of the tables
   that shows none of them to an account whose grants are on single tables, for which deleting
-  the plugin is refused as well. The mark covers the tables that were shown: the list gives each entry
+  the plugin is refused as well where the tables were left in the database that the site uses,
+  or their job does not say where. The mark covers the tables that were shown: the list gives each entry
   a digest, which the Restores tab sends with the mark and `--done` takes as `--digest`, and a
   mark of an entry that a cleanup has added names to since is refused. The tab and the command
   say beside the mark that afterwards the plugin can be deleted while the tables are there and
