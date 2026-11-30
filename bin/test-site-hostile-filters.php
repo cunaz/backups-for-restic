@@ -42,7 +42,8 @@
  * to the site's own wp-cron.php while the site is in maintenance is killed right after the
  * sending, as a host's watchdog or a recycled worker ends a tick that the transport still holds
  * there: once, in the process that removes the flag. A sending that WordPress answers with an
- * error is left alone.
+ * error is left alone, and so is one that cURL carried without issuing the request's bytes, which
+ * WordPress does not answer with an error where it does not wait.
  *
  * While wp-content/bfr-disable-wp-cron exists, the site runs WP-Cron as one with DISABLE_WP_CRON
  * in its wp-config.php does: WordPress never spawns, and only requests to wp-cron.php run events.
@@ -153,16 +154,34 @@ if ( is_file( WP_CONTENT_DIR . '/bfr-slow-notifier' ) ) {
 }
 
 if ( is_file( WP_CONTENT_DIR . '/bfr-die-after-sending' ) && 'cli' === PHP_SAPI ) {
+	// The cURL handle of the last request to the site's own wp-cron.php, where cURL carried it.
+	$bfr_curl = new ArrayObject();
+	add_action(
+		'http_api_curl',
+		static function ( $handle, $arguments, $url ) use ( $bfr_curl ): void {
+			$bfr_curl['handle'] = is_string( $url ) && str_starts_with( $url, site_url( 'wp-cron.php' ) ) ? $handle : null;
+		},
+		10,
+		3
+	);
 	add_action(
 		'http_api_debug',
-		static function ( $response, $context, $transport, $arguments, $url ): void {
-			$query = is_string( $url ) ? (string) wp_parse_url( $url, PHP_URL_QUERY ) : '';
+		static function ( $response, $context, $transport, $arguments, $url ) use ( $bfr_curl ): void {
+			$handle             = $bfr_curl['handle'] ?? null;
+			$bfr_curl['handle'] = null;
+			$query              = is_string( $url ) ? (string) wp_parse_url( $url, PHP_URL_QUERY ) : '';
 			parse_str( $query, $parameters );
 			// A sending that failed is left to the plugin: WordPress calls this hook for an error too.
+			// Its cURL transport answers a request that does not wait without looking whether it went
+			// (WpOrg\Requests\Transport\Curl::process_response()), so there the handle tells by the
+			// bytes of the request that cURL issued, none where the connection failed; the transport
+			// of streams connects and writes before it answers, or answers with an error.
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.curl_curl_getinfo -- Development tooling of the test site.
+			$went = ! is_wp_error( $response ) && ( ! $handle instanceof CurlHandle || curl_getinfo( $handle, CURLINFO_REQUEST_SIZE ) > 0 );
 			// Only the process that removed the flag dies: another that found it in the same moment
 			// fails to remove it, and goes on.
 			// phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink, WordPress.PHP.NoSilencedErrors.Discouraged -- Development tooling of the test site; the loser of the race gets no warning.
-			if ( ! is_wp_error( $response ) && is_string( $url ) && str_starts_with( $url, site_url( 'wp-cron.php' ) ) && false === ( $arguments['blocking'] ?? true ) && is_file( ABSPATH . '.maintenance' ) && ( $parameters['doing_wp_cron'] ?? null ) === get_transient( 'backups_for_restic_chain' ) && is_file( WP_CONTENT_DIR . '/bfr-die-after-sending' ) && @unlink( WP_CONTENT_DIR . '/bfr-die-after-sending' ) ) {
+			if ( $went && is_string( $url ) && str_starts_with( $url, site_url( 'wp-cron.php' ) ) && false === ( $arguments['blocking'] ?? true ) && is_file( ABSPATH . '.maintenance' ) && ( $parameters['doing_wp_cron'] ?? null ) === get_transient( 'backups_for_restic_chain' ) && is_file( WP_CONTENT_DIR . '/bfr-die-after-sending' ) && @unlink( WP_CONTENT_DIR . '/bfr-die-after-sending' ) ) {
 				posix_kill( getmypid(), SIGKILL );
 			}
 		},

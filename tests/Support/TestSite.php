@@ -447,7 +447,7 @@ final class TestSite {
 
 	/**
 	 * Lets the test site kill the next WP-CLI process that sends the plugin's request to its own
-	 * wp-cron.php while the site is in maintenance, right after the sending, once
+	 * wp-cron.php while the site is in maintenance, right after a sending that went out, once
 	 * (bin/test-site-hostile-filters.php).
 	 */
 	public static function die_after_sending( bool $active ): void {
