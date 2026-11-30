@@ -198,15 +198,15 @@ final class RangeFile {
 	/**
 	 * Opens the downloaded file for reading: a regular file with one name, not a link, that holds
 	 * exactly the range. The type is told before the file is opened: fopen() of a FIFO waits for
-	 * a writer.
+	 * a writer. A file that is gone is refused as anything else is, without a warning of PHP's.
 	 *
 	 * @param int $length Bytes of the range.
 	 * @throws StorageFailed With the code WRITE_FAILED if it is anything else.
 	 */
 	private function open( int $length ): void {
 		clearstatcache( true, $this->path );
-		$before = is_link( $this->path ) ? false : lstat( $this->path );
-		$handle = false === $before || ( $before['mode'] & 0170000 ) !== 0100000 ? false : fopen( $this->path, 'rb' );
+		$before = is_link( $this->path ) ? false : @lstat( $this->path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- A file that is gone is answered below, with the storage error of the file.
+		$handle = false === $before || ( $before['mode'] & 0170000 ) !== 0100000 ? false : @fopen( $this->path, 'rb' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- A checked storage error replaces PHP's warning about the private path.
 		if ( false === $handle ) {
 			self::failed( 'The downloaded range cannot be opened.' );
 		}

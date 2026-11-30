@@ -278,6 +278,44 @@ final class RangeFileTest extends TestCase {
 	}
 
 	/**
+	 * A downloaded file that another process removed before it is opened is refused with the
+	 * storage error of the file, and PHP warns of nothing: the method answers that state itself.
+	 */
+	public function test_a_downloaded_file_that_is_gone_before_it_is_opened_is_refused_without_a_warning(): void {
+		$file     = new RangeFile( $this->path );
+		$warnings = [];
+		// The warnings that PHP raises; one that @ silences is none, as PHPUnit counts them: @
+		// leaves only the levels that it cannot silence.
+		set_error_handler(
+			static function ( int $level, string $message ) use ( &$warnings ): bool {
+				if ( 0 !== ( error_reporting() & ~( E_ERROR | E_PARSE | E_CORE_ERROR | E_COMPILE_ERROR | E_USER_ERROR | E_RECOVERABLE_ERROR ) ) ) {
+					$warnings[] = $message;
+				}
+				return true;
+			}
+		);
+		try {
+			self::assert_refused(
+				fn () => $file->load(
+					self::answering(
+						static function ( string $path ): void {
+							unlink( $path );
+						}
+					),
+					$this->pack_name(),
+					0,
+					1000
+				),
+				'The downloaded range cannot be opened.'
+			);
+		} finally {
+			restore_error_handler();
+		}
+		self::assertSame( [], $warnings );
+		self::assert_unreadable( $file );
+	}
+
+	/**
 	 * What a request killed while it decoded a chunked answer left beside the file, its decoded
 	 * copy, is removed with the file, so that the next chunked answer can be decoded.
 	 */
