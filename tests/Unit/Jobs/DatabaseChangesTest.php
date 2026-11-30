@@ -2074,7 +2074,10 @@ final class DatabaseChangesTest extends TestCase {
 		$asked = new \ArrayObject();
 		self::assertTrue( $this->changes( $this->holding( [], $asked ) )->expire( false, microtime( true ) + 5 ) );
 		self::assertSame( [], $asked->getArrayCopy(), 'Nothing says where they are, so nothing is asked.' );
-		self::assertArrayNotHasKey( 'database_left_done', $this->jobs->get( $job->id )?->data ?? [] );
+		// The job is still there, without the mark; before, a job that expire() removed passed too.
+		$kept = $this->jobs->get( $job->id );
+		self::assertNotNull( $kept, 'The job that names the tables is still there.' );
+		self::assertArrayNotHasKey( 'database_left_done', $kept->data );
 		// While the binding is still there, its place is the binding's.
 		$job->data['database_owner'] = self::binding( str_repeat( 'a', 32 ) );
 		self::assertSame(
@@ -2105,7 +2108,9 @@ final class DatabaseChangesTest extends TestCase {
 			]
 		);
 		self::assertTrue( $this->changes( $this->refusing() )->expire( false, microtime( true ) + 5 ) );
-		self::assertArrayNotHasKey( 'database_left_done', $this->jobs->get( $recorded->id )?->data ?? [] );
+		$kept = $this->jobs->get( $recorded->id );
+		self::assertNotNull( $kept, 'The job that names the tables is still there.' );
+		self::assertArrayNotHasKey( 'database_left_done', $kept->data );
 		try {
 			$this->changes( $this->refusing() )->expire( true, microtime( true ) + 5 );
 			self::fail( 'Uninstall went on although the server could not say whether the tables are there.' );
