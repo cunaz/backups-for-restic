@@ -915,13 +915,13 @@ final class Messages {
 			return [
 				/* translators: %s: kind of job, such as "Restore database tables". */
 				'message' => sprintf( __( 'Another job is still running: "%s", which waits for the request that WordPress starts in maintenance to run its exchange of the live database tables.', 'backups-for-restic' ), self::job_type( $active->type->value ) ),
-				'hint'    => __( 'The exchange takes seconds once that request has come, and without it the maintenance for it ends after a minute. Start this job again in a minute.', 'backups-for-restic' ),
+				'hint'    => __( 'The exchange usually takes seconds once that request has come, and longer where database sessions from before the maintenance stay open, after which the job may try again; without that request the maintenance for it ends after a minute. Start this job again once the database job has ended.', 'backups-for-restic' ),
 			];
 		}
 		return [
 			/* translators: %s: kind of job, such as "Restore database tables". */
 			'message' => sprintf( __( 'Another job is still running: "%s", whose exchange of the live database tables is under way in a request that WordPress started in maintenance.', 'backups-for-restic' ), self::job_type( $active->type->value ) ),
-			'hint'    => __( 'The exchange takes seconds. Start this job again in a minute.', 'backups-for-restic' ),
+			'hint'    => __( 'The exchange usually takes seconds, and longer where database sessions from before the maintenance stay open, after which the job may try again. Start this job again once the database job has ended.', 'backups-for-restic' ),
 		];
 	}
 

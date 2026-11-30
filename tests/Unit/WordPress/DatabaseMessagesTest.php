@@ -113,6 +113,16 @@ final class DatabaseMessagesTest extends TestCase {
 		foreach ( [ $maintenance, $exchanging ] as $texts ) {
 			self::assertStringNotContainsString( 'while the site is in maintenance', $texts['message'] . ' ' . $texts['hint'] );
 		}
+		// The exchange usually takes seconds, and longer where earlier database sessions stay open,
+		// so the blocked job is started again once the database job has ended; the minute stays for
+		// a maintenance whose request never comes. Before, both said to start it again in a minute.
+		self::assertStringContainsString( 'without that request the maintenance for it ends after a minute', $maintenance['hint'] );
+		foreach ( [ $maintenance, $exchanging ] as $texts ) {
+			self::assertStringStartsWith( 'The exchange usually takes seconds', $texts['hint'] );
+			self::assertStringContainsString( 'and longer where database sessions from before the maintenance stay open, after which the job may try again', $texts['hint'] );
+			self::assertStringEndsWith( 'Start this job again once the database job has ended.', $texts['hint'] );
+			self::assertStringNotContainsString( 'in a minute', $texts['hint'] );
+		}
 		self::assertSame( 'Waiting for the request that WordPress starts in maintenance to switch the live database tables', Messages::job_step( $job( JobType::DatabaseApply, [ 'database_maintenance' => 1767225600.5 ] ) ) );
 		self::assertStringStartsWith(
 			'Switching the live database tables',
