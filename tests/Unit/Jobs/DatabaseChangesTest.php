@@ -2008,7 +2008,10 @@ final class DatabaseChangesTest extends TestCase {
 		self::assertSame( [ $name( 'a', 't0' ), $name( 'b', 't0' ), $name( '9', 'p' ), $name( 'c', 't0' ), $name( 'e', 't0' ) ], $asked->getArrayCopy() );
 		$released = [];
 		foreach ( array_keys( $jobs ) as $id ) {
-			$released[ $id ] = isset( $this->jobs->get( $id )?->data['database_left_done'] );
+			// A record that expiry deleted would read as one without the mark: each is still there.
+			$kept = $this->jobs->get( $id );
+			self::assertNotNull( $kept, $id );
+			$released[ $id ] = isset( $kept->data['database_left_done'] );
 		}
 		self::assertSame(
 			[
