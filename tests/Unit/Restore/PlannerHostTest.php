@@ -69,6 +69,14 @@ final class PlannerHostTest extends TestCase {
 			mkdir( $root . '/stage' . $root . '/live', 0700, true );
 			file_put_contents( $root . '/stage' . $root . '/live/index.php', 'staged' );
 			file_put_contents( $root . '/live/index.php', 'live' );
+			// The live file belongs to another user than the root that this process stands in
+			// for: the user that runs the tests, or, where that is root itself, one that root
+			// gives the file to, so that the test asserts the same on both.
+			if ( 0 === \posix_geteuid() ) {
+				self::assertTrue( chown( $root . '/live/index.php', 65534 ) );
+				clearstatcache( true );
+			}
+			self::assertNotSame( 0, fileowner( $root . '/live/index.php' ) );
 			$plan = new ApplyPlan( [ $root . '/live' ], [] );
 			self::assertSame( [ 'refuse', 'foreign_owner' ], array_values( array_intersect_key( $plan->inspect( $root . '/stage', $root . '/live/index.php' ), array_flip( [ 'action', 'reason' ] ) ) ) );
 		} finally {
