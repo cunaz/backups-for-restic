@@ -556,12 +556,14 @@ async function finishLiveJob( page, url, job ) {
  * Opens the review of a live apply on the page's clock, with the live file changed, and confirms it
  * with a request that never reaches the server, so that the page looks for the job that the
  * confirmation may have started. `answer` gets each of the page's requests for the status or the
- * jobs, with its name, and settles it, or not; `lookups` lists their names as they came. The page's
- * clock is paused before the confirmation. The caller puts the live file back.
+ * jobs, with its name, and settles it, or not; `lookups` lists their names as they came, and
+ * `settled()` waits until every REST call of the page has settled, which counts them without a
+ * timer (listCalls()): then the page has handled the answers, and the lookup after them is due on
+ * its clock. The page's clock is paused before the confirmation. The caller puts the live file back.
  *
  * @param {import('@playwright/test').Page}                                   page   Page.
  * @param {function(import('@playwright/test').Route, string): Promise<void>} answer Settles one request, given its name: 'status' or 'jobs'.
- * @return {Promise<Object>} `staged`, the card of the staged restore, and `lookups`.
+ * @return {Promise<Object>} `staged`, the card of the staged restore, `lookups` and `settled`.
  */
 async function loseConfirmationOnClock( page, answer ) {
 	await page.clock.install();
@@ -579,9 +581,11 @@ async function loseConfirmationOnClock( page, answer ) {
 		lookups.push( name );
 		return answer( route, name );
 	} );
+	const calls = await listCalls( page );
 	await pauseClock( page );
 	await confirmLiveChange( staged, 'Apply to live site', new URL( page.url() ).origin, ADMIN.password );
-	return { staged, lookups };
+	const settled = () => expect.poll( async () => ( await calls() ).open, { intervals: [ 10 ] } ).toBe( 0 );
+	return { staged, lookups, settled };
 }
 
 /**
@@ -620,7 +624,7 @@ test( 'a confirmation whose answer was lost and whose lookups get no list of job
 	let hold = false;
 	let release = null;
 	try {
-		const { staged, lookups } = await loseConfirmationOnClock( page, async ( route, name ) => {
+		const { staged, lookups, settled } = await loseConfirmationOnClock( page, async ( route, name ) => {
 			if ( 'jobs' === name && hold ) {
 				hold = false;
 				await new Promise( ( resolve ) => {
@@ -631,27 +635,28 @@ test( 'a confirmation whose answer was lost and whose lookups get no list of job
 		} );
 		const jobLists = () => lookups.filter( ( name ) => 'jobs' === name ).length;
 		await expect.poll( jobLists ).toBe( 1 );
+		await settled();
 		await expect( staged ).toContainText( 'This page asks again every few seconds and offers nothing meanwhile.' );
 		await expect( staged.getByRole( 'button', { name: 'Apply to live site', exact: true } ) ).toBeDisabled();
 		// Not before POLL_MS, and then once every POLL_MS.
 		await page.clock.runFor( POLL_MS - 1 );
 		expect( jobLists() ).toBe( 1 );
 		await page.clock.runFor( 1 );
-		await expect.poll( jobLists ).toBe( 2 );
+		await settled();
+		expect( jobLists() ).toBe( 2 );
 		const last = LOOKUP_MS / POLL_MS;
 		for ( let lookup = 3; lookup < last; lookup++ ) {
 			await page.clock.runFor( POLL_MS );
-			await expect.poll( jobLists, { intervals: [ 10 ] } ).toBe( lookup );
+			await settled();
+			expect( jobLists() ).toBe( lookup );
 		}
 		// The last lookup begins POLL_MS before the bound, and its list fails a second before it.
 		hold = true;
 		await page.clock.runFor( POLL_MS );
 		await expect.poll( () => release ).not.toBeNull();
 		await page.clock.runFor( POLL_MS - 1000 );
-		const answered = page.waitForEvent( 'requestfinished', ( request ) => isJobLookup( new URL( request.url() ) ) );
 		release();
-		await answered;
-		await page.evaluate( () => 0 );
+		await settled();
 		await expect( staged ).toContainText( 'This page asks again every few seconds and offers nothing meanwhile.' );
 		await page.clock.runFor( 1000 );
 		await expectListUnread( page, staged );
@@ -678,13 +683,14 @@ test( 'a lookup for the job of a lost confirmation that never answers is given u
 	const file = siteRoot() + '/license.txt';
 	const original = fs.readFileSync( file );
 	try {
-		const { staged, lookups } = await loseConfirmationOnClock( page, () => new Promise( () => {} ) );
+		const { staged, lookups, settled } = await loseConfirmationOnClock( page, () => new Promise( () => {} ) );
 		const begun = Math.ceil( LOOKUP_MS / ( READING_MS + POLL_MS ) );
 		await expect.poll( () => lookups.length ).toBe( 1 );
 		await page.clock.runFor( READING_MS - 1 );
 		await page.evaluate( () => 0 );
 		await expect( staged ).toContainText( 'Looking for the job that it may have started…' );
 		await page.clock.runFor( 1 );
+		await settled();
 		await expect( staged ).toContainText( 'This page asks again every few seconds and offers nothing meanwhile.' );
 		for ( let lookup = 2; lookup <= begun; lookup++ ) {
 			await page.clock.runFor( POLL_MS - 1 );
@@ -693,7 +699,7 @@ test( 'a lookup for the job of a lost confirmation that never answers is given u
 			await page.clock.runFor( 1 );
 			await expect.poll( () => lookups.length, { intervals: [ 10 ] } ).toBe( lookup );
 			await page.clock.runFor( READING_MS );
-			await page.evaluate( () => 0 );
+			await settled();
 		}
 		// The last lookup was given up POLL_MS before the bound: none begins before it, and at the
 		// bound the page stops.
@@ -724,7 +730,7 @@ test( 'an answer to a lookup for the job of a lost confirmation that comes after
 	let release = null;
 	let late = false;
 	try {
-		const { staged, lookups } = await loseConfirmationOnClock( page, async ( route, name ) => {
+		const { staged, lookups, settled } = await loseConfirmationOnClock( page, async ( route, name ) => {
 			if ( 'jobs' === name && hold ) {
 				hold = false;
 				await new Promise( ( resolve ) => {
@@ -736,7 +742,6 @@ test( 'an answer to a lookup for the job of a lost confirmation that comes after
 			}
 			await answerInMaintenance( route );
 		} );
-		const calls = await listCalls( page );
 		await page.evaluate( () => {
 			const send = globalThis.wp.apiFetch;
 			globalThis.wp.apiFetch = Object.assign( function ( options ) {
@@ -745,10 +750,12 @@ test( 'an answer to a lookup for the job of a lost confirmation that comes after
 		} );
 		const jobLists = () => lookups.filter( ( name ) => 'jobs' === name ).length;
 		await expect.poll( jobLists ).toBe( 1 );
+		await settled();
 		const last = LOOKUP_MS / POLL_MS;
 		for ( let lookup = 2; lookup < last; lookup++ ) {
 			await page.clock.runFor( POLL_MS );
-			await expect.poll( jobLists, { intervals: [ 10 ] } ).toBe( lookup );
+			await settled();
+			expect( jobLists() ).toBe( lookup );
 		}
 		hold = true;
 		await page.clock.runFor( POLL_MS );
@@ -761,8 +768,7 @@ test( 'an answer to a lookup for the job of a lost confirmation that comes after
 		const where = page.url();
 		release();
 		await expect.poll( () => late ).toBe( true );
-		await expect.poll( async () => ( await calls() ).open ).toBe( 0 );
-		await page.evaluate( () => 0 );
+		await settled();
 		expect( navigations ).toEqual( [] );
 		expect( page.url() ).toBe( where );
 		await expectListUnread( page, staged );
