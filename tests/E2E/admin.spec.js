@@ -995,8 +995,11 @@ test( 'the advice of the tab that confirmed a database change goes back once the
 	// whose first answer came before the confirmation's request did. A backup stands in for it, and
 	// another request holds the runner lock while the tab looks, so that no tick ends the backup
 	// meanwhile. The answers say that one arrived only once the test has seen the first advice.
-	// Before, the advice stayed on the tab and on the command.
+	// Before, the advice stayed on the tab and on the command. A backup that the test started and
+	// did not see end is cancelled, so that the next test finds no job at work.
 	let arrived = false;
+	let ended = false;
+	const began = Math.floor( Date.now() / 1000 );
 	const isFollowed = ( requestURL ) => /backups-for-restic\/v1\/jobs\/[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}(?:[?&]|$)/.test( decodeURIComponent( requestURL.href ) );
 	const holder = await holdRunnerLock();
 	let held = true;
@@ -1019,9 +1022,13 @@ test( 'the advice of the tab that confirmed a database change goes back once the
 		await running.getByRole( 'button', { name: 'Cancel' } ).click();
 		const jobs = page.locator( 'table' ).filter( { has: page.getByRole( 'columnheader', { name: 'Result' } ) } );
 		await expect( jobs.locator( 'tbody tr' ).first() ).toContainText( 'Cancelled', { timeout: 3 * 60 * 1000 } );
+		ended = true;
 	} finally {
 		if ( held ) {
 			await holder.release();
+		}
+		if ( ! ended ) {
+			cancelBackupSince( began );
 		}
 	}
 } );
@@ -1232,6 +1239,19 @@ async function holdRunnerLock( root = siteRoot() ) {
 			await ended;
 		},
 	};
+}
+
+/**
+ * Cancels the backup that is at work on the test site where a test started it, that is, where it
+ * was created at the time given or later, as `wp backups-for-restic cancel` does, and runs ticks
+ * until it has ended, at most ten of five seconds each. A test calls it in its cleanup where it
+ * did not see its backup end, so that the next test finds no job at work.
+ *
+ * @param {number} since Unix time at which the test began.
+ * @return {string} The backup's state at the end, or "none" where no such backup was at work.
+ */
+function cancelBackupSince( since ) {
+	return wordpress( siteRoot(), '$container = new BackupsForRestic\\WordPress\\Container( WP_PLUGIN_DIR . "/backups-for-restic/backups-for-restic.php" ); $job = $container->jobs()->active(); if ( null === $job || BackupsForRestic\\Jobs\\JobType::Backup !== $job->type || $job->created_at < (int) $argv[2] ) { echo "none"; return; } $id = $job->id; $job = $container->runner()->cancel( $id, [ "user" => "e2e" ] ); for ( $i = 0; $i < 10 && null !== $job && ! $job->state->is_terminal(); ++$i ) { BackupsForRestic\\WordPress\\Cron::tick( $container, 5.0, false ); $job = $container->jobs()->get( $id ); } echo null === $job ? "gone" : $job->state->value;', [ String( since ) ] );
 }
 
 const isDiscard = ( requestURL ) => /\/database-changes\/[^/?&]+\/discard(?:[?&]|$)/.test( decodeURIComponent( requestURL.href ) );
