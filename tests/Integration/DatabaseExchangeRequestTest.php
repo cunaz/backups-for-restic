@@ -70,12 +70,15 @@ final class DatabaseExchangeRequestTest extends TestCase {
 		}
 		// The test site keeps the default schedule, a daily backup at 03:17 UTC: a run of this class
 		// that crossed that slot met the scheduled backup, whose job kept a test's confirmation out.
-		// The class backs up by hand only, and puts the schedule back, as ScheduleTest does.
-		[ $status, $settings ] = TestSite::api( 'GET', '/settings' );
-		if ( 200 === $status ) {
-			self::$frequency = (string) ( $settings['values']['schedule.backup.frequency'] ?? 'daily' );
-			TestSite::api( 'PUT', '/settings', [ 'values' => [ 'schedule.backup.frequency' => 'manual' ] ] );
-		}
+		// The class backs up by hand only, and puts the schedule back, as ScheduleTest does. It does
+		// not run where it cannot read or change the schedule; before, it went on with the schedule
+		// as it was, and a cleanup that could not put it back said nothing.
+		[ $status, $settings, $raw ] = TestSite::api( 'GET', '/settings' );
+		self::assertSame( 200, $status, 'The settings could not be read before the class: ' . $raw );
+		$frequency          = (string) ( $settings['values']['schedule.backup.frequency'] ?? 'daily' );
+		[ $status, , $raw ] = TestSite::api( 'PUT', '/settings', [ 'values' => [ 'schedule.backup.frequency' => 'manual' ] ] );
+		self::assertSame( 200, $status, 'The schedule could not be switched to backups by hand before the class: ' . $raw );
+		self::$frequency = $frequency;
 		foreach ( self::ACCOUNT as $account ) {
 			$grants = implode( "\n", array_map( static fn ( array $row ): string => (string) reset( $row ), $root->rows( 'SHOW GRANTS FOR ' . $account ) ) );
 			if ( ! str_contains( $grants, 'PROCESS' ) ) {
@@ -102,13 +105,15 @@ final class DatabaseExchangeRequestTest extends TestCase {
 				TempDir::remove( TestSite::root() . '/wp-content/plugins/' . $folder );
 			}
 			self::settings( self::$chaining );
-			if ( null !== self::$frequency ) {
-				TestSite::api( 'PUT', '/settings', [ 'values' => [ 'schedule.backup.frequency' => self::$frequency ] ] );
-			}
+			$schedule = null === self::$frequency ? null : TestSite::api( 'PUT', '/settings', [ 'values' => [ 'schedule.backup.frequency' => self::$frequency ] ] );
 			foreach ( (array) glob( TestSite::private_dir() . '/restores/*', GLOB_ONLYDIR ) as $staging ) {
 				TempDir::remove( (string) $staging );
 			}
 			self::remove_generations();
+			// After the rest of the cleanup, which a failure here would leave undone.
+			if ( null !== $schedule ) {
+				self::assertSame( 200, $schedule[0], 'The schedule could not be put back to "' . self::$frequency . '" after the class: ' . $schedule[2] );
+			}
 		} finally {
 			foreach ( self::$granted as $account ) {
 				self::root()?->execute( 'REVOKE PROCESS ON *.* FROM ' . $account );
