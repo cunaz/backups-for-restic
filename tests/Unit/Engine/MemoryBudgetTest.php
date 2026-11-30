@@ -142,6 +142,13 @@ final class MemoryBudgetTest extends TestCase {
 		}
 	}
 
+	/**
+	 * In a process of its own: PHP reserves an allocation above a block by the page, so that one
+	 * that another test of the run still holds leaves the reserved memory off a whole number of
+	 * blocks. Run after 2,051 other tests of the unit suite, it found 512 KiB more and failed,
+	 * although the budget measured what PHP had reserved.
+	 */
+	#[RunInSeparateProcess]
 	public function test_a_loaded_index_is_measured_by_the_memory_php_has_reserved(): void {
 		( new MemoryBudget( self::reserved() + self::SMALLEST_JOB + 2 * self::BLOCK ) )->check_loaded_index();
 
