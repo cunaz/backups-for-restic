@@ -557,6 +557,34 @@ final class MemoryBudgetTest extends TestCase {
 	 * the function counts as undefined and is not called, and the page is measured when the budget
 	 * is made, so that a count with memory short afterwards still rounds to the system's page.
 	 */
+	/**
+	 * With the POSIX extension the page is the system's figure, read and not measured: also when
+	 * memory is short the first time it is asked for, where a measure would assume 64 KiB.
+	 */
+	#[RunInSeparateProcess]
+	public function test_with_the_posix_extension_the_page_is_read_also_where_memory_is_short(): void {
+		if ( 'Windows' === PHP_OS_FAMILY || ! function_exists( 'posix_sysconf' ) || ! defined( 'POSIX_SC_PAGESIZE' ) ) {
+			self::markTestSkipped( 'Needs the POSIX extension, whose page the test compares.' );
+		}
+		$system = posix_sysconf( POSIX_SC_PAGESIZE );
+		self::limit_memory( memory_get_usage( true ) + 2 * self::BLOCK - 4096 );
+		self::assertSame( $system, MemoryBudget::page() );
+	}
+
+	/**
+	 * Without the POSIX extension, neither its function nor its constant: the page is measured,
+	 * and nothing of the extension is called.
+	 */
+	#[RunInSeparateProcess]
+	public function test_without_the_posix_extension_the_page_is_measured(): void {
+		if ( 'Windows' === PHP_OS_FAMILY || ! function_exists( 'posix_sysconf' ) || ! defined( 'POSIX_SC_PAGESIZE' ) ) {
+			self::markTestSkipped( 'Needs the POSIX extension, whose page the measure is compared with.' );
+		}
+		$system = posix_sysconf( POSIX_SC_PAGESIZE );
+		require dirname( __DIR__, 2 ) . '/Fixtures/without-posix.php';
+		self::assertSame( $system, MemoryBudget::page() );
+	}
+
 	#[RunInSeparateProcess]
 	public function test_where_posix_sysconf_is_disabled_the_page_is_measured_when_the_budget_is_made(): void {
 		if ( 'Windows' === PHP_OS_FAMILY || ! function_exists( 'posix_sysconf' ) || ! defined( 'POSIX_SC_PAGESIZE' ) ) {
