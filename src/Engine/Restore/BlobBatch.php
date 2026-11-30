@@ -121,6 +121,7 @@ final class BlobBatch {
 								'memory_limit' => $memory->limit,
 								'available'    => $room,
 								'blob_bytes'   => $need,
+								'moment'       => 'before_download',
 							]
 						);
 					}
@@ -148,7 +149,13 @@ final class BlobBatch {
 			} catch ( InsufficientDecodingMemory $error ) {
 				// Not damage: decoding takes more than the budget counted for the blob's entry, as for
 				// a frame without a declared size and with a large window, or other code took memory.
-				MemoryBudget::refuse_blob( [ 'blob_bytes' => null === $memory ? 0 : MemoryBudget::blob( $entry ) ], $error );
+				MemoryBudget::refuse_blob(
+					[
+						'blob_bytes' => null === $memory ? 0 : MemoryBudget::blob( $entry ),
+						'moment'     => 'decoding',
+					],
+					$error
+				);
 			}
 			if ( strlen( $plain ) > RabinChunker::MAX_SIZE ) {
 				throw new FormatException( 'A restored data blob exceeds the chunk size limit.' );
@@ -187,6 +194,7 @@ final class BlobBatch {
 						'memory_limit' => $memory->limit,
 						'available'    => $room,
 						'blob_bytes'   => $need,
+						'moment'       => 'after_download',
 					]
 				);
 			}

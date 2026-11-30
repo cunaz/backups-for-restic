@@ -490,10 +490,11 @@ final class MemoryBudget {
 	 * Refuses the next blob of a restore: it does not fit beside the memory in use. Raised before
 	 * the range is downloaded for its first blob, or before a blob is opened, or when the decoder
 	 * found its decoding more than the memory left, as a frame without a declared size and with a
-	 * large window can be.
+	 * large window can be; the context's moment says which (before_download, after_download or
+	 * decoding), and the job's log shows it.
 	 *
-	 * @param array<string, int> $context  What was measured.
-	 * @param \Throwable|null    $previous The decoder's refusal, if it refused.
+	 * @param array<string, int|string> $context  What was measured, and when.
+	 * @param \Throwable|null           $previous The decoder's refusal, if it refused.
 	 * @throws IndexTooLarge With the code restore_blob_memory, always.
 	 */
 	public static function refuse_blob( array $context, ?\Throwable $previous = null ): never {

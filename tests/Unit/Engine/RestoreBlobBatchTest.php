@@ -367,6 +367,7 @@ final class RestoreBlobBatchTest extends TestCase {
 			self::assertSame( $alone, $error->context()['blob_bytes'] );
 			self::assertSame( $alone - 1, $error->context()['available'] );
 			self::assertSame( $this->repository->memory()?->limit, $error->context()['memory_limit'] );
+			self::assertSame( 'before_download', $error->context()['moment'], 'Refused at the plan, before the download.' );
 		}
 		self::assertSame( [], $written );
 		self::assertSame( 1, $this->counted->loads['data'], 'Nothing more was downloaded.' );
@@ -425,7 +426,8 @@ final class RestoreBlobBatchTest extends TestCase {
 			self::fail( 'Opening the first blob no longer fits beside what other code kept.' );
 		} catch ( IndexTooLarge $error ) {
 			self::assertSame( 'restore_blob_memory', $error->context()['code'] );
-			self::assertSame( [ 'memory_limit', 'available', 'blob_bytes', 'code' ], array_keys( $error->context() ) );
+			self::assertSame( [ 'memory_limit', 'available', 'blob_bytes', 'moment', 'code' ], array_keys( $error->context() ) );
+			self::assertSame( 'after_download', $error->context()['moment'], 'Refused once the group had arrived.' );
 		}
 		self::assertSame( [], $written, 'No blob was opened.' );
 		self::assertCount( 1, $kept, 'The group was downloaded in one range.' );
@@ -560,8 +562,9 @@ final class RestoreBlobBatchTest extends TestCase {
 			self::fail( 'The decoder refuses the frame.' );
 		} catch ( IndexTooLarge $error ) {
 			self::assertSame( 'The next blob of the restore does not fit beside the memory already in use.', $error->getMessage() );
-			self::assertSame( [ 'blob_bytes', 'code' ], array_keys( $error->context() ) );
+			self::assertSame( [ 'blob_bytes', 'moment', 'code' ], array_keys( $error->context() ) );
 			self::assertSame( MemoryBudget::blob( $entry ), $error->context()['blob_bytes'], 'What opening the blob takes.' );
+			self::assertSame( 'decoding', $error->context()['moment'], 'The decoder refused.' );
 			self::assertSame( 'restore_blob_memory', $error->context()['code'] );
 			self::assertInstanceOf( InsufficientDecodingMemory::class, $error->getPrevious() );
 		} finally {
@@ -596,6 +599,7 @@ final class RestoreBlobBatchTest extends TestCase {
 			self::assertSame(
 				[
 					'blob_bytes' => 0,
+					'moment'     => 'decoding',
 					'code'       => 'restore_blob_memory',
 				],
 				$error->context()
@@ -645,6 +649,7 @@ final class RestoreBlobBatchTest extends TestCase {
 		} catch ( IndexTooLarge $error ) {
 			self::assertSame( 'restore_blob_memory', $error->context()['code'] );
 			self::assertSame( MemoryBudget::blob( $entries[1] ), $error->context()['blob_bytes'] );
+			self::assertSame( 'decoding', $error->context()['moment'] );
 			self::assertInstanceOf( InsufficientDecodingMemory::class, $error->getPrevious() );
 		} finally {
 			// phpcs:ignore WordPress.PHP.IniSet.memory_limit_Disallowed -- Restores the limit of the test run.
