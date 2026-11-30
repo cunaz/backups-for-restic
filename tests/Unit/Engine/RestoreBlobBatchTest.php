@@ -484,6 +484,54 @@ final class RestoreBlobBatchTest extends TestCase {
 	}
 
 	/**
+	 * As above, with the room that PHP's giving back leaves equal to the blob's count to the byte:
+	 * a blob that fits by zero bytes is opened, once the group has arrived as at the plan.
+	 */
+	public function test_a_blob_that_fits_by_zero_bytes_once_php_gave_back_after_the_download_is_opened(): void {
+		$values     = [ random_bytes( 3 * self::MIB ) ];
+		$ids        = $this->pack( $values );
+		$need       = MemoryBudget::blob( $this->entries( $ids )[0] );
+		$taken      = null;
+		$asked      = 0;
+		$repository = Repository::open(
+			new HookedBackend(
+				$this->backend,
+				static function ( string $method, ?ObjectType $type ) use ( &$taken ): void {
+					if ( 'load' === $method && ObjectType::Data === $type ) {
+						$taken = str_repeat( 't', 8 * self::MIB );
+					}
+				}
+			),
+			$this->repository->master_key(),
+			new SystemRandom()
+		);
+		gc_mem_caches();
+		$repository->limit_memory(
+			new MemoryBudget(
+				memory_get_usage( true ) + $need + MemoryBudget::MARGIN,
+				static function () use ( &$taken, &$asked ): void {
+					++$asked;
+					$taken = null;
+				}
+			)
+		);
+		$written = [];
+		BlobBatch::read(
+			$repository,
+			$this->index,
+			$ids,
+			0,
+			static function ( int $number, string $plain ) use ( &$written ): void {
+				$written[ $number ] = hash( 'sha256', $plain );
+			},
+			$this->file
+		);
+		self::assertSame( [ hash( 'sha256', $values[0] ) ], $written );
+		self::assertSame( 1, $asked, 'PHP was asked once, after the group had arrived.' );
+		self::assertNull( $taken );
+	}
+
+	/**
 	 * While a group is planned, PHP is asked to give back at most once: here it gives back what
 	 * other code had kept, and the first blob fits; the second, larger one does not fit even
 	 * then and ends the group without asking again. The next group begins with it, and asks.

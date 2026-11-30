@@ -903,6 +903,81 @@ final class MemoryBudgetTest extends TestCase {
 	}
 
 	/**
+	 * Shapes PHP's heap as a read meets it where kept() lets PHP be asked: every run of 16 free
+	 * pages filled, one run of the given pages left free apart from them, and one block that PHP
+	 * keeps in its cache, counted in its reserved memory (a block held, and one emptied six times
+	 * at that count of blocks). The strings that keep the shape are returned and must be held.
+	 *
+	 * @param int $run Pages of the free run.
+	 * @return list<mixed> What holds the shape.
+	 */
+	private static function cached_block_heap( int $run ): array {
+		$hole = str_repeat( 'h', self::filling( $run ) );
+		$wall = str_repeat( 'w', self::filling( 1 ) );
+		$fill = array_fill( 0, 4096, '' );
+		self::assertTrue( self::fill_runs( $fill ), 'PHP reserved a new block before the room for the strings ran out.' );
+		$rest = str_repeat( 'r', self::filling( 495 ) );
+		unset( $hole );
+		$reserved = memory_get_usage( true );
+		$held     = str_repeat( 'k', self::filling( 500 ) );
+		for ( $i = 0; $i < 6; ++$i ) {
+			$emptied = str_repeat( 'k', self::filling( 500 ) );
+			unset( $emptied );
+		}
+		unset( $held );
+		self::assertSame( $reserved + self::BLOCK, memory_get_usage( true ), 'PHP keeps one of the blocks in its cache.' );
+		return [ $wall, $fill, $rest ];
+	}
+
+	/**
+	 * Compressed blobs whose plaintext lies at the edge of what PHP puts into a block, and what
+	 * they count when PHP is asked with a block of room in the heap of cached_block_heap(), with
+	 * a free run of 300 pages: whichever version of ext-zstd PHP has loaded, or none.
+	 *
+	 * @return iterable<string, array{int, int, int}>
+	 */
+	public static function plaintexts_at_the_edge_of_a_block(): iterable {
+		// The plaintext, 2,093,024 bytes, is the largest string of a block: asking makes it, and
+		// PHP's free pages and the cached block take it with the other strings.
+		yield 'the largest plaintext in a block' => [ 2093055, 131073, 4456450 ];
+		// The plaintext, a byte longer, has memory of its own: asking does not make it, which
+		// would reserve that memory and end the asking before the decoder's buffers.
+		yield 'a plaintext a byte beyond, with memory of its own' => [ 2093056, 1040000, 6274304 ];
+		yield 'a plaintext two bytes beyond' => [ 2093057, 2093056, 8380416 ];
+	}
+
+	/**
+	 * In a process of its own: asking PHP makes a blob's plaintext only where opening makes it in
+	 * a block (MemoryBudget::in_block() of the frame and a byte), so the asking neither stops at a
+	 * plaintext that would have memory of its own nor passes over one that goes into a block.
+	 */
+	#[RunInSeparateProcess]
+	#[DataProvider( 'plaintexts_at_the_edge_of_a_block' )]
+	public function test_asking_php_makes_the_plaintext_only_where_it_goes_into_a_block( int $stored, int $content, int $expected ): void {
+		self::warm();
+		$entry = new PackEntry( BlobType::Data, Id::of( 'edge' ), 0, $stored, $content );
+		$heap  = self::cached_block_heap( 300 );
+		self::assertSame( $expected, MemoryBudget::blob( $entry, self::BLOCK, self::BLOCK ) );
+		self::assertCount( 3, $heap );
+	}
+
+	/**
+	 * In a process of its own, with version 0.15 of the zstd extension as the engine sees it: its
+	 * decoder's second buffer for content of 2,093,056 bytes is the largest string of a block,
+	 * which asking makes, so that PHP's free pages and the cached block are asked about it too.
+	 */
+	#[RunInSeparateProcess]
+	public function test_asking_php_makes_a_decoders_buffer_that_is_the_largest_string_of_a_block(): void {
+		require dirname( __DIR__, 2 ) . '/Fixtures/zstd-0.15.php';
+		self::warm();
+		self::assertContains( 2093056, MemoryBudget::decoder_buffers( 2093056 ), 'The content, the largest string of a block.' );
+		$entry = new PackEntry( BlobType::Data, Id::of( 'buffer' ), 0, 10000, 2093056 );
+		$heap  = self::cached_block_heap( 300 );
+		self::assertSame( 6283264, MemoryBudget::blob( $entry, self::BLOCK, self::BLOCK ) );
+		self::assertCount( 3, $heap );
+	}
+
+	/**
 	 * Where a plain bound fits, a reader neither counts nor asks PHP (plainly_fits()), so the bound
 	 * must never be less than the count: over stored lengths at the edges of a page, of what a
 	 * block shares, of a block and of memory of its own, uncompressed and compressed with contents
