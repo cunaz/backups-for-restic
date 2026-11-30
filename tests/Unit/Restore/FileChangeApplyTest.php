@@ -386,7 +386,10 @@ final class FileChangeApplyTest extends TestCase {
 		$this->journal = $this->root . '/journal-chmod';
 		$this->replacement();
 		$chmod = function (): void {
-			chmod( $this->path, 0640 );
+			// Another mode than the file has, whatever the umask gave it.
+			clearstatcache( true, $this->path );
+			chmod( $this->path, ( fileperms( $this->path ) & 07777 ) ^ 0020 );
+			clearstatcache( true, $this->path );
 		};
 		$this->refused( $this->change( self::at( 'sync', $this->site, $chmod ) ), 'replace', hash( 'sha256', 'new' ), hash( 'sha256', 'old' ), 'The published file has changed.' );
 		self::assertSame( 'ready', $this->phase() );
