@@ -1145,11 +1145,24 @@ final class DatabaseExchangeRequestTest extends TestCase {
 			self::assertSame( 'true', TestSite::last_line( TestSite::php( 'echo "\n", var_export( BackupsForRestic\WordPress\Cron::loopback_works( true ), true );' ) ), 'The probe finds that the site answers its own requests.' );
 			// The last request that the site sent to itself for the job before, which arrived early in
 			// the second in which this job is confirmed, says nothing of this one's. Before, the
-			// decision compared it with the job's creation in whole seconds and counted it.
-			time_sleep_until( floor( microtime( true ) ) + 1.02 );
-			TestSite::php( '$key = sprintf( "%.22F", microtime( true ) - 5 ); set_transient( BackupsForRestic\\Jobs\\SelfRequests::SENT, $key, DAY_IN_SECONDS ); set_transient( BackupsForRestic\\Jobs\\SelfRequests::ARRIVED, sprintf( "%.6F", microtime( true ) ) . " " . $key, DAY_IN_SECONDS );' );
-			[ $apply ] = self::confirm( '/restores/' . $setup['restore'] . '/database/apply', '/restores/' . $setup['restore'] . '/database/plan' );
-			$deadline  = time() + 600;
+			// decision compared it with the job's creation in whole seconds and counted it. The test
+			// shows that only where the arrival and the confirmation fall into one second, the arrival
+			// first: where the fixture's requests took it past the second, the job is cancelled and the
+			// fixture made again, at most three times. Before, it asserted of whatever it got.
+			for ( $made = 1; ; ++$made ) {
+				time_sleep_until( floor( microtime( true ) ) + 1.02 );
+				TestSite::php( '$key = sprintf( "%.22F", microtime( true ) - 5 ); set_transient( BackupsForRestic\\Jobs\\SelfRequests::SENT, $key, DAY_IN_SECONDS ); set_transient( BackupsForRestic\\Jobs\\SelfRequests::ARRIVED, sprintf( "%.6F", microtime( true ) ) . " " . $key, DAY_IN_SECONDS );' );
+				[ $apply ] = self::confirm( '/restores/' . $setup['restore'] . '/database/apply', '/restores/' . $setup['restore'] . '/database/plan' );
+				$arrived   = (float) explode( ' ', (string) self::record()['arrived'] )[0];
+				$confirmed = (float) ( TestSite::job_document( $apply )['data']['database_since'] ?? 0 );
+				if ( ( floor( $arrived ) === floor( $confirmed ) && $arrived < $confirmed ) || $made >= 3 ) {
+					break;
+				}
+				self::recover( $apply );
+			}
+			self::assertSame( floor( $arrived ), floor( $confirmed ), 'The arrival and the confirmation fall into one second, in ' . $made . ' fixtures.' );
+			self::assertLessThan( $confirmed, $arrived, 'The arrival came first.' );
+			$deadline = time() + 600;
 			do {
 				// Another browser's tab, without the job's token.
 				self::assertSame( 200, self::poll( $apply, null ) );
