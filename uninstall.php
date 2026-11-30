@@ -107,7 +107,7 @@ if ( ! $backups_for_restic_clean ) {
 foreach ( [ 'backups_for_restic_settings', 'backups_for_restic_secrets', 'backups_for_restic_state', 'backups_for_restic_notifications', 'backups_for_restic_schema_version' ] as $backups_for_restic_option ) {
 	delete_option( $backups_for_restic_option );
 }
-foreach ( [ 'backups_for_restic_snapshots', 'backups_for_restic_poll', 'backups_for_restic_loopback', 'backups_for_restic_chain', 'backups_for_restic_chained', 'backups_for_restic_unchained', 'backups_for_restic_reachable' ] as $backups_for_restic_transient ) {
+foreach ( [ 'backups_for_restic_snapshots', 'backups_for_restic_poll', 'backups_for_restic_loopback', 'backups_for_restic_chain', 'backups_for_restic_chained', 'backups_for_restic_unchained', 'backups_for_restic_asked', 'backups_for_restic_reachable' ] as $backups_for_restic_transient ) {
 	delete_transient( $backups_for_restic_transient );
 }
 wp_clear_scheduled_hook( 'backups_for_restic_heartbeat' );

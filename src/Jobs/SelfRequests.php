@@ -39,6 +39,12 @@ final readonly class SelfRequests {
 	/** Transient with the time at which one that it sent, or was to send, was last found not to come. */
 	public const string MISSED = 'backups_for_restic_unchained';
 
+	/** Transient with the time at which a review sent one and saw nothing come within its look. */
+	public const string ASKED = 'backups_for_restic_asked';
+
+	/** Seconds for which a review that asked and saw nothing come keeps the next ones from asking. */
+	public const float ASK_AGAIN = 3600.0;
+
 	/**
 	 * Keeps the record in the given store, the site's transients.
 	 *
@@ -93,8 +99,34 @@ final readonly class SelfRequests {
 		}
 		if ( $this->arrival()[1] !== $key ) {
 			( $this->write )( self::ARRIVED, sprintf( '%.6F', $began ) . ' ' . $key );
+			// A review may ask again: something arrived.
+			( $this->write )( self::ASKED, null );
 		}
 		return true;
+	}
+
+	/**
+	 * Records that a review sent a request to the site itself and saw nothing come within its
+	 * look. It records no miss: the request may still come, and its arrival then counts.
+	 *
+	 * @param float $now Unix time.
+	 */
+	public function asked( float $now ): void {
+		( $this->write )( self::ASKED, sprintf( '%.6F', $now ) );
+	}
+
+	/**
+	 * Whether a review may send a request to the site itself to learn whether it requests itself:
+	 * not within ASK_AGAIN seconds after one that saw nothing come (asked()), unless an arrival
+	 * of the plugin's request came since. On a host that drops such requests, only the first
+	 * review of the hour pays for the look, and only it holds WordPress's lock.
+	 *
+	 * @param float $now Unix time.
+	 * @return bool Whether it may.
+	 */
+	public function may_ask( float $now ): bool {
+		$asked = self::moment( ( $this->read )( self::ASKED ) );
+		return null === $asked || $now < $asked || $now - $asked >= self::ASK_AGAIN;
 	}
 
 	/**
@@ -147,7 +179,7 @@ final readonly class SelfRequests {
 	}
 
 	/**
-	 * A time that missed() stored.
+	 * A time that missed() or asked() stored.
 	 *
 	 * @param mixed $stored Stored value.
 	 * @return float|null Unix time, or null for none.

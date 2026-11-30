@@ -264,8 +264,10 @@ final class UninstallTest extends TestCase {
 	public function test_uninstalling_removes_what_the_plugin_stored_and_leaves_the_repository(): void {
 		TestSite::idle( 600 );
 		$snapshots = TestSite::restic()->must( [ 'snapshots', '--json', '--no-lock' ] );
-		$stored    = self::stored();
-		foreach ( [ 'backups_for_restic_settings', 'backups_for_restic_secrets', 'backups_for_restic_state', 'cron:backups_for_restic_heartbeat' ] as $name ) {
+		// The record of the site's requests to itself, every part of it, as a site may hold it.
+		TestSite::php( 'foreach ( [ "backups_for_restic_chain", "backups_for_restic_chained", "backups_for_restic_unchained", "backups_for_restic_asked" ] as $name ) { set_transient( $name, "1795979648.000000", DAY_IN_SECONDS ); }' );
+		$stored = self::stored();
+		foreach ( [ 'backups_for_restic_settings', 'backups_for_restic_secrets', 'backups_for_restic_state', 'cron:backups_for_restic_heartbeat', '_transient_backups_for_restic_asked' ] as $name ) {
 			self::assertContains( $name, $stored );
 		}
 		self::assertDirectoryExists( TestSite::private_dir() . '/jobs' );

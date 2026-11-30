@@ -200,6 +200,28 @@ final class SelfRequestsTest extends TestCase {
 		self::assertSame( '300.000000 1795979700.1000000000000000000000', $store[ SelfRequests::ARRIVED ] );
 	}
 
+	public function test_a_review_that_asked_and_saw_nothing_come_keeps_the_next_from_asking_for_an_hour(): void {
+		// On a host that drops the site's requests to itself, only the first review of the hour
+		// pays for its look. Before, every review sent one and looked for it again.
+		$store  = new \ArrayObject();
+		$record = self::record( $store );
+		self::assertTrue( $record->may_ask( 1000.0 ) );
+		$record->asked( 1000.0 );
+		self::assertSame( '1000.000000', $store[ SelfRequests::ASKED ] );
+		self::assertArrayNotHasKey( SelfRequests::MISSED, $store->getArrayCopy(), 'No miss: the request may still come.' );
+		self::assertFalse( $record->may_ask( 1000.0 ) );
+		self::assertFalse( $record->may_ask( 1000.0 + SelfRequests::ASK_AGAIN - 0.5 ) );
+		self::assertTrue( $record->may_ask( 1000.0 + SelfRequests::ASK_AGAIN ) );
+		self::assertTrue( $record->may_ask( 999.0 ), 'A clock set back asks again.' );
+		// The request that the review sent comes late after all: its arrival counts, and a review
+		// may ask again.
+		$record->sent( self::KEY );
+		self::assertTrue( $record->arrived( self::KEY, 1010.0 ) );
+		self::assertArrayNotHasKey( SelfRequests::ASKED, $store->getArrayCopy() );
+		self::assertTrue( $record->may_ask( 1020.0 ) );
+		self::assertTrue( $record->requests_itself( 0.0 ) );
+	}
+
 	public function test_the_request_that_the_entry_sent_goes_missing_where_its_key_did_not_arrive_whatever_else_arrived(): void {
 		$store  = new \ArrayObject();
 		$record = self::record( $store );

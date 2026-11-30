@@ -49,6 +49,11 @@ final class Cron {
 	 * @param Container $container Services.
 	 */
 	public static function register( Container $container ): void {
+		// A request that the plugin sent to the site itself arrived: noted as it boots, before
+		// wp-cron.php looks at WordPress's lock, which a review releases where its request did not
+		// come within its look (asked()); such a request runs no event when it comes later, and
+		// still shows that the site requests itself.
+		self::note_chain();
 		add_filter( 'cron_schedules', [ self::class, 'schedules' ] ); // phpcs:ignore WordPress.WP.CronInterval.CronSchedulesInterval -- The heartbeat runs every five minutes on purpose (ADR 0011).
 		$workers = [
 			self::TICK      => self::tick( ... ),
@@ -546,13 +551,15 @@ final class Cron {
 	 * WP-Cron from a cron service (DISABLE_WP_CRON), where WordPress never spawns and only the
 	 * plugin's requests during a job are seen. It is the request that a tick sends, and ticks the
 	 * active job, if any, as one would; none is sent while a job is at its exchange, whose entry
-	 * sends the one request for it.
+	 * sends the one request for it. Nor is one sent within an hour after a review that sent one
+	 * and saw nothing come (asked()), unless one of the plugin's requests arrived since: on a host
+	 * that drops such requests only the first review of the hour waits for one.
 	 *
 	 * @param Container $container Services.
 	 * @return string|null The key of the request that it sent, or null where it sent none.
 	 */
 	public static function ask( Container $container ): ?string {
-		if ( null !== self::requests_itself( $container ) ) {
+		if ( null !== self::requests_itself( $container ) || ! self::requests()->may_ask( microtime( true ) ) ) {
 			return null;
 		}
 		$active = $container->jobs()->active();
@@ -567,6 +574,12 @@ final class Cron {
 	 * requests_itself(), and where the review sent a request to the site itself (ask()) and
 	 * nothing is known yet, after looking for its arrival for up to ASKED_SECONDS. That arrival is
 	 * recorded by another request, so each look reads the record again past this request's cache.
+	 * Where it was not seen within the look, the reviews of the next hour send none
+	 * (SelfRequests::asked()), and WordPress's lock is released where it still holds the review's
+	 * key, as after a request that WordPress refused: it would keep WordPress's spawn and a cron
+	 * service's request to wp-cron.php from running anything for a minute. No miss is recorded, so
+	 * the request still counts where it comes later: its arrival is noted as it boots, before
+	 * wp-cron.php looks at the lock (register()).
 	 *
 	 * @param Container   $container Services.
 	 * @param string|null $key The key of the request that the review sent, or null for none.
@@ -583,6 +596,12 @@ final class Cron {
 			}
 			wp_cache_delete( 'notoptions', 'options' );
 			$known = self::requests_itself( $container );
+		}
+		if ( null !== $key && true !== $known ) {
+			self::requests()->asked( microtime( true ) );
+			if ( get_transient( 'doing_cron' ) === $key ) {
+				delete_transient( 'doing_cron' );
+			}
 		}
 		return $known;
 	}
@@ -622,8 +641,8 @@ final class Cron {
 	/**
 	 * Records the arrival of this request where it is the last one that the plugin sent to the
 	 * site itself, before anything in it sends the next one: at the time at which the request
-	 * began, which is the same wherever in the request the plugin notes it, at its heartbeat, at
-	 * its tick, or after another plugin's event, and once for its key (SelfRequests::arrived()).
+	 * began, which is the same wherever in the request the plugin notes it, as it boots, at its
+	 * heartbeat or at its tick, and once for its key (SelfRequests::arrived()).
 	 */
 	private static function note_chain(): void {
 		self::requests()->arrived( self::key_here(), self::began() );
