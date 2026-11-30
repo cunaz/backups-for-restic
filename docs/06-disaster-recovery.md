@@ -572,8 +572,11 @@ maintenance have ended: the site's database account must have had no other conne
 site database for a second, so a request that reconnected in between is waited for as well.
 Persistent database connections, long-running WP-CLI processes or another application using
 the same database account keep it waiting; it then leaves maintenance and tries again later,
-at most five times, before the restore stops. Each driver keeps the site in maintenance for
-about three seconds. The current home and site URLs, the
+at most five times, before the restore stops. Each driver kept the site in maintenance for
+about three seconds in measurements on an idle test site (ADR 0043); a request that the host or
+WordPress's cURL transport holds up, a filter's longer timeout (about six seconds with one of
+ten, taken as five) and earlier database sessions that the exchange waits for make it longer. The
+current home and site URLs, the
 WordPress database version, WP-Cron's lock, the backup configuration and state of Backups
 for restic and the confirming administrator with all of their user metadata and sessions
 carry across. The roles, the active plugins and the scheduled events are those of the
