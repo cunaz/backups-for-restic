@@ -609,6 +609,56 @@ final class RestoreJobTest extends TestCase {
 	}
 
 	/**
+	 * Where nothing is known of the site's requests to itself, the review asks the site with a
+	 * request of its own, which reads the jobs to find the active one; that reading fails as the
+	 * review's own can, here for a jobs directory that is a link, which the store refuses to list,
+	 * and the review answers as a failed review. Before, that request was asked for before the
+	 * review's own failures were answered, and the failure got the code of its class, `environment`.
+	 *
+	 * @param string $restore Restore job ID.
+	 */
+	#[Depends( 'test_a_database_preview_verifies_the_dump_and_removes_its_private_tables' )]
+	public function test_a_review_that_cannot_read_the_jobs_to_ask_the_site_answers_as_a_failed_review( string $restore ): void {
+		[ , $settings ] = TestSite::api( 'GET', '/settings' );
+		$chaining       = (string) ( $settings['values']['advanced.loopback_chaining'] ?? 'auto' );
+		$jobs           = TestSite::private_dir() . '/jobs';
+		$moved          = $jobs . '.moved';
+		// The review asks only where chaining is on and nothing is known.
+		[ $status, , $raw ] = TestSite::api( 'PUT', '/settings', [ 'values' => [ 'advanced.loopback_chaining' => 'auto' ] ] );
+		self::assertSame( 200, $status, $raw );
+		try {
+			$answer = self::uncaught_or_answered(
+				'delete_transient( "backups_for_restic_chained" );
+				delete_transient( "backups_for_restic_unchained" );
+				$review = new WP_REST_Request( "POST", "/backups-for-restic/v1/restores/" . $arguments[0] . "/database/plan" );
+				$jobs   = $arguments[1];
+				$moved  = $arguments[2];
+				$put_back = static function () use ( $jobs, $moved ): void {
+					if ( is_link( $jobs ) && unlink( $jobs ) ) {
+						rename( $moved, $jobs );
+					}
+				};
+				rename( $jobs, $moved );
+				symlink( $moved, $jobs );',
+				'$review',
+				[ $restore, $jobs, $moved ],
+				'$put_back();'
+			);
+		} finally {
+			// Should the request have died before it put the directory back.
+			if ( is_link( $jobs ) && unlink( $jobs ) ) {
+				rename( $moved, $jobs );
+			}
+			TestSite::api( 'PUT', '/settings', [ 'values' => [ 'advanced.loopback_chaining' => $chaining ] ] );
+		}
+		self::assertFalse( is_link( $jobs ) );
+		self::assertDirectoryExists( $jobs );
+		self::assertSame( [ 500, 'backups_for_restic_database_review_failed' ], [ $answer[0], $answer[1] ], $answer[2] );
+		[ $status, , $raw ] = TestSite::api( 'POST', '/restores/' . $restore . '/database/plan' );
+		self::assertSame( 200, $status, $raw );
+	}
+
+	/**
 	 * Runs one REST request in a request of the test site, after the given set-up, and answers
 	 * its status, code and texts, or what escaped the route uncaught.
 	 *

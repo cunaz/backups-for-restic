@@ -869,10 +869,11 @@ final class RestRoutes {
 	 */
 	private function review_database( \WP_REST_Request $request, bool $undo ): \WP_REST_Response|\WP_Error {
 		$id = Decoded::string( $request->get_url_params()['id'] ?? null );
-		// Where nothing is known of the site's requests to itself, the review sends one, which can
-		// arrive while the review is made.
-		$asked = Cron::ask( $this->container );
 		try {
+			// Where nothing is known of the site's requests to itself, the review sends one, which
+			// can arrive while the review is made. It reads the jobs, which can fail as the review
+			// can, and is answered as the review's failure is.
+			$asked   = Cron::ask( $this->container );
 			$service = $this->container->database_changes();
 			$plan    = $undo ? $service->preview_undo( $id, get_current_user_id() ) : $service->preview( $id, get_current_user_id() );
 		} catch ( InvalidArgument | JobConflict $refused ) {
