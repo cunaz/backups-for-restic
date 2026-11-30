@@ -1306,7 +1306,7 @@ final readonly class DatabaseChanges implements StepProvider {
 	 * whose cleanup fails is reported on its job, and the older ones are still expired. Then
 	 * the tables that cleanups left and their jobs name are looked for: uninstall is refused
 	 * while one of them is in the connected database (left_refusal()), and the heartbeat lets
-	 * the names go where it sees them gone (left_gone()).
+	 * the names go where it sees them gone before the end of its tick (left_gone()).
 	 *
 	 * @param bool  $uninstall Remove owned generations, including active ones.
 	 * @param float $deadline End of request.
@@ -1375,7 +1375,7 @@ final readonly class DatabaseChanges implements StepProvider {
 				if ( $uninstall ) {
 					$failure ??= $this->left_refusal();
 				} else {
-					$this->left_gone();
+					$this->left_gone( $deadline );
 				}
 				return null === $failure ? true : throw $failure;
 			}
@@ -1431,14 +1431,20 @@ final readonly class DatabaseChanges implements StepProvider {
 	 * such a table with another error (ER_TABLEACCESS_DENIED_ERROR, 1142), whether or not the
 	 * table is there. A query that answers, or fails otherwise, says nothing of the kind, and the
 	 * table may be there. Until 2026-11-30 a listing that showed none of them was taken for their
-	 * absence.
+	 * absence. Each table costs a query, so the heartbeat gives the end of its tick: a table
+	 * that is not asked about before then is not known to be gone, and a later heartbeat asks
+	 * again.
 	 *
 	 * @param Connection   $connection Current SQL session.
 	 * @param list<string> $tables Names of private tables, none of which the listing showed.
+	 * @param float|null   $deadline End of the tick, after which no table is asked about; null to ask about every one.
 	 * @return bool Whether the server says of every one that it does not exist.
 	 */
-	private static function gone( Connection $connection, array $tables ): bool {
+	private static function gone( Connection $connection, array $tables, ?float $deadline = null ): bool {
 		foreach ( $tables as $table ) {
+			if ( null !== $deadline && microtime( true ) >= $deadline ) {
+				return false;
+			}
 			try {
 				$connection->rows( 'SELECT 1 FROM ' . SqlFormatter::identifier( $table ) . ' LIMIT 0' );
 				return false;
@@ -1507,11 +1513,15 @@ final readonly class DatabaseChanges implements StepProvider {
 	 * left_place()), so that the job history can prune their job again: the job records when.
 	 * A job whose tables were in another database or on another server keeps their names, since
 	 * absence from here proves nothing, and so does every job where the server cannot be asked
-	 * now, or does not say that its tables are gone (gone()): a later heartbeat looks again.
+	 * now, or does not say that its tables are gone (gone()): a later heartbeat looks again. So
+	 * does a job that the look does not reach before the end of the tick: a table that the
+	 * listing does not show costs a query of its own, and until 2026-11-30 the look asked about
+	 * all of them however long that took, under the runner lock.
 	 *
+	 * @param float $deadline End of the tick.
 	 * @throws StorageFailed If the jobs cannot be listed or a job cannot be saved.
 	 */
-	private function left_gone(): void {
+	private function left_gone( float $deadline ): void {
 		$named = $this->left_jobs();
 		if ( [] === $named ) {
 			return;
@@ -1532,7 +1542,10 @@ final readonly class DatabaseChanges implements StepProvider {
 			return;
 		}
 		foreach ( $here as [ $job, $tables ] ) {
-			if ( [] !== array_intersect_key( array_flip( $tables ), $present ) || ! self::gone( $connection, $tables ) ) {
+			if ( microtime( true ) >= $deadline ) {
+				return;
+			}
+			if ( [] !== array_intersect_key( array_flip( $tables ), $present ) || ! self::gone( $connection, $tables, $deadline ) ) {
 				continue;
 			}
 			$job->data['database_left_done'] = [

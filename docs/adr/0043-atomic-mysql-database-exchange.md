@@ -861,7 +861,10 @@ name or another valid server UUID, and on a MariaDB server, it is not asked, wha
 account may see, and uninstall goes on as before: absence from another place proves nothing
 either way, and such an account would get 1142 there for a table that is not there either. The
 listing counts for every job, so a table that is seen in the connected database refuses
-uninstall wherever its record puts it.
+uninstall wherever its record puts it. The heartbeat asks only for the jobs whose recorded place
+is the connected database and server, since it lets names go on the answer, and only until the
+end of its tick: each table that the listing does not show costs a query of its own, a table
+that was not asked about is not known to be gone, and the next heartbeat asks again.
 
 The names are let go (`database_left_done`) only when the heartbeat, connected to the database
 and the server that held them, sees none of them there, or when the administrator marks them as

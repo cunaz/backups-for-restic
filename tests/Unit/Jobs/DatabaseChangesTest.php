@@ -1527,6 +1527,69 @@ final class DatabaseChangesTest extends TestCase {
 		self::assertSame( [ $table ], $queried->getArrayCopy() );
 	}
 
+	public function test_the_look_for_left_tables_that_are_gone_ends_with_the_tick(): void {
+		$name  = static fn ( string $character, string $suffix ): string => '_bfr_r_' . str_repeat( $character, 32 ) . '_' . $suffix;
+		$place = [
+			'database' => 'site',
+			'server'   => self::UUID,
+		];
+		// Newest first: a job that names two tables, and an older one. The listing shows none.
+		$newer = $this->owner(
+			'20260101T000002Z-bbbbbb',
+			[
+				'database_left'    => [ $name( 'b', 't0' ), $name( 'b', 't1' ) ],
+				'database_left_on' => $place,
+			]
+		);
+		$older = $this->owner(
+			'20260101T000001Z-aaaaaa',
+			[
+				'database_left'    => [ $name( 'a', 't0' ) ],
+				'database_left_on' => $place,
+			]
+		);
+		// The server takes until the end of the tick, half a second from now, to say that the
+		// first table does not exist.
+		$deadline = microtime( true ) + 0.5;
+		$identity = $this->server();
+		$queried  = new \ArrayObject();
+		$server   = new class( $identity, $queried, $deadline ) implements Connection {
+			/**
+			 * @param \ArrayObject<int, string> $queried Tables queried.
+			 */
+			public function __construct( private Connection $identity, private \ArrayObject $queried, private float $deadline ) {}
+
+			public function rows( string $sql ): array {
+				if ( str_starts_with( $sql, 'SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (' ) ) {
+					return [];
+				}
+				if ( 1 === preg_match( '/\ASELECT 1 FROM `([^`]+)` LIMIT 0\z/', $sql, $probe ) ) {
+					$this->queried[] = $probe[1];
+					while ( microtime( true ) < $this->deadline ) {
+						usleep( 1000 );
+					}
+					DatabaseFailed::raise( "Table 'site." . $probe[1] . "' doesn't exist", [ 'code' => 1146 ] );
+				}
+				return $this->identity->rows( $sql );
+			}
+
+			public function execute( string $sql ): int {
+				throw new \LogicException( 'No statement may change this server: ' . $sql );
+			}
+		};
+		$changes  = $this->changes( $server );
+		self::assertTrue( $changes->expire( false, $deadline ) );
+		// Before, the look asked about every table however long that took, under the runner lock.
+		self::assertSame( [ $name( 'b', 't0' ) ], $queried->getArrayCopy(), 'No table is asked about after the end of the tick.' );
+		// A table that was not asked about is not known to be gone: both jobs keep their names.
+		self::assertSame( [ $newer->id, $older->id ], array_column( $changes->left_listed(), 'job' ) );
+		// The next heartbeat asks again, about all of them, and lets the names go.
+		$queried->exchangeArray( [] );
+		self::assertTrue( $changes->expire( false, microtime( true ) + 5 ) );
+		self::assertSame( [ $name( 'b', 't0' ), $name( 'b', 't1' ), $name( 'a', 't0' ) ], $queried->getArrayCopy() );
+		self::assertSame( [], $changes->left_listed() );
+	}
+
 	public function test_each_job_that_names_left_tables_is_let_go_or_refuses_uninstall_by_its_own_tables(): void {
 		$name = static fn ( string $character, string $suffix ): string => '_bfr_r_' . str_repeat( $character, 32 ) . '_' . $suffix;
 		$here = [
