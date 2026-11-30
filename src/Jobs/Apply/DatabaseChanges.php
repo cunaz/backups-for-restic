@@ -120,8 +120,10 @@ final readonly class DatabaseChanges implements StepProvider {
 	/**
 	 * Seconds that a database apply or undo waits before its exchange, with the site up, for a
 	 * request that can start the one that runs it: the Restores tab in the browser that confirmed
-	 * it, or the plugin's WP-CLI command at a terminal, where the site does not request itself. After them the
-	 * job ends with database_exchange_unadmitted, and the site was never in maintenance for it.
+	 * it, or the plugin's WP-CLI command at a terminal, where the site does not request itself.
+	 * After them the job ends with database_exchange_unadmitted at its next tick, whatever driver
+	 * that tick has (end_of_wait()): no live table was changed, and the site is up, also where an
+	 * entry whose request could not be sent held it in maintenance for a moment.
 	 */
 	public const int WAIT = 900;
 
