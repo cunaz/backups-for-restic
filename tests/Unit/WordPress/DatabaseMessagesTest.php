@@ -87,6 +87,20 @@ final class DatabaseMessagesTest extends TestCase {
 	}
 
 	#[RunInSeparateProcess]
+	public function test_a_failed_discard_says_where_its_database_error_is_also_when_the_log_is_full(): void {
+		$text = self::text( 'database_discard_failed' );
+		// The log takes nothing more once it reached its size limit (EventLog::MAX_BYTES), so it
+		// names the error only where it has room; WP-CLI prints the error itself in any case.
+		// Before, the hint said that the log names it, full or not.
+		self::assertStringContainsString( 'The log of that database restore job names the database error, unless the log has reached its size limit of 1 MiB and records nothing more', $text );
+		self::assertSame( 1048576, \BackupsForRestic\Jobs\EventLog::MAX_BYTES, 'The hint names the size limit of the log.' );
+		self::assertStringContainsString( '"wp backups-for-restic database-discard" with that ID prints the error itself in any case.', $text );
+		// What the failure leaves as it was meanwhile, and the next step.
+		self::assertStringContainsString( 'Nothing was discarded: the binding stays, and so do its private tables, wherever they are, and no other database restore can start while it is there.', $text );
+		self::assertStringEndsWith( 'Once the site reaches its database server again, open the review of the discard again.', $text );
+	}
+
+	#[RunInSeparateProcess]
 	public function test_the_packet_hint_says_how_to_get_the_sql_and_which_limits_count(): void {
 		$text = self::text( 'database_restore_packet' );
 		self::assertStringContainsString( 'stage the snapshot’s database directory again with the rehearsal switched off', $text );
@@ -144,10 +158,14 @@ final class DatabaseMessagesTest extends TestCase {
 	public function test_every_answer_of_a_discard_has_its_own_text_and_only_a_database_failure_points_to_a_log(): void {
 		require_once dirname( __DIR__, 2 ) . '/Fixtures/WordPress/translate.php';
 		$general = Messages::job_error( 'internal' );
-		foreach ( [ ...DatabaseChanges::DISCARD_REFUSALS, ...DatabaseChanges::DISCARD_FAILURES, 'database_discard_unexpected' ] as $code ) {
+		// The routes and WP-CLI answer the last three themselves: an unexpected failure, and the
+		// runner lock that another request holds for a discard or for the end of a listing.
+		// Before, the loop left out both of the lock's answers.
+		$answered = [ 'database_discard_unexpected', 'database_discard_busy', 'database_discarded_busy' ];
+		foreach ( [ ...DatabaseChanges::DISCARD_REFUSALS, ...DatabaseChanges::DISCARD_FAILURES, ...$answered ] as $code ) {
 			$texts = Messages::job_error( $code );
 			self::assertNotSame( $general, $texts, $code . ' has a text of its own.' );
-			if ( 'database_discard_unexpected' !== $code ) {
+			if ( ! in_array( $code, $answered, true ) ) {
 				self::assertSame( $code, JobError::from_throwable( new JobConflict( 'Refused.', [ 'code' => $code ] ) )->code, $code . ' reaches the route and WP-CLI as it is.' );
 			}
 			if ( 'database_discard_failed' !== $code ) {

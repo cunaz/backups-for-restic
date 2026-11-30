@@ -5,6 +5,7 @@ namespace BackupsForRestic\Tests\Integration;
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use BackupsForRestic\Jobs\Apply\DatabaseReview;
 use BackupsForRestic\Storage\PrivateDirectory;
 use BackupsForRestic\Tests\Support\TestSite;
 use BackupsForRestic\Tests\Support\TempDir;
@@ -61,6 +62,7 @@ final class AccessTest extends TestCase {
 			[ 'POST', '/database-changes/' . self::JOB . '/discard-review' ],
 			[ 'POST', '/database-changes/' . self::JOB . '/discard' ],
 			[ 'POST', '/database-changes/' . self::JOB . '/discarded-done' ],
+			[ 'POST', '/database-changes/' . self::JOB . '/left-done' ],
 			[ 'GET', '/undo' ],
 			[ 'POST', '/undo/' . self::JOB . '/plan' ],
 			[ 'POST', '/undo/' . self::JOB ],
@@ -155,13 +157,13 @@ final class AccessTest extends TestCase {
 				$caps["update_core"] = false;
 				return $caps;
 			} );
-			foreach ( [ "/restores/" . $arguments[0] . "/database/apply", "/database-changes/" . $arguments[0] . "/undo", "/database-changes/" . $arguments[0] . "/discard", "/database-changes/" . $arguments[0] . "/discarded-done" ] as $route ) {
+			foreach ( [ "/restores/" . $arguments[0] . "/database/apply", "/database-changes/" . $arguments[0] . "/undo", "/database-changes/" . $arguments[0] . "/discard", "/database-changes/" . $arguments[0] . "/discarded-done", "/database-changes/" . $arguments[0] . "/left-done" ] as $route ) {
 				echo rest_do_request( new WP_REST_Request( "POST", "/backups-for-restic/v1" . $route ) )->get_status(), "\n";
 			}
 			',
 			[ self::JOB ]
 		);
-		self::assertSame( [ '403', '403', '403', '403' ], explode( "\n", trim( $output ) ) );
+		self::assertSame( [ '403', '403', '403', '403', '403' ], explode( "\n", trim( $output ) ) );
 	}
 
 	public function test_database_writes_require_explicit_confirmation_in_the_json_body(): void {
@@ -463,7 +465,7 @@ final class AccessTest extends TestCase {
 			self::assertSame( 200, $first, $output );
 			self::assertSame( [ 500, 'backups_for_restic_database_discard_failed' ], [ $status, $code ], $output );
 			self::assertSame( 'The plugin could not ask the database server whether it holds the private tables of this database restore.', $message );
-			self::assertStringContainsString( 'Nothing was discarded. The log of that database restore job names the database error: “Show the log of this job” beside the review of the discard opens it', $hint );
+			self::assertStringContainsString( 'The log of that database restore job names the database error, unless the log has reached its size limit of 1 MiB and records nothing more: “Show the log of this job” beside the review of the discard opens it', $hint );
 			self::assertStringNotContainsString( 'The log of the job contains', $message . ' ' . $hint );
 			// The log of that job names what the database raised, whichever PHP's mysqli raises for the handle.
 			$entries = array_map( static fn ( string $line ): mixed => json_decode( $line, true ), array_filter( explode( "\n", TestSite::job_log( $failing ) ) ) );
@@ -573,6 +575,101 @@ final class AccessTest extends TestCase {
 			[ $status, $done, $raw ] = self::unless_busy( static fn (): array => TestSite::api( 'POST', $route, [] ), 'database_discarded_busy' );
 			self::assertSame( 200, $status, $raw );
 			self::assertSame( $job, $done['done']['job'] ?? null );
+		} finally {
+			TempDir::remove( TestSite::private_dir() . '/jobs/' . $job );
+		}
+	}
+
+	public function test_the_tables_that_a_cleanup_left_are_listed_and_marked_as_taken_care_of_under_the_runner_lock(): void {
+		$job   = '20261126T120000Z-0d1507';
+		$table = '_bfr_r_' . str_repeat( 'c', 32 ) . '_b1';
+		// Kept by a cleanup on a server that the site no longer uses: the heartbeat cannot see it gone.
+		TestSite::database_binding(
+			$job,
+			true,
+			[
+				'database_owner'   => null,
+				'database_rebuilt' => [ $table ],
+				'database_left_on' => [
+					'database' => 'elsewhere',
+					'server'   => '7c4dd2a2-d1b4-11f1-9b6f-0242ac120002',
+				],
+			],
+			'succeeded'
+		);
+		$route = '/database-changes/' . $job . '/left-done';
+		$later = '_bfr_r_' . str_repeat( 'c', 32 ) . '_b3';
+		// What the list shows of the entry and the mark names: the job, the database, the server and the names.
+		$digest = static fn ( array $tables ): string => DatabaseReview::digest( 1, [ 'left', $job, 'elsewhere', '7c4dd2a2-d1b4-11f1-9b6f-0242ac120002', $tables ] );
+		$listed = static function () use ( $job ): array {
+			[ $status, $listed, $raw ] = TestSite::api( 'GET', '/database-changes/foreign' );
+			self::assertSame( 200, $status, $raw );
+			self::assertIsArray( $listed['left'] ?? null, $raw );
+			return array_values( array_filter( $listed['left'], static fn ( array $entry ): bool => $job === ( $entry['job'] ?? null ) ) );
+		};
+		try {
+			self::assertSame(
+				[
+					[
+						'job'      => $job,
+						'restore'  => '20261120T000000Z-0d0e01',
+						'database' => 'elsewhere',
+						'server'   => '7c4dd2a2-d1b4-11f1-9b6f-0242ac120002',
+						'tables'   => [ $table ],
+						'digest'   => $digest( [ $table ] ),
+					],
+				],
+				$listed()
+			);
+			// Another request holds the runner lock, as the pruning of the job history does.
+			$lock = fopen( TestSite::private_dir() . '/runner.lock', 'c' );
+			self::assertIsResource( $lock );
+			self::assertTrue( flock( $lock, LOCK_EX ) );
+			try {
+				[ $status, $error ] = TestSite::api( 'POST', $route, [ 'digest' => $digest( [ $table ] ) ] );
+				self::assertSame( [ 409, 'backups_for_restic_database_discarded_busy' ], [ $status, $error['code'] ?? null ] );
+				self::assertArrayNotHasKey( 'database_left_done', TestSite::job_document( $job )['data'] ?? [] );
+			} finally {
+				flock( $lock, LOCK_UN );
+				fclose( $lock );
+			}
+			// Once the test lets go of the lock, a heartbeat may hold it for a moment. A mark that
+			// names no digest covers nothing that the list showed.
+			[ $status, $error ] = self::unless_busy( static fn (): array => TestSite::api( 'POST', $route, [] ), 'database_discarded_busy' );
+			self::assertSame( [ 409, 'backups_for_restic_database_left_changed' ], [ $status, $error['code'] ?? null ] );
+			// The hint names that case too. Before, it said only that the cleanup named more tables
+			// or that their database or server changed, which is not what happened here.
+			self::assertStringContainsString( 'or the mark named no digest of the list, as a script or a page from before an update may send it.', $error['data']['hint'] ?? '' );
+			// The cleanup names another table after the list was read: the mark of what the list
+			// showed is refused, and both stay listed. Before, it let go of both.
+			TestSite::database_binding(
+				$job,
+				true,
+				[
+					'database_owner'   => null,
+					'database_rebuilt' => [ $table, $later ],
+					'database_left_on' => [
+						'database' => 'elsewhere',
+						'server'   => '7c4dd2a2-d1b4-11f1-9b6f-0242ac120002',
+					],
+				],
+				'succeeded'
+			);
+			[ $status, $error ] = self::unless_busy( static fn (): array => TestSite::api( 'POST', $route, [ 'digest' => $digest( [ $table ] ) ] ), 'database_discarded_busy' );
+			self::assertSame( [ 409, 'backups_for_restic_database_left_changed' ], [ $status, $error['code'] ?? null ] );
+			self::assertSame( 'The private tables that this database restore lists are no longer those that were shown, so nothing was marked.', $error['message'] ?? null );
+			self::assertArrayNotHasKey( 'database_left_done', TestSite::job_document( $job )['data'] ?? [] );
+			self::assertSame( [ [ $table, $later ] ], array_column( $listed(), 'tables' ) );
+			// The digest of the list read again marks them.
+			$mark                    = static fn (): array => TestSite::api( 'POST', $route, [ 'digest' => $digest( [ $table, $later ] ) ] );
+			[ $status, $done, $raw ] = self::unless_busy( $mark, 'database_discarded_busy' );
+			self::assertSame( 200, $status, $raw );
+			self::assertSame( [ $job, [ $table, $later ] ], [ $done['done']['job'] ?? null, $done['done']['tables'] ?? null ] );
+			self::assertSame( [ 1, 'rest' ], [ TestSite::job_document( $job )['data']['database_left_done']['user'] ?? null, TestSite::job_document( $job )['data']['database_left_done']['via'] ?? null ] );
+			self::assertSame( [], $listed() );
+			[ $status, $error ] = self::unless_busy( $mark, 'database_discarded_busy' );
+			self::assertSame( [ 409, 'backups_for_restic_database_left_missing' ], [ $status, $error['code'] ?? null ] );
+			self::assertSame( 'This database restore lists no private tables that its cleanup left.', $error['message'] ?? null );
 		} finally {
 			TempDir::remove( TestSite::private_dir() . '/jobs/' . $job );
 		}
@@ -1011,6 +1108,73 @@ final class AccessTest extends TestCase {
 		}
 	}
 
+	public function test_a_job_whose_document_turns_readable_while_a_list_of_jobs_is_answered_is_in_one_of_its_lists(): void {
+		// The newest job, so that both lists would hold it.
+		$id = '20261231T235959Z-0c7001';
+		try {
+			$output  = TestSite::php(
+				'
+				wp_set_current_user( 1 );
+				$container        = new BackupsForRestic\WordPress\Container( WP_PLUGIN_DIR . "/backups-for-restic/backups-for-restic.php" );
+				$job              = new BackupsForRestic\Jobs\Job( $arguments[0], BackupsForRestic\Jobs\JobType::Backup, "cli", time() - 120 );
+				$job->state       = BackupsForRestic\Jobs\JobState::Succeeded;
+				$job->finished_at = time() - 60;
+				$container->jobs()->save( $job );
+				$document = $container->private_dir()->subdirectory( "jobs" ) . "/" . $arguments[0] . "/job.json";
+				$readable = (string) file_get_contents( $document );
+				$answers  = [];
+				foreach ( [ "/jobs" => "jobs", "/status" => "recent_jobs" ] as $route => $list ) {
+					// A document that this version cannot read and that turns readable while the route
+					// answers, as when another request rewrites it: at the first translation or time
+					// zone that the route asks for, which lay between its two readings of the jobs.
+					file_put_contents( $document, "{" );
+					$started = false;
+					$turned  = false;
+					$start   = static function ( mixed $result ) use ( &$started ): mixed {
+						$started = true;
+						return $result;
+					};
+					$turn    = static function ( mixed $value ) use ( &$started, &$turned, $document, $readable ): mixed {
+						if ( $started && ! $turned ) {
+							$turned = true;
+							file_put_contents( $document, $readable );
+						}
+						return $value;
+					};
+					add_filter( "rest_dispatch_request", $start );
+					add_filter( "gettext", $turn );
+					add_filter( "option_timezone_string", $turn );
+					$data = rest_do_request( new WP_REST_Request( "GET", "/backups-for-restic/v1" . $route ) )->get_data();
+					remove_filter( "rest_dispatch_request", $start );
+					remove_filter( "gettext", $turn );
+					remove_filter( "option_timezone_string", $turn );
+					$answers[ $route ] = [ $turned, in_array( $arguments[0], array_column( (array) ( $data[ $list ] ?? [] ), "id" ), true ), in_array( $arguments[0], array_column( (array) ( $data["unreadable_jobs"] ?? [] ), "id" ), true ) ];
+				}
+				echo "\n", wp_json_encode( $answers );
+				',
+				[ $id ]
+			);
+			$answers = json_decode( TestSite::last_line( $output ), true );
+			self::assertIsArray( $answers, $output );
+			// Before, each route read the jobs twice: GET /jobs had the job in neither list, as one
+			// that could not be read when the latest jobs were read and could be read afterwards,
+			// and GET /status in both. Now each answers from one reading, made before it turned.
+			foreach ( [ '/jobs', '/status' ] as $route ) {
+				self::assertSame(
+					[
+						'turned'     => true,
+						'listed'     => false,
+						'unreadable' => true,
+					],
+					array_combine( [ 'turned', 'listed', 'unreadable' ], $answers[ $route ] ?? [] ),
+					$route . ': ' . TestSite::last_line( $output )
+				);
+			}
+		} finally {
+			TempDir::remove( TestSite::private_dir() . '/jobs/' . $id );
+		}
+	}
+
 	public function test_the_command_line_undoes_only_a_review_that_someone_confirmed(): void {
 		$restore = '20261127T120000Z-0c8011';
 		$file    = TestSite::root() . '/bfr-undo-digest.txt';
@@ -1031,7 +1195,7 @@ final class AccessTest extends TestCase {
 			// A piped answer is no one who read the review: it is printed, with its digest, and nothing is undone.
 			[ $status, $output ] = $undo( [], "y\n" );
 			self::assertSame( 1, $status, $output );
-			self::assertStringContainsString( 'There is no terminal to confirm the undo, so nothing was undone.', $output );
+			self::assertStringContainsString( 'There is no terminal to confirm the undo, so nothing was undone: the command asks only where its input and its output are both a terminal', $output );
 			self::assertSame( 1, preg_match( '/^Digest of this review: ([0-9a-f]{64})$/m', $output, $printed ), $output );
 			self::assertFileExists( $file );
 			// The digest of another review.

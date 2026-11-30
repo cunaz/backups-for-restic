@@ -175,6 +175,53 @@ final class JobDocumentTest extends TestCase {
 		self::assertSame( 1, $store->prune( 1 ) );
 	}
 
+	public function test_a_database_apply_that_names_tables_its_cleanup_left_is_kept_until_they_are_let_go(): void {
+		$store = $this->store();
+		$left  = '_bfr_r_' . str_repeat( 'a', 32 ) . '_t0';
+		$built = 'bfr_r_' . str_repeat( 'b', 32 ) . '_b12';
+		$apply = new Job( '20260101T000000Z-0a0001', JobType::DatabaseApply, 'manual', 1767225600 );
+		// Entries that are no names of the plugin's private tables name nothing; each name counts once.
+		$apply->state       = JobState::Succeeded;
+		$apply->finished_at = 1767225660;
+		$apply->data        = [
+			'database_left'    => [ 7, '', 'wp_posts', '_bfr_r_' . str_repeat( 'a', 31 ) . '_t0', $left . ' ', $left ],
+			'database_rebuilt' => [ $built, $left, null ],
+		];
+		$store->save( $apply );
+		foreach ( [ '20260102T000000Z-0a0002', '20260103T000000Z-0a0003' ] as $id ) {
+			$newer        = new Job( $id, JobType::Backup, 'manual', 1767312000 );
+			$newer->state = JobState::Succeeded;
+			$store->save( $newer );
+		}
+		self::assertSame( 1, $store->prune( 1, 1767312000 ), 'The older backup goes, the apply stays.' );
+		self::assertNotNull( $store->get( $apply->id ) );
+		self::assertSame( [ $left, $built ], JobStore::left_tables( $apply ) );
+		// The same names on a job of another type keep nothing.
+		$backup       = new Job( $apply->id, JobType::Backup, 'manual', 1767225600 );
+		$backup->data = $apply->data;
+		self::assertSame( [], JobStore::left_tables( $backup ) );
+		// Once they are let go, the job history prunes the job as any other.
+		$apply->data['database_left_done'] = [
+			'at'   => 1767312000,
+			'user' => 0,
+			'via'  => 'heartbeat',
+		];
+		$store->save( $apply );
+		self::assertSame( [], JobStore::left_tables( $apply ) );
+		self::assertSame( 1, $store->prune( 1, 1767312000 ) );
+		self::assertNull( $store->get( $apply->id ) );
+		// A job whose entries name no such table is pruned too.
+		$other              = new Job( '20260101T000000Z-0a0004', JobType::DatabaseApply, 'manual', 1767225600 );
+		$other->state       = JobState::Failed;
+		$other->finished_at = 1767225660;
+		$other->data        = [
+			'database_left'    => 'not a list',
+			'database_rebuilt' => [ 'wp_options' ],
+		];
+		$store->save( $other );
+		self::assertSame( 1, $store->prune( 1, 1767312000 ) );
+	}
+
 	public function test_a_newer_document_is_kept_even_if_its_raw_state_looks_terminal(): void {
 		$store = $this->store();
 		$job   = $store->create( JobType::Backup, 'manual', 1767225600 );
@@ -216,6 +263,7 @@ final class JobDocumentTest extends TestCase {
 		self::assertSame(
 			[
 				'active'     => null,
+				'latest'     => [],
 				'unreadable' => [ '20260103T000000Z-0a0002', '20260102T000000Z-0a0001' ],
 			],
 			$store->overview()
@@ -237,6 +285,27 @@ final class JobDocumentTest extends TestCase {
 		self::assertSame( [ $active->id, [ '20260102T000000Z-0a0001', '20251231T000000Z-0a0002' ] ], [ $overview['active']?->id, $overview['unreadable'] ] );
 		self::assertSame( $store->active()?->id, $overview['active']?->id );
 		self::assertSame( $store->unreadable_ids(), $overview['unreadable'] );
+		self::assertSame( [], $overview['latest'], 'None of the latest jobs unless they are asked for.' );
+		// The latest jobs from the same reading, as latest() gives them: the job list and the
+		// dashboard show them beside those that cannot be read.
+		$ids = static fn ( array $jobs ): array => array_map( static fn ( Job $job ): string => $job->id, $jobs );
+		foreach ( [ 1, 2, 30 ] as $limit ) {
+			$latest = $store->overview( $limit );
+			self::assertSame( $ids( $store->latest( $limit ) ), $ids( $latest['latest'] ), (string) $limit );
+			self::assertSame( [ $active->id, $overview['unreadable'] ], [ $latest['active']?->id, $latest['unreadable'] ], (string) $limit );
+		}
+		self::assertSame( [ $active->id, $ended->id ], $ids( $store->overview( 30 )['latest'] ) );
+	}
+
+	public function test_a_span_after_a_stored_time_has_no_end_where_it_does_not_fit_into_an_integer(): void {
+		self::assertSame( 86405, JobStore::later( 5, 86400 ) );
+		self::assertSame( 0, JobStore::later( -86400, 86400 ) );
+		// The last time after which the span still fits, and the first after which it does not.
+		self::assertSame( PHP_INT_MAX, JobStore::later( PHP_INT_MAX - 86400, 86400 ) );
+		self::assertSame( PHP_INT_MAX - 1, JobStore::later( PHP_INT_MAX - 86401, 86400 ) );
+		self::assertSame( PHP_INT_MAX, JobStore::later( PHP_INT_MAX - 86399, 86400 ) );
+		self::assertSame( PHP_INT_MAX, JobStore::later( PHP_INT_MAX, 86400 ) );
+		self::assertSame( PHP_INT_MAX, JobStore::later( PHP_INT_MAX, 0 ) );
 	}
 
 	public function test_no_job_is_pruned_while_a_stored_job_cannot_be_read(): void {

@@ -252,6 +252,33 @@ final readonly class TableExchange {
 	}
 
 	/**
+	 * Whether a table under one of the three witness names of the plan's import is not the
+	 * import's own: its ownership comment, type or engine is not the one that the binding gives
+	 * (OwnedTables::exists()). The witness then names another owner than the record, as after
+	 * the record's fingerprint was changed outside the plugin or the witness was converted to
+	 * another engine, and every status read refuses it. Asked only after such a refusal
+	 * (DatabaseGeneration::clean()); nothing is changed. The names are looked up among the
+	 * tables and views of every engine, with a limit of its own: a name without a row holds no
+	 * witness and names no other owner, and a lookup that fails raises. Until 2026-11-30 they
+	 * were looked up in the InnoDB dictionary alone, so a witness of another engine was not seen,
+	 * and its binding was deferred on every expiry as a database failure.
+	 *
+	 * @param ExchangePlan $plan Persisted plan.
+	 * @return bool Whether a witness name holds a table that the binding does not own.
+	 * @throws DatabaseFailed If the server cannot be asked.
+	 */
+	public function disowned( ExchangePlan $plan ): bool {
+		$names    = array_map( $plan->owned->marker( ... ), [ 'prepared', 'applied', 'undone' ] );
+		$occupied = array_column( $this->connection->rows( 'SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (' . implode( ', ', array_map( Session::literal( ... ), $names ) ) . ') LIMIT 3' ), 'TABLE_NAME' );
+		foreach ( $names as $name ) {
+			if ( in_array( $name, $occupied, true ) && ! $plan->owned->exists( $name, true ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
 	 * Recognises this operation's witness after a rebuild gave it a new identity.
 	 *
 	 * @param ExchangePlan $plan Persisted plan.

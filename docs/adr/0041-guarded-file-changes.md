@@ -319,7 +319,10 @@ A native tmpfs capacity test used a 1,292,345,344-byte sparse live file occupyin
   answers in its own course. WP-CLI `undo` prints the totals of its review, refuses an
   undo with nothing to revert, and afterwards prints the kept entries and the counts, as the
   admin page shows them, also for an undo that was cancelled or failed. It undoes only a
-  review that it printed, confirmed on a terminal or by that review's digest, and it answers
+  review that it printed, confirmed on a terminal or by that review's digest, and it asks only
+  where its input and its output are both a terminal: with the output redirected into a file,
+  the review and the question went there unseen, and until 2026-11-28 a `y` typed on the
+  terminal still undid the apply. It answers
   an ID that no job has as `logs` does, "The job does not exist.", and says so of a job that is
   no apply and of an apply that has not ended (2026-11-27; before, each of these three was
   "This apply has no available undo."). Neither says that a

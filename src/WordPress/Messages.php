@@ -446,7 +446,15 @@ final class Messages {
 			],
 			'database_binding_unreadable' => [
 				'message' => __( 'The record of the private tables of this database restore cannot be read, so the plugin cannot name them.', 'backups-for-restic' ),
-				'hint'    => __( 'Nothing was discarded. The document of that database restore job in the private working directory was changed or damaged outside the plugin. A database administrator can find its private tables by their names, which begin with _bfr_r_ or bfr_r_.', 'backups-for-restic' ),
+				'hint'    => __( 'Nothing was discarded. The document of that database restore job in the private working directory was changed or damaged outside the plugin, so the plugin can neither remove its private tables nor discard their binding. Once the heartbeat has found this, backups and other jobs go on, but no other database restore can start and the plugin cannot be deleted while that job is there. If you have an unchanged copy of that document, put it back: the heartbeat then removes the tables itself. Otherwise the warning of that job says how to find its private tables, by their names, which begin with _bfr_r_ or bfr_r_ and the restore\'s token: a database administrator drops by hand only those that they have verified to be this restore\'s, and then moves the job\'s folder, which has its ID as its name, out of jobs/ in the private working directory and keeps that copy.', 'backups-for-restic' ),
+			],
+			'database_cleanup_unreadable' => [
+				'message' => __( 'The record of the cleanup of the private tables of this database restore cannot be read or no longer matches those tables, so the plugin can neither remove them nor discard their binding.', 'backups-for-restic' ),
+				'hint'    => __( 'Nothing was changed. The document of that database restore job in the private working directory was changed outside the plugin, or its witness, the table whose name ends in _p, _a or _u, was converted to another engine. Once the heartbeat has found this, backups and other jobs go on, but no other database restore can start and the plugin cannot be deleted while that job is there. If you have an unchanged copy of that document, put it back, or convert the witness back to InnoDB: the heartbeat then goes on removing the tables itself. Otherwise the warnings of the job name its private tables: a database administrator drops by hand only those that exist and that they have verified to be this restore\'s, and then moves the job\'s folder, which has its ID as its name, out of jobs/ in the private working directory and keeps that copy.', 'backups-for-restic' ),
+			],
+			'database_tables_left' => [
+				'message' => __( 'Private tables that the cleanup of a database restore left are still in the database, and the plugin cannot prove them to be its copies.', 'backups-for-restic' ),
+				'hint'    => __( 'They carry the token of its private tables, are tables that its saved exchange plan names, or were rebuilt after the exchange, and the plugin does not drop them. “Private tables left by a cleanup” on the Restores tab and "wp backups-for-restic database-left" list them, and the warnings of that job say why. Drop by hand only those that you have verified to be this restore\'s copies. The plugin lets their names go once the heartbeat sees them gone from the database that held them, or once you mark them as taken care of, which is needed also after they were dropped where the site\'s database account may not see them.', 'backups-for-restic' ),
 			],
 			'database_binding_unasked' => [
 				'message' => __( 'The plugin could not ask the database server whether it holds the private tables of an earlier database restore, so no database restore can start now.', 'backups-for-restic' ),
@@ -458,16 +466,24 @@ final class Messages {
 			],
 			'database_discard_failed' => [
 				'message' => __( 'The plugin could not ask the database server whether it holds the private tables of this database restore.', 'backups-for-restic' ),
-				'hint'    => __( 'Nothing was discarded. The log of that database restore job names the database error: “Show the log of this job” beside the review of the discard opens it, and so does "wp backups-for-restic logs" with the ID of the job. Once the site reaches its database server again, open the review of the discard again.', 'backups-for-restic' ),
+				'hint'    => __( 'Nothing was discarded: the binding stays, and so do its private tables, wherever they are, and no other database restore can start while it is there. The log of that database restore job names the database error, unless the log has reached its size limit of 1 MiB and records nothing more: “Show the log of this job” beside the review of the discard opens it, and so does "wp backups-for-restic logs" with the ID of the job; "wp backups-for-restic database-discard" with that ID prints the error itself in any case. Once the site reaches its database server again, open the review of the discard again.', 'backups-for-restic' ),
 			],
 			'database_discard_storage' => [
 				'message' => __( 'The plugin could not read or write the jobs in its private working directory.', 'backups-for-restic' ),
-				'hint'    => __( 'Check the free disk space and the working directory on the Environment tab, then try again. The lists under “Private tables on another database server” on the Restores tab, and "wp backups-for-restic database-discarded", show what is recorded.', 'backups-for-restic' ),
+				'hint'    => __( 'Check the free disk space and the working directory on the Environment tab, then try again. The lists under “Private tables on another database server” and “Private tables left by a cleanup” on the Restores tab, "wp backups-for-restic database-discarded" and "wp backups-for-restic database-left" show what is recorded.', 'backups-for-restic' ),
 			],
 			'database_discarded_missing' => [
 				'message' => __( 'This database restore lists no private tables of a discarded binding.', 'backups-for-restic' ),
 				/* translators: %d: number of days. */
 				'hint'    => sprintf( __( 'Its tables were marked as taken care of already, %d days have passed since the discard, or its binding was not discarded.', 'backups-for-restic' ), JobStore::DISCARD_LISTED_DAYS ),
+			],
+			'database_left_missing' => [
+				'message' => __( 'This database restore lists no private tables that its cleanup left.', 'backups-for-restic' ),
+				'hint'    => __( 'Its tables were marked as taken care of already, the heartbeat found them gone from the database that held them, or its cleanup left none.', 'backups-for-restic' ),
+			],
+			'database_left_changed' => [
+				'message' => __( 'The private tables that this database restore lists are no longer those that were shown, so nothing was marked.', 'backups-for-restic' ),
+				'hint'    => __( 'Its cleanup named more tables after they were listed, the database or the server that holds them changed, or the mark named no digest of the list, as a script or a page from before an update may send it. Check the tables as they are listed now, then mark them again: the Restores tab reads the list again by itself, and "wp backups-for-restic database-left" prints it with its new digest.', 'backups-for-restic' ),
 			],
 			'database_discard_unexpected' => [
 				'message' => __( 'An unexpected error stopped the review or the discard of this binding, so the binding was not discarded.', 'backups-for-restic' ),

@@ -515,15 +515,21 @@ from the original one and counts as unreachable, as before.
 
 The plugin saves a binding with the server UUID and the database name of the server that holds
 its tables. A binding whose saved UUID or database name is missing or malformed was changed
-outside the plugin, and nothing can tell it apart from this server's: it is never `foreign`
+outside the plugin, and nothing can tell it apart from this server's. A database name is
+malformed unless it has the form that the exchange takes, letters, digits and underscores, at
+most 64 (`DatabaseGeneration::NAME`): the review of an apply refuses a database of another name
+(`dictionary_names`), so the plugin never saves one, and until 2026-11-28 a name such as `site/`
+beside the connected `site` made the binding of this database another database's, so that its
+discard was offered for the private tables here. Such a binding is never `foreign`
 (`DatabaseGeneration::place()` answers `unknown`), and `load()` refuses it with
 `database_binding_unreadable` before it asks the server. Until 2026-11-26 such a binding was
 compared with `null`, counted as another server's, and offered for a discard that would have
 forgotten private tables on this very server. Now its discard and its undo are refused, the
 list of bindings to discard leaves it out, a new database apply waits with the blocker
-`database_binding_unreadable`, its expiry is deferred and reported on its job and uninstall
-waits for it, and an all-tables backup excludes none of its tables, as for a binding of
-another server.
+`database_binding_unreadable`, its expiry records once on its job that it cannot remove the
+tables, with how to end that by hand, and the job then holds no other job (see "Records that
+the expiry cannot clean up" below), uninstall refuses with the job and the code, and an
+all-tables backup excludes none of its tables, as for a binding of another server.
 
 - The job's cleanup and the heartbeat record such a binding once on its job
   (`database_foreign`) with what to do: review its discard on the Restores tab or with the
@@ -542,7 +548,12 @@ another server.
   `database_binding_unreadable`; and a server that cannot be asked who it is ends the review
   with a refusal of its own (`database_binding_unasked`): its tables may be on that server, and
   a review has no job whose log could name the database error, which the text of a failed
-  dump that it gave until 2026-11-27 pointed to. Until
+  dump that it gave until 2026-11-27 pointed to. The routes of the review and the confirmation
+  answer every other failure the same way since 2026-11-28 (`RestRoutes::database_failure()`):
+  with the code that names it where it has one with texts of its own, otherwise with
+  `database_review_failed`, which says that nothing recorded it; before, a database statement
+  that failed without such a code was answered with the text of a failed dump as well, and a
+  staged manifest that could not be read with the advice to check the repository. Until
   2026-11-27 the mark alone blocked, in the review and in `JobStore::create()`, which cannot ask
   the server: once the original database was connected again, a new apply was refused with the
   advice to discard a binding that the list did not offer and the review refused as verified,
@@ -582,17 +593,35 @@ database could not get rid of the binding. Since then:
   connected server positively disowns, each asked about as its review asks. Where the server
   cannot be asked or identified, it lists those whose job recorded `database_foreign` and
   says that the list may be incomplete (`complete: false`). A binding whose record its review
-  refuses as unreadable is not listed in any case: one without its saved identity, one whose
-  token or fingerprint cannot name its tables, or one whose saved exchange plan names another
-  database, server or number of tables than the binding does (`DatabaseGeneration::readable()`,
-  with the rules of `OwnedTables::valid()`). `load()` refuses such a record with
-  `database_binding_unreadable` before it asks the server. The plugin saves a plan only for a
-  binding that `load()` accepted, with the identity of the server that it asked then, so a
-  plan and a binding that disagree were changed outside the plugin, and neither says where
-  the private tables are. Until 2026-11-27 the plan was compared with the connected server,
-  and only for a binding of that server: a binding that named another database than its plan
-  counted as another database's where the plan's was connected, and its discard would have
-  forgotten the binding and the plan.
+  refuses as unreadable is not listed in any case: one of fields that the plugin does not save,
+  one without its saved identity, one whose token or fingerprint cannot name its tables, or one
+  whose saved exchange plan is not one that the plugin saves for it: a plan of another layout,
+  prefix, database, server or number of tables, or whose tables are not those of its prefix
+  (`DatabaseGeneration::readable()`, with the rules of `OwnedTables::valid()` and every check of
+  `ExchangePlan::load()` that needs no server, `ExchangePlan::checked()`: the forms of the
+  database name, server UUID and identities, and the tables as a list of unique names of the
+  simple form that begin with the prefix, the WordPress state tables among them). `load()`
+  refuses such a record with `database_binding_unreadable` before it reads any field or asks
+  the server. The plugin saves a plan only for a binding that `load()` accepted, with the
+  identity of the server that it asked then and the binding's prefix, which the source of the
+  apply must have, so a plan and a binding that disagree were changed outside the plugin, and
+  neither says where the private tables are. Until 2026-11-28 the plan's own tables were
+  checked only by `ExchangePlan::load()`, which `load()` reaches only on the binding's own
+  server: as another server's binding, a record whose binding and plan said `_wp_` while the
+  plan's tables were those of `wp_` was listed, its review named private tables of the form
+  `bfr_r_` and its discard forgot the binding of the `_bfr_r_` tables; on its own server the
+  plan's check refused it with a FormatException, which ended every backup of all tables, and a
+  new database apply did not wait for it. What a record of another server can still state
+  without anything to compare it with: its token; a binding without a plan whose database or
+  server was changed to another valid place, whose discard then names the right tables in the
+  wrong place; and a change of the number of tables together with the pairs of its plan that
+  leaves out a table other than a WordPress state table. Until 2026-11-27 the plan was compared with the connected server, and only for a
+  binding of that server: a binding that named another database than its plan counted as
+  another database's where the plan's was connected, and its discard would have forgotten the
+  binding and the plan. Until 2026-11-28 the prefix was not compared: it decides by its first
+  character whether the private names begin with `_bfr_r_` or `bfr_r_`, and on another server
+  the review of a binding whose plan named another prefix listed the names of the binding's
+  prefix while the plan's exchange had made tables of the other form.
 - `POST /database-changes/{id}/discard-review` (`DatabaseChanges::discard_review()`) says what
   a discard forgets and what stays: the job and its restore, the database and server UUID that
   the binding names, the database and server UUID that the site uses now (`connected`), the
@@ -601,9 +630,18 @@ database could not get rid of the binding. Since then:
   window, which the site could review again once it uses the database that holds the tables),
   and what stays (`kept`: the database that the site uses, whose tables the discard does not
   touch; the private tables wherever they are; the job and its log). Nothing is asked of the
-  database beyond its identity. The digest is built as the exchange's
-  (`DatabaseReview::digest()`, whose version 2 the exchange and its undo keep): version 1 of
-  this review, the kind `discard`, the confirming user and everything that the review shows.
+  database beyond its identity, and that once: the answer and `DatabaseGeneration::load()` take
+  the same reading. Until 2026-11-28 they read it one after the other, so a connection that
+  answered the first reading and failed the second ended the review as a database failure, or as
+  a record that cannot be read where the second answer named no database. The digest is built as the exchange's
+  (`DatabaseReview::digest()`, whose version 2 the exchange and its undo keep): version 2 of
+  this review, the kind `discard`, the confirming user, everything that the review shows, and
+  the binding's saved table prefix and fingerprint, which it does not show in full: the
+  fingerprint is in the comment that proves a table to be the restore's copy and names none, and
+  the prefix shows in the names only by whether it begins with an underscore. Version 1, until
+  2026-11-28, did not cover them, so a fingerprint changed to another valid one after the review
+  left its digest as it was and the discard of a binding that was no longer the reviewed one was
+  accepted; a review of version 1 is refused as one that changed (`database_discard_changed`).
   The answer carries a review token bound to the session, the site address, the operation
   `discard`, the job and the digest.
 - A connection in latin1 reports the name of a database such as `möbel` as bytes that are not
@@ -641,15 +679,64 @@ database could not get rid of the binding. Since then:
   binding in one of them, never in neither. A time of the discard that only a change outside
   the plugin leaves, so late that the 90 days no longer fit into an integer after it, lists
   the tables with no end (`PHP_INT_MAX`) until they are marked as taken care of: the job
-  stays, and neither list nor the pruning stops at it. The job is kept rather than the names copied into a record of their own,
+  stays, and neither list nor the pruning stops at it. The end of a database restore's window
+  after such a time of its exchange or of its undo is recorded as no end in the same way
+  (`JobStore::later()`); until 2026-11-28 it was a float, which no later reading took as a
+  time, so that the window could neither be offered nor expire. The job is kept rather than the names copied into a record of their own,
   because the discard then stays one atomic write of one document: a second record could be
   lost after the binding was forgotten, or written for a discard that did not happen, and it
   would need a cleanup of its own. The texts that send the administrator to that job's log
   point to something that can be opened: its card, and the card of the review, have "Show the
   log of this job", and WP-CLI names `wp backups-for-restic logs`; the Logs tab lists only the
   latest jobs. After a lost answer to a confirmation the page reads the lists again and shows
-  the result of a discard that the server recorded. Uninstall forgets the listing with every
-  job.
+  the result of a discard that the server recorded. It keeps every discard whose answer was
+  lost until an answer or a list shows what became of it: among the discarded bindings, or in
+  neither list. Until then that review offers nothing, since a second confirmation could meet
+  the first at work. The page reads the lists again three seconds after every list of its
+  last reading has answered (nine after a failed list of bindings), never beside a reading that
+  has not answered: where the lists answer slowly, each answer can still show the outcome, and a
+  host that answers slowly gets no more requests than it answers. A reading that has not
+  answered thirty seconds after it began holds the next one no longer: the next starts then (since
+  2026-11-29; before, three seconds later), so that a request that never answers does not keep
+  the page from asking; its answer is still taken should it come. Once four readings that
+  answered have not shown the binding discarded, which a request that did not reach the server or
+  has not ended leaves, it says that it cannot tell and to open the review again, which says
+  whether the binding was discarded; a reading that failed counts for nothing. It stops asking,
+  and says so with what to do, where the list of bindings of the newest reading says that the
+  account may no longer read the lists, when that answer arrives (before, only once every list
+  of that reading had answered), and after ten readings in a row whose list of bindings failed or
+  did not answer in thirty seconds (before, it asked for as long as the tab was open). A
+  binding that a complete list neither offers to discard nor lists as discarded, as after the
+  site was connected to the database that holds its tables again, closes its review with what to
+  do next and offers no confirmation. Where a list that failed took the card of a waiting review
+  away, the outcome area says what the page knows, with the job and its log. Each outcome stays
+  on the page beside the others, also where one answer shows two (before, the second took the
+  place of the first), and no answer of the list of undoable changes, also an older one, puts an
+  undo card on the page for a job that an answer showed as discarded. An answer to a
+  reading sent before the latest that a change on the page asked for changes nothing, and
+  neither does an answer to a list that shows the list of a newer reading already, so that
+  an older answer cannot put back the card of a binding that a discard forgot meanwhile, nor
+  count as a reading after a lost answer. A newer reading whose list failed or has not answered
+  showed nothing of it: a list that answers after it is shown, with the outcome that it may
+  carry, and only a list of bindings that is shown ends a row of failed readings (since
+  2026-11-30; before, a failure counted as the newer list, and a late list that it made the older
+  one set the count back before it was dropped, so that with late and failed lists in turn the
+  page asked without end and never showed the outcome). After a refusal of a review or a confirmation that
+  says that a binding is gone or not as the lists showed it (`database_binding_discarded`,
+  `database_binding_missing`, `database_binding_verified`, `database_discard_changed`, and the
+  codes of a record that cannot be read), and after an undo preview or confirmation answered
+  with `database_exchange_changed`, the tab reads its lists again, so that no card goes on
+  offering the review or the undo of a binding that another session discarded. "Show the log of
+  this job", and a row of the Logs tab, read a log once at a time, and a read that failed says
+  so in place of the log. An end that does not fit into an integer (`JobStore::later()`) is
+  shown as no end, on the page and in WP-CLI, where it was "Invalid Date" and the year
+  292277026596, and a time of a discard past every date that a JavaScript Date holds, which only
+  a record changed outside the plugin states, is left out of the card and of WP-CLI's listing
+  (since 2026-11-29). Until 2026-11-28 the page kept one discard whose answer
+  was lost, which the next list or the answer to another discard cleared without its outcome,
+  offered the confirmation again at once, checked only the list of bindings for its age, and
+  let a failed earlier read of a log replace the one that a later read showed. Uninstall
+  forgets the listing with every job.
 - A binding that cannot be discarded is answered with what is the case:
   `database_binding_missing` (no database apply with a binding of this ID), `job_unreadable`
   or `job_inaccessible` with the ID of a stored job whose document cannot be read, this one's
@@ -662,7 +749,13 @@ database could not get rid of the binding. Since then:
   from the original one) and `database_binding_unreadable` (a damaged record). The discard has
   no job of its own: a database failure during its review or the discard itself is written to
   the log of the job that holds the binding and answered with `database_discard_failed`, which
-  points there. Until 2026-11-26 such a failure was answered with the text of a failed backup,
+  points there. The log takes nothing more once it has reached its size limit of 1 MiB
+  (`EventLog::write()`), and the job document records nothing of the failure: the answer is
+  then all that holds it. Its hint says so, and that WP-CLI, which appends what the database
+  raised to the text, prints the error in any case; and that the binding stays meanwhile, with
+  its tables, so that no other database restore starts, until the discard is reviewed again
+  once the server answers (until 2026-11-28 it said that the log names the error, full or not).
+  Until 2026-11-26 such a failure was answered with the text of a failed backup,
   "The log of the job contains the database error". A private directory whose jobs cannot be
   read, or in which the decision cannot be recorded, is answered with
   `database_discard_storage`, a runner lock held by another request with
@@ -671,6 +764,9 @@ database could not get rid of the binding. Since then:
   appended to the text.
 - WP-CLI prints the same review with its digest and asks for the site address on a terminal; it
   refuses where there is no terminal to ask, after the review, which gives a script its digest.
+  Its input and its output both have to be a terminal: with the output redirected into a file,
+  the review and the prompt went there unseen, and until 2026-11-28 the address typed on the
+  terminal still discarded the binding.
   A script confirms with both `--site-url` and `--digest`, the digest of a review that an
   earlier run printed: `--site-url` without `--digest`, and a `--digest` without a value, empty
   or not 64 lower-case hexadecimal characters, are refused before the review, so a script whose
@@ -732,7 +828,8 @@ and comment survive a rebuild; `TRUNCATE` also removes the rows.
 - A rebuilt retained table or shadow cannot be proven to be this operation's copy. The undo
   review refuses with `database_exchange_rebuilt`. Expiry keeps such a table, records its
   name on the job (`database_rebuilt`) with a warning, and drops the tables it can prove as
-  before. It looks when it starts and again after its last DROP, before it forgets the
+  before; the job keeps the name until the table is seen gone or marked as taken care of (see
+  "Tables that the expiry cannot prove"). It looks when it starts and again after its last DROP, before it forgets the
   binding, so a table rebuilt while expiry runs over several ticks is named as well.
 - An apply still binds to the live identities confirmed at its review: a live table rebuilt
   during the import makes the apply refuse, and the administrator reviews it again.
@@ -949,7 +1046,179 @@ server with its default settings, also before this pull request.
 
 Expiry visits the owning jobs newest first. A generation whose cleanup fails is reported on
 its job, and the older ones are still expired; the first failure is raised after every due
-generation had its turn.
+generation had its turn. A generation whose record cannot be read is not such a failure: no
+later heartbeat gets further, so the expiry records it once and raises nothing, except for
+uninstall (see "Records that the expiry cannot clean up").
+
+The saved cleanup cursor names the next table to drop, at most the binding's number of tables,
+which stands for the witness: the call that passes it forgets the binding in the same save, so
+the plugin never saves a cursor beyond it. Such a cursor, a generation of the cleanup that no
+exchange has, and a generation or a recovery window that the record cannot give where the
+witness says that the exchange was made or undone, are refused with
+`database_cleanup_unreadable` (`DatabaseGeneration::cleanable()`). Until 2026-11-28 a cursor
+beyond the count made the cleanup begin there, drop nothing and forget the binding; its tables
+stayed on the server, out of every exclusion of a backup and named nowhere.
+
+### Records that the expiry cannot clean up
+
+A finished apply without a recovery window and without the mark of another server is an
+interrupted import or exchange on this server, and it holds every new job until the heartbeat
+has removed its tables (`JobStore::require_idle()`). Where its record cannot be read, the
+binding (`database_binding_unreadable`) or how far its cleanup got
+(`database_cleanup_unreadable`), no heartbeat gets further, and its discard is refused as
+well, since its tables may be on this server. The expiry records that once on the job
+(`database_unreadable`), with a warning that the limit of a job's warnings keeps: what is the
+case; that backups and other jobs go on while no other database restore can start and the
+plugin cannot be deleted; the tables by name where the binding can be read, and otherwise how
+to find them, by their names, which begin with `_bfr_r_` or `bfr_r_` and the restore's token;
+and the ways out. The way that drops nothing comes first: an unchanged copy of the job
+document, put back, lets the heartbeat's cleanup go on. Otherwise the one that the texts of
+`job_unreadable` name: a database administrator drops by hand only the tables that they have
+verified to be this restore's, then the job's folder is moved out of `jobs/` and that copy kept.
+The ownership comment is no way to find the tables (since 2026-11-29): the retained tables of an
+applied exchange, the site's earlier database, keep the site's own comments, and every other
+restore's private tables carry a comment of the same beginning. Before, the texts said to find
+the tables by their names and by their comment, and docs/06's query by the comment missed the
+earlier database and listed the tables of every other restore, which their own cleanup and undo
+need.
+From then on the job holds no other job, as one of another server does; a new database apply
+waits with the code of its record, the review of its discard names that code, and uninstall
+refuses with the job and the code, since the tables would stay behind with no record that names
+them. Until 2026-11-28 each expiry was deferred and reported like a database failure: such a
+record held every new job for good, with texts that sent the administrator to the database
+connection, and nothing in the plugin ended it. A discard of a record that cannot be read, which
+would name every table that its token and its ownership comment give, would end it inside the
+plugin; it would need a review, a confirmation and texts of its own and is not built.
+
+An applied exchange whose recorded fingerprint was changed is such a record too (since
+2026-11-29): its witness, under the binding's name and with the plan's identity, carries the
+ownership comment of the original fingerprint, and the exchange refuses every status read of it
+("occupied by a table that this import does not own"). Where the cleanup of a binding meets a
+database failure, the expiry asks once whether one of its witness names holds a table that the
+binding does not own (`DatabaseGeneration::disowned()`, `TableExchange::disowned()`); where one
+does, it records the binding as one whose cleanup record cannot be read
+(`database_cleanup_unreadable`), as above. Where the question cannot be asked, also because the
+connection cannot be opened again, which is the state in which a cleanup fails, the ownership is
+unknown: the binding is deferred with the run's first failure, and the expiry goes on with the
+older bindings. The cleanup does not skip the
+witness as the cleanup of an import skips a table of another owner: the witness says which
+generation is live and which one is retained, and without it nothing can be dropped or told
+apart. The binding is kept with every name that it can own, and an unchanged copy of the job
+document, put back, lets the cleanup go on. Until then each expiry of such a binding was deferred
+as a database failure, with the texts of the database connection, on `main` as well. An exchange
+whose token was changed before its cleanup began finds no witness under the binding's names; it
+is still deferred as a database failure.
+
+So is an exchange whose witness was converted to another engine after the apply (since
+2026-11-30). The status read looks the witness up in the InnoDB dictionary, finds none under the
+binding's names and refuses ("lost its versioned physical state witness"). `TableExchange::disowned()`
+looks the three names up among the tables and views of every engine (`information_schema.TABLES`,
+with a limit of its own), so it sees such a table, and `OwnedTables::exists()` finds that the
+binding does not own it. The three answers stay apart: a name without a row holds no witness and
+names no other owner, a row that the binding does not own makes the cleanup one that cannot go on,
+and a lookup that fails leaves the failure as it was. Converting the witness back to InnoDB is a
+rebuild that keeps its comment, which the cleanup recognises, so it lets the cleanup go on. Until
+then the names were looked up in the InnoDB dictionary alone: each expiry of such a binding was
+deferred as a database failure, and an exchange that stopped before its swap held every backup and
+every other job for good, on `main` as well.
+
+### Tables that the expiry cannot prove
+
+The cleanup drops only what it can prove to be the binding's: the shadows of an import by their
+names and ownership comment, the tables of an exchange by their recorded identities. Where the
+record no longer gives that proof, the cleanup reaches its end and leaves tables of the binding
+behind: those of an import whose fingerprint was changed, whose comments then name another
+owner; those that a cursor beyond them skipped; and the witness and retained tables of an
+exchange whose token was changed after its cleanup began. Before it forgets the binding, the
+expiry looks once in the connected database for the tables of the plugin's names that still
+carry it (`DatabaseGeneration::left()`): those whose name carries the binding's token, those
+whose ownership comment names that token, and for a binding with a plan those that are physical
+tables of the plan. The tokens of the other records that hold private tables, another apply's
+binding or a rehearsal's, are left out as the tables are listed, before any identity is looked
+up (since 2026-11-29; before, they were left out afterwards, and their identities were looked up
+too); the fingerprint alone does not count, since a rehearsal and a second apply of the same
+backup carry it too. The search has no pages and keeps no position: measured on MySQL 8.4 it
+takes 3 to 20 ms, and up to 1.6 s only beside thousands of private tables of no stored record.
+It runs once, at the end of the cleanup, and does not begin past the end of a tick: the cleanup
+then returns unfinished with the cursor at its last ordinal, and the next tick repeats that
+ordinal, finds its table gone, and searches. It names what it finds on the job
+(`database_left`) with a warning that the limit of warnings keeps, as for rebuilt tables, records
+with the names the database and the server UUID of the binding (`database_left_on`), drops none
+of it, and forgets the binding. Until 2026-11-28, and on every version before, the binding was
+forgotten and the tables stayed on the server named nowhere. A record whose token and
+fingerprint were both changed names other tables altogether, which nothing can link to it.
+
+The names live as long as the tables may (since 2026-11-29). `JobStore::left_tables()` gives
+the names of `database_left` and of `database_rebuilt`. While a job has any:
+
+- `JobStore::prune()` keeps the job, with its warnings and its log;
+- the Restores tab lists them under "Private tables left by a cleanup", from the answer of
+  `GET /database-changes/foreign` (`left`), and `wp backups-for-restic database-left` prints
+  them;
+- uninstall asks once, with one query for the names of every such job, whether one of them is
+  in the connected database, and refuses with `database_tables_left` and the job while one is,
+  whether or not the binding is still there. Where none is, it goes on, also where the site uses
+  another database or server than the one that held them, where it cannot see them: the names
+  are then deleted with the plugin's files.
+
+A name that the listing does not show is gone only where the server says so: a query of the
+table fails with `ER_NO_SUCH_TABLE` (1146). The listing (`information_schema.TABLES`) shows only
+the tables that the session's account has a privilege on, so an account whose grants are on
+single tables sees none of the others, and the server refuses it a query of such a table with
+`ER_TABLEACCESS_DENIED_ERROR` (1142) whether or not the table is there; any other answer says
+nothing either. The heartbeat then keeps the names, and uninstall refuses with
+`database_tables_left` (since 2026-11-30; before, a listing that showed none of them let the
+names go and uninstall go on while the tables were there). Uninstall asks the question for
+every job whose tables are not positively elsewhere (`DatabaseGeneration::left_elsewhere()`,
+which tells it as `place()` does of a binding): one whose recorded place is the connected
+database and server, one that records none (`left_place()` null), and one on a server whose
+UUID cannot be read, which cannot be told apart from the recorded one. In each of them an
+account that cannot see the tables may well be in their database. For a job of another database
+name or another valid server UUID, and on a MariaDB server, it is not asked, whatever the
+account may see, and uninstall goes on as before: absence from another place proves nothing
+either way, and such an account would get 1142 there for a table that is not there either. The
+listing counts for every job, so a table that is seen in the connected database refuses
+uninstall wherever its record puts it. The heartbeat asks only for the jobs whose recorded place
+is the connected database and server, since it lets names go on the answer, and only until the
+end of its tick: each table that the listing does not show costs a query of its own, a table
+that was not asked about is not known to be gone, and the next heartbeat asks again.
+
+The names are let go (`database_left_done`) only when the heartbeat, connected to the database
+and the server that held them, sees none of them there, or when the administrator marks them as
+taken care of (`POST /database-changes/{id}/left-done`,
+`wp backups-for-restic database-left <apply-job> --done`, under the runner lock, as the mark of
+a discarded binding). Absence from another server proves nothing: after a migration or a
+failover only the mark lets them go. A later cleanup that names more tables lists the job again.
+
+The mark covers what the list showed, as a discard is bound to its review (since 2026-11-30).
+Each entry of the list carries a digest over the job, the database and the server that held the
+tables, and their names (`DatabaseReview::digest()`, version 1 of its own); the page sends it
+with the mark, and `--done` needs it as `--digest`, which the listing prints. The mark compares
+it with the entry as it stands, under the runner lock, and refuses one that differs with
+`database_left_changed`, marking nothing; the page then reads the list again. A cleanup that
+runs over several ticks adds names to its job while the job is listed: `kept()` names the
+rebuilt tables when it first reads the generation, and the end of the cleanup adds those that
+it found then and those of `left()`. It holds the runner lock while it does, so a digest compared
+under that lock covers no name that the request did not show. Until then the mark took the job
+alone and covered whatever the job named when it arrived: a list read while a cleanup still ran,
+and a mark sent after it ended, let go of names that the page never showed, and uninstall then
+went on with those tables there. The page and the command say beside the mark what it gives up,
+and the page offers it once the administrator has confirmed that the tables are taken care of.
+It asks for no password: it changes nothing in the database, needs the capabilities of a
+database write, and the mark of a discarded binding asks for none either.
+Names that an earlier version recorded without their place have the place of the binding while
+it is there, and none after it: only the mark lets those go.
+
+They have a list and a mark of their own and are not shown among the discarded bindings, for
+two reasons. The entries of that list are what tells the page that a discard whose answer was
+lost was recorded, and a job that left tables was not discarded. And
+a discarded binding's tables are on a server that the site no longer uses, where the plugin can
+never see them gone, so they are listed for 90 days; these are listed with no end, because the
+plugin can look where they were left. Until 2026-11-29 the expiry named them and forgot the
+binding in the same save. Uninstall, which looked only at bindings, then went on, and the job
+history pruned the job with the names after `keep_jobs` later jobs; rebuilt tables had the same
+gap since they were first named. Uninstall's own cleanup kept the binding of such tables for its
+refusal, which held only where uninstall reached the end of the cleanup before the heartbeat.
 
 ### Roles, active plugins and scheduled events
 

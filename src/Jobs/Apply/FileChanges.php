@@ -237,7 +237,7 @@ final readonly class FileChanges implements StepProvider {
 			$list[] = [
 				'job'     => $job->id,
 				'restore' => ApplyJournal::field( $job, 'restore' ),
-				'expires' => $job->finished_at + 86400,
+				'expires' => JobStore::later( $job->finished_at, 86400 ),
 				'state'   => null === $window ? 'unreadable' : ( 'partly_undone' === ( $job->result['undo_state'] ?? null ) ? 'partly_undone' : 'applied' ),
 				'kept'    => null !== $window && is_int( $kept ) ? $kept : null,
 			];

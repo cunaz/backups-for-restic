@@ -651,8 +651,95 @@ those private copies. Uninstall also removes them.
 `TRUNCATE TABLE` give a table a new internal identity. An undo still works after live
 tables were rebuilt; the review binds to the tables it finds. If a retained copy of the
 original generation was rebuilt, the undo review refuses with a note about a rebuilt
-table, and expiry keeps that table and names it on the apply job. Check it and drop it by
-hand when you no longer need it.
+table, and expiry keeps that table and names it on the apply job. It is listed as a table
+that the cleanup leaves, below.
+
+**When the record of a database restore cannot be read.** The job document of a database
+restore in the private working directory names its private tables. Where it was changed or
+damaged outside the plugin, so that the plugin can no longer read the binding of those tables
+or how far their cleanup got, the plugin can neither remove the tables nor discard the binding:
+its tables may be on this server. The heartbeat then adds a warning to that job, once. From then
+on backups and other jobs go on, but no other database restore can start (its review names the
+record), and deleting the plugin is refused.
+
+If you have an unchanged copy of the job document, `job.json` in the job's folder, put it back:
+the heartbeat then goes on removing the tables itself, and it drops nothing that it cannot
+prove. This is the way that drops nothing by hand.
+
+The same holds where the record no longer matches its tables: where the witness of an exchange,
+the table whose name ends in `_p`, `_a` or `_u` and that says which of the tables are live, is no
+longer the restore's own, because the fingerprint in the job document was changed or the witness
+was converted to another engine. A witness that was converted goes back with
+`ALTER TABLE … ENGINE=InnoDB`, which keeps its comment: the heartbeat then goes on removing the
+tables itself.
+
+Otherwise the warning names the tables where the binding can be read, and otherwise the
+restore's token, 32 characters: the names of its private tables begin with `_bfr_r_` or `bfr_r_`
+and that token. Find them by their names, on the server and in the database that held them,
+with the token of the warning in place of `<token>`:
+
+```sql
+SELECT TABLE_NAME, TABLE_COMMENT FROM information_schema.TABLES
+ WHERE TABLE_SCHEMA = DATABASE()
+   AND (TABLE_NAME LIKE '\_bfr\_r\_<token>\_%' OR TABLE_NAME LIKE 'bfr\_r\_<token>\_%');
+```
+
+What the end of a name says:
+
+- `_p`, `_a` or `_u`: the ledger or the witness of the import or of its exchange;
+- `_t` and a number: the import's copy of a table of the backup, or, after an undo, a table
+  that was live between the exchange and the undo, with what was changed in it meanwhile;
+- `_b` and a number: after an applied exchange, a table of the site's earlier database, kept
+  for the undo. These keep the site's own comments.
+
+The others carry the ownership comment `backups-for-restic-restore/1:<token>:<fingerprint>`
+unless it was changed since. The comment tells an import's tables apart, but it does not find
+them: the tables that an exchange kept have none, and the comment of another restore's tables
+begins the same. Do not search by the comment alone; it lists other restores' private tables,
+which their own cleanup and undo need, and misses the earlier database. Where the warning names
+no token, the record lost it: leave alone the tables of every token that another stored job
+names (`"token"` in the documents under `jobs/`), a rehearsal's or another database restore's.
+
+A database administrator drops by hand only the tables that they have verified to be this
+restore's. Then move the job's folder, which has its ID as its name, out of `jobs/` in the
+private working directory and keep that copy: another database restore can start again, and the
+plugin can be deleted.
+
+**Tables that the cleanup leaves.** The heartbeat drops only the private tables that it can
+prove to be a restore's. Where tables carry the restore's token in their names or their comment,
+or are tables of its saved exchange plan, but the record no longer gives that proof, for
+example after the job document or a table's comment was changed, and where a retained table was
+rebuilt, the heartbeat keeps them and names them in a warning on the job. The Restores tab lists
+them under **Private tables left by a cleanup**, with the database and the server UUID that held
+them, and `wp backups-for-restic database-left` prints them; the job history keeps the job, with
+its warnings and its log, as long as they are listed. Drop by hand only those that you have
+verified to be the restore's copies: a table with one of these names may be another one. The
+listing ends by itself once the heartbeat sees none of them in that database on that server any
+more. Mark them as taken care of for tables that you keep, and for those that you dropped on a
+server that the site no longer uses: the plugin cannot see them gone there, and their absence
+from the server that the site uses now proves nothing. Afterwards the plugin can be deleted
+while they are in the database, and the job history deletes the job with its log, the only
+record of their names. On the Restores tab, confirm that you have taken care of them, then
+choose **Mark these tables as taken care of**. On the command line,
+`wp backups-for-restic database-left <apply-job-id>` prints the digest of the listing, and
+`wp backups-for-restic database-left <apply-job-id> --done --digest=<digest>` marks them. The
+mark covers the tables that were shown: where a cleanup that was still running named more
+since, it is refused, nothing is marked, and the tab reads the list again; list them again on
+the command line for the new digest. Deleting the
+plugin is refused while one of them is in the database that the site uses, also after the
+heartbeat has forgotten their binding, since afterwards no record would name them: drop them, or
+mark those that you keep, then retry. A table counts as gone only where the database server says
+that it does not exist: an account whose grants are on single tables sees none of the others,
+so where the site's account has such grants, the listing stays and deleting the plugin is
+refused until you mark the tables, which is needed also after you dropped them, or give the
+account the privileges on its database again. That holds for tables that were left in the
+database that the site uses, for those whose job does not say where, and where the server does
+not tell its identity, so that it cannot be told apart from the one that held them. Where the
+site uses another database, or another database server, than the one that holds them, uninstall
+does not ask about them and goes on, also with such an account, and their names are deleted with
+the plugin's files: drop them on that server first. A table with one of the listed names that is
+visible in the database that the site uses still refuses the deletion there, as after a
+migration that copied the private tables along: drop it, or mark the tables, then retry.
 
 **After the database moved to another server.** A migration, a failover to a replica or a
 restore of the database server's data directory gives the server a new identity, and a site
@@ -668,7 +755,8 @@ site uses now, the table names, whether the discard ends an undo that would stil
 once the site uses the old database again, and what stays. Confirm it as an undo, with the
 site address and your WordPress password. On the command line,
 `wp backups-for-restic database-discard <apply-job-id>` prints the same review with its
-digest and asks you to type the site address on a terminal. A script runs it once to read the
+digest and asks you to type the site address on a terminal, with its output not redirected
+into a file: otherwise it refuses, as it does without a terminal. A script runs it once to read the
 digest, which that run prints before it stops for want of a terminal, and again with both
 `--site-url` and that `--digest`; it refuses one without the other. The discard drops nothing.
 
@@ -689,8 +777,13 @@ Deleting the plugin forgets the listing with everything else.
 Drop the tables by hand only on the server and in the database where you can verify them:
 tables with these names in the database that the site uses now, for example after its data
 directory was copied to a new server, cannot be proven to be the restore's copies. If the
-review or the discard says that the database server could not be asked, the log of that
-restore job names the database error. Deleting the plugin forgets such a binding as well,
+review or the discard says that the database server could not be asked, nothing was discarded:
+the binding stays, and with it the private tables wherever they are, and no other database
+restore can start while it is there. The log of that restore job names the database error,
+unless the log has reached its size limit of 1 MiB, after which it records nothing more;
+`wp backups-for-restic database-discard <apply-job-id>` prints the error itself in any case.
+Open the review of the discard again once the site reaches its database server. Deleting the
+plugin forgets such a binding as well,
 without dropping anything; the leftover tables have names that begin with `_bfr_r_` or
 `bfr_r_`.
 

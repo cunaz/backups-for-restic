@@ -471,11 +471,26 @@ on one site, without retries:
   of the working directory, and the check says "protected";
 - a backup of 1 GiB of new data that is cancelled from the dashboard while it runs;
 - a database restore whose private tables are on another database server: the undo card and
-  the list on the Restores tab offer the review of its discard, which shows a database name
-  with a right-to-left override escaped and the table names; a wrong site address, a wrong
+  the list on the Restores tab offer the review of its discard, which shows the table names and
+  the name of the site's database with a right-to-left override escaped (a binding never names
+  such a database); a wrong site address, a wrong
   password and a lost answer discard nothing, and the confirmed discard says what it forgot,
   also when an older answer to the lists arrives after it; a log that cannot be read is
   announced, and a lost answer to marking the tables as taken care of reads the lists again.
+  The review whose answer was lost offers nothing until the lists show its outcome, and after
+  a few readings that do not, it says that the page cannot tell; the outcome of each of two
+  discards whose answers were lost or arrived in between is shown once the lists show it, also
+  where the first request reaches the server only after a reading; an older answer to the list
+  of database changes does not put back the undo of a binding that a discard forgot; and a
+  second click on "Show the log of this job" while a read is on its way starts no read;
+- the private tables that a cleanup left: the card says what the mark gives up and offers it
+  once they are confirmed as taken care of, and a mark of a job that named another table since
+  the card was read is refused, the card read again shows that table and why nothing was
+  marked, and the confirmed mark of the card as it is now ends the listing;
+- the readings of the Restores tab after a lost answer to a discard, on the page's clock: a
+  reading that never answers holds the next one for thirty seconds; a refusal of access ends the
+  readings; ten failed readings in a row end them with what to do; and a list of bindings that
+  answers after a newer reading failed is shown, with the outcome of the discard.
 
 The restore tests download the selected file, ZIP and report, and a restore of a snapshot
 that another client forgot after the page listed it says so in the restore's own words. On a

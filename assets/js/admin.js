@@ -10,7 +10,20 @@
 	const { __, _n, sprintf } = wp.i18n;
 	const config = window.backupsForRestic || {};
 	const POLL_MS = 3000;
+	// How many answers of the lists the Restores tab waits for after a discard whose answer was lost
+	// before it says that it cannot tell. Each reading starts POLL_MS after the last one answered,
+	// or READING_MS after it began where it has not answered by then. After FAILED_READINGS readings
+	// in a row whose list of bindings failed or did not answer by then, the tab stops asking and
+	// says so: at most a minute and a half of failures, or five minutes of lists that never answer.
+	const DISCARD_READINGS = 4;
+	const READING_MS = 10 * POLL_MS;
+	const FAILED_READINGS = 10;
 	const JOB_ID = /^\d{8}T\d{6}Z-[0-9a-f]{6}$/;
+	// Refusals of a review or discard that say that a binding is gone, or not as the lists showed
+	// it: the Restores tab reads its lists again, so that no card goes on offering its review or
+	// its undo. Another session may have discarded it, the site may use its database again, or its
+	// record may have changed.
+	const BINDING_CHANGED = [ 'binding_discarded', 'binding_missing', 'binding_verified', 'discard_changed', 'binding_unreadable', 'cleanup_unreadable' ].map( ( code ) => 'backups_for_restic_database_' + code );
 
 	/**
 	 * Creates an element.
@@ -79,6 +92,18 @@
 
 	function formatTime( seconds ) {
 		return seconds ? new Date( seconds * 1000 ).toLocaleString() : '–';
+	}
+
+	/**
+	 * Whether an end that the server gives has none: an end that does not fit into an integer
+	 * comes as PHP_INT_MAX (JobStore::later()), past every time that a Date can hold, which
+	 * formatTime() would show as "Invalid Date".
+	 *
+	 * @param {number} seconds Unix time.
+	 * @return {boolean} Whether there is no end to show.
+	 */
+	function endless( seconds ) {
+		return 'number' === typeof seconds && ! Number.isFinite( new Date( seconds * 1000 ).getTime() );
 	}
 
 	function replace( root, children ) {
@@ -394,8 +419,13 @@
 					sprintf( _n( '%d table exchanged.', '%d tables exchanged.', result.database_tables, 'backups-for-restic' ), result.database_tables ),
 				] ),
 				result.retained_until && 'database_apply' === job.type ? el( 'p', {}, [
-					/* translators: %s: date and time when the previous live database tables expire. */
-					sprintf( __( 'Previous database tables available until %s.', 'backups-for-restic' ), formatTime( result.retained_until ) ),
+					endless( result.retained_until )
+						? __( 'Previous database tables available, with no end to their recovery window.', 'backups-for-restic' )
+						: sprintf(
+							/* translators: %s: date and time when the previous live database tables expire. */
+							__( 'Previous database tables available until %s.', 'backups-for-restic' ),
+							formatTime( result.retained_until ),
+						),
 				] ) : null,
 			] );
 		}
@@ -1664,7 +1694,7 @@
 	 * `lost`, the text for an answer that did not arrive.
 	 *
 	 * @param {Object} plan    Authorized preview.
-	 * @param {Object} options Submit label, endpoint, job type, operation-specific arguments and UI callbacks; optionally `reviewedLabel`, `done`, `lost`, `recheck` (called after a lost answer) and `retry` (codes of a 409 that keep the form).
+	 * @param {Object} options Submit label, endpoint, job type, operation-specific arguments and UI callbacks; optionally `reviewedLabel`, `done`, `lost`, `recheck` (called after a lost answer with a function that offers the form again with a text, which the page calls when it cannot find out what became of the confirmation) and `retry` (codes of a 409 that keep the form).
 	 * @return {Element} Confirmation form.
 	 */
 	function reviewConfirmation( plan, options ) {
@@ -1699,12 +1729,22 @@
 			} ).catch( function ( error ) {
 				password.value = '';
 				if ( ( ! error || ! error.data || 'number' !== typeof error.data.status ) && options.lost ) {
-					// No answer of the REST API, and no job to look for: the page asks again what is the case.
-					options.busy( false );
-					submit.disabled = false;
+					// No answer of the REST API, and no job to look for: the page asks again what is the
+					// case. Until it knows, the form offers nothing, as the review stays busy: a second
+					// confirmation could meet the first one still at work. Where the page cannot find
+					// out, it offers the form again with a text that says what to do.
 					replace( message, [ notice( 'warning', options.lost, false ) ] );
+					// Whether the review is still on the page: a list that failed takes the card away.
+					const offer = function ( text ) {
+						options.busy( false );
+						submit.disabled = false;
+						replace( message, [ notice( 'warning', text, false ) ] );
+						return message.isConnected;
+					};
 					if ( options.recheck ) {
-						options.recheck();
+						options.recheck( offer );
+					} else {
+						offer( options.lost );
 					}
 					return;
 				}
@@ -1722,7 +1762,9 @@
 				}
 				options.busy( false );
 				// A refusal that leaves the review valid, such as a lock held for a moment, keeps the form.
-				if ( 409 === error.data.status && ! ( options.retry || [] ).includes( error.code ) ) {
+				// One that says that the binding is gone or not as the review showed it ends the review,
+				// also where it is answered with 500, as a record that cannot be read is.
+				if ( ( 409 === error.data.status || BINDING_CHANGED.includes( error.code ) ) && ! ( options.retry || [] ).includes( error.code ) ) {
 					options.stale( error );
 				} else {
 					submit.disabled = false;
@@ -2019,7 +2061,9 @@
 			database_exchange_rebuilt: __( 'A private table kept for the undo was rebuilt since, so the undo cannot prove that it holds the original tables. Restore from a snapshot instead.', 'backups-for-restic' ),
 			database_binding_unverified: __( 'The database server that this site uses does not say which server it is, so the plugin cannot tell whether it holds the private tables of an earlier database restore. Connect the site to a server that reports its server UUID (server_uuid), as MySQL does.', 'backups-for-restic' ),
 			database_exchange_cleanup: __( 'An earlier database restore was interrupted and keeps private tables on this database server, which the heartbeat removes first. Review again once it has; the job of that restore says so if it cannot.', 'backups-for-restic' ),
-			database_binding_unreadable: __( 'The record of the private tables of an earlier database restore cannot be read, so the plugin cannot tell where they are, on this database server or on another one. Its job document in the private working directory was changed outside the plugin. A database administrator can find those tables by their names, which begin with _bfr_r_ or bfr_r_. Until that document is restored, no other database restore can start.', 'backups-for-restic' ),
+			database_binding_unreadable: __( 'The record of the private tables of an earlier database restore cannot be read, so the plugin cannot tell where they are, on this database server or on another one. Its job document in the private working directory was changed outside the plugin; the warning of that job says how to find the tables, by their names, which begin with _bfr_r_ or bfr_r_ and the restore’s token. Until an unchanged copy of that document is put back, so that the heartbeat removes them, or a database administrator has dropped those that they have verified to be that restore’s and the folder of its job is moved out of jobs/ in the private working directory, no other database restore can start.', 'backups-for-restic' ),
+			database_tables_left: __( 'Private tables that the cleanup of an earlier database restore left are still on this database server, and the plugin cannot prove them to be its copies, so it does not drop them. “Private tables left by a cleanup” on this tab lists them: drop by hand only those that you have verified to be that restore’s copies.', 'backups-for-restic' ),
+			database_cleanup_unreadable: __( 'The record of the cleanup of the private tables of an earlier database restore cannot be read or no longer matches those tables, so the plugin can neither remove them nor discard their binding. Its job document in the private working directory was changed outside the plugin, or its witness, the table whose name ends in _p, _a or _u, was converted to another engine; the warnings of that job name the tables. Until an unchanged copy of that document is put back or the witness is converted back to InnoDB, so that the heartbeat goes on removing them, or a database administrator has dropped those of them that exist and that they have verified to be that restore’s and the folder of the job is moved out of jobs/ in the private working directory, no other database restore can start.', 'backups-for-restic' ),
 		};
 	}
 
@@ -2260,13 +2304,14 @@
 	 * The review of an undo whose earlier tables are on another database server or in another
 	 * database offers the discard of that binding in their place.
 	 *
-	 * @param {string}                    id        Restore or original database apply.
-	 * @param {boolean}                   undo      Whether to bring back retained originals.
-	 * @param {(binding: Object) => void} [discard] For an undo: called with the binding that a discard of its binding forgot.
-	 * @param {(id: string) => void}      [lost]    For an undo: called with the job ID when the answer to the confirmation of that discard is lost.
+	 * @param {string}                                                                                   id        Restore or original database apply.
+	 * @param {boolean}                                                                                  undo      Whether to bring back retained originals.
+	 * @param {(binding: Object) => void}                                                                [discard] For an undo: called with the binding that a discard of its binding forgot.
+	 * @param {(id: string, offer: (text: string) => boolean, close: (text: string) => boolean) => void} [lost]    For an undo: called as the discard's `recheck` when the answer to the confirmation of that discard is lost.
+	 * @param {() => void}                                                                               [changed] For an undo: called when an answer says that the reviewed exchange, or the binding of the discard offered in its place, is no longer as the list showed it: the tab reads its lists again.
 	 * @return {Element} Reviewed exchange.
 	 */
-	function databaseChange( id, undo, discard, lost ) {
+	function databaseChange( id, undo, discard, lost, changed ) {
 		const base = ( undo ? '/database-changes/' : '/restores/' ) + encodeURIComponent( id );
 		const body = el( 'div' );
 		const status = el( 'p', { role: 'status', className: 'screen-reader-text' } );
@@ -2316,8 +2361,13 @@
 		}
 		function showError( error ) {
 			const elsewhere = undo && discard && error && 'backups_for_restic_database_exchange_foreign' === error.code;
-			replace( body, [ notice( 'error', errorText( error ), false ), elsewhere ? databaseDiscard( id, discard, lost ) : null ] );
+			replace( body, [ notice( 'error', errorText( error ), false ), elsewhere ? databaseDiscard( id, discard, lost, changed ) : null ] );
 			status.textContent = errorText( error );
+			// The undo window ended or changed, for example because another session discarded the
+			// binding: the list says what is left.
+			if ( undo && changed && error && 'backups_for_restic_database_exchange_changed' === error.code ) {
+				changed();
+			}
 		}
 		return el( 'div', {}, [ preview, status, body ] );
 	}
@@ -2328,12 +2378,13 @@
 	 * the tables to remove by hand and what stays. The confirmation is that of an undo. Every
 	 * name comes from another database or server and is shown as text.
 	 *
-	 * @param {string}                    id       Database apply job that holds the binding.
-	 * @param {(binding: Object) => void} finished Called with the binding that a confirmed discard forgot.
-	 * @param {(id: string) => void}      recheck  Called with the job ID when the answer to a confirmation is lost: the page reads the lists again.
+	 * @param {string}                                                                                   id        Database apply job that holds the binding.
+	 * @param {(binding: Object) => void}                                                                finished  Called with the binding that a confirmed discard forgot.
+	 * @param {(id: string, offer: (text: string) => boolean, close: (text: string) => boolean) => void} recheck   Called with the job ID when the answer to a confirmation is lost: the page reads the lists again until they show what became of the binding, and otherwise calls `offer` with what to do, which offers the confirmation again, or `close`, which ends the review with what to do next; each says whether the review is still on the page.
+	 * @param {() => void}                                                                               [changed] Called when a refusal says that the binding is gone or no longer as the list showed it (BINDING_CHANGED): the tab reads its lists again.
 	 * @return {Element} Review.
 	 */
-	function databaseDiscard( id, finished, recheck ) {
+	function databaseDiscard( id, finished, recheck, changed ) {
 		const base = '/database-changes/' + encodeURIComponent( id );
 		const body = el( 'div' );
 		const status = el( 'p', { role: 'status', className: 'screen-reader-text' } );
@@ -2365,9 +2416,15 @@
 						status.textContent = '';
 						finished( response.discarded );
 					},
-					lost: __( 'The answer to the confirmation did not arrive, so the binding may or may not have been discarded. This tab asks the server again: if it was discarded, “Discarded bindings” lists it with its tables; if not, this binding stays listed and its review can be opened again.', 'backups-for-restic' ),
-					recheck() {
-						recheck( id );
+					lost: __( 'The answer to the confirmation did not arrive, so the binding may or may not have been discarded. This tab asks the server again until it knows, and this review offers nothing meanwhile: if the binding was discarded, “Discarded bindings” lists it with its tables.', 'backups-for-restic' ),
+					recheck( offer ) {
+						recheck( id, offer, function ( text ) {
+							// The binding is no longer one to discard: its confirmation is not offered again.
+							busy( false );
+							replace( body, [ notice( 'info', text, false ) ] );
+							status.textContent = text;
+							return body.isConnected;
+						} );
 					},
 					stale( error ) {
 						showError( error );
@@ -2399,15 +2456,28 @@
 		function showError( error ) {
 			replace( body, [ notice( 'error', errorText( error ), false ) ] );
 			status.textContent = errorText( error );
+			if ( changed && error && BINDING_CHANGED.includes( error.code ) ) {
+				changed();
+			}
 		}
 		function undoText( plan ) {
 			if ( 'number' === typeof plan.undo_until ) {
-				/* translators: %s: date and time when the undo window of the database restore ends. */
-				return sprintf( __( 'The discard ends the undo of this database restore for good. Until %s, the undo would still be possible once this site uses the database that holds these tables again.', 'backups-for-restic' ), formatTime( plan.undo_until ) );
+				return endless( plan.undo_until )
+					? __( 'The discard ends the undo of this database restore for good. Its undo window has no end: the undo would still be possible once this site uses the database that holds these tables again.', 'backups-for-restic' )
+					: sprintf(
+						/* translators: %s: date and time when the undo window of the database restore ends. */
+						__( 'The discard ends the undo of this database restore for good. Until %s, the undo would still be possible once this site uses the database that holds these tables again.', 'backups-for-restic' ),
+						formatTime( plan.undo_until ),
+					);
 			}
 			if ( 'undone' === plan.generation && 'number' === typeof plan.retained_until ) {
-				/* translators: %s: date and time until which the tables that the undo replaced are kept. */
-				return sprintf( __( 'This database restore was undone. Among these tables are those that the undo replaced, which the plugin would have kept until %s.', 'backups-for-restic' ), formatTime( plan.retained_until ) );
+				return endless( plan.retained_until )
+					? __( 'This database restore was undone. Among these tables are those that the undo replaced, which the plugin would have kept with no end.', 'backups-for-restic' )
+					: sprintf(
+						/* translators: %s: date and time until which the tables that the undo replaced are kept. */
+						__( 'This database restore was undone. Among these tables are those that the undo replaced, which the plugin would have kept until %s.', 'backups-for-restic' ),
+						formatTime( plan.retained_until ),
+					);
 			}
 			if ( 'applied' === plan.generation && 'number' === typeof plan.retained_until && plan.retained_until <= plan.reviewed_at ) {
 				/* translators: %s: date and time when the undo window of the database restore ended. */
@@ -2479,14 +2549,44 @@
 				[ __( 'Server of the private tables (UUID)', 'backups-for-restic' ), binding.server ? untrusted( binding.server ) : '–' ],
 			] ),
 			el( 'p', {}, [
-				sprintf(
-					/* translators: %s: date and time until which the tables are listed. */
-					__( 'Remove those of these tables that exist there by hand, where you can verify them. Until %s, or until you mark them as taken care of, “Discarded bindings” on this tab lists them.', 'backups-for-restic' ),
-					formatTime( binding.until ),
-				),
+				endless( binding.until )
+					? __( 'Remove those of these tables that exist there by hand, where you can verify them. Until you mark them as taken care of, “Discarded bindings” on this tab lists them.', 'backups-for-restic' )
+					: sprintf(
+						/* translators: %s: date and time until which the tables are listed. */
+						__( 'Remove those of these tables that exist there by hand, where you can verify them. Until %s, or until you mark them as taken care of, “Discarded bindings” on this tab lists them.', 'backups-for-restic' ),
+						formatTime( binding.until ),
+					),
 			] ),
 			databaseTables( 'bfr-database-discarded-tables', [ __( 'Private table to remove by hand', 'backups-for-restic' ) ], binding.tables, ( name ) => [ el( 'code', {}, [ untrusted( name ) ] ) ] ),
 		] );
+	}
+
+	/**
+	 * When the binding of an entry of the list of discarded bindings was discarded, and until when
+	 * its tables are listed. A time of the discard past every date, which only a record changed
+	 * outside the plugin states, has an end of the listing past every date too
+	 * (JobStore::later()): both are left out, where "Invalid Date" stood before.
+	 *
+	 * @param {Object} entry Entry of the list of discarded bindings.
+	 * @return {string} Text.
+	 */
+	function discardedWhen( entry ) {
+		if ( endless( entry.at ) ) {
+			return __( 'Its binding was discarded; its record states a time of the discard past every date. The tables are listed until they are marked as taken care of; the plugin drops none of them.', 'backups-for-restic' );
+		}
+		if ( endless( entry.until ) ) {
+			return sprintf(
+				/* translators: %s: date and time of the discard. */
+				__( 'Its binding was discarded on %s. The tables are listed until they are marked as taken care of; the plugin drops none of them.', 'backups-for-restic' ),
+				formatTime( entry.at ),
+			);
+		}
+		return sprintf(
+			/* translators: 1: date and time of the discard, 2: date and time until which the tables are listed. */
+			__( 'Its binding was discarded on %1$s. The tables are listed until %2$s, or until they are marked as taken care of; the plugin drops none of them.', 'backups-for-restic' ),
+			formatTime( entry.at ),
+			formatTime( entry.until ),
+		);
 	}
 
 	/**
@@ -2513,14 +2613,7 @@
 		} ) : notice( 'info', discardRefused( entry, true, entry.job ), false );
 		return el( 'section', { className: 'bfr-card bfr-discarded-binding' }, [
 			el( 'h3', {}, [ entry.job ] ),
-			el( 'p', {}, [
-				sprintf(
-					/* translators: 1: date and time of the discard, 2: date and time until which the tables are listed. */
-					__( 'Its binding was discarded on %1$s. The tables are listed until %2$s, or until they are marked as taken care of; the plugin drops none of them.', 'backups-for-restic' ),
-					formatTime( entry.at ),
-					formatTime( entry.until ),
-				),
-			] ),
+			el( 'p', {}, [ discardedWhen( entry ) ] ),
 			detailTable( 'bfr-discarded-binding', [
 				[ __( 'Database of the private tables', 'backups-for-restic' ), untrusted( entry.database ) ],
 				[ __( 'Server of the private tables (UUID)', 'backups-for-restic' ), entry.server ? untrusted( entry.server ) : '–' ],
@@ -2531,7 +2624,109 @@
 		] );
 	}
 
-	function stagedRestore( staged, render ) {
+	/**
+	 * Why this page cannot mark the private tables that a cleanup left as taken care of, from the
+	 * answer of the list (`write_lacking`, `file_mods_disallowed`), with the WP-CLI command that
+	 * can: it needs neither capability when it runs without --user.
+	 *
+	 * @param {Object} answer List.
+	 * @param {string} id     Database apply job.
+	 * @return {string} Text.
+	 */
+	function leftRefused( answer, id ) {
+		const lacking = answer.write_lacking || [];
+		if ( answer.file_mods_disallowed && lacking.includes( 'update_core' ) ) {
+			return sprintf(
+				/* translators: %s: ID of the database apply job. */
+				__( 'This site does not allow changes to its files (DISALLOW_FILE_MODS, or a filter of file_mod_allowed). WordPress then gives no account the capability update_core, which a change of the database needs, so this page cannot mark these tables as taken care of here. On the command line, "wp backups-for-restic database-left %s" lists them with the command that marks them, run without --user.', 'backups-for-restic' ),
+				id,
+			);
+		}
+		return sprintf(
+			/* translators: 1: capabilities, 2: ID of the database apply job. */
+			__( 'This account lacks the capabilities %1$s, which a change of the database needs, so it cannot mark these tables as taken care of. An administrator who has them can, and so can the command that "wp backups-for-restic database-left %2$s" prints on the command line, run without --user.', 'backups-for-restic' ),
+			lacking.join( ', ' ),
+			id,
+		);
+	}
+
+	/**
+	 * The card of a database restore whose cleanup left private tables that its job still names:
+	 * where they are, their names, the log of the job and the control that ends the listing. The
+	 * mark says beside it what it gives up and is offered once the administrator has confirmed
+	 * that the tables are taken care of; it names the digest of the entry that the card shows,
+	 * so it covers no table that the card did not show. Where the job names other tables by then,
+	 * it is refused: the page reads the list again, and the card that it builds for the entry as it
+	 * is now says why, in a message that takes the focus once the card is on the page, since the
+	 * button that had it left with the old card.
+	 *
+	 * @param {Object}              entry    Entry of the list of tables that cleanups left, with its `digest` and the list's `write_allowed`, `write_lacking` and `file_mods_disallowed`.
+	 * @param {() => void}          reloaded Called when the listing ended, or may have: the page reads the lists again.
+	 * @param {Map<string, string>} notes    Texts by job ID for the card that the next reading builds.
+	 * @param {(Element) => void}   noted    Called with the message of a card built with such a text, which the caller focuses once the card is placed.
+	 * @return {Element} Card.
+	 */
+	function leftCard( entry, reloaded, notes, noted ) {
+		const message = el( 'div', { role: 'status' } );
+		if ( notes.has( entry.job ) ) {
+			message.tabIndex = -1;
+			replace( message, [ notice( 'warning', notes.get( entry.job ), false ) ] );
+			notes.delete( entry.job );
+			noted( message );
+		}
+		const confirmed = el( 'input', { type: 'checkbox' } );
+		const done = button( __( 'Mark these tables as taken care of', 'backups-for-restic' ), function () {
+			done.disabled = true;
+			confirmed.disabled = true;
+			api( '/database-changes/' + encodeURIComponent( entry.job ) + '/left-done', { method: 'POST', data: { digest: entry.digest } } ).then( reloaded ).catch( function ( error ) {
+				confirmed.disabled = false;
+				done.disabled = ! confirmed.checked;
+				const lost = ! error || ! error.data || 'number' !== typeof error.data.status;
+				const text = lost ? __( 'The answer did not arrive, so the tables may or may not be marked as taken care of. This tab asks the server again: if they were, this restore is no longer listed; if not, mark them again.', 'backups-for-restic' ) : errorText( error );
+				replace( message, [ notice( 'error', text, false ) ] );
+				// Names that the job gained since the list was read: the card of the list read again
+				// shows them, and why nothing was marked.
+				const changed = ! lost && 'backups_for_restic_database_left_changed' === error.code;
+				if ( changed ) {
+					notes.set( entry.job, text );
+				}
+				// A lost answer, an end that another request or the heartbeat made, or other names: the lists say what is the case.
+				if ( lost || changed || 'backups_for_restic_database_left_missing' === error.code ) {
+					reloaded();
+				}
+			} );
+		} );
+		done.disabled = true;
+		confirmed.addEventListener( 'change', function () {
+			done.disabled = ! confirmed.checked;
+		} );
+		const controls = entry.write_allowed ? [
+			el( 'p', {}, [ __( 'Afterwards the plugin can be deleted while these tables are in the database, and the job history deletes this job with its log, the only record of their names.', 'backups-for-restic' ) ] ),
+			el( 'p', {}, [ el( 'label', {}, [ confirmed, ' ', __( 'I have taken care of these tables: dropped them by hand, or keep them knowingly.', 'backups-for-restic' ) ] ) ] ),
+			done,
+		] : [ notice( 'info', leftRefused( entry, entry.job ), false ) ];
+		return el( 'section', { className: 'bfr-card bfr-left-tables' }, [
+			el( 'h3', {}, [ entry.job ] ),
+			el( 'p', {}, [ __( 'Its cleanup kept these tables: it could not prove them to be its copies, or they were rebuilt after the exchange. The plugin drops none of them. They are listed until the heartbeat sees them gone from the database that held them, or until they are marked as taken care of, which is needed also after they were dropped where the site’s database account may not see them.', 'backups-for-restic' ) ] ),
+			detailTable( 'bfr-left-tables', [
+				[ __( 'Database of the private tables', 'backups-for-restic' ), entry.database ? untrusted( entry.database ) : '–' ],
+				[ __( 'Server of the private tables (UUID)', 'backups-for-restic' ), entry.server ? untrusted( entry.server ) : '–' ],
+			] ),
+			databaseTables( 'bfr-left-tables-names', [ __( 'Private table to check', 'backups-for-restic' ) ], entry.tables, ( name ) => [ el( 'code', {}, [ untrusted( name ) ] ) ] ),
+			jobLogButton( entry.job ),
+			...controls, message,
+		] );
+	}
+
+	/**
+	 * The card of a staged restore, with its downloads, its live changes and the deletion of its
+	 * staged files.
+	 *
+	 * @param {Object}           staged  Entry of the list of staged restores.
+	 * @param {(Object) => void} deleted Called with the answer of a deletion, the list after it.
+	 * @return {Element} Card.
+	 */
+	function stagedRestore( staged, deleted ) {
 		const endpoint = '/restores/' + encodeURIComponent( staged.job );
 		// The field holds the stored name; a name with what does not print is shown escaped beside it.
 		const shownFile = staged.file && printable( staged.file ) !== staged.file
@@ -2578,7 +2773,7 @@
 			const confirm = button( __( 'Confirm deletion', 'backups-for-restic' ), function () {
 				confirm.disabled = true;
 				keep.disabled = true;
-				api( endpoint, { method: 'DELETE' } ).then( render ).catch( function ( error ) {
+				api( endpoint, { method: 'DELETE' } ).then( deleted ).catch( function ( error ) {
 					remove.disabled = false;
 					replace( message, [ notice( 'error', errorText( error ) ) ] );
 				} );
@@ -2598,7 +2793,8 @@
 				[ __( 'Snapshot', 'backups-for-restic' ), staged.snapshot ? el( 'code', {}, [ staged.snapshot ] ) : null ],
 				[ __( 'Files', 'backups-for-restic' ), staged.files ],
 				[ __( 'Size', 'backups-for-restic' ), formatBytes( staged.bytes ) ],
-				[ __( 'Expires', 'backups-for-restic' ), formatTime( staged.expires ) ],
+				// An end that does not fit into an integer: the staging is kept until it is deleted.
+				[ __( 'Expires', 'backups-for-restic' ), endless( staged.expires ) ? __( 'Never', 'backups-for-restic' ) : formatTime( staged.expires ) ],
 			] ),
 			field( __( 'Absolute file path in the snapshot', 'backups-for-restic' ), path, shownFile ),
 			field( __( 'WordPress password for downloads', 'backups-for-restic' ), password, __( 'Your WordPress password, needed for every download of a restored file or the ZIP, which is recorded. The reports need no password.', 'backups-for-restic' ) ),
@@ -2625,6 +2821,7 @@
 		const history = el( 'div' );
 		const databaseHistory = el( 'div' );
 		const foreignHistory = el( 'div' );
+		const leftHistory = el( 'div' );
 		const discarded = el( 'div' );
 		// The cards of the three lists by job ID. A list read again keeps a card whose entry is
 		// unchanged, with its open review and what was typed into it: only a card whose job
@@ -2634,15 +2831,41 @@
 		const databaseCards = new Map();
 		const foreignCards = new Map();
 		const discardedCards = new Map();
-		// The binding whose discard lost its answer: the next list says whether it was discarded.
-		let pendingDiscard = null;
-		// The latest request for the lists of bindings: an answer of an older one changes nothing.
-		let bindingLists = 0;
+		const leftCards = new Map();
+		// What the card of a job whose mark was refused for other names says, by job ID, until the
+		// next reading of the lists builds it (leftCard()).
+		const leftNotes = new Map();
+		// The discards whose answer did not arrive, by job ID: how many readings of the lists have
+		// answered since, and how to offer each review that waits for it again or to close it. An
+		// ID leaves when an answer or a list shows what became of the binding, or when the page
+		// stops asking.
+		const pendingDiscards = new Map();
+		// What became of each discard that an answer or a list showed, by job ID: each stays on the
+		// page, also where one answer showed two.
+		const outcomes = new Map();
+		// The jobs whose binding an answer showed as discarded. A discard is final: no answer of
+		// another list that was read before puts an undo card for one of them on the page, while
+		// the other jobs of that answer are shown.
+		const forgotten = new Set();
+		// The jobs of the latest answer of the list of undoable database changes that was shown.
+		let changes = null;
+		// The readings of the lists, numbered: the newest one, the first one sent after the latest
+		// load(), and for each list the reading whose list it shows: an error that a reading's
+		// answer showed in its place counts for nothing (read()).
+		let readings = 0;
+		let fresh = 0;
+		const applied = { undo: 0, changes: 0, bindings: 0, restores: 0 };
+		// The next reading of the lists while a discard is pending.
+		let asking = null;
+		// Readings in a row whose list of bindings failed or did not answer within READING_MS.
+		let failures = 0;
 		const noStaged = el( 'p', {}, [ __( 'No staged files. Open a snapshot to restore files or directories.', 'backups-for-restic' ) ] );
 		const undoHeading = el( 'h2', {}, [ __( 'Undo live file changes', 'backups-for-restic' ) ] );
 		const databaseHeading = el( 'h2', {}, [ __( 'Undo live database changes', 'backups-for-restic' ) ] );
 		const foreignHeading = el( 'h2', {}, [ __( 'Private tables on another database server', 'backups-for-restic' ) ] );
 		const foreignIntro = el( 'p', {}, [ __( 'These database restores keep private tables on a database server or in a database that this site does not use now, for example after a migration or a failover. Backups go on, but no other database restore can start until each binding is discarded.', 'backups-for-restic' ) ] );
+		const leftHeading = el( 'h2', {}, [ __( 'Private tables left by a cleanup', 'backups-for-restic' ) ] );
+		const leftIntro = el( 'p', {}, [ __( 'The cleanups of these database restores kept private tables that they could not prove to be their copies, or that were rebuilt after the exchange. The plugin cannot be deleted while one of them is in the database, or while the site’s database account may not see whether it is: mark them then, also after you dropped them. Drop by hand only those that you have verified to be the restore’s copies; a table with one of these names may be another one.', 'backups-for-restic' ) ] );
 		const discardedHeading = el( 'h3', {}, [ __( 'Discarded bindings', 'backups-for-restic' ) ] );
 		const discardedIntro = el( 'p', {}, [
 			sprintf(
@@ -2652,15 +2875,27 @@
 			),
 		] );
 		function render( response ) {
-			const cards = keyedCards( stagedCards, response.restores, ( staged ) => stagedRestore( staged, render ) );
+			const cards = keyedCards( stagedCards, response.restores, ( staged ) => stagedRestore( staged, deleted ) );
 			place( list, cards.length ? cards : [ noStaged ] );
+		}
+		// The answer of a deletion is the list after it. The readings of the lists that were sent
+		// before count for nothing, as after a discard: a list of such a reading put the deleted
+		// restore back until 2026-11-30, whose deletion then answered that it was not found.
+		function deleted( response ) {
+			render( response );
+			load();
 		}
 		function undoCard( job ) {
 			return el( 'section', { className: 'bfr-card' }, [
 				el( 'h3', {}, [ job.job ] ),
 				el( 'p', {}, [
-					/* translators: %s: date and time when the saved original files expire. */
-					sprintf( __( 'Original files available until %s.', 'backups-for-restic' ), formatTime( job.expires ) ),
+					endless( job.expires )
+						? __( 'Original files available, with no end to the undo window.', 'backups-for-restic' )
+						: sprintf(
+							/* translators: %s: date and time when the saved original files expire. */
+							__( 'Original files available until %s.', 'backups-for-restic' ),
+							formatTime( job.expires ),
+						),
 				] ),
 				undoState( job ),
 				// An undo whose records cannot be read is refused: the list offers it again once they can.
@@ -2671,24 +2906,102 @@
 			return el( 'section', { className: 'bfr-card' }, [
 				el( 'h3', {}, [ job.job ] ),
 				el( 'p', {}, [
-					/* translators: %s: date and time when the previous live database tables expire. */
-					sprintf( __( 'Previous database tables available until %s.', 'backups-for-restic' ), formatTime( job.expires ) ),
+					endless( job.expires )
+						? __( 'Previous database tables available, with no end to their recovery window.', 'backups-for-restic' )
+						: sprintf(
+							/* translators: %s: date and time when the previous live database tables expire. */
+							__( 'Previous database tables available until %s.', 'backups-for-restic' ),
+							formatTime( job.expires ),
+						),
 				] ),
-				databaseChange( job.job, true, discardDone, discardLost ),
+				databaseChange( job.job, true, discardDone, discardLost, load ),
 			] );
 		}
 		// What a confirmed discard forgot stays on the page after its card has left the lists.
 		function discardDone( binding ) {
-			// This answer arrived; one lost before leaves nothing to find out.
-			pendingDiscard = null;
-			const result = discardedBinding( binding );
-			replace( discarded, [ result ] );
-			result.focus();
+			// This answer arrived. The discards of other bindings whose answers were lost stay pending.
+			pendingDiscards.delete( binding.job );
+			show( binding.job, discardedBinding( binding ) );
 			load();
 		}
-		function discardLost( id ) {
-			pendingDiscard = id;
+		function discardLost( id, offer, close ) {
+			const pending = pendingDiscards.get( id ) || { asked: 0, offers: [], closes: [] };
+			// Only the lists read from now on count: an answer sent before cannot show this discard.
+			pending.asked = 0;
+			pending.offers.push( offer );
+			pending.closes.push( close );
+			pendingDiscards.set( id, pending );
+			failures = 0;
 			load();
+		}
+		// The outcome of a discard, beside those of the others: one answer can show two. Where it is
+		// what became of the binding, the binding was discarded.
+		function show( id, result, final = true ) {
+			outcomes.set( id, result );
+			if ( final ) {
+				forget( id );
+			}
+			replace( discarded, [ ...outcomes.values() ] );
+			result.focus();
+		}
+		// What the page says of a discard whose answer was lost and whose outcome it does not know,
+		// where no review of it waits on the page any more: a list that failed took its card away,
+		// or the binding left the list of those to discard.
+		function unknown( id, text, shown ) {
+			if ( ! shown.some( Boolean ) ) {
+				show( id, el( 'div', { className: 'bfr-discard-unknown', tabIndex: -1 }, [ el( 'h3', {}, [ id ] ), notice( 'warning', text, false ), jobLogButton( id ) ] ), false );
+			}
+		}
+		// A job whose binding was discarded has no undo any more: its card leaves, if it is there.
+		function forget( id ) {
+			if ( ! forgotten.has( id ) ) {
+				forgotten.add( id );
+				if ( changes ) {
+					showChanges( changes );
+				}
+			}
+		}
+		function showChanges( jobs ) {
+			changes = jobs;
+			const cards = keyedCards( databaseCards, jobs.filter( ( job ) => ! forgotten.has( job.job ) ), databaseCard );
+			place( databaseHistory, cards.length ? [ databaseHeading, ...cards ] : [] );
+		}
+		// The page stops asking, and offers each review that waits for an outcome again, with why.
+		function giveUp( text ) {
+			window.clearTimeout( asking );
+			asking = null;
+			pendingDiscards.forEach( ( pending, id ) => unknown( id, text, pending.offers.map( ( offer ) => offer( text ) ) ) );
+			pendingDiscards.clear();
+		}
+		// What a list of bindings that answered shows of the discards whose answer was lost: one
+		// among the discarded bindings was discarded, and one that left a complete list is no
+		// longer there to discard. A discard of one still listed to discard may not have reached the
+		// server, or not have ended, and an incomplete list may leave it out: once DISCARD_READINGS
+		// lists have answered so, the page says that it cannot tell. The answers that count are those
+		// of readings sent after the answer was lost, since load() makes the earlier ones stale; a
+		// reading that failed counts for nothing.
+		function settle( response ) {
+			pendingDiscards.forEach( function ( pending, id ) {
+				const entry = response.discarded.find( ( listed ) => listed.job === id );
+				if ( entry ) {
+					pendingDiscards.delete( id );
+					show( id, discardedBinding( entry, true ) );
+				} else if ( response.complete && ! response.jobs.some( ( listed ) => listed.job === id ) ) {
+					// Neither to discard nor discarded: the site may use the database that holds its
+					// tables again. The review of the discard closes and offers nothing more.
+					pendingDiscards.delete( id );
+					const text = __( 'The answer to the confirmation did not arrive, and the lists that this tab read again list this binding neither to discard nor among the discarded bindings: this site may use the database that holds its tables again, or another session discarded it and its listing ended. Its discard is not offered any more. Preview the undo of this database restore again, if the tab lists it: its review says what is the case now. “Show the log of this job” names the discard where it was recorded.', 'backups-for-restic' );
+					unknown( id, text, pending.closes.map( ( close ) => close( text ) ) );
+				} else if ( ++pending.asked >= DISCARD_READINGS ) {
+					pendingDiscards.delete( id );
+					const text = __( 'The answer to the confirmation did not arrive, and the lists that this tab read again since do not show that this binding was discarded: its discard may not have reached the server, or may not have ended. Open the review of the discard again: it says whether the binding was discarded. “Show the log of this job” names the discard where it was recorded.', 'backups-for-restic' );
+					unknown( id, text, pending.offers.map( ( offer ) => offer( text ) ) );
+				}
+			} );
+			if ( ! pendingDiscards.size ) {
+				window.clearTimeout( asking );
+				asking = null;
+			}
 		}
 		function foreignCard( job ) {
 			return el( 'section', { className: 'bfr-card' }, [
@@ -2697,58 +3010,174 @@
 					/* translators: %s: ID of the restore job whose staged database was applied. */
 					sprintf( __( 'Database restore of the staged restore %s.', 'backups-for-restic' ), job.restore ),
 				] ) : null,
-				databaseDiscard( job.job, discardDone, discardLost ),
+				databaseDiscard( job.job, discardDone, discardLost, load ),
 			] );
 		}
+		// Reads every list of the tab after something that may have changed them, such as a
+		// discard. The answers of the readings sent before change nothing, also where they arrive
+		// after this one's, as on a slow connection: they could put back the card of a binding that
+		// a discard forgot meanwhile, with the actions of a binding that is still there.
 		function load() {
-			api( '/undo' ).then( function ( response ) {
-				const cards = keyedCards( undoCards, response.jobs, undoCard );
-				place( history, cards.length ? [ undoHeading, ...cards ] : [] );
-			} ).catch( function ( error ) {
-				place( history, [ notice( 'error', errorText( error ) ) ] );
-			} );
-			api( '/database-changes' ).then( function ( response ) {
-				const cards = keyedCards( databaseCards, response.jobs, databaseCard );
-				place( databaseHistory, cards.length ? [ databaseHeading, ...cards ] : [] );
-			} ).catch( function ( error ) {
-				place( databaseHistory, [ notice( 'error', errorText( error ) ) ] );
-			} );
-			const request = ++bindingLists;
-			api( '/database-changes/foreign' ).then( function ( response ) {
-				if ( request !== bindingLists ) {
-					return;
+			window.clearTimeout( asking );
+			asking = null;
+			fresh = read();
+		}
+		// One reading of the four lists. Its answer to a list changes nothing where that list shows
+		// the answer of a newer reading, or where load() was called after it was sent. While a
+		// discard is pending, the next reading starts POLL_MS after every list of the newest one
+		// has answered or failed, never beside it: a host that answers slowly gets no more requests
+		// than it answers, and each answer can show the outcome. After a failure of the list of
+		// bindings it waits three times as long. A reading that has not answered READING_MS after
+		// it began holds the next one no longer: the next starts then, so that a request that never
+		// answers does not keep the page from asking; its answer, should it come, is still taken
+		// where no newer one has been. Where the list of bindings of the newest reading says that
+		// this account may no longer read the lists, the page stops when that answer arrives, also
+		// where another list of that reading has not answered; such an answer of an older reading
+		// leaves the newer one to decide. After FAILED_READINGS readings in a row whose list of
+		// bindings failed or did not answer in time, it stops as well. Either way each review that
+		// waits for an outcome is offered again with why. A list that answers late is dropped only
+		// where the list of a newer reading has been shown: a newer reading whose list failed, or
+		// has not answered, showed nothing of it, so the late list, which may carry the outcome, is
+		// shown. Only a list of bindings that is shown ends a row of failed readings. Until
+		// 2026-11-30 a failure counted as shown, and a late list that it made the older one set the
+		// count back before it was dropped: with late and failed lists in turn, the page asked
+		// without end and never showed the outcome that every other answer carried.
+		function read() {
+			const generation = ++readings;
+			// Whether this reading's answer to a list is shown: a list where no newer one has been
+			// shown, an error where no newer list has been. Only a list counts as shown.
+			function take( key, shown ) {
+				if ( generation < fresh || generation < applied[ key ] ) {
+					return false;
 				}
+				if ( shown ) {
+					applied[ key ] = generation;
+				}
+				return true;
+			}
+			const undoAnswer = api( '/undo' ).then( function ( response ) {
+				if ( take( 'undo', true ) ) {
+					const cards = keyedCards( undoCards, response.jobs, undoCard );
+					place( history, cards.length ? [ undoHeading, ...cards ] : [] );
+				}
+			} ).catch( function ( error ) {
+				if ( take( 'undo', false ) ) {
+					place( history, [ notice( 'error', errorText( error ) ) ] );
+				}
+			} );
+			const changesAnswer = api( '/database-changes' ).then( function ( response ) {
+				if ( take( 'changes', true ) ) {
+					showChanges( response.jobs );
+				}
+			} ).catch( function ( error ) {
+				if ( take( 'changes', false ) ) {
+					changes = null;
+					place( databaseHistory, [ notice( 'error', errorText( error ) ) ] );
+				}
+			} );
+			// Whether the list of bindings of this reading answered.
+			let answered = false;
+			const bindingsAnswer = api( '/database-changes/foreign' ).then( function ( response ) {
+				answered = true;
+				if ( ! take( 'bindings', true ) ) {
+					return null;
+				}
+				failures = 0;
+				response.discarded.forEach( ( entry ) => forget( entry.job ) );
 				const cards = keyedCards( foreignCards, response.jobs, foreignCard );
 				const partial = response.complete ? [] : [ notice( 'warning', __( 'The database server could not be asked about every database restore that keeps private tables, so this list may be incomplete. Reload the page to ask again.', 'backups-for-restic' ), false ) ];
 				// What the account may do is part of each entry, so that a card is built anew when it changes.
 				const allowed = { write_allowed: response.write_allowed, write_lacking: response.write_lacking, file_mods_disallowed: response.file_mods_disallowed };
-				const forgotten = keyedCards( discardedCards, response.discarded.map( ( entry ) => ( { ...entry, ...allowed } ) ), ( entry ) => discardedCard( entry, load ) );
-				const recovered = pendingDiscard ? response.discarded.find( ( entry ) => entry.job === pendingDiscard ) : null;
-				pendingDiscard = null;
-				place( foreignHistory, cards.length || partial.length || forgotten.length ? [
+				const discards = keyedCards( discardedCards, response.discarded.map( ( entry ) => ( { ...entry, ...allowed } ) ), ( entry ) => discardedCard( entry, load ) );
+				place( foreignHistory, cards.length || partial.length || discards.length ? [
 					foreignHeading,
 					...( cards.length || partial.length ? [ foreignIntro, ...partial, ...cards ] : [] ),
-					...( forgotten.length ? [ discardedHeading, discardedIntro, ...forgotten ] : [] ),
+					...( discards.length ? [ discardedHeading, discardedIntro, ...discards ] : [] ),
 				] : [] );
-				if ( recovered ) {
-					const result = discardedBinding( recovered, true );
-					replace( discarded, [ result ] );
-					result.focus();
+				// The reason of a refused mark, in the card that this reading builds anew.
+				let reason = null;
+				const kept = keyedCards( leftCards, ( response.left || [] ).map( ( entry ) => ( { ...entry, ...allowed } ) ), ( entry ) => leftCard( entry, load, leftNotes, ( message ) => {
+					reason = message;
+				} ) );
+				// A note whose card was not built anew, as its entry did not change, is shown on it already.
+				leftNotes.clear();
+				place( leftHistory, kept.length ? [ leftHeading, leftIntro, ...kept ] : [] );
+				// The focus was on the old card's button, which left with it: the reason takes it, as the
+				// outcome of a discard does (show()). Until 2026-11-30 it fell to the page's body.
+				if ( reason ) {
+					reason.focus();
+				}
+				settle( response );
+				return null;
+			} ).catch( function ( error ) {
+				if ( take( 'bindings', false ) ) {
+					// One answer holds both lists: the error stands for both.
+					place( foreignHistory, [ notice( 'error', errorText( error ) ) ] );
+					place( leftHistory, [] );
+				}
+				if ( error && error.data && [ 401, 403, 404 ].includes( error.data.status ) ) {
+					refused();
+				}
+				return error || {};
+			} );
+			const stagedAnswer = api( '/restores' ).then( function ( response ) {
+				if ( take( 'restores', true ) ) {
+					render( response );
 				}
 			} ).catch( function ( error ) {
-				if ( request !== bindingLists ) {
+				if ( take( 'restores', false ) ) {
+					place( list, [ notice( 'error', errorText( error ) ), button( __( 'Try again', 'backups-for-restic' ), load ) ] );
+				}
+			} );
+			let settled = false;
+			function next( delay ) {
+				if ( settled ) {
 					return;
 				}
-				place( foreignHistory, [ notice( 'error', errorText( error ) ) ] );
+				settled = true;
+				window.clearTimeout( bound );
+				if ( generation !== readings || ! pendingDiscards.size ) {
+					return;
+				}
+				if ( ! answered && ++failures >= FAILED_READINGS ) {
+					giveUp( sprintf(
+						/* translators: %d: number of readings. */
+						__( 'The answer to the confirmation did not arrive, and this tab could not read the lists %d times in a row, so it cannot tell whether the binding was discarded, and it stops asking. Reload this page once the site answers again: the lists then say whether the binding was discarded, and “Show the log of this job” names the discard where it was recorded.', 'backups-for-restic' ),
+						FAILED_READINGS,
+					) );
+					return;
+				}
+				if ( 0 === delay ) {
+					read();
+					return;
+				}
+				asking = window.setTimeout( function () {
+					asking = null;
+					if ( pendingDiscards.size ) {
+						read();
+					}
+				}, delay );
+			}
+			// This account may no longer read the lists: the page stops when the answer says so. The
+			// reading has queued nothing yet, since that waits for all of its lists or for the bound.
+			function refused() {
+				settled = true;
+				window.clearTimeout( bound );
+				if ( generation === readings ) {
+					giveUp( __( 'The answer to the confirmation did not arrive, and this account may no longer read the lists, so this tab cannot tell whether the binding was discarded. Sign in again and reload this page: the lists then say whether the binding was discarded, and “Show the log of this job” names the discard where it was recorded.', 'backups-for-restic' ) );
+				}
+			}
+			// At the bound the next reading starts: the bound is the wait.
+			const bound = window.setTimeout( () => next( 0 ), READING_MS );
+			Promise.all( [ undoAnswer, changesAnswer, bindingsAnswer, stagedAnswer ] ).then( function ( [ , , failure ] ) {
+				next( failure ? POLL_MS * 3 : POLL_MS );
 			} );
-			api( '/restores' ).then( render ).catch( function ( error ) {
-				place( list, [ notice( 'error', errorText( error ) ), button( __( 'Try again', 'backups-for-restic' ), load ) ] );
-			} );
+			return generation;
 		}
 		replace( root, [
 			el( 'h2', {}, [ __( 'Staged restores', 'backups-for-restic' ) ] ),
 			el( 'p', {}, [ el( 'a', { className: 'button', href: config.pageUrl + '&tab=restores&import=1' }, [ __( 'Restore from an existing site snapshot', 'backups-for-restic' ) ] ) ] ),
-			progress, list, history, databaseHistory, discarded, foreignHistory,
+			progress, list, history, databaseHistory, discarded, foreignHistory, leftHistory,
 		] );
 		load();
 		const job = new URL( window.location.href ).searchParams.get( 'job' );
@@ -3564,12 +3993,21 @@
 	 */
 	function jobLogButton( id ) {
 		const detail = el( 'div', { className: 'bfr-job-log' } );
+		// One read at a time: a click while one is on its way starts none, so that the answer of an
+		// earlier read, a failure among them, cannot replace the log that a later one showed. The
+		// button stays focusable, and the focus stays on it.
 		const show = button( __( 'Show the log of this job', 'backups-for-restic' ), function () {
+			if ( 'true' === show.getAttribute( 'aria-disabled' ) ) {
+				return;
+			}
+			show.setAttribute( 'aria-disabled', 'true' );
 			api( '/jobs/' + encodeURIComponent( id ) + '/log' ).then( function ( log ) {
 				replace( detail, jobLogDetail( log ) );
 			} ).catch( function ( error ) {
 				// Announced: the focus stays on the button, and the place of the log is no live region.
 				replace( detail, [ notice( 'error', errorText( error ) ) ] );
+			} ).finally( function () {
+				show.setAttribute( 'aria-disabled', 'false' );
 			} );
 		} );
 		return el( 'div', {}, [ show, detail ] );
@@ -3577,16 +4015,29 @@
 
 	function logs( root ) {
 		const detail = el( 'div' );
+		// One read of a log at a time, as with the button of a card: a click on a row while one is
+		// on its way starts none, so that the answer of an earlier read cannot replace the log that
+		// a later one showed. A read that failed says so in place of the log. Until 2026-11-28 every
+		// click started a read, the last answer to arrive was shown, and a failure showed nothing.
+		let reading = false;
 		api( '/jobs' )
 			.then( function ( response ) {
 				replace( root, [
 					...unreadableJobs( response.unreadable_jobs, response.unreadable_total ),
 					jobTable( response.jobs, function ( job ) {
-						api( '/jobs/' + job.id + '/log' ).then( function ( log ) {
-							replace( detail, [
-								el( 'h2', {}, [ formatTime( job.created_at ) + ' – ' + job.state_label ] ),
-								...jobLogDetail( log ),
-							] );
+						if ( reading ) {
+							return;
+						}
+						reading = true;
+						detail.setAttribute( 'aria-busy', 'true' );
+						const heading = el( 'h2', {}, [ formatTime( job.created_at ) + ' – ' + job.state_label ] );
+						api( '/jobs/' + encodeURIComponent( job.id ) + '/log' ).then( function ( log ) {
+							replace( detail, [ heading, ...jobLogDetail( log ) ] );
+						} ).catch( function ( error ) {
+							replace( detail, [ heading, notice( 'error', errorText( error ) ) ] );
+						} ).finally( function () {
+							reading = false;
+							detail.removeAttribute( 'aria-busy' );
 						} );
 					} ),
 					detail,
