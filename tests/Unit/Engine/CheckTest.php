@@ -127,17 +127,19 @@ final class CheckTest extends TestCase {
 	}
 
 	/**
-	 * Stores a pack of one blob in a wide frame (wide_frame()), indexed, and gives its name.
+	 * Stores a pack of one blob in a wide frame (wide_frame()), indexed, and gives its name. With
+	 * $first, the blob is of two frames: that content in a frame that declares its size, as
+	 * restic writes one, and then the wide frame.
 	 */
-	private function wide_pack( BlobType $type, string $content ): string {
+	private function wide_pack( BlobType $type, string $content, string $first = '' ): string {
 		$cipher                                  = $this->repository->cipher();
-		$id                                      = Id::of( $content );
-		$sealed                                  = $cipher->seal( self::wide_frame( $content ) );
-		$header                                  = $cipher->seal( chr( BlobType::Tree === $type ? 3 : 2 ) . pack( 'VV', strlen( $sealed ), strlen( $content ) ) . $id->bytes() );
+		$id                                      = Id::of( $first . $content );
+		$sealed                                  = $cipher->seal( ( '' === $first ? '' : (string) zstd_compress( $first, 3 ) ) . self::wide_frame( $content ) );
+		$header                                  = $cipher->seal( chr( BlobType::Tree === $type ? 3 : 2 ) . pack( 'VV', strlen( $sealed ), strlen( $first . $content ) ) . $id->bytes() );
 		$body                                    = $sealed . $header . pack( 'V', strlen( $header ) );
 		$name                                    = hash( 'sha256', $body );
 		$this->backend->objects['data'][ $name ] = $body;
-		$this->repository->save_unpacked( ObjectType::Index, IndexFile::encode( [ $name => [ new PackEntry( $type, $id, 0, strlen( $sealed ), strlen( $content ) ) ] ] ) );
+		$this->repository->save_unpacked( ObjectType::Index, IndexFile::encode( [ $name => [ new PackEntry( $type, $id, 0, strlen( $sealed ), strlen( $first . $content ) ) ] ] ) );
 		return $name;
 	}
 
@@ -2019,6 +2021,28 @@ final class CheckTest extends TestCase {
 		try {
 			self::leave_64_mib();
 			// The budget does not count the window of a frame; the decoder refuses it after the download.
+			[ $findings, $ranges ] = $this->read_one_pack( $name, static fn (): MemoryBudget => self::leaving( 16 * 1048576 ) );
+			self::assertSame( [ 'warning:pack_memory' ], $findings, 'A refusal for memory is no damage.' );
+			self::assertSame( 4, $ranges, 'The length of the header, the header, the blob and the rest of the pack were read.' );
+		} finally {
+			unset( $this->backend->objects['data'][ $name ] );
+		}
+	}
+
+	/**
+	 * A blob of two frames, which restic does not write: the first declares its size, the second
+	 * does not and has a window of 64 MiB. The count before the download is that of a blob as
+	 * restic writes it, one frame that declares its size, and fits; the decoder's own guard
+	 * decides for the second frame once the piece is there, and refuses it: the blob is reported
+	 * as not verified, and no damage is reported.
+	 */
+	public function test_a_blob_of_two_frames_whose_second_does_not_fit_is_a_warning_and_no_damage(): void {
+		if ( ! Compression::available() ) {
+			self::markTestSkipped( 'Needs the zstd extension.' );
+		}
+		$name = $this->wide_pack( BlobType::Data, random_bytes( 1000 ), random_bytes( 1000 ) );
+		try {
+			self::leave_64_mib();
 			[ $findings, $ranges ] = $this->read_one_pack( $name, static fn (): MemoryBudget => self::leaving( 16 * 1048576 ) );
 			self::assertSame( [ 'warning:pack_memory' ], $findings, 'A refusal for memory is no damage.' );
 			self::assertSame( 4, $ranges, 'The length of the header, the header, the blob and the rest of the pack were read.' );

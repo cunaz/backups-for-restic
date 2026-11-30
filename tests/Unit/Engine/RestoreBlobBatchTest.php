@@ -623,6 +623,44 @@ final class RestoreBlobBatchTest extends TestCase {
 	}
 
 	/**
+	 * A blob of two frames, which restic does not write: the first declares its size, the second
+	 * does not and has a window of 64 MiB. The count before the download is that of a blob as
+	 * restic writes it, one frame that declares its size, and fits; the decoder's own guard
+	 * decides for the second frame once the group is there, and refuses it: restore_blob_memory
+	 * with the decoder's refusal as its cause, not damage.
+	 */
+	public function test_a_blob_of_two_frames_whose_second_does_not_fit_is_refused_by_the_decoder_as_restore_blob_memory(): void {
+		if ( ! Compression::available() ) {
+			self::markTestSkipped( 'Needs the zstd extension.' );
+		}
+		$first   = random_bytes( 1000 );
+		$second  = random_bytes( 1000 );
+		$sealed  = $this->repository->cipher()->seal( (string) zstd_compress( $first, 3 ) . "\x28\xb5\x2f\xfd\x00\x80" . substr( pack( 'V', strlen( $second ) << 3 | 1 ), 0, 3 ) . $second );
+		$entry   = new PackEntry( BlobType::Data, Id::of( $first . $second ), 0, strlen( $sealed ), 2000 );
+		$pack    = Id::of( $sealed );
+		$counted = MemoryBudget::blob( $entry );
+		$this->backend->save( ObjectType::Data, $pack->hex(), $sealed );
+		$this->index->add_pack( $pack, [ $entry ] );
+		$limit = (string) ini_get( 'memory_limit' );
+		try {
+			// phpcs:ignore WordPress.PHP.IniSet.memory_limit_Disallowed -- The decoder reads PHP's own limit; this test without WordPress sets it as a host would.
+			self::assertNotFalse( ini_set( 'memory_limit', (string) ( memory_get_usage( true ) + 64 * self::MIB ) ) );
+			$this->leave( 16 * self::MIB );
+			self::assertLessThan( 16 * self::MIB - MemoryBudget::MARGIN, $counted, 'The count of one frame that declares its size fits.' );
+			$this->read( [ $entry->id ], 0 );
+			self::fail( 'The decoder refuses the second frame.' );
+		} catch ( IndexTooLarge $error ) {
+			self::assertSame( 'restore_blob_memory', $error->context()['code'] );
+			self::assertSame( 'decoding', $error->context()['moment'], 'The decoder refused, once the group was there.' );
+			self::assertInstanceOf( InsufficientDecodingMemory::class, $error->getPrevious() );
+		} finally {
+			// phpcs:ignore WordPress.PHP.IniSet.memory_limit_Disallowed -- Restores the limit of the test run.
+			ini_set( 'memory_limit', $limit );
+		}
+		self::assertSame( 1, $this->counted->loads['data'], 'The group was downloaded once.' );
+	}
+
+	/**
 	 * The frame of the test above in a restore without a budget: the decoder's refusal is still
 	 * restore_blob_memory, and it says that nothing was counted for the blob.
 	 */
