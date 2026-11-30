@@ -64,16 +64,35 @@ final class PlannerHostTest extends TestCase {
 			self::assertSame( $any, ApplyPlan::process() );
 			// Also below a private directory whose group root is no member of.
 			self::assertSame( $any, ApplyPlan::process( $root ) );
+		} finally {
+			TempDir::remove( $root );
+		}
+	}
+
+	#[RunInSeparateProcess]
+	public function test_a_php_that_runs_as_root_leaves_a_live_file_of_another_owner_as_it_is(): void {
+		self::host( [ 'euid' => 0 ] );
+		$root = TempDir::create( 'planner-host' );
+		try {
 			// Root owns the copies it writes, so a live file of another owner stays as it is.
 			mkdir( $root . '/live' );
 			mkdir( $root . '/stage' . $root . '/live', 0700, true );
 			file_put_contents( $root . '/stage' . $root . '/live/index.php', 'staged' );
 			file_put_contents( $root . '/live/index.php', 'live' );
-			// The live file belongs to another user than the root that this process stands in
-			// for: the user that runs the tests, or, where that is root itself, one that root
-			// gives the file to, so that the test asserts the same on both.
+			// The live file has to belong to another user than the root that this process stands
+			// in for. It does where another user runs the tests. Where root itself runs them, root
+			// gives the file away; where it may not, as in a container without that capability
+			// or one that knows no other user, there is no file of another owner to ask about.
 			if ( 0 === \posix_geteuid() ) {
-				self::assertTrue( chown( $root . '/live/index.php', 65534 ) );
+				set_error_handler( static fn (): bool => true );
+				try {
+					$given = chown( $root . '/live/index.php', 65534 );
+				} finally {
+					restore_error_handler();
+				}
+				if ( ! $given ) {
+					self::markTestSkipped( 'Root may not give a file to another user here.' );
+				}
 				clearstatcache( true );
 			}
 			self::assertNotSame( 0, fileowner( $root . '/live/index.php' ) );
