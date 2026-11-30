@@ -296,7 +296,7 @@ final class Messages {
 			],
 			'download_write'                 => [
 				'message' => __( 'The data downloaded from the repository could not be written to the plugin\'s private working directory, or not read back from it.', 'backups-for-restic' ),
-				'hint'    => __( 'A restore and a check download each part of a pack into a private file in the working directory before they read it: up to 16 MiB at a time for a restore, about 8 MiB for a check, or one blob of up to 64 MiB where a blob is larger, and for a moment about twice that while an answer that the server sent in chunks is decoded. The disk may be full or the account over its quota, or PHP may not write or read there. Check the free disk space and the quota with your host and the working directory on the Environment tab, then start the job again.', 'backups-for-restic' ),
+				'hint'    => __( 'A restore and a check download each part of a pack into a private file in the working directory before they read it: up to 16 MiB at a time for a restore, about 8 MiB for a check, or one blob of up to 64 MiB where a blob is larger. Before each download the plugin asks for a little more than twice that of free space there, because an answer that the server sends in chunks is decoded into a second copy for a moment. The disk may be full or the account over its quota, or PHP may not write or read there. Check the free disk space and the quota with your host and the working directory on the Environment tab, then start the job again.', 'backups-for-restic' ),
 			],
 			'restore_path_missing'           => [
 				'message' => __( 'A selected file or directory does not exist in this snapshot.', 'backups-for-restic' ),

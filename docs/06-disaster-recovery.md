@@ -1113,12 +1113,15 @@ computer (Scenario B, steps 1 to 3).
 `download_write` means that a group that a restore downloaded, or a piece of a pack that a check
 downloaded, could not be written to the private file in the working directory, or not read back
 from it: the disk is full, the account is over its quota, or PHP may not write or read there. A
-restore needs up to 16 MiB free there for its group, a check about 8 MiB for its piece, or one blob
-of up to 64 MiB where a blob is larger, beside what the restore stages; while an answer that the
-server sent in chunks is decoded (WordPress' fsockopen transport), a part takes about twice its
-size for a moment, and the free space is asked for that before the download. Free disk space,
-ask the host about the quota, check the working directory on the Environment tab, and start the
-job again.
+restore's group is up to 16 MiB, a check's piece about 8 MiB, or one blob of up to 64 MiB where a
+blob is larger. Before every download, whichever way the answer then comes, the plugin asks that
+the working directory has free space for twice the part, a 64th of it and 4 KiB more, beside what
+the restore stages: for a group of 16 MiB that is 32 MiB and about 260 KiB. An answer that the
+server sends in chunks (WordPress' fsockopen transport) is decoded into a second copy, so a part
+takes about twice its size for a moment, and whether an answer comes so is not known beforehand.
+A file system takes some space of its own for a file besides, so leave more than that free. Free
+disk space, ask the host about the quota, check the working directory on the Environment tab,
+and start the job again.
 
 A check downloads every sampled pack completely into its private file, in pieces of 8 MiB that
 never split a blob, whatever memory is left, and compares its content with its name and its

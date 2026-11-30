@@ -269,7 +269,9 @@ final class JobMessagesTest extends TestCase {
 		foreach ( [ 'restore', 'check' ] as $kind ) {
 			$download = Messages::job_error( RangeFile::WRITE_FAILED, $kind );
 			self::assertSame( 'The data downloaded from the repository could not be written to the plugin\'s private working directory, or not read back from it.', $download['message'] );
-			self::assertStringContainsString( 'up to 16 MiB at a time for a restore, about 8 MiB for a check, or one blob of up to 64 MiB where a blob is larger, and for a moment about twice that while an answer that the server sent in chunks is decoded', $download['hint'] );
+			self::assertStringContainsString( 'up to 16 MiB at a time for a restore, about 8 MiB for a check, or one blob of up to 64 MiB where a blob is larger.', $download['hint'] );
+			// What is asked for before every download, whichever way the answer then comes.
+			self::assertStringContainsString( 'Before each download the plugin asks for a little more than twice that of free space there, because an answer that the server sends in chunks is decoded into a second copy for a moment.', $download['hint'] );
 			self::assertStringContainsString( 'Check the free disk space and the quota with your host', $download['hint'] );
 		}
 		self::assertStringContainsString( 'the restore keeps one more block free for what PHP and other code take meanwhile', $memory['hint'], 'The block that a read keeps beyond what it counts.' );
