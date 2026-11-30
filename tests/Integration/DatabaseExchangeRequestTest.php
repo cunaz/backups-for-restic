@@ -86,27 +86,33 @@ final class DatabaseExchangeRequestTest extends TestCase {
 	}
 
 	public static function tearDownAfterClass(): void {
-		if ( ! TestSite::available() ) {
-			return;
-		}
-		TestSite::php(
-			'require_once ABSPATH . "wp-admin/includes/plugin.php"; deactivate_plugins( $arguments, true );',
-			[ self::EARLIER . '/' . self::EARLIER . '.php', self::RESTORED . '/' . self::RESTORED . '.php' ]
-		);
-		self::forget_plugins();
-		foreach ( [ self::EARLIER, self::RESTORED, dirname( self::COPY ), dirname( self::RENAMED ) ] as $folder ) {
-			TempDir::remove( TestSite::root() . '/wp-content/plugins/' . $folder );
-		}
-		self::settings( self::$chaining );
-		if ( null !== self::$frequency ) {
-			TestSite::api( 'PUT', '/settings', [ 'values' => [ 'schedule.backup.frequency' => self::$frequency ] ] );
-		}
-		foreach ( (array) glob( TestSite::private_dir() . '/restores/*', GLOB_ONLYDIR ) as $staging ) {
-			TempDir::remove( (string) $staging );
-		}
-		self::remove_generations();
-		foreach ( self::$granted as $account ) {
-			self::root()?->execute( 'REVOKE PROCESS ON *.* FROM ' . $account );
+		// The grants that this class added go whatever the site's cleanup does, and only those.
+		// Before, a cleanup that failed, or a site that no longer answered, left them.
+		try {
+			if ( ! TestSite::available() ) {
+				return;
+			}
+			TestSite::php(
+				'require_once ABSPATH . "wp-admin/includes/plugin.php"; deactivate_plugins( $arguments, true );',
+				[ self::EARLIER . '/' . self::EARLIER . '.php', self::RESTORED . '/' . self::RESTORED . '.php' ]
+			);
+			self::forget_plugins();
+			foreach ( [ self::EARLIER, self::RESTORED, dirname( self::COPY ), dirname( self::RENAMED ) ] as $folder ) {
+				TempDir::remove( TestSite::root() . '/wp-content/plugins/' . $folder );
+			}
+			self::settings( self::$chaining );
+			if ( null !== self::$frequency ) {
+				TestSite::api( 'PUT', '/settings', [ 'values' => [ 'schedule.backup.frequency' => self::$frequency ] ] );
+			}
+			foreach ( (array) glob( TestSite::private_dir() . '/restores/*', GLOB_ONLYDIR ) as $staging ) {
+				TempDir::remove( (string) $staging );
+			}
+			self::remove_generations();
+		} finally {
+			foreach ( self::$granted as $account ) {
+				self::root()?->execute( 'REVOKE PROCESS ON *.* FROM ' . $account );
+			}
+			self::$granted = [];
 		}
 	}
 
