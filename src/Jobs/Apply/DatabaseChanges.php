@@ -10,9 +10,11 @@ declare( strict_types=1 );
 namespace BackupsForRestic\Jobs\Apply;
 
 use BackupsForRestic\Crypto\RandomSource;
+use BackupsForRestic\Database\Dump\SqlFormatter;
 use BackupsForRestic\Database\Restore\Connection;
 use BackupsForRestic\Database\Restore\Continuity;
 use BackupsForRestic\Database\Restore\ExchangePlan;
+use BackupsForRestic\Database\Restore\Session;
 use BackupsForRestic\Database\Restore\SessionDrain;
 use BackupsForRestic\Database\Restore\SwapCatalog;
 use BackupsForRestic\Database\Restore\TableExchange;
@@ -51,6 +53,7 @@ defined( 'ABSPATH' ) || exit;
  * @phpstan-type Forgotten array{job:string,database:string,server:string,tables:list<string>,until:int}
  * @phpstan-type Discarded array{job:string,restore:string,at:int,via:string,database:string,server:string,tables:list<string>,until:int}
  * @phpstan-type Foreign array{job:string,restore:string,generation:'applied'|'undone'|null,retained_until:int|null}
+ * @phpstan-type Left array{job:string,restore:string,database:string,server:string,tables:list<string>,digest:string}
  * @phpstan-type DiscardReview array{job:string,restore:string,database:string,server:string,connected:array{database:string,server:string},tables:list<string>,generation:'applied'|'undone'|null,retained_until:int|null,undo_until:int|null,kept:list<string>,digest:string,applicable:true}
  */
 final readonly class DatabaseChanges implements StepProvider {
@@ -63,16 +66,28 @@ final readonly class DatabaseChanges implements StepProvider {
 	public const array DISCARD_KEPT = [ 'live_database', 'private_tables', 'job_record' ];
 
 	/** Codes of a refused review or discard of a binding, or of the end of its listing, which say what is the case. */
-	public const array DISCARD_REFUSALS = [ 'database_binding_missing', 'database_binding_discarded', 'database_binding_verified', 'database_binding_unverified', 'database_binding_busy', 'database_discard_changed', 'database_discarded_missing', 'job_unreadable', 'job_inaccessible' ];
+	public const array DISCARD_REFUSALS = [ 'database_binding_missing', 'database_binding_discarded', 'database_binding_verified', 'database_binding_unverified', 'database_binding_busy', 'database_discard_changed', 'database_discarded_missing', 'database_left_missing', 'database_left_changed', 'job_unreadable', 'job_inaccessible' ];
 
 	/**
 	 * Codes of a review or discard of a binding that failed, which say what failed: any other
 	 * failure is unexpected, and nothing records it.
 	 */
-	public const array DISCARD_FAILURES = [ 'database_binding_unreadable', 'database_discard_failed', 'database_discard_storage' ];
+	public const array DISCARD_FAILURES = [ 'database_binding_unreadable', 'database_cleanup_unreadable', 'database_discard_failed', 'database_discard_storage' ];
 
-	/** Version of what the review of a discard shows, which its digest covers (DatabaseReview::digest()). */
-	private const int DISCARD_VERSION = 1;
+	/**
+	 * Version of what the review of a discard shows and of what its digest covers besides
+	 * (DatabaseReview::digest()). Version 2 (2026-11-28) covers the binding's saved table prefix
+	 * and fingerprint as well, which the review does not show in full; a review of version 1 is
+	 * no longer confirmed (database_discard_changed) and has to be opened again.
+	 */
+	private const int DISCARD_VERSION = 2;
+
+	/**
+	 * Version of what the digest of an entry of the tables that a cleanup left covers
+	 * (DatabaseReview::digest()): the job, the database and the server that held them, and their
+	 * names. The mark names it (left_done()), so that it covers what the list showed.
+	 */
+	private const int LEFT_VERSION = 1;
 
 	/**
 	 * Errors after which a session is gone and its last statement's outcome unknown: the
@@ -194,6 +209,9 @@ final readonly class DatabaseChanges implements StepProvider {
 			} elseif ( 'unknown' === $place ) {
 				// The record names a server; this one does not say whether it is that one.
 				$blockers[] = 'database_binding_unverified';
+			} elseif ( ! DatabaseGeneration::cleanable( $owner ) || isset( $owner->data['database_unreadable'] ) ) {
+				// Its cleanup cannot go on from its record (DatabaseGeneration::clean()).
+				$blockers[] = 'database_cleanup_unreadable';
 			} elseif ( ! isset( $owner->data['retained_until'] ) ) {
 				$blockers[] = 'database_exchange_cleanup';
 			}
@@ -298,20 +316,26 @@ final readonly class DatabaseChanges implements StepProvider {
 	 *
 	 * The discarded bindings whose tables are still listed (discarded_bindings()) come from the
 	 * same reading of each job, which is made before the server is asked: a discard that another
-	 * request records meanwhile leaves its binding in one of the two lists, never in neither.
+	 * request records meanwhile leaves its binding in one of the two lists, never in neither. So
+	 * do the tables that cleanups left (left_listed()).
 	 *
-	 * @return array{jobs:list<Foreign>,complete:bool,discarded:list<Discarded>} The bindings, whether every one could be asked about, and the discarded ones.
+	 * @return array{jobs:list<Foreign>,complete:bool,discarded:list<Discarded>,left:list<Left>} The bindings, whether every one could be asked about, the discarded ones, and the tables that cleanups left.
 	 * @throws StorageFailed With the code database_discard_storage if the jobs could not be read.
 	 */
 	public function foreign_bindings(): array {
 		$now       = $this->clock->now()[0];
 		$owners    = [];
 		$discarded = [];
+		$left      = [];
 		try {
 			foreach ( $this->jobs->file_changes() as $job ) {
 				$entry = self::listed( $job, $now );
 				if ( null !== $entry ) {
 					$discarded[] = $entry;
+				}
+				$kept = self::left_entry( $job );
+				if ( null !== $kept ) {
+					$left[] = $kept;
 				}
 				if ( JobType::DatabaseApply === $job->type && isset( $job->data['database_owner'] ) && $job->state->is_terminal() ) {
 					$owners[] = $job;
@@ -327,6 +351,7 @@ final readonly class DatabaseChanges implements StepProvider {
 				'jobs'      => $listed,
 				'complete'  => $complete,
 				'discarded' => $discarded,
+				'left'      => $left,
 			];
 		}
 		try {
@@ -362,6 +387,7 @@ final readonly class DatabaseChanges implements StepProvider {
 			'jobs'      => $listed,
 			'complete'  => $complete,
 			'discarded' => $discarded,
+			'left'      => $left,
 		];
 	}
 
@@ -575,6 +601,114 @@ final readonly class DatabaseChanges implements StepProvider {
 	}
 
 	/**
+	 * The private tables that cleanups left on the server and that their jobs still name
+	 * (JobStore::left_tables()), newest first: the Restores tab and WP-CLI list them until the
+	 * heartbeat has seen them gone from the database and the server that held them, or until
+	 * the administrator marks them as taken care of (left_done()). Unlike the tables of a
+	 * discarded binding, which are on a server that the site no longer uses, they have no
+	 * period: the plugin can see whether they are there where they were left, and where the site
+	 * has moved to another server, only the administrator can tell.
+	 *
+	 * @return list<Left> The tables, by job.
+	 * @throws StorageFailed With the code database_discard_storage if the jobs could not be read.
+	 */
+	public function left_listed(): array {
+		$listed = [];
+		try {
+			foreach ( $this->jobs->file_changes() as $job ) {
+				$entry = self::left_entry( $job );
+				if ( null !== $entry ) {
+					$listed[] = $entry;
+				}
+			}
+		} catch ( StorageFailed $error ) {
+			self::storage_failed( $error );
+		}
+		return $listed;
+	}
+
+	/**
+	 * Ends the listing of the private tables that the cleanup of a database apply left: the
+	 * administrator says that they are taken care of, for example dropped by hand on a server
+	 * that the site no longer uses. The job records who said so and when, and the job history
+	 * prunes it as any other; a later cleanup that names more tables lists them again. The
+	 * caller holds the runner lock, as for discarded_done(). The mark covers what the list
+	 * showed: it names the digest of the entry that was shown (left_entry()), and where the
+	 * entry is no longer that one, it is refused, and nothing is marked. A cleanup that runs over
+	 * several ticks adds names to its job while the job is listed, under the runner lock, so a
+	 * digest compared under that lock covers no name that the list did not show; until
+	 * 2026-11-30 the mark covered whatever the job named when it arrived.
+	 *
+	 * @param string $apply Database apply whose cleanup left the tables.
+	 * @param int    $user Confirming WordPress user, 0 from WP-CLI without a user.
+	 * @param string $via Where it was confirmed: rest or wp-cli.
+	 * @param string $digest Digest of the entry that the list showed.
+	 * @return Left The entry that is no longer listed.
+	 * @throws JobConflict With the code database_left_missing if the job lists no such tables, database_left_changed if the entry is no longer the one that the digest names.
+	 * @throws StorageFailed With the code database_discard_storage if the jobs could not be read or the decision could not be recorded.
+	 */
+	public function left_done( string $apply, int $user, string $via, string $digest ): array {
+		try {
+			return $this->staging->guard(
+				function () use ( $apply, $user, $via, $digest ): array {
+					$job   = $this->jobs->get( $apply );
+					$entry = null === $job ? null : self::left_entry( $job );
+					if ( null === $job || null === $entry ) {
+						JobConflict::raise( 'This job lists no private tables that its cleanup left.', [ 'code' => 'database_left_missing' ] );
+					}
+					if ( ! hash_equals( $entry['digest'], $digest ) ) {
+						JobConflict::raise( 'The private tables that this job names are no longer those that were listed.', [ 'code' => 'database_left_changed' ] );
+					}
+					$job->data['database_left_done'] = [
+						'at'   => $this->clock->now()[0],
+						'user' => $user,
+						'via'  => $via,
+					];
+					$this->jobs->save( $job );
+					$this->jobs->log( $job )->write(
+						'info',
+						'The private tables that the cleanup left were marked as taken care of.',
+						[
+							'user' => $user,
+							'via'  => $via,
+						]
+					);
+					return $entry;
+				}
+			);
+		} catch ( StorageFailed $error ) {
+			self::storage_failed( $error );
+		}
+	}
+
+	/**
+	 * The entry of a database apply in the list of tables that cleanups left: while its job
+	 * names any (JobStore::left_tables()), with the database and the server that held them, or
+	 * empty strings where no record says (DatabaseGeneration::left_place()), and the digest over
+	 * the job, the database, the server and the names that the mark names (left_done()).
+	 *
+	 * @param Job $job Job.
+	 * @return Left|null The entry, or null if the job lists no such tables.
+	 */
+	private static function left_entry( Job $job ): ?array {
+		$tables = JobStore::left_tables( $job );
+		if ( [] === $tables ) {
+			return null;
+		}
+		$place    = DatabaseGeneration::left_place( $job );
+		$database = $place['database'] ?? '';
+		$server   = $place['server'] ?? '';
+		return [
+			'job'      => $job->id,
+			'restore'  => self::text( $job, 'restore' ),
+			'database' => $database,
+			'server'   => $server,
+			'tables'   => $tables,
+			'digest'   => DatabaseReview::digest( self::LEFT_VERSION, [ 'left', $job->id, $database, $server, $tables ] ),
+		];
+	}
+
+	/**
 	 * The finished database apply that holds a binding to another server or database, and the
 	 * review of its discard (discard_review()).
 	 *
@@ -613,10 +747,17 @@ final readonly class DatabaseChanges implements StepProvider {
 			$this->discard_failed( $owner, $error );
 		}
 		try {
-			DatabaseGeneration::load( $connection, $owner );
+			// From the identity read above: a second reading could fail where the first answered.
+			DatabaseGeneration::load( $connection, $owner, $facts );
 		} catch ( DatabaseFailed $error ) {
 			$code = $error->context()['code'] ?? null;
 			if ( 'database_exchange_foreign' === $code ) {
+				// Offered whatever the record says of how far the cleanup got: no cleanup runs here
+				// for tables of another server, and the names that the review lists and the discard
+				// records come from the binding's prefix, token and count alone (names()), never
+				// from the cursor or the cleanup's generation. So it names every table that the
+				// binding can own and loses nothing that means anything on another server. A
+				// refusal would leave only uninstall, which forgets such a binding and names nothing.
 				return [ $owner, $this->discard_summary( $owner, $user, $connection, $facts ) ];
 			}
 			if ( 'database_binding_unreadable' === $code ) {
@@ -626,20 +767,25 @@ final readonly class DatabaseChanges implements StepProvider {
 			if ( null !== $code ) {
 				$this->discard_failed( $owner, $error );
 			}
-			if ( ! $facts['mariadb'] && 1 !== preg_match( DatabaseGeneration::UUID, $facts['uuid'] ) ) {
-				// Without a server UUID the connected server cannot be told apart from the original one.
-				JobConflict::raise( 'The connected database server does not report a server UUID.', [ 'code' => 'database_binding_unverified' ] );
-			}
-			// The recorded server answers, and the saved exchange plan contradicts the binding.
-			JobConflict::raise( 'The record of the private tables of this database restore cannot be read.', [ 'code' => 'database_binding_unreadable' ] );
-		} catch ( FormatException ) {
-			JobConflict::raise( 'The record of the private tables of this database restore cannot be read.', [ 'code' => 'database_binding_unreadable' ] );
+			// A refusal without a code is that of a server that does not say which one it is
+			// (DatabaseGeneration::place()): it cannot be told apart from the original one.
+			JobConflict::raise( 'The connected database server does not report a server UUID.', [ 'code' => 'database_binding_unverified' ] );
+		}
+		if ( ! DatabaseGeneration::cleanable( $owner ) || isset( $owner->data['database_unreadable'] ) ) {
+			// Its tables are here, but the heartbeat cannot remove them: the record says so.
+			JobConflict::raise( 'This binding belongs to the connected database, and the record of how far its cleanup got cannot be read.', [ 'code' => 'database_cleanup_unreadable' ] );
 		}
 		JobConflict::raise( 'This binding belongs to the connected database. The heartbeat removes its private tables when they expire.', [ 'code' => 'database_binding_verified' ] );
 	}
 
 	/**
-	 * The review of a discard, with its digest.
+	 * The review of a discard, with its digest. The digest covers what the review shows, the
+	 * confirming user and the binding's saved table prefix and fingerprint, which the review does
+	 * not show in full: a fingerprint is in the comment that proves a table to be the restore's
+	 * copy and names none, and a prefix shows in the names only by whether it begins with an
+	 * underscore. Until 2026-11-28 (version 1) a fingerprint changed to another valid one after the
+	 * review left the names and the digest as they were, and the discard of that review forgot a
+	 * binding that was no longer the reviewed one.
 	 *
 	 * @param Job        $owner Owning database apply, whose binding the connected server disowns.
 	 * @param int        $user Confirming WordPress user.
@@ -672,8 +818,12 @@ final readonly class DatabaseChanges implements StepProvider {
 			'undo_until'     => $this->eligible( $owner, $this->clock->now()[0] ) ? $retained : null,
 			'kept'           => self::DISCARD_KEPT,
 		];
+		$saved = [
+			'prefix'      => $binding['prefix'],
+			'fingerprint' => $binding['fingerprint'],
+		];
 		return $review + [
-			'digest'     => DatabaseReview::digest( self::DISCARD_VERSION, [ 'discard', $user, $review ] ),
+			'digest'     => DatabaseReview::digest( self::DISCARD_VERSION, [ 'discard', $user, $review, $saved ] ),
 			'applicable' => true,
 		];
 	}
@@ -1153,12 +1303,15 @@ final readonly class DatabaseChanges implements StepProvider {
 	/**
 	 * Expires database generations under the directory-specific runner lock. Staging's
 	 * short guard serializes undo creation and the durable start of expiry. A generation
-	 * whose cleanup fails is reported on its job, and the older ones are still expired.
+	 * whose cleanup fails is reported on its job, and the older ones are still expired. Then
+	 * the tables that cleanups left and their jobs name are looked for: uninstall is refused
+	 * while one of them is in the connected database (left_refusal()), and the heartbeat lets
+	 * the names go where it sees them gone before the end of its tick (left_gone()).
 	 *
 	 * @param bool  $uninstall Remove owned generations, including active ones.
 	 * @param float $deadline End of request.
 	 * @return bool Whether all cleanup due in this directory has completed.
-	 * @throws PluginException The first cleanup failure, after every other due generation had its turn.
+	 * @throws PluginException The first cleanup failure, after every other due generation had its turn; for uninstall, a JobConflict with the code database_tables_left while a table that a cleanup left is there.
 	 */
 	public function expire( bool $uninstall, float $deadline ): bool {
 		return $this->staging->guard(
@@ -1183,7 +1336,17 @@ final readonly class DatabaseChanges implements StepProvider {
 							$this->jobs->save( $job );
 						} while ( ! $done && microtime( true ) < $deadline );
 					} catch ( DatabaseFailed $error ) {
-						if ( 'database_exchange_foreign' !== ( $error->context()['code'] ?? null ) ) {
+						$code = $error->context()['code'] ?? null;
+						if ( 'database_binding_unreadable' === $code ) {
+							// Recorded also after an earlier generation failed: `??=` would not call it then.
+							$refusal   = $this->unreadable( $job, $code, $uninstall );
+							$failure ??= $refusal;
+						} elseif ( 'database_exchange_foreign' !== $code && DatabaseGeneration::disowned( $this->connection, $job ) ) {
+							// The witness names another owner: the record no longer proves its tables.
+							// Not asked for a binding of another server, whose load() refuses it first.
+							$refusal   = $this->unreadable( $job, 'database_cleanup_unreadable', $uninstall );
+							$failure ??= $refusal;
+						} elseif ( 'database_exchange_foreign' !== $code ) {
 							$this->deferred( $job );
 							$failure ??= $error;
 						} elseif ( $uninstall ) {
@@ -1194,16 +1357,205 @@ final readonly class DatabaseChanges implements StepProvider {
 							$this->unverified( $job );
 						}
 					} catch ( PluginException $error ) {
-						$this->deferred( $job );
-						$failure ??= $error;
+						if ( 'database_cleanup_unreadable' === ( $error->context()['code'] ?? null ) ) {
+							$refusal   = $this->unreadable( $job, 'database_cleanup_unreadable', $uninstall );
+							$failure ??= $refusal;
+						} else {
+							$this->deferred( $job );
+							$failure ??= $error;
+						}
 					}
 					if ( microtime( true ) >= $deadline ) {
 						return null === $failure ? false : throw $failure;
 					}
 				}
+				// After every binding had its turn, so that the names that a cleanup has just
+				// recorded count. Uninstall asks only where nothing refused it yet: it is refused
+				// either way, and the first refusal says why.
+				if ( $uninstall ) {
+					$failure ??= $this->left_refusal();
+				} else {
+					$this->left_gone( $deadline );
+				}
 				return null === $failure ? true : throw $failure;
 			}
 		);
+	}
+
+	/**
+	 * The jobs that name private tables that a cleanup left (JobStore::left_tables()), newest
+	 * first, with their names.
+	 *
+	 * @return list<array{Job,list<string>}> Jobs and names.
+	 * @throws StorageFailed If the jobs cannot be listed.
+	 */
+	private function left_jobs(): array {
+		$named = [];
+		foreach ( $this->jobs->file_changes() as $job ) {
+			$tables = JobStore::left_tables( $job );
+			if ( [] !== $tables ) {
+				$named[] = [ $job, $tables ];
+			}
+		}
+		return $named;
+	}
+
+	/**
+	 * Which of the given tables are in the connected database, with one query for all of them. The
+	 * query has a limit of its own, the number of the names, each of which is at most one table:
+	 * the site's session can carry a row limit (sql_select_limit) from the server's settings or
+	 * from code that ran before, and until 2026-11-29 a limit below the number of tables that are
+	 * there hid the others, whose names the heartbeat then let go while they were there.
+	 *
+	 * @param Connection         $connection Current SQL session.
+	 * @param array<int, string> $tables Names of private tables, each once.
+	 * @return array<string,true> The names of those that are there.
+	 * @throws DatabaseFailed If the server cannot list its tables.
+	 */
+	private static function present( Connection $connection, array $tables ): array {
+		$rows    = $connection->rows( 'SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (' . implode( ', ', array_map( Session::literal( ... ), $tables ) ) . ') LIMIT ' . count( $tables ) );
+		$present = [];
+		foreach ( $rows as $row ) {
+			if ( is_string( $row['TABLE_NAME'] ?? null ) ) {
+				$present[ $row['TABLE_NAME'] ] = true;
+			}
+		}
+		return $present;
+	}
+
+	/**
+	 * Whether the connected database says of each of these tables, none of which the listing of
+	 * its tables showed (present()), that it does not exist (ER_NO_SUCH_TABLE, 1146). The listing
+	 * shows only the tables that the session's account has a privilege on: an account whose
+	 * grants are on single tables sees none of the others, and the server refuses it a query of
+	 * such a table with another error (ER_TABLEACCESS_DENIED_ERROR, 1142), whether or not the
+	 * table is there. A query that answers, or fails otherwise, says nothing of the kind, and the
+	 * table may be there. Until 2026-11-30 a listing that showed none of them was taken for their
+	 * absence. Each table costs a query, so the heartbeat gives the end of its tick: a table
+	 * that is not asked about before then is not known to be gone, and a later heartbeat asks
+	 * again.
+	 *
+	 * @param Connection   $connection Current SQL session.
+	 * @param list<string> $tables Names of private tables, none of which the listing showed.
+	 * @param float|null   $deadline End of the tick, after which no table is asked about; null to ask about every one.
+	 * @return bool Whether the server says of every one that it does not exist.
+	 */
+	private static function gone( Connection $connection, array $tables, ?float $deadline = null ): bool {
+		foreach ( $tables as $table ) {
+			if ( null !== $deadline && microtime( true ) >= $deadline ) {
+				return false;
+			}
+			try {
+				$connection->rows( 'SELECT 1 FROM ' . SqlFormatter::identifier( $table ) . ' LIMIT 0' );
+				return false;
+			} catch ( DatabaseFailed $refused ) {
+				// The connection of the restore side (MysqliConnection, on the site over WordPress's
+				// own handle) names the server's error number code. A number under another key,
+				// which no connection that reaches this gives, says nothing either.
+				if ( 1146 !== ( $refused->context()['code'] ?? null ) ) {
+					return false;
+				}
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Refuses uninstall while a private table that a cleanup left and that its job names is in
+	 * the connected database, or may be: deleting the plugin would leave it with no record that
+	 * names it. The refusal names the newest such job. Where none of them is there, uninstall
+	 * goes on, also where the site is connected to another database or server than the one that
+	 * held them: their names are deleted with the plugin's files. The listing counts for every
+	 * job, so a table that is seen in the connected database refuses uninstall wherever its
+	 * record puts it. A table that the listing does not show is there no longer only where the
+	 * server says so (gone()), which it is asked for every job whose tables are not positively
+	 * elsewhere (DatabaseGeneration::left_elsewhere()): one whose recorded place is the
+	 * connected database and server, one that records none, and one on a server whose UUID
+	 * cannot be read, which cannot be told apart from the recorded one. In each of them an
+	 * account that cannot see the tables may well be in their database. It is not asked for a
+	 * job of another database name or another valid server UUID, or on a MariaDB server:
+	 * absence from another place proves nothing either way, and an account whose grants are on
+	 * single tables gets 1142 for any table that it has no grant on, so asking about the tables
+	 * of another place refused uninstall there, where it goes on. Until 2026-11-30 such an
+	 * account, which sees none of the tables, let uninstall go on while they were here. Until
+	 * 2026-11-29 uninstall refused only while the binding of such tables was there, which the
+	 * heartbeat's expiry forgets in the save that names them.
+	 *
+	 * @return JobConflict|null The refusal, with the job and the code database_tables_left, or null.
+	 * @throws DatabaseFailed If the server cannot list its tables.
+	 * @throws StorageFailed If the jobs cannot be listed.
+	 */
+	private function left_refusal(): ?JobConflict {
+		$named = $this->left_jobs();
+		if ( [] === $named ) {
+			return null;
+		}
+		$connection = ( $this->connection )();
+		$present    = self::present( $connection, array_unique( array_merge( ...array_column( $named, 1 ) ) ) );
+		$facts      = ( new SwapCatalog( $connection ) )->facts();
+		foreach ( $named as [ $job, $tables ] ) {
+			if ( [] !== array_intersect_key( array_flip( $tables ), $present ) || ( ! DatabaseGeneration::left_elsewhere( $facts, $job ) && ! self::gone( $connection, $tables ) ) ) {
+				return new JobConflict(
+					'Private tables that the cleanup of a database restore left are still in the database.',
+					[
+						'job'  => $job->id,
+						'code' => 'database_tables_left',
+					]
+				);
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Lets the names of the tables that a cleanup left go once the heartbeat has seen that none
+	 * of them is in the database and on the server that held them (DatabaseGeneration::
+	 * left_place()), so that the job history can prune their job again: the job records when.
+	 * A job whose tables were in another database or on another server keeps their names, since
+	 * absence from here proves nothing, and so does every job where the server cannot be asked
+	 * now, or does not say that its tables are gone (gone()): a later heartbeat looks again. So
+	 * does a job that the look does not reach before the end of the tick: a table that the
+	 * listing does not show costs a query of its own, and until 2026-11-30 the look asked about
+	 * all of them however long that took, under the runner lock.
+	 *
+	 * @param float $deadline End of the tick.
+	 * @throws StorageFailed If the jobs cannot be listed or a job cannot be saved.
+	 */
+	private function left_gone( float $deadline ): void {
+		$named = $this->left_jobs();
+		if ( [] === $named ) {
+			return;
+		}
+		try {
+			$connection = ( $this->connection )();
+			$facts      = ( new SwapCatalog( $connection ) )->facts();
+			$place      = [
+				'database' => $facts['database'],
+				'server'   => $facts['uuid'],
+			];
+			$here       = $facts['mariadb'] ? [] : array_filter( $named, static fn ( array $entry ): bool => DatabaseGeneration::left_place( $entry[0] ) === $place );
+			if ( [] === $here ) {
+				return;
+			}
+			$present = self::present( $connection, array_unique( array_merge( ...array_column( $here, 1 ) ) ) );
+		} catch ( DatabaseFailed ) {
+			return;
+		}
+		foreach ( $here as [ $job, $tables ] ) {
+			if ( microtime( true ) >= $deadline ) {
+				return;
+			}
+			if ( [] !== array_intersect_key( array_flip( $tables ), $present ) || ! self::gone( $connection, $tables, $deadline ) ) {
+				continue;
+			}
+			$job->data['database_left_done'] = [
+				'at'   => $this->clock->now()[0],
+				'user' => 0,
+				'via'  => 'heartbeat',
+			];
+			$this->jobs->save( $job );
+			$this->jobs->log( $job )->write( 'info', 'The private tables that the cleanup left are no longer in the database: the job no longer names them.' );
+		}
 	}
 
 	/**
@@ -1219,6 +1571,86 @@ final readonly class DatabaseChanges implements StepProvider {
 			$this->jobs->save( $job );
 			$this->jobs->log( $job )->write( 'warning', 'Database generation cleanup was deferred.', [ 'code' => 'database_exchange_cleanup' ] );
 		}
+	}
+
+	/**
+	 * Records once on the owning job that its cleanup cannot go on because its record cannot
+	 * be read: the binding (database_binding_unreadable), or how far the cleanup got
+	 * (database_cleanup_unreadable). The record was changed outside the plugin, so no later
+	 * heartbeat gets further, and the binding cannot be discarded either: its tables may be on
+	 * this server. The mark (`database_unreadable`) lets every other job start again, as for a
+	 * binding of another server (JobStore::require_idle()), while a new database apply waits
+	 * (blockers()); the warning, which the limit of a job's warnings keeps, says what is the case
+	 * and how to end it by hand. Uninstall is refused with the job and the code: deleting the
+	 * plugin would leave the tables on the server with no record that names them. Until
+	 * 2026-11-28 such a cleanup was deferred like one that met a database failure: an
+	 * interrupted import held every new job for good, and its warning sent the administrator to
+	 * the database connection. A cleanup that an earlier heartbeat deferred for a database
+	 * failure (`database_cleanup_pending`) is pending no longer: no later heartbeat gets further,
+	 * and until 2026-11-29 the job kept saying that its cleanup was pending, also where the mark
+	 * was there already.
+	 *
+	 * @param Job    $owner Owning apply.
+	 * @param string $code database_binding_unreadable or database_cleanup_unreadable.
+	 * @param bool   $uninstall Whether uninstall asked for the cleanup.
+	 * @return JobConflict|null The refusal of uninstall, or null.
+	 */
+	private function unreadable( Job $owner, string $code, bool $uninstall ): ?JobConflict {
+		$pending = isset( $owner->result['database_cleanup_pending'] );
+		unset( $owner->result['database_cleanup_pending'] );
+		if ( ! isset( $owner->data['database_unreadable'] ) ) {
+			$owner->data['database_unreadable'] = $this->clock->now()[0];
+			$owner->warn_kept( $this->unreadable_warning( $owner, $code ) );
+			$this->jobs->save( $owner );
+			$this->jobs->log( $owner )->write( 'warning', 'database_cleanup_unreadable' === $code ? 'The cleanup of the database restore cannot go on: its record cannot be read or no longer matches its tables.' : 'The cleanup of the database restore cannot go on: its record cannot be read.', [ 'code' => $code ] );
+		} elseif ( $pending ) {
+			$this->jobs->save( $owner );
+		}
+		return $uninstall ? new JobConflict(
+			'The record of the private tables of a database restore cannot be read.',
+			[
+				'job'  => $owner->id,
+				'code' => $code,
+			]
+		) : null;
+	}
+
+	/**
+	 * What the warning of unreadable() says: what is the case, and how to end it. The way that
+	 * drops nothing comes first: an unchanged copy of the job document, put back, lets the
+	 * heartbeat's cleanup go on. Otherwise a database administrator drops by hand only the tables
+	 * that they have verified to be this restore's, and the job's folder is moved out of jobs/.
+	 * Where the binding can be read, the warning names every table that it can own; otherwise it
+	 * says how to find them: by their names, with the token where the record has one of its form.
+	 * The ownership comment is no way to find them: the site's earlier tables that an applied
+	 * exchange retains keep their own comments, and the comment of another restore's tables has
+	 * the same beginning. Until 2026-11-29 the warning said to find them by their names and their
+	 * comment, and a search by the comment missed the whole earlier database.
+	 *
+	 * @param Job    $owner Owning apply.
+	 * @param string $code database_binding_unreadable or database_cleanup_unreadable.
+	 * @return string Warning.
+	 */
+	private function unreadable_warning( Job $owner, string $code ): string {
+		$after   = 'Backups and other jobs go on; no other database restore can start, and the plugin cannot be deleted, while this job holds the record. If you have an unchanged copy of this job\'s document, job.json in its folder under jobs/ in the private working directory, put it back: the heartbeat then goes on removing the tables itself and drops nothing that it cannot prove. Otherwise, once a database administrator has dropped by hand only the tables that they have verified to be this restore\'s, move this job\'s folder, which has its ID as its name, out of jobs/ and keep that copy.';
+		$kept    = 'Those whose names end in _b and a number are the site\'s earlier tables that an applied exchange kept for its undo, with the site\'s own comments; the others carry an ownership comment that begins with backups-for-restic-restore/1: and the restore\'s token, unless it was changed since.';
+		$binding = null;
+		if ( 'database_cleanup_unreadable' === $code ) {
+			try {
+				// Only the names are derived, from a binding that load() accepted: the cleanup that
+				// was refused has just used a connection, which may not open again.
+				$binding = DatabaseGeneration::names( ( $this->connection )(), $owner );
+			} catch ( DatabaseFailed ) {
+				$binding = null;
+			}
+		}
+		if ( null !== $binding ) {
+			return sprintf( 'The record of the cleanup of the private tables of this database restore cannot be read or no longer matches those tables: its job document was changed outside the plugin, how far the cleanup got, the generation that it removes or the owner that the comments of the tables name, or its witness, the table whose name ends in _p, _a or _u and that says which of the tables are live, was converted to another engine, so the heartbeat cannot go on removing them, and their binding cannot be discarded. If the witness was converted, convert it back to InnoDB, which keeps its comment: the heartbeat then goes on removing the tables itself. %1$s %2$s Its private tables in the database %3$s are those of these that exist: %4$s', $after, $kept, self::printable( $binding['database'] ), implode( ', ', $binding['tables'] ) );
+		}
+		$data  = is_array( $owner->data['database_owner'] ?? null ) ? $owner->data['database_owner'] : [];
+		$token = is_string( $data['token'] ?? null ) && 1 === preg_match( '/\A[0-9a-f]{32}\z/', $data['token'] ) ? $data['token'] : null;
+		$names = null === $token ? 'Their names begin with _bfr_r_ or bfr_r_ and the token of this restore, 32 characters, which its record no longer gives: leave alone the tables of every token that another stored job names, a rehearsal\'s or another database restore\'s, since their own cleanups remove them.' : sprintf( 'Their names begin with _bfr_r_%1$s_ or bfr_r_%1$s_.', $token );
+		return sprintf( 'The record of the private tables of this database restore cannot be read: its job document was changed or damaged outside the plugin, so the heartbeat cannot remove those tables, and their binding cannot be discarded. %1$s A database administrator finds them on the server that holds them by their names: %2$s %3$s', $after, $names, $kept );
 	}
 
 	/**

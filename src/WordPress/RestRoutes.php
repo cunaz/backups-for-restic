@@ -110,6 +110,7 @@ final class RestRoutes {
 			'/database-changes/(?P<id>[^/]+)/discard-review' => [ 'POST', 'database_discard_preview' ],
 			'/database-changes/(?P<id>[^/]+)/discard'    => [ 'POST', 'discard_database' ],
 			'/database-changes/(?P<id>[^/]+)/discarded-done' => [ 'POST', 'discarded_done' ],
+			'/database-changes/(?P<id>[^/]+)/left-done'  => [ 'POST', 'left_done' ],
 			'/undo'                                      => [ 'GET', 'undoable' ],
 			'/undo/(?P<id>[^/]+)/plan'                   => [ 'POST', 'undo_preview' ],
 			'/undo/(?P<id>[^/]+)'                        => [ 'POST', 'undo_files' ],
@@ -133,7 +134,7 @@ final class RestRoutes {
 						self::class,
 						match ( $callback ) {
 								'apply_files', 'undo_files'       => 'live_writes_allowed',
-								'apply_database', 'undo_database', 'discard_database', 'discarded_done' => 'database_writes_allowed',
+								'apply_database', 'undo_database', 'discard_database', 'discarded_done', 'left_done' => 'database_writes_allowed',
 								default                           => 'allowed',
 						},
 					],
@@ -195,9 +196,10 @@ final class RestRoutes {
 	public function status(): \WP_REST_Response {
 		$settings = $this->container->settings();
 		$state    = $this->container->state();
-		$jobs     = $this->container->jobs()->overview();
-		$active   = $jobs['active'];
-		$zone     = wp_timezone();
+		// The active job, the recent ones and those that cannot be read, from one reading.
+		$jobs   = $this->container->jobs()->overview( 5 );
+		$active = $jobs['active'];
+		$zone   = wp_timezone();
 		return $this->respond(
 			[
 				'setup_completed' => $settings->bool( 'setup.completed' ),
@@ -214,7 +216,7 @@ final class RestRoutes {
 				'last_backup'     => $state->get( 'last_backup' ),
 				'active_job'      => null === $active ? null : $this->job_summary( $active ),
 				'next_backup'     => SchedulePolicy::next_backup_slot( $settings, $zone, time() ),
-				'recent_jobs'     => array_map( $this->job_summary( ... ), $this->container->jobs()->latest( 5 ) ),
+				'recent_jobs'     => array_map( $this->job_summary( ... ), $jobs['latest'] ),
 				...$this->unreadable_jobs( $jobs['unreadable'] ),
 				'retention'       => [
 					'mode'           => $settings->string( 'retention.mode' ),
@@ -350,15 +352,19 @@ final class RestRoutes {
 	}
 
 	/**
-	 * Recent jobs.
+	 * Recent jobs, and the stored jobs that cannot be read, from one reading of the documents
+	 * (JobStore::overview()): a document that turns readable or unreadable meanwhile is in one
+	 * of the two lists. Until 2026-11-28 the route read them twice, and a job whose document
+	 * could not be read in the first reading and could be read in the second was in neither.
 	 *
 	 * @return \WP_REST_Response Response.
 	 */
 	public function jobs(): \WP_REST_Response {
+		$jobs = $this->container->jobs()->overview( 30 );
 		return $this->respond(
 			[
-				'jobs' => array_map( $this->job_summary( ... ), $this->container->jobs()->latest( 30 ) ),
-				...$this->unreadable_jobs( $this->container->jobs()->unreadable_ids() ),
+				'jobs' => array_map( $this->job_summary( ... ), $jobs['latest'] ),
+				...$this->unreadable_jobs( $jobs['unreadable'] ),
 			]
 		);
 	}
@@ -864,6 +870,8 @@ final class RestRoutes {
 			$plan    = $undo ? $service->preview_undo( $id, get_current_user_id() ) : $service->preview( $id, get_current_user_id() );
 		} catch ( InvalidArgument | JobConflict $refused ) {
 			return $this->plan_error( $refused );
+		} catch ( PluginException $failure ) {
+			return $this->database_failure( $failure );
 		}
 		return $this->reviewed_response( $plan, $id, $undo ? 'undo' : 'apply', false, true );
 	}
@@ -906,6 +914,8 @@ final class RestRoutes {
 			$job     = $undo ? $service->start_undo( $id, get_current_user_id(), $digest ) : $service->start_apply( $id, get_current_user_id(), $digest );
 		} catch ( InvalidArgument | JobConflict $refused ) {
 			return $this->plan_error( $refused );
+		} catch ( PluginException $failure ) {
+			return $this->database_failure( $failure );
 		}
 		Cron::chain( $this->container );
 		return $this->respond( [ 'job' => $this->job_summary( $job ) ], 201, true );
@@ -916,8 +926,9 @@ final class RestRoutes {
 	 * places on another server or in another database: the bindings that the Restores tab offers
 	 * to discard. `complete` is false where a server could not be asked or identified.
 	 * `discarded` lists the bindings discarded before whose tables are still to be removed by
-	 * hand, with their names, and `write_allowed` whether this account may discard a binding and
-	 * mark such tables as taken care of.
+	 * hand, with their names, `left` the private tables that cleanups left on the server and
+	 * that their jobs still name, and `write_allowed` whether this account may discard a binding
+	 * and mark such tables as taken care of.
 	 *
 	 * @return \WP_REST_Response|\WP_Error The bindings, or the failure to read the jobs.
 	 */
@@ -948,6 +959,34 @@ final class RestRoutes {
 		}
 		try {
 			$entry = $this->container->database_changes()->discarded_done( $id, get_current_user_id(), 'rest' );
+		} catch ( PluginException $refused ) {
+			return $this->discard_error( $refused );
+		} finally {
+			$lock->release();
+		}
+		return $this->respond( [ 'done' => $entry ], 200, true );
+	}
+
+	/**
+	 * Ends the listing of the private tables that the cleanup of a database restore left: the
+	 * administrator says that they are taken care of. Afterwards the job history prunes that job
+	 * as any other. The request names the digest of the entry that the list showed (`digest`);
+	 * where the entry is no longer that one, or no digest is given, the mark is refused
+	 * (database_left_changed), and the page reads the list again.
+	 *
+	 * @param \WP_REST_Request<array<string, mixed>> $request Request.
+	 * @return \WP_REST_Response|\WP_Error The entry that is no longer listed, or a refusal.
+	 */
+	public function left_done( \WP_REST_Request $request ): \WP_REST_Response|\WP_Error {
+		$id     = Decoded::string( $request->get_url_params()['id'] ?? null );
+		$digest = Decoded::string( $request->get_json_params()['digest'] ?? null );
+		// Under the runner lock, as discarded_done().
+		$lock = $this->container->runner_lock();
+		if ( ! $lock->acquire() ) {
+			return $this->error( 'database_discarded_busy', 409 );
+		}
+		try {
+			$entry = $this->container->database_changes()->left_done( $id, get_current_user_id(), 'rest', $digest );
 		} catch ( PluginException $refused ) {
 			return $this->discard_error( $refused );
 		} finally {
@@ -1239,6 +1278,63 @@ final class RestRoutes {
 			return $this->conflict( $refused );
 		}
 		return $this->error( 'database_review_required', 400 );
+	}
+
+	/**
+	 * Answers a review or confirmation of a database apply or undo that failed, as the routes of
+	 * a discard answer a failure (discard_error()): with 500 and the code that names what
+	 * happened, where the failure carries one with texts of its own (JobError), such as
+	 * `database_binding_unasked`, the refusals of the importer's session, a record of the
+	 * approving account that cannot be read, or `database_exchange_foreign`, for which the page
+	 * offers the discard of the binding. Any other failure is `database_review_failed`, whose
+	 * texts say that nothing recorded it: a review has no job and no log. So is
+	 * `database_restore_busy`, which on this path means that the database connection could not
+	 * be opened again, and whose texts tell of a job that tried again. Until 2026-11-28 these
+	 * failures left the route as a database failure without a code, with the texts of a failed
+	 * backup, "The log of the job contains the database error", or as the code of their class,
+	 * `repository_damaged` for a staged manifest that could not be read and `environment` for the
+	 * private directory, which named a repository check or a backup. A staged dump that names a
+	 * table which the plugin does not restore (`database_restore_name`) is answered with texts of
+	 * a review (refused_name()).
+	 *
+	 * @param PluginException $failure Failure of the review or of the service under it.
+	 * @return \WP_Error Error.
+	 */
+	private function database_failure( PluginException $failure ): \WP_Error {
+		$code = JobError::from_throwable( $failure )->code;
+		$own  = $code === ( $failure->context()['code'] ?? null ) && 'database_restore_busy' !== $code;
+		if ( 'database_restore_name' === $code ) {
+			return $this->refused_name( $failure->context()['table'] ?? null );
+		}
+		return $this->error( $own ? $code : 'database_review_failed', 500 );
+	}
+
+	/**
+	 * The answer of a review or confirmation of a database apply whose staged dump names a table
+	 * or view that the plugin does not restore (`database_restore_name`). The texts of that code
+	 * are those of the rehearsal's job, whose log names the table; a review has neither a job nor
+	 * a log, so this answer names the table itself, escaped as the manifest's check gives it, and
+	 * says what changed since the rehearsal, which found no such name. Until 2026-11-29 it said
+	 * that the job log named the table.
+	 *
+	 * @param mixed $table The name in double quotes with what does not print escaped, as the manifest's check gives it.
+	 * @return \WP_Error Error.
+	 */
+	private function refused_name( mixed $table ): \WP_Error {
+		if ( is_string( $table ) ) {
+			/* translators: %s: name of a database table in double quotes, with what does not print escaped, such as "wp_po\u202ests". */
+			$message = sprintf( __( 'The staged database dump of this restore has a table or view named %s, with a character that does not print as itself or with a dot, a slash or a backslash, so the plugin does not import it.', 'backups-for-restic' ), $table );
+		} else {
+			$message = __( 'The staged database dump of this restore has a table or view whose name has a character that does not print as itself, or a dot, a slash or a backslash, so the plugin does not import it.', 'backups-for-restic' );
+		}
+		return new \WP_Error(
+			'backups_for_restic_database_restore_name',
+			$message,
+			[
+				'status' => 500,
+				'hint'   => __( 'Nothing was changed, and nothing recorded this: a review has no job and no log. The rehearsal of this restore found no such name, so its staged files changed since, or this version of the plugin refuses a name that the version of the rehearsal took. Restore the snapshot to staging again and rehearse its database. If the site needs that table, restore the database by hand with the command-line client, as the recovery guide describes; otherwise rename the table on the site, or leave it out of the backup in the database settings, so that later backups can be restored here.', 'backups-for-restic' ),
+			]
+		);
 	}
 
 	/**
@@ -2087,6 +2183,10 @@ final class RestRoutes {
 			'live_plan_failed'              => [
 				'message' => __( 'The plugin could not finish this file preview or confirmation.', 'backups-for-restic' ),
 				'hint'    => __( 'A file may have changed while it was read, or a private record of this restore or apply could not be read or written. Open the preview again. If it fails again, check the working directory and the free disk space on the Environment tab.', 'backups-for-restic' ),
+			],
+			'database_review_failed'        => [
+				'message' => __( 'The plugin could not finish this review or confirmation of a database change, so nothing was changed.', 'backups-for-restic' ),
+				'hint'    => __( 'Nothing recorded what failed: a review has no job and no log. The database server refused a statement of the review or did not answer, or the staged database files or a private record of the restore could not be read. Open the review again. If it fails again, check the working directory and the free disk space on the Environment tab; if they are in order, ask the host whether the database server refuses or drops the site\'s connections.', 'backups-for-restic' ),
 			],
 			'live_confirmation'             => [
 				'message' => __( 'Review the listed changes, acknowledge them and type the exact site address.', 'backups-for-restic' ),

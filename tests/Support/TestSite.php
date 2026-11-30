@@ -771,6 +771,48 @@ final class TestSite {
 	}
 
 	/**
+	 * Runs a WP-CLI command with its standard input on a terminal of its own, as wp_terminal()
+	 * does, and its standard output redirected into a file, as `wp … > file` typed on a terminal
+	 * does: what the command prints goes into the file, what it writes to standard error, such as
+	 * its errors, to the terminal, and what is typed reaches it. Skipped as wp_terminal() is where
+	 * no script(1) of util-linux is on the PATH.
+	 *
+	 * @param list<string> $arguments Command and arguments.
+	 * @param string       $input     What is typed.
+	 * @return array{int, string, string} Exit status, what the terminal showed with "\n" line ends, and what the file holds.
+	 */
+	public static function wp_redirected_on_terminal( array $arguments, string $input ): array {
+		$missing = self::no_terminal();
+		if ( null !== $missing ) {
+			Assert::markTestSkipped( $missing );
+		}
+		$file = tempnam( sys_get_temp_dir(), 'bfr-cli-output-' );
+		Assert::assertIsString( $file );
+		$command = 'php -d opcache.jit=disable -d memory_limit=512M ' . escapeshellarg( self::wp_cli() ) . ' --no-color --path=' . escapeshellarg( self::root() );
+		foreach ( $arguments as $argument ) {
+			$command .= ' ' . escapeshellarg( $argument );
+		}
+		$process = proc_open(
+			[ 'script', '--quiet', '--return', '--command', $command . ' > ' . escapeshellarg( $file ), '/dev/null' ],
+			[
+				0 => [ 'pipe', 'r' ],
+				1 => [ 'pipe', 'w' ],
+				2 => [ 'redirect', 1 ],
+			],
+			$pipes
+		);
+		Assert::assertIsResource( $process );
+		fwrite( $pipes[0], $input );
+		fclose( $pipes[0] );
+		$shown = (string) stream_get_contents( $pipes[1] );
+		fclose( $pipes[1] );
+		$status  = proc_close( $process );
+		$written = (string) file_get_contents( $file );
+		unlink( $file );
+		return [ $status, rtrim( str_replace( "\r\n", "\n", $shown ), "\n" ), $written ];
+	}
+
+	/**
 	 * Runs a WP-CLI command as wp() does, with what an administrator types as its standard input;
 	 * the input ends after it, as a closed terminal does.
 	 *
@@ -915,6 +957,48 @@ final class TestSite {
 				$admin->execute( 'REVOKE SELECT, INSERT, UPDATE, DELETE ON ' . $grant );
 			}
 			$admin->execute( 'DROP DATABASE `' . $name . '`' );
+		}
+	}
+
+	/**
+	 * Runs work while the site's database account holds PROCESS, which an applicable review of
+	 * a database restore needs on MySQL: without it the dictionary of InnoDB stays hidden, the
+	 * review has the blocker dictionary_privilege and no review token. CI's integration jobs
+	 * install the site as most shared hosts give one, without PROCESS, and keep it so; a test
+	 * that is about what comes after an applicable review gives itself the privilege here.
+	 *
+	 * It grants PROCESS to each account of bin/test-site.sh (the site's user at localhost and at
+	 * %) that does not hold it, and afterwards takes back exactly what it granted, so that a site
+	 * that was given the grant keeps it. A run that is killed meanwhile cannot take it back; the
+	 * next `bin/test-site.sh install` does, as it takes PROCESS from the site's accounts, which a
+	 * reset keeps, unless it is asked to give it (BFR_SITE_PROCESS=1, as CI's browser job asks
+	 * for every installation it makes). A global privilege reaches only the connections that open after the grant, and
+	 * every request of api() and php() opens its own. Needs BFR_TEST_MYSQL_* for an account that
+	 * may grant.
+	 *
+	 * @template T
+	 * @param \Closure(): T $work Work.
+	 * @return T What the work returns.
+	 */
+	public static function with_process_privilege( \Closure $work ): mixed {
+		$admin = MysqliConnection::connect();
+		Assert::assertNotNull( $admin, 'This test needs BFR_TEST_MYSQL_* for an account that may grant PROCESS to the site.' );
+		$account = MysqliConnection::environment( 'BFR_DB_USER', 'bfr_site' );
+		$granted = [];
+		try {
+			foreach ( [ 'localhost', '%' ] as $host ) {
+				$holds = $admin->rows( "SELECT Process_priv FROM mysql.user WHERE User = '" . $admin->mysqli->real_escape_string( $account ) . "' AND Host = '" . $host . "'" );
+				if ( [] !== $holds && 'Y' !== $holds[0]['Process_priv'] ) {
+					$grantee = "'" . $admin->mysqli->real_escape_string( $account ) . "'@'" . $host . "'";
+					$admin->execute( 'GRANT PROCESS ON *.* TO ' . $grantee );
+					$granted[] = $grantee;
+				}
+			}
+			return $work();
+		} finally {
+			foreach ( $granted as $grantee ) {
+				$admin->execute( 'REVOKE PROCESS ON *.* FROM ' . $grantee );
+			}
 		}
 	}
 }

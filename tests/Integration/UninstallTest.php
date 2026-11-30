@@ -94,12 +94,137 @@ final class UninstallTest extends TestCase {
 			mkdir( TestSite::private_dir() . '/jobs/' . $unreadable, 0700 );
 			file_put_contents( TestSite::private_dir() . '/jobs/' . $unreadable . '/job.json', '{' );
 			self::assertSame( 'refused: Backups for restic cannot be deleted yet: this version cannot read the stored job ' . $unreadable . '. A newer version of the plugin may have written it: install that version, let it finish the job&#039;s cleanup, then retry deletion. If no version reads it, its document is damaged: once the job cannot be running any more, move its folder out of jobs/ in the private working directory, keep that copy, then retry deletion.', $delete() );
+			// The Plugins page deletes by AJAX and shows the answer as text, which it escapes itself.
+			// Before, the answer was escaped as well, and the page showed "the job&#039;s cleanup".
+			$by_ajax = TestSite::last_line(
+				TestSite::php(
+					'
+					require_once ABSPATH . "wp-admin/includes/plugin.php";
+					add_filter( "wp_doing_ajax", "__return_true" );
+					add_filter( "wp_die_ajax_handler", static fn () => static function ( $message ) {
+						throw new RuntimeException( "refused: " . ( is_string( $message ) ? $message : "" ) );
+					} );
+					try {
+						uninstall_plugin( $arguments[0] );
+						echo "\nreturned";
+					} catch ( RuntimeException $e ) {
+						echo "\n", $e->getMessage();
+					}
+					',
+					[ TestSite::PLUGIN ]
+				)
+			);
+			self::assertSame( 'refused: Backups for restic cannot be deleted yet: this version cannot read the stored job ' . $unreadable . ". A newer version of the plugin may have written it: install that version, let it finish the job's cleanup, then retry deletion. If no version reads it, its document is damaged: once the job cannot be running any more, move its folder out of jobs/ in the private working directory, keep that copy, then retry deletion.", $by_ajax );
 			self::assertSame( $stored, self::stored(), 'Options, transients and cron events stay.' );
+			// WP-CLI prints the answer as text: its wp_die() handler strips tags and decodes double
+			// quotes, not apostrophes. Before, `wp plugin uninstall` printed "the job&#039;s cleanup".
+			// Without deleting the files, in case the uninstall went on.
+			$deactivated          = true;
+			[ $status, $printed ] = TestSite::wp( [ 'plugin', 'uninstall', 'backups-for-restic', '--deactivate', '--skip-delete' ] );
+			self::assertSame( 1, $status, $printed );
+			self::assertStringContainsString( 'Error: Backups for restic cannot be deleted yet: this version cannot read the stored job ' . $unreadable . ". A newer version of the plugin may have written it: install that version, let it finish the job's cleanup, then retry deletion.", $printed );
+			self::assertStringNotContainsString( '&#039;', $printed );
 		} finally {
 			chmod( $folder, 0700 );
 			foreach ( [ $inaccessible, $unreadable ] as $id ) {
 				TempDir::remove( TestSite::private_dir() . '/jobs/' . $id );
 			}
+			if ( $deactivated ?? false ) {
+				[ $status, $printed ] = TestSite::wp( [ 'plugin', 'activate', 'backups-for-restic' ] );
+				self::assertSame( 0, $status, $printed );
+			}
+		}
+	}
+
+	public function test_deleting_the_plugin_beside_a_cleanup_record_that_cannot_be_read_says_what_the_warning_says(): void {
+		// Newer than every other job of the site, so that the uninstall meets it first: a binding
+		// of the site's own server whose cursor is past its count, as after a change outside the
+		// plugin, which the cleanup refuses as a record that cannot go on.
+		$id = '20361126T150000Z-0c3003';
+		TestSite::database_binding( $id, false, [ 'database_cleanup' => 3 ] );
+		try {
+			// By AJAX, as the Plugins page deletes, whose answer is the plain text.
+			$refusal = TestSite::last_line(
+				TestSite::php(
+					'
+					require_once ABSPATH . "wp-admin/includes/plugin.php";
+					add_filter( "wp_doing_ajax", "__return_true" );
+					add_filter( "wp_die_ajax_handler", static fn () => static function ( $message ) {
+						throw new RuntimeException( "refused: " . ( is_string( $message ) ? $message : "" ) );
+					} );
+					try {
+						uninstall_plugin( $arguments[0] );
+						echo "\nreturned";
+					} catch ( RuntimeException $e ) {
+						echo "\n", $e->getMessage();
+					}
+					',
+					[ TestSite::PLUGIN ]
+				)
+			);
+			// Before: "the record of the private tables of the database restore … cannot be read",
+			// the text of a binding that cannot be read, also for a record that can be read and no
+			// longer matches its tables.
+			self::assertSame( 'refused: Backups for restic cannot be deleted yet: the record of the cleanup of the private tables of the database restore ' . $id . " cannot be read or no longer matches those tables, so the plugin cannot go on removing them, and once it is deleted no record would name them. If you have an unchanged copy of that job's document, put it back, or if the witness of its exchange, the table whose name ends in _p, _a or _u, was converted to another engine, convert it back to InnoDB, and activate the plugin again: its heartbeat then removes the tables. Otherwise the warnings of that job name them: a database administrator drops by hand only those that exist and that they have verified to be this restore's. Then move the job's folder, which has its ID as its name, out of jobs/ in the private working directory, keep that copy, and retry deletion.", $refusal );
+			$logged = TestSite::last_line(
+				TestSite::php(
+					'
+					$container = new BackupsForRestic\WordPress\Container( WP_PLUGIN_DIR . "/backups-for-restic/backups-for-restic.php" );
+					$job       = $container->jobs()->get( $arguments[0] );
+					$entries   = null === $job ? [] : array_filter( $container->jobs()->log( $job )->read(), static fn ( array $entry ): bool => "database_cleanup_unreadable" === ( $entry["context"]["code"] ?? null ) );
+					echo "\n", json_encode( array_values( array_column( $entries, "message" ) ) );
+					',
+					[ $id ]
+				)
+			);
+			// Before: "its record cannot be read".
+			self::assertSame( [ 'The cleanup of the database restore cannot go on: its record cannot be read or no longer matches its tables.' ], json_decode( $logged, true ) );
+		} finally {
+			TempDir::remove( TestSite::private_dir() . '/jobs/' . $id );
+		}
+	}
+
+	public function test_deleting_the_plugin_beside_a_table_that_a_cleanup_left_says_that_the_mark_may_be_needed_after_a_drop(): void {
+		// Newer than every other job of the site: a job whose cleanup left a table that is in the
+		// site's database, with no binding any more.
+		$id    = '20361126T150000Z-0c3004';
+		$table = '_bfr_r_' . str_repeat( 'd', 32 ) . '_t0';
+		TestSite::php( 'global $wpdb; $wpdb->query( "CREATE TABLE `" . $arguments[0] . "` (id INT PRIMARY KEY) ENGINE=InnoDB" );', [ $table ] );
+		TestSite::database_binding(
+			$id,
+			false,
+			[
+				'database_owner' => null,
+				'database_left'  => [ $table ],
+			],
+			'succeeded'
+		);
+		try {
+			$refusal = TestSite::last_line(
+				TestSite::php(
+					'
+					require_once ABSPATH . "wp-admin/includes/plugin.php";
+					add_filter( "wp_doing_ajax", "__return_true" );
+					add_filter( "wp_die_ajax_handler", static fn () => static function ( $message ) {
+						throw new RuntimeException( "refused: " . ( is_string( $message ) ? $message : "" ) );
+					} );
+					try {
+						uninstall_plugin( $arguments[0] );
+						echo "\nreturned";
+					} catch ( RuntimeException $e ) {
+						echo "\n", $e->getMessage();
+					}
+					',
+					[ TestSite::PLUGIN ]
+				)
+			);
+			self::assertStringStartsWith( 'refused: Backups for restic cannot be deleted yet: private tables that the cleanup of the database restore ' . $id . " left are still in the database, or the site's database account may not see whether they are.", $refusal );
+			// Before, it said to drop them or to mark those that are kept, and with grants on single
+			// tables an administrator who dropped them met the same refusal again.
+			self::assertStringEndsWith( "Drop by hand only those that you have verified to be this restore's copies, and mark the tables there as taken care of if you keep them; where the site's database account may not see them, the mark is needed also after you dropped them. Then retry deletion.", $refusal );
+		} finally {
+			TempDir::remove( TestSite::private_dir() . '/jobs/' . $id );
+			TestSite::php( 'global $wpdb; $wpdb->query( "DROP TABLE IF EXISTS `" . $arguments[0] . "`" );', [ $table ] );
 		}
 	}
 

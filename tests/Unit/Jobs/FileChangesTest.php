@@ -3886,4 +3886,19 @@ final class FileChangesTest extends TestCase {
 		self::assertArrayNotHasKey( 'undo_state', $this->jobs->get( $job->id )?->result ?? [] );
 		self::assertSame( 'applied', $this->changes->undoable()[0]['state'] );
 	}
+
+	public function test_an_apply_that_ended_too_late_for_its_window_to_fit_after_it_is_listed_with_no_end(): void {
+		// An apply whose time of end only a change outside the plugin leaves, so late that the 24
+		// hours of its window no longer fit into an integer after it, with the record of a change.
+		$apply              = new Job( '20260101T000000Z-0a0c01', JobType::Apply, 'manual', $this->clock->seconds );
+		$apply->state       = JobState::Succeeded;
+		$apply->finished_at = PHP_INT_MAX - 60;
+		$apply->data        = [ 'restore' => $this->restore ];
+		$this->jobs->save( $apply );
+		mkdir( $this->jobs->directory( $apply ) . '/undo', 0700 );
+		file_put_contents( $this->jobs->directory( $apply ) . '/undo/attempted', '1' );
+		// Before, the end of its window was a float, which the list may not hold: the page would
+		// show no date for it.
+		self::assertSame( [ [ $apply->id, PHP_INT_MAX ] ], array_map( static fn ( array $listed ): array => [ $listed['job'], $listed['expires'] ], $this->changes->undoable() ) );
+	}
 }

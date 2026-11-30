@@ -566,7 +566,10 @@ final class Staging {
 			$id,
 			is_string( $snapshot ) && 1 === preg_match( '/\A[0-9a-f]{64}\z/', $snapshot ) ? $snapshot : null,
 			$finished,
-			( $finished ?? self::created( $id ) ) + $lifetime,
+			// No end for a time of end so late that the hours do not fit after it, which only a
+			// change of the job document leaves: until 2026-11-28 the sum was a float, and the
+			// TypeError ended the list of stagings and the expiry at that restore.
+			JobStore::later( $finished ?? self::created( $id ), $lifetime ),
 			self::count( $job->result['files'] ?? null ),
 			self::count( $job->result['bytes'] ?? null ),
 			$staging,

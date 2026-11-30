@@ -19,6 +19,10 @@ packages must never be offered a tree that is half gone.
   `restore.staging_expiry_hours` is 24 by default, at least 1 and at most 168. The time
   comes from `finished_at` of the job document. The setting applies to what is already
   staged. What has expired is not listed any more, also before a heartbeat has removed it.
+  A time of end so late that the hours no longer fit into an integer after it, which only a
+  change of the job document leaves, gives no end (`PHP_INT_MAX`, `JobStore::later()`), as
+  does such an end of an apply's undo window for the staging that it keeps; until 2026-11-28
+  the sum was a float, and the TypeError ended the list and the expiry at that restore.
 - **The list is read from the job documents, not from the trees.** Snapshot, number of
   files and bytes are what the job recorded as its result. A request must not depend on
   how much was restored.
