@@ -1146,7 +1146,10 @@ final class DatabaseExchangeRequestTest extends TestCase {
 			} while ( in_array( $document['state'] ?? 'queued', [ 'queued', 'running' ], true ) && time() < $deadline );
 			self::assertSame( 'database_exchange_unadmitted', $document['error']['code'] ?? null );
 			self::assertStringNotContainsString( 'The site is in maintenance', self::messages( $apply ) );
-			self::assertNotSame( [], TestSite::background_loopback(), 'The host dropped the requests that the site sent to itself.' );
+			// A request of the plugin's that the host dropped, not just any line of the record: before,
+			// one that only held sent requests passed as well.
+			$requests = TestSite::background_loopback();
+			self::assertNotSame( [], array_filter( $requests, static fn ( array $request ): bool => 'dropped' === $request[1] && 'plugin' === $request[3] ), 'The host dropped the requests that the site sent to itself. ' . json_encode( $requests ) );
 			// The next review says so, and the tab that confirms the next attempt runs it.
 			[ $next, $control, $plan ] = self::confirm( '/restores/' . $setup['restore'] . '/database/apply', '/restores/' . $setup['restore'] . '/database/plan' );
 			self::assertFalse( $plan['requests_itself'] ?? null, 'The review says that the site does not request itself.' );
