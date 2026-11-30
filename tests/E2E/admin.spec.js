@@ -1472,6 +1472,9 @@ test( 'the mark of the tables that a cleanup left covers what the card showed, a
 		// confirmation again.
 		await expect( entry.locator( '.bfr-left-tables-names code' ) ).toHaveText( [ first, later ] );
 		await expect( entry ).toContainText( 'The private tables that this database restore lists are no longer those that were shown, so nothing was marked.' );
+		// The reason takes the focus, which the old card's button had. Before, it fell to the body.
+		// The card has two status regions: the message and the count of the tables' pages.
+		await expect( entry.getByRole( 'status' ).filter( { hasText: 'The private tables that this database restore lists are no longer those that were shown, so nothing was marked.' } ) ).toBeFocused();
 		await expect( entry.getByRole( 'checkbox', { name: LEFT_CONFIRMATION } ) ).not.toBeChecked();
 		await expect( entry.getByRole( 'button', { name: 'Mark these tables as taken care of' } ) ).toBeDisabled();
 		// The card as it is now is marked.

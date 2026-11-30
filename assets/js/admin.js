@@ -2627,18 +2627,22 @@
 	 * that the tables are taken care of; it names the digest of the entry that the card shows,
 	 * so it covers no table that the card did not show. Where the job names other tables by then,
 	 * it is refused: the page reads the list again, and the card that it builds for the entry as it
-	 * is now says why.
+	 * is now says why, in a message that takes the focus once the card is on the page, since the
+	 * button that had it left with the old card.
 	 *
 	 * @param {Object}              entry    Entry of the list of tables that cleanups left, with its `digest` and the list's `write_allowed`, `write_lacking` and `file_mods_disallowed`.
 	 * @param {() => void}          reloaded Called when the listing ended, or may have: the page reads the lists again.
 	 * @param {Map<string, string>} notes    Texts by job ID for the card that the next reading builds.
+	 * @param {(Element) => void}   noted    Called with the message of a card built with such a text, which the caller focuses once the card is placed.
 	 * @return {Element} Card.
 	 */
-	function leftCard( entry, reloaded, notes ) {
+	function leftCard( entry, reloaded, notes, noted ) {
 		const message = el( 'div', { role: 'status' } );
 		if ( notes.has( entry.job ) ) {
+			message.tabIndex = -1;
 			replace( message, [ notice( 'warning', notes.get( entry.job ), false ) ] );
 			notes.delete( entry.job );
+			noted( message );
 		}
 		const confirmed = el( 'input', { type: 'checkbox' } );
 		const done = button( __( 'Mark these tables as taken care of', 'backups-for-restic' ), function () {
@@ -3060,10 +3064,19 @@
 					...( cards.length || partial.length ? [ foreignIntro, ...partial, ...cards ] : [] ),
 					...( discards.length ? [ discardedHeading, discardedIntro, ...discards ] : [] ),
 				] : [] );
-				const kept = keyedCards( leftCards, ( response.left || [] ).map( ( entry ) => ( { ...entry, ...allowed } ) ), ( entry ) => leftCard( entry, load, leftNotes ) );
+				// The reason of a refused mark, in the card that this reading builds anew.
+				let reason = null;
+				const kept = keyedCards( leftCards, ( response.left || [] ).map( ( entry ) => ( { ...entry, ...allowed } ) ), ( entry ) => leftCard( entry, load, leftNotes, ( message ) => {
+					reason = message;
+				} ) );
 				// A note whose card was not built anew, as its entry did not change, is shown on it already.
 				leftNotes.clear();
 				place( leftHistory, kept.length ? [ leftHeading, leftIntro, ...kept ] : [] );
+				// The focus was on the old card's button, which left with it: the reason takes it, as the
+				// outcome of a discard does (show()). Until 2026-11-30 it fell to the page's body.
+				if ( reason ) {
+					reason.focus();
+				}
 				settle( response );
 				return null;
 			} ).catch( function ( error ) {
