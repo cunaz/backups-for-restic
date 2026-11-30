@@ -95,6 +95,76 @@ final class HttpStreamingTest extends TestCase {
 		}
 	}
 
+	/**
+	 * A range of 16 MiB, the largest group of a restore, goes from the server into the private file
+	 * through either transport of WordPress without memory that grows with it: the transports hand
+	 * a streamed answer to the file in pieces of 1,160 bytes, and the peak of a range of 1 MiB and
+	 * one of 16 MiB differ by less than a block. Read into memory, a range takes three times its
+	 * size there (tests/Support/WordPressResponses.php).
+	 */
+	#[DataProvider( 'transports' )]
+	public function test_downloads_a_range_of_16_mib_into_a_file_with_both_wordpress_transports_without_memory_that_grows_with_it( string $transport ): void {
+		$server = new RestServer( localhost_certificate: true );
+		try {
+			$backend = $server->backend( 'ranges' );
+			$backend->create();
+			$pack = random_bytes( 17 * 1048576 );
+			$name = hash( 'sha256', $pack );
+			$backend->save( ObjectType::Data, $name, $pack );
+			$output = TestSite::php(
+				'
+				$selected = [];
+				add_action( "requests-requests.before_request", static function ( &$url, &$headers, &$data, &$method, &$options ) use ( $arguments, &$selected ) {
+					$options["transport"] = "Curl" === $arguments[2] ? WpOrg\Requests\Transport\Curl::class : WpOrg\Requests\Transport\Fsockopen::class;
+					$options["hooks"]->register( "curl.before_request", static function () use ( &$selected ) { $selected[] = "Curl"; } );
+					$options["hooks"]->register( "fsockopen.before_request", static function () use ( &$selected ) { $selected[] = "Fsockopen"; } );
+				}, 10, 5 );
+				$http = new BackupsForRestic\WordPress\WpHttpClient( 60, $arguments[1] );
+				$backend = new BackupsForRestic\Backend\RestBackend( $http, $arguments[0], "plugin", "rest password" );
+				$directory = sys_get_temp_dir() . "/bfr-http-range-" . bin2hex( random_bytes( 4 ) );
+				mkdir( $directory, 0700 );
+				try {
+					$file = new BackupsForRestic\Engine\RangeFile( $directory . "/pack-range" );
+					$result = [ "grown" => [], "sha256" => [], "mode" => [], "transports" => [] ];
+					foreach ( [ 1048576, 16777216 ] as $length ) {
+						// Once before it is measured, so that the code it runs is compiled.
+						$file->load( $backend, $arguments[3], 4096, $length );
+						gc_mem_caches();
+						$before = memory_get_usage( true );
+						memory_reset_peak_usage();
+						$file->load( $backend, $arguments[3], 4096, $length );
+						$result["grown"][ $length ] = memory_get_peak_usage( true ) - $before;
+						$result["sha256"][ $length ] = hash_file( "sha256", $directory . "/pack-range" );
+						$result["mode"][ $length ] = fileperms( $directory . "/pack-range" ) & 0777;
+					}
+					$file->remove();
+					$result["removed"] = ! file_exists( $directory . "/pack-range" );
+					$result["transports"] = array_values( array_unique( $selected ) );
+					echo "\n", json_encode( $result );
+				} catch ( Throwable $error ) {
+					echo "\n", json_encode( [ "error" => get_class( $error ), "message" => $error->getMessage(), "context" => $error instanceof BackupsForRestic\Exception\PluginException ? $error->context() : [], "transports" => $selected ] );
+				} finally {
+					BackupsForRestic\Storage\Files::remove_tree( $directory );
+				}
+				',
+				[ $server->url( 'ranges', 'localhost' ), $server->certificate, $transport, $name ]
+			);
+			$result = json_decode( TestSite::last_line( $output ), true );
+			self::assertIsArray( $result, $output );
+			self::assertArrayNotHasKey( 'error', $result, $output );
+			self::assertSame( [ $transport ], $result['transports'] ?? null, $output );
+			foreach ( [ 1048576, 16777216 ] as $length ) {
+				self::assertSame( hash( 'sha256', substr( $pack, 4096, $length ) ), $result['sha256'][ $length ] ?? null, 'Exactly the range.' );
+				self::assertSame( 0600, $result['mode'][ $length ] ?? null );
+			}
+			self::assertTrue( $result['removed'] ?? null );
+			self::assertLessThan( 2097152, $result['grown'][16777216] - $result['grown'][1048576], $output );
+			self::assertLessThan( 4194304, $result['grown'][16777216], $output );
+		} finally {
+			$server->stop();
+		}
+	}
+
 	public static function transports(): array {
 		return [ [ 'Curl' ], [ 'Fsockopen' ] ];
 	}

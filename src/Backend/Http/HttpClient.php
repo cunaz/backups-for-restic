@@ -29,8 +29,14 @@ interface HttpClient {
 	 * @param array<string, string> $headers Request headers.
 	 * @param string                $body    Request body.
 	 * @param int                   $limit   Most bytes the caller accepts as response body; 0 for no limit.
-	 *                                       A longer body is cut off after one byte more, so that the
-	 *                                       caller can tell, and the rest is never held in memory.
+	 *                                       A longer body is cut off, and the rest is never held in
+	 *                                       memory or written: after a cap of at least one byte more,
+	 *                                       so that the caller can tell. A client that cannot know
+	 *                                       the framing before the answer arrives sets one cap for
+	 *                                       every answer, with room for the framing of a chunked one
+	 *                                       (WpHttpClient: the limit, a byte, 4 KiB and a 64th of the
+	 *                                       limit), so a body that is not chunked can arrive longer
+	 *                                       than one byte more: callers compare it with their limit.
 	 * @param string|null           $file    Existing private file to truncate and stream into. The
 	 *                                       response body is empty; bytes must not accumulate in memory.
 	 * @return HttpResponse Response, for every HTTP status.

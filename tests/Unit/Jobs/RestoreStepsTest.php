@@ -14,6 +14,7 @@ use BackupsForRestic\Database\Dump\Table;
 use BackupsForRestic\Database\Restore\Connection;
 use BackupsForRestic\Engine\Backup\BackupPlan;
 use BackupsForRestic\Engine\Identity;
+use BackupsForRestic\Engine\RangeFile;
 use BackupsForRestic\Engine\Repository;
 use BackupsForRestic\Exception\FormatException;
 use BackupsForRestic\Exception\InvalidArgument;
@@ -625,7 +626,9 @@ final class RestoreStepsTest extends TestCase {
 		}
 
 		self::assertSame( JobState::Failed, $job->state );
-		self::assertSame( 'staging_write', $job->error?->code, 'The user is told about the disk, not about damage in the repository.' );
+		// The first file that may not grow is the private file of the first group, as its chunks
+		// are no smaller than 512 KiB; a staged file that may not grow is RestoreRunTest's.
+		self::assertSame( RangeFile::WRITE_FAILED, $job->error?->code, 'The user is told about the disk, not about damage in the repository.' );
 		self::assertSame( [], $this->locks() );
 		self::assertDirectoryDoesNotExist( $this->staging( $job ), 'A failed restore leaves no partial tree.' );
 	}

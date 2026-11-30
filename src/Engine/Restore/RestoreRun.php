@@ -14,6 +14,7 @@ use BackupsForRestic\Crypto\Cipher;
 use BackupsForRestic\Engine\Identity;
 use BackupsForRestic\Engine\IndexCache;
 use BackupsForRestic\Engine\Locking;
+use BackupsForRestic\Engine\RangeFile;
 use BackupsForRestic\Engine\Repository;
 use BackupsForRestic\Exception\FormatException;
 use BackupsForRestic\Exception\InvalidArgument;
@@ -52,6 +53,13 @@ final class RestoreRun {
 	 * checkpoints, besides a rounding of every entry.
 	 */
 	private const int RESERVE = 16777216;
+
+	/**
+	 * The private file in the working directory into which a group's range of a pack is
+	 * downloaded (Engine\RangeFile); it holds sealed bytes only and is removed when a request of
+	 * the run ends.
+	 */
+	public const string RANGE_FILE = 'pack-range';
 
 	/**
 	 * Index loaded under the current lease.
@@ -93,6 +101,13 @@ final class RestoreRun {
 	 * @var \Closure(string): (float|false)
 	 */
 	private readonly \Closure $free_space;
+
+	/**
+	 * The private file for the ranges this request downloads, once one is needed.
+	 *
+	 * @var RangeFile|null
+	 */
+	private ?RangeFile $range = null;
 
 	/**
 	 * Creates an instance without contacting the repository.
@@ -203,6 +218,7 @@ final class RestoreRun {
 			}
 			if ( 'complete' === $this->state->phase ) {
 				$this->release();
+				$this->remove_range();
 				return true;
 			}
 			$this->keep_lock( true );
@@ -217,8 +233,15 @@ final class RestoreRun {
 			if ( 'complete' === $this->state->phase ) {
 				$this->release();
 			}
+			$this->remove_range();
 			return 'complete' === $this->state->phase;
 		} catch ( \Throwable $error ) {
+			try {
+				$this->remove_range();
+			} catch ( \Throwable ) {
+				// The failure that ended the request is the one to report; the next request removes the file.
+				$this->range = null;
+			}
 			// Keep the last committed cursors. A failed cleanup can still be retried by pid.
 			try {
 				$this->locking->release( null === $this->state->lock ? null : Id::from_hex( $this->state->lock ) );
@@ -236,32 +259,62 @@ final class RestoreRun {
 
 	/**
 	 * Ends the run and releases even a lock left by a killed acquire/refresh. No index needed.
+	 * The private file of the ranges goes before the lock, so that a release that fails leaves
+	 * no range of sealed bytes behind.
 	 *
-	 * @throws \Throwable Preserves a failed abort checkpoint even if lock cleanup fails too.
+	 * @throws \Throwable A failed abort checkpoint first, even if lock cleanup fails too; then a
+	 *                    release that fails; then a removal of the private file that fails.
 	 */
 	public function abort(): void {
 		Files::verify( $this->state->work );
 		$handle = Files::lock( $this->state->work['path'] );
 		try {
 			$this->reload();
+			$checkpoint = null;
 			try {
 				if ( 'complete' !== $this->state->phase ) {
 					$this->state->phase = 'aborted';
 					Files::persist( $this->state );
 				}
 			} catch ( \Throwable $error ) {
-				try {
-					$this->release();
-				} catch ( \Throwable ) {
-					// Preserve the failed abort checkpoint; ownership cleanup can be retried.
-					throw $error;
-				}
-				throw $error;
+				// Preserve the failed abort checkpoint; ownership cleanup can be retried.
+				$checkpoint = $error;
 			}
-			$this->release();
+			$removal = null;
+			try {
+				RangeFile::discard( $this->state->work['path'] . '/' . self::RANGE_FILE );
+			} catch ( \Throwable $error ) {
+				$removal = $error;
+			}
+			try {
+				$this->release();
+			} catch ( \Throwable $error ) {
+				throw $checkpoint ?? $error;
+			}
+			if ( null !== $checkpoint ) {
+				throw $checkpoint;
+			}
+			if ( null !== $removal ) {
+				throw $removal;
+			}
 		} finally {
 			Files::close( $handle );
 		}
+	}
+
+	/**
+	 * Removes the private file of the ranges this request downloaded, and a file that a killed
+	 * request left in its place.
+	 *
+	 * @throws StorageFailed With the code RangeFile::WRITE_FAILED if it cannot be removed.
+	 */
+	private function remove_range(): void {
+		if ( null !== $this->range ) {
+			$this->range->remove();
+			$this->range = null;
+			return;
+		}
+		RangeFile::discard( $this->state->work['path'] . '/' . self::RANGE_FILE );
 	}
 
 	/**
@@ -736,16 +789,24 @@ final class RestoreRun {
 			}
 			Files::rewind( $handle, $cursor['written'] );
 			if ( $cursor['blob'] < count( $content ) ) {
-				foreach ( BlobBatch::read( $this->repository, $this->current_index(), $content, $cursor['blob'] ) as $number => $plain ) {
-					$this->keep_lock();
-					if ( strlen( $plain ) > $node->size - $cursor['written'] ) {
-						throw new FormatException( 'Restored bytes exceed the snapshot file size.' );
-					}
-					Files::write( $handle, $plain );
-					$cursor['written'] += strlen( $plain );
-					$cursor['blob']     = $number + 1;
-					$this->throttle?->pause();
-				}
+				// Each blob is let go once it is written, before the next one is opened.
+				BlobBatch::read(
+					$this->repository,
+					$this->current_index(),
+					$content,
+					$cursor['blob'],
+					function ( int $number, string $plain ) use ( $handle, $node, &$cursor ): void {
+						$this->keep_lock();
+						if ( strlen( $plain ) > $node->size - $cursor['written'] ) {
+							throw new FormatException( 'Restored bytes exceed the snapshot file size.' );
+						}
+						Files::write( $handle, $plain );
+						$cursor['written'] += strlen( $plain );
+						$cursor['blob']     = $number + 1;
+						$this->throttle?->pause();
+					},
+					$this->range ??= new RangeFile( $this->state->work['path'] . '/' . self::RANGE_FILE, $this->free_space )
+				);
 			}
 			Files::flush( $handle );
 		} finally {

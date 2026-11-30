@@ -139,5 +139,10 @@ final class DatabaseMessagesTest extends TestCase {
 		// The list of discarded bindings and the end of a listing answer it too: it claims no discard.
 		self::assertStringNotContainsString( 'discarded.', self::text( 'database_discard_storage' ) );
 		self::assertStringContainsString( 'show what is recorded', self::text( 'database_discard_storage' ) );
+		// A discard, or its record, that met another request at work on the plugin's jobs.
+		foreach ( [ 'database_discard_busy', 'database_discarded_busy' ] as $code ) {
+			self::assertNotSame( $general, Messages::job_error( $code ), $code . ' has a text of its own.' );
+			self::assertStringContainsString( 'Another request is working on the jobs of the plugin right now', self::text( $code ) );
+		}
 	}
 }

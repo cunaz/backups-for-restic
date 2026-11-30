@@ -95,4 +95,21 @@ interface Backend {
 	 * @throws StorageFailed If the file cannot be written.
 	 */
 	public function list_to_file( ObjectType $type, string $file ): void;
+
+	/**
+	 * Downloads a byte range of an object into a private file without holding it in memory.
+	 * The file is emptied first, also before an attempt that is retried, and holds exactly the
+	 * bytes asked for when the call returns. When the call fails, what the file holds is not to
+	 * be read.
+	 *
+	 * @param ObjectType $type   Object type.
+	 * @param string     $name   Object name.
+	 * @param int        $offset First byte.
+	 * @param int        $length Number of bytes, at least one.
+	 * @param string     $file   Existing file in the private working directory.
+	 * @throws NotFound If the object does not exist.
+	 * @throws BackendException If the request fails, or the answer is not exactly the range asked for.
+	 * @throws StorageFailed If the file cannot be written.
+	 */
+	public function load_to_file( ObjectType $type, string $name, int $offset, int $length, string $file ): void;
 }

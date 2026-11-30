@@ -246,6 +246,10 @@ final class Messages {
 				'message' => __( 'PHP has too little memory available for this job.', 'backups-for-restic' ),
 				'hint'    => __( 'WordPress, other plugins, the repository index and working buffers share PHP\'s memory limit. Ask your host to increase memory_limit. This can also happen with an empty repository when other code already uses most of the allowance.', 'backups-for-restic' ),
 			],
+			'restore_blob_memory'            => [
+				'message' => __( 'PHP has too little memory left to restore the next part of a file.', 'backups-for-restic' ),
+				'hint'    => __( 'A file is restored in parts of up to 8 MiB, which are downloaded into a private file and opened one at a time. Opening a part takes about three times its size; a compressed part takes, while it is decompressed, twice its decoded size and 2 MiB that the decompressor keeps free, and three times its decoded size with version 0.15 of PHP\'s zstd extension. PHP takes memory in blocks of 2 MiB, so even a part of a few kilobytes can need a block, and a compressed one about 4 MiB, and the restore keeps one more block free for what PHP and other code take meanwhile. WordPress, the other plugins and the repository index share PHP\'s memory limit. Raise the memory limit for WordPress (WP_MAX_MEMORY_LIMIT) or ask your host to increase memory_limit, then start the restore again. You can also restore the snapshot with restic on another computer.', 'backups-for-restic' ),
+			],
 			'decompression_limit'            => [
 				'message' => __( 'A repository object is too large for PHP to decompress safely.', 'backups-for-restic' ),
 				'hint'    => __( 'For a trusted repository, ask your host to increase the PHP memory limit. You can also use restic on another computer to verify the repository and restore the snapshot.', 'backups-for-restic' ),
@@ -289,6 +293,10 @@ final class Messages {
 			'staging_write'                  => [
 				'message' => __( 'The restore could not write its files to the working directory.', 'backups-for-restic' ),
 				'hint'    => __( 'The disk may be full or the account over its quota, or PHP may not write there. Check the free disk space and the quota with your host and the working directory on the Environment tab, then start the restore again.', 'backups-for-restic' ),
+			],
+			'download_write'                 => [
+				'message' => __( 'The data downloaded from the repository could not be written to the plugin\'s private working directory, read back from it, or removed from it.', 'backups-for-restic' ),
+				'hint'    => __( 'A restore and a check download each part of a pack into a private file in the working directory before they read it: up to 16 MiB at a time for a restore, about 8 MiB for a check, or one blob of up to 64 MiB where a blob is larger. Before each download the plugin asks for a little more than twice that of free space there, because an answer that the server sends in chunks is decoded into a second copy for a moment. The disk may be full or the account over its quota, or PHP may not write, read or delete there. Check the free disk space and the quota with your host and the working directory on the Environment tab, then start the job again.', 'backups-for-restic' ),
 			],
 			'restore_path_missing'           => [
 				'message' => __( 'A selected file or directory does not exist in this snapshot.', 'backups-for-restic' ),
@@ -927,6 +935,7 @@ final class Messages {
 			'pack_header'             => __( 'The header of a pack does not match the index.', 'backups-for-restic' ),
 			'blob_corrupt'            => __( 'Stored data failed its integrity check.', 'backups-for-restic' ),
 			'compressed_unverified'   => __( 'Compressed data could not be verified without the zstd PHP extension.', 'backups-for-restic' ),
+			'pack_memory'             => __( 'Some blobs of a sampled pack could not be verified in the memory that PHP has left. The pack matches its name, but those blobs may still be damaged. Raise PHP\'s memory limit and check again, or verify them with "restic check --read-data" on another computer.', 'backups-for-restic' ),
 			default                   => __( 'The check found a problem.', 'backups-for-restic' ),
 		};
 	}

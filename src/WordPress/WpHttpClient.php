@@ -161,7 +161,7 @@ final class WpHttpClient implements HttpClient {
 		}
 		if ( null !== $file ) {
 			if ( null === $audit ) {
-				BackendException::raise( 'The HTTP adapter did not stream the listing to its working file.' );
+				BackendException::raise( 'The HTTP adapter did not stream the answer to its working file.' );
 			}
 			$audit->verify( $file );
 			if ( $chunked ) {
