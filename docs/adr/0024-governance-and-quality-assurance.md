@@ -160,3 +160,8 @@ can operate.
   80.69 % of its mutants and 84.59 % of the covered ones, not the 81.58 % to 81.86 % and 85.52 %
   to 85.81 % that CI reported, and the floors of 80 % and 84 % stay, now below what the tests
   kill instead of below an upper bound.
+- 2026-11-30: tests against the mutants that escaped the file restore gate in the code that
+  changes live files, with `main` at `50269dd`, raised what that gate kills from 79.42 % of its
+  mutants and 83.18 % of the covered ones to 89.01 % and 91.13 %, the covered ones above this
+  decision's 90 %, and its floors from 77 % and 81 % to 89 % and 91 %
+  ([development guide](../04-development-and-quality.md) §5.6).
