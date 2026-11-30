@@ -439,6 +439,12 @@ All notable changes are documented here. The format follows
   said that the repository contained data that the plugin could not read.
 
 ### Fixed
+- An entry whose staged files went away while an undo or its review ran is kept with the reason
+  `staging_unavailable` ("Staging is unavailable"). Before, it was kept with
+  `destination_changed` ("The site now maps this snapshot path to another live path"), although
+  the site still mapped its snapshot path to the same live path: every entry of a job names its
+  snapshot path, and the check took the refusal of a staging that is gone, which names no
+  destination, for a path that the site maps to none. The entry stayed as it was either way.
 - The check that an apply reviewed in the background makes before maintenance counts the space
   of each entry once when its job document no longer says how far the check went, or says that
   it is at the first entry. It begins again with the first entry, and before, it added the
