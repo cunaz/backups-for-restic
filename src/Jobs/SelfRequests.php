@@ -131,8 +131,12 @@ final readonly class SelfRequests {
 	 * Records that the request that the plugin was to send now was not sent: the filter pointed it
 	 * away from this site's wp-cron.php, or WordPress answered with an error. It will not arrive, so
 	 * it is recorded as one that went missing, and its key no longer counts, in whichever record
-	 * holds it; a review's probe that was not sent leaves no note that the review asked, so that
-	 * the next review may ask again.
+	 * holds it. A request that the plugin could not even send is the plainest sign that the site
+	 * does not reach itself now: the site counts as one that does not request itself until a request
+	 * of the plugin's arrives again (a chained tick of any job, for one), and a review sends no
+	 * probe meanwhile (Cron::ask()). A review's probe that was not sent is no exception, and leaves
+	 * no note that the review asked, so that nothing but the record of the miss holds the next
+	 * review back.
 	 *
 	 * @param string|null $key Its key, or null where it never had one that was remembered.
 	 * @param float       $now Unix time.

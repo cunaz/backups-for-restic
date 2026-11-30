@@ -423,16 +423,22 @@ final class SelfRequestsTest extends TestCase {
 
 	public function test_a_probe_that_was_not_sent_goes_missing_and_leaves_no_note_that_a_review_asked(): void {
 		// The filter pointed the probe away from this site's wp-cron.php, or WordPress answered with
-		// an error: it went missing as any request of the plugin's, and the review leaves no note
-		// that it asked, so that the next one may.
+		// an error: it went missing as every request of the plugin's that could not be sent, so the
+		// site counts as one that does not request itself, which keeps the next review from sending
+		// a probe, until a request of the plugin's arrives again. No note that a review asked holds
+		// anything back besides.
 		$store  = new \ArrayObject();
 		$record = self::record( $store );
-		$probe  = '1795979650.4000000000000000000000';
+		$probe  = SelfRequests::probe_key( 1000.0 );
 		$record->asked( 1000.0 );
 		$record->probe( $probe, 1000.0 );
 		$record->unsent( $probe, 1000.5 );
 		self::assertSame( [ SelfRequests::MISSED => '1000.500000' ], $store->getArrayCopy() );
 		self::assertTrue( $record->may_ask( 1001.0 ) );
+		self::assertFalse( $record->requests_itself( 0.0 ), 'The site does not request itself, as far as is known.' );
+		$record->sent( self::KEY );
+		self::assertTrue( $record->arrived( self::KEY, 1002.0 ) );
+		self::assertTrue( $record->requests_itself( 0.0 ), 'An arrival ends it.' );
 	}
 
 	public function test_an_entrys_request_that_was_not_sent_goes_missing_and_leaves_no_record_of_its_own(): void {

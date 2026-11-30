@@ -618,7 +618,9 @@ final class Cron {
 	 * the last probe (SelfRequests::asked(), noted before the probe goes), unless a request of the
 	 * plugin's arrived since: on a host that drops such requests only the first review of the hour
 	 * waits for one. A probe that is not sent counts as a request that did not come, as every
-	 * request of the plugin's, and leaves no note.
+	 * request of the plugin's that could not be sent: the site counts as one that does not request
+	 * itself, and the reviews send no probe, until a request of the plugin's arrives again
+	 * (SelfRequests::unsent()); it leaves no note that a review asked.
 	 *
 	 * @param Container $container Services.
 	 * @return string|null The key of the probe that it sent, or null where it sent none.
