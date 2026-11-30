@@ -260,8 +260,11 @@ All notable changes are documented here. The format follows
   up. The plugin's requests to the site itself go through WordPress's `cron_request` filter, so
   that they take the route that a filter gives WordPress's spawn, such as the credentials of HTTP
   authentication; a request that the filter points away from the site's `wp-cron.php` is not
-  sent. The entry into maintenance asks once whether the site requests itself, and where the
-  request that it counted on could not be sent, the site leaves maintenance at once. Any other tick, such as a cron
+  sent. A request counts from the moment at which it began, whenever the plugin notes it. The
+  entry into maintenance asks once whether the site requests itself, saves the key of the request
+  that it sends with the job before the request goes, so that a tick that dies after the sending
+  is counted and tried again, and where that request could not be sent, the site leaves
+  maintenance at once. Any other tick, such as a cron
   service's request to a site that does not request itself while the tab is closed, leaves the
   site up: the job waits, says what for, and stops with `database_exchange_unadmitted` after 15
   minutes, after which the next review says that the site does not request itself. Where the
@@ -269,7 +272,9 @@ All notable changes are documented here. The format follows
   to stay open until the exchange has run, or that `wp backups-for-restic tick --until-idle` has
   to run at a terminal and `wp backups-for-restic tick` again when it says so, and the tab with
   the job's token says so while the job runs, until the site is known to request itself; where
-  nothing is known, the review sends a request to the site itself first. A database marker stops
+  nothing is known, an applicable review sends a request to the site itself, and where none
+  comes, the reviews of the next hour send none and WordPress's lock of WP-Cron is released at
+  once. A database marker stops
   holding the site a minute after its last renewal; the request that runs the exchange renews it,
   every second while it waits for earlier requests, once more before it accepts a quiet interval
   and under the write barrier before the RENAME, each time in one step with a look that answers
@@ -278,7 +283,9 @@ All notable changes are documented here. The format follows
   boots after it waits for the write barrier and reads the restored generation, since no exchange
   runs where a persistent object cache is in use. Where the marker lapsed while that request was
   held up, or the request stopped in its attempt, or came and began none, the site leaves
-  maintenance without the exchange and the job tries again (`database_exchange_lapsed`); where no
+  maintenance without the exchange and the job tries again (`database_exchange_lapsed`); so does a
+  request that finds an attempt begun in its maintenance, which is the only attempt of it, and one
+  that cannot read the job when it is to renew the marker; where no
   request comes, the next tick leaves maintenance and stops the job before it changes a table. While a database apply or
   undo waits for its exchange, another job is refused with a text that names it and what it
   waits for, not as if a backup were running. The maintenance gate decides when WordPress boots a
@@ -549,7 +556,10 @@ All notable changes are documented here. The format follows
   such as `database_binding_unasked`, keeps them. A staged dump that names a table or view that
   the plugin does not restore (`database_restore_name`) is answered with that name, escaped, and
   with what changed since the rehearsal; before, its texts said that the job log named the
-  table, which a review does not have.
+  table, which a review does not have. So is a failure of the review that a confirmation without
+  a review's digest and token makes to say what is the case, and one of the request that a review
+  sends to the site itself, which reads the jobs; before, both got the code of the failure's
+  class, `repository_damaged` or `environment`.
 - A time in a job document so late that a span no longer fits into an integer after it, which
   only a change outside the plugin leaves, gives no end wherever the plugin adds a span to it:
   the end of a staging, of an apply's undo window in what keeps its staging and in the list of
