@@ -551,18 +551,21 @@ What the steps leave open, and why it is harmless or accepted:
 - The claim of a probe by the removal of its record does not look at the key
   (`SelfRequests::probed()`). Between two requests that both read probe A's record, a review that
   passed its look before the first of them counted can write probe B's, and the second request's
-  removal then takes B's record and counts A's request again. It needs three parties in the same
-  milliseconds; two requests with a probe's key come only from a duplicate or from one who knows
-  the key. It costs that the second request counts, with a key that docs/03 already lets count
-  once within its minute for one who knows it, and that probe B is lost, so that its review learns
-  nothing. A record under a name per key would close it, and would leave uninstall with names that
-  it cannot list.
+  removal then takes B's record and counts A's request again. It needs three parties whose steps
+  overlap: the second request stands between its reading of the record and its removal, a moment,
+  and as long as the request is held up there, while the first counts and the review writes; two
+  requests with a probe's key come only from a duplicate or from one who knows the key. It costs
+  that the second request counts by its own start, which the minute of probe A's sending still
+  bounds, with a key that docs/03 already lets count once within that minute for one who knows it;
+  and that probe B's record is gone, so that B's own request counts for nothing and B's review can
+  take the arrival that the second request wrote for its answer. A record under a name per key
+  would close it, and would leave uninstall with names that it cannot list.
 - The record of the last arrival moves forward by a look and then a write
-  (`SelfRequests::forward()`), and a transient has no step that does both: two notes in the same
-  moment can both find the record older than their own request, and the one that writes last
-  stays, which can be the earlier arrival. Its window is the overlap of two notes, and its cost is
-  on the safe side: a job that needed the later arrival waits for a driver or for the next
-  arrival.
+  (`SelfRequests::forward()`), and a transient has no step that does both: two notes that
+  overlap, each between its look and its write, can both find the record older than their own
+  request, and the one that writes last stays, which can be the earlier arrival. That stretch is
+  a moment, and as long as a request is held up in it. Its cost is on the safe side: a job that
+  needed the later arrival waits for a driver or for the next arrival.
 
 What it costs, on the local test site, PHP's built-in server, WordPress 7.1.5 and MySQL 8.4.11,
 from the publication of the marker to the end of the exchange (the job's log says how long, in
