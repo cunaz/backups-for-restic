@@ -777,6 +777,13 @@ final class MemoryBudgetTest extends TestCase {
 		self::assertSame( self::BLOCK, memory_get_usage( true ) - $since['reserved'], 'Asking took no block.' );
 		$tight = new MemoryBudget( memory_get_usage( true ) + self::BLOCK - 1 );
 		self::assertSame( 0, $tight->kept( $since ), 'Less than a block below the limit: PHP may have to take one when it is asked.' );
+		$exact = new MemoryBudget( memory_get_usage( true ) + self::BLOCK );
+		self::assertSame( self::BLOCK, $exact->kept( $since ), 'A block below the limit is enough.' );
+		// The memory in use grown by a block to the byte: the copy is made first, then the figure.
+		$grown         = $since;
+		$grown['used'] = 0;
+		$grown['used'] = memory_get_usage() - self::BLOCK;
+		self::assertSame( 0, $budget->kept( $grown ), 'Memory in use grown by exactly a block: other code may hold it.' );
 		$held = str_repeat( 'h', 2 * self::MIB );
 		self::assertSame( 0, $budget->kept( $since ), 'Memory in use grew by a block: other code holds it.' );
 		self::assertSame( strlen( $rest ), self::filling( 495 ) );
