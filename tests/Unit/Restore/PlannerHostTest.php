@@ -138,5 +138,8 @@ final class PlannerHostTest extends TestCase {
 		}
 		$GLOBALS['backups_for_restic_test_host'] = $host;
 		require_once dirname( __DIR__, 2 ) . '/Fixtures/restore-host.php';
+		// Infection ends a mutant's PHPUnit process at its timeout, but not this process of the
+		// test's own: a loop that a mutant makes endless ends here after 10 s of CPU time.
+		set_time_limit( 10 );
 	}
 }

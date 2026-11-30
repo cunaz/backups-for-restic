@@ -1064,11 +1064,12 @@ All notable changes are documented here. The format follows
   90 % it was meant to hold. With the planner tests that this release adds it kills 97.08 %,
   and 96.82 % counting code that no test reaches. The gates
   added in this release reported 98 % covered for file restore, 100 % for the apply jobs and
-  99.87 % for ZIP downloads; they kill 81.84 %, 83.58 % and 84.98 %, and the database gate
-  about 86 %, which varies between runs. The tests of a mutant now run with PHP's own wrapper,
-  a canary fails a gate whose mutant processes cannot write durably, and the floors are the
-  measured scores. Section 5.6 of `docs/04-development-and-quality.md` lists the escaped
-  mutants by class.
+  99.87 % for ZIP downloads; they killed 81.84 %, 83.58 % and 84.98 %, and the database gate
+  about 86 %, which varies between runs. With the tests that this release adds for the code that
+  changes live files, file restore kills 91.13 %, and 89.04 % counting code that no test
+  reaches. The tests of a mutant now run with PHP's own wrapper, a canary fails a gate whose
+  mutant processes cannot write durably, and the floors are the measured scores. Section 5.6 of
+  `docs/04-development-and-quality.md` lists the escaped mutants by class.
 - The database mutation gate counted mutants as killed that its tests did not kill. Its
   processes shared one database server, and the tests of the database exchange, which look at
   the whole server, could fail through what another process did there; on a slow runner its
