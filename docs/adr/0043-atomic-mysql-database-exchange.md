@@ -1568,12 +1568,13 @@ What remains: since 2026-11-27 the exchange runs only in a request that WordPres
 its maintenance, which loads only this plugin, so no request that holds the plugins of the
 other generation goes on after it; what must-use plugins, drop-ins and `wp-config.php` do in
 that request is not bounded (see "The request that runs the exchange"). A copy of this plugin
-that a list names stays inactive; one whose main file is renamed and whose folder is not on the
-site at the review is not recognised, and starts if its folder is put there with that header
-after the exchange. Nothing tells such an entry from another plugin's, so docs/06 tells the
-operator to remove it from the restored list before the folder goes back: WordPress's Plugins
-screen removes an active plugin whose file is missing, and says so. Another plugin whose header
-declares this plugin's text domain, an add-on
+that a list names stays inactive; one whose main file is renamed and is not on the site at the
+review, with or without its folder (the check looks at the main file), is not recognised, and
+starts beside this one once that file is put back with this plugin's header after the exchange,
+or after its undo, which brings the earlier list back. Nothing tells such an entry from another
+plugin's, so docs/06 tells the operator to remove it from the restored list before the file goes
+back: WordPress's Plugins screen removes an active plugin whose file is missing, and says so.
+Another plugin whose header declares this plugin's text domain, an add-on
 for example, is listed as a copy and stays out of the live list as well. A plugin that the
 backup starts and that takes a capability away from the administrator afterwards is not seen
 by the review.
