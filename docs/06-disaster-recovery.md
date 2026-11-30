@@ -562,8 +562,10 @@ before it changes the live tables, and the next review says that the site does n
 itself. If the request that the plugin brings does not come, as when the browser is closed in
 that moment on a site that cannot request itself, the site leaves maintenance after a minute and
 the restore stops before it changes the live tables, with a message that says what to do. If the
-request that runs the exchange stops, or is held up for longer than that minute, the site leaves
-maintenance without the exchange and the restore tries again by itself. It does so too where the
+request that runs the exchange stops before MySQL committed the exchange, or is held up for longer
+than that minute, the site leaves maintenance without the exchange and the restore tries again by
+itself; one that stopped after the commit and before the job recorded it is recognised by the next
+tick, which completes the restore without a second exchange. It tries again too where the
 request that put the site into maintenance dies after it sent the one that runs the exchange, and
 a request that finds that an earlier one began the exchange in that maintenance and stopped ends
 that maintenance rather than beginning another attempt in it.
