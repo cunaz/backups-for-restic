@@ -472,9 +472,11 @@ All notable changes are documented here. The format follows
   check the pack. The header is read value by value, as a header sent twice arrives with its
   values joined by commas, and one value in the form of RFC 9110 that names other bytes refuses
   the answer; a value in no such form tells nothing, and the answer is judged by its length as
-  before. A request for the rest of an object from an offset takes only a partial answer whose
-  value names the rest: a 200 is the whole object there (no part of the plugin asks for such a
-  rest today). Nothing else changed for answers that the version before read: an answer that names
+  before. A request for the rest of an object from an offset takes only a partial answer, a 200
+  being the whole object there, and a value there names an interval that does not end before it
+  starts, as long as the body, and ending at the object's last byte where it gives the object's
+  length (no part of the plugin asks for such a rest today). Nothing else changed for answers
+  that the version before read: an answer that names
   the part asked for, in any case and form of the RFC, one without the header, and a 200 that holds
   exactly the part are read as before. An answer that names the part asked for and holds other
   bytes is still told when a restore opens its blobs, and by a check also by the pack's hash.

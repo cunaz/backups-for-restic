@@ -386,6 +386,48 @@ final class RestBackendTest extends TestCase {
 	}
 
 	/**
+	 * The rows of the fifth review's table that the cases above do not name, for a range with a
+	 * length: a partial answer without the header and a 200 that names the range are judged by
+	 * their length and read; a range that goes past the object's end, which the server answers
+	 * with the bytes up to the end and says so, is refused as another part; and an answer that
+	 * names the range but holds other bytes is read: the header cannot tell it, a restore tells
+	 * it when it opens the blobs and a check by the pack's hash.
+	 */
+	public function test_the_rows_of_the_review_table_for_a_range_with_a_length(): void {
+		$bytes = random_bytes( 100 );
+		$read  = [
+			'into a file' => $bytes,
+			'into memory' => $bytes,
+		];
+		self::assertSame( $read, $this->both_ways( new HttpResponse( 206, [], $bytes ) ), 'A partial answer without the header.' );
+		self::assertSame( $read, $this->both_ways( new HttpResponse( 200, [ 'content-range' => 'bytes 4096-4195/20000' ], $bytes ) ), 'A 200 that names the range.' );
+		$other = random_bytes( 100 );
+		self::assertSame(
+			[
+				'into a file' => $other,
+				'into memory' => $other,
+			],
+			$this->both_ways( new HttpResponse( 206, [ 'content-range' => 'bytes 4096-4195/20000' ], $other ) ),
+			'The range named, other bytes: read here, told when the blobs are opened.'
+		);
+		$refused = [
+			'The server returned another part of the object than was requested.',
+			[
+				'expected' => 'bytes 4096-4195',
+				'received' => 'bytes 4096-4149/4150',
+			],
+		];
+		self::assertSame(
+			[
+				'into a file' => $refused,
+				'into memory' => $refused,
+			],
+			$this->both_ways( new HttpResponse( 206, [ 'content-range' => 'bytes 4096-4149/4150' ], substr( $bytes, 0, 54 ) ) ),
+			'A range beyond the end of the object, cut there by the server.'
+		);
+	}
+
+	/**
 	 * For the rest of an object from an offset no length tells what the answer holds: only a
 	 * partial answer (206) is one, a 200 is the whole object, and a value of Content-Range names an
 	 * interval that does not end before it starts, as long as the body, and that, where it gives
