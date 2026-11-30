@@ -10,16 +10,18 @@ use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use PHPUnit\Framework\TestCase;
 
 /**
- * The identity that writes the replacements, ApplyPlan::process(), on hosts that the test machine
- * is not: one that disables one of the POSIX functions it asks, and a PHP that runs as root. The
- * review refuses a replacement that the apply could not finish with that identity (ADR 0041).
+ * The planner on hosts that the test machine is not. The identity that writes the replacements,
+ * ApplyPlan::process(), on a host that disables one of the POSIX functions it asks and on a PHP
+ * that runs as root: the review refuses a replacement that the apply could not finish with that
+ * identity (ADR 0041). And the comparison of names with protected locations where the intl
+ * extension cannot fold them as a case-insensitive file system does.
  *
  * Each test runs in a process of its own, which stands in for those functions as the classes of
- * BackupsForRestic\Restore call them (tests/Fixtures/posix-host.php). PlannerPolicyTest checks the
- * first kind of host with PHP's own disable_functions, in a child process that loads the classes
- * from disk.
+ * BackupsForRestic\Restore call them (tests/Fixtures/restore-host.php). PlannerPolicyTest checks
+ * the first kind of host with PHP's own disable_functions, in a child process that loads the
+ * classes from disk.
  */
-final class PlannerIdentityTest extends TestCase {
+final class PlannerHostTest extends TestCase {
 
 	/**
 	 * @return iterable<string, array{string}>
@@ -34,7 +36,7 @@ final class PlannerIdentityTest extends TestCase {
 	#[DataProvider( 'posix_functions' )]
 	public function test_a_host_that_disables_one_of_the_posix_functions_gives_the_review_no_identity( string $disabled ): void {
 		self::host( [ 'disabled' => [ $disabled ] ] );
-		$root = TempDir::create( 'planner-identity' );
+		$root = TempDir::create( 'planner-host' );
 		try {
 			self::assertFalse( ApplyPlan::process() );
 			self::assertFalse( ApplyPlan::process( $root ) );
@@ -53,7 +55,7 @@ final class PlannerIdentityTest extends TestCase {
 	#[RunInSeparateProcess]
 	public function test_a_php_that_runs_as_root_may_give_a_replacement_any_group(): void {
 		self::host( [ 'euid' => 0 ] );
-		$root = TempDir::create( 'planner-identity' );
+		$root = TempDir::create( 'planner-host' );
 		try {
 			$any = [
 				'uid'    => 0,
@@ -74,16 +76,40 @@ final class PlannerIdentityTest extends TestCase {
 		}
 	}
 
+	#[RunInSeparateProcess]
+	public function test_a_php_whose_intl_cannot_casefold_compares_protected_names_as_without_intl(): void {
+		if ( ! class_exists( \Normalizer::class ) ) {
+			self::markTestSkipped( 'The intl extension is not loaded.' );
+		}
+		// intl defines NFKC_Casefold only when it was built with ICU 56 or later.
+		self::host( [ 'undefined' => [ 'Normalizer::FORM_KC_CF' ] ] );
+		$root = TempDir::create( 'planner-host' );
+		try {
+			mkdir( $root . '/live' );
+			mkdir( $root . '/stage' . $root . '/live', 0700, true );
+			// A plan that finds out itself whether to normalize names, as the container's does.
+			$plan = new ApplyPlan( [ $root . '/live' ], [ $root . "/live/priv\u{00E9}" ] );
+			// A decomposed é may name the protected folder; only normalization could tell.
+			$entry = $plan->inspect( $root . '/stage', $root . "/live/prive\u{0301}/key" );
+			self::assertSame( [ 'refuse', 'unverified_name' ], [ $entry['action'], $entry['reason'] ] );
+			// The same spelling needs no normalization, and a name of ASCII alone none either.
+			self::assertSame( 'protected', $plan->inspect( $root . '/stage', $root . "/live/priv\u{00E9}/key" )['reason'] );
+			self::assertSame( 'missing_or_linked_source', $plan->inspect( $root . '/stage', $root . '/live/prive/key' )['reason'] );
+		} finally {
+			TempDir::remove( $root );
+		}
+	}
+
 	/**
-	 * Makes this process a host as described (tests/Fixtures/posix-host.php).
+	 * Makes this process a host as described (tests/Fixtures/restore-host.php).
 	 *
-	 * @param array{disabled?: list<string>, euid?: int} $host Host.
+	 * @param array{disabled?: list<string>, euid?: int, undefined?: list<string>} $host Host.
 	 */
 	private static function host( array $host ): void {
-		if ( ! \function_exists( 'posix_geteuid' ) ) {
+		if ( ( isset( $host['disabled'] ) || isset( $host['euid'] ) ) && ! \function_exists( 'posix_geteuid' ) ) {
 			self::markTestSkipped( 'The POSIX extension is not loaded.' );
 		}
-		$GLOBALS['backups_for_restic_test_posix'] = $host;
-		require_once dirname( __DIR__, 2 ) . '/Fixtures/posix-host.php';
+		$GLOBALS['backups_for_restic_test_host'] = $host;
+		require_once dirname( __DIR__, 2 ) . '/Fixtures/restore-host.php';
 	}
 }

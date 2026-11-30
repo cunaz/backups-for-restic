@@ -32,7 +32,7 @@
             <file>../Unit/Restore/ApplyPlanTest.php</file>
             <file>../Unit/Restore/PlannerAdmissionTest.php</file>
             <file>../Unit/Restore/PlannerFreshReadingTest.php</file>
-            <file>../Unit/Restore/PlannerIdentityTest.php</file>
+            <file>../Unit/Restore/PlannerHostTest.php</file>
             <file>../Unit/Restore/PlannerPolicyTest.php</file>
             <file>../Unit/Restore/PlannerSpellingIndexTest.php</file>
             <file>../Unit/Restore/PlannerSpoolTest.php</file>
