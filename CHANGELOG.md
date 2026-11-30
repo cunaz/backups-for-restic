@@ -1051,8 +1051,9 @@ All notable changes are documented here. The format follows
   every test that writes a job document or journal record durably, reads an unreadable file or
   removes a dangling link failed or warned whatever the mutation. On `main` the file planner
   gate reported 98.48 % of its covered mutants killed (the CI run of `f0ea681`). With PHP's
-  own wrapper, and with the planner tests that this release adds, it kills 88.99 %, and
-  87.45 % counting code that no test reaches: below the 90 % it was meant to hold. The gates
+  own wrapper it killed 88.99 %, and 87.45 % counting code that no test reaches: below the
+  90 % it was meant to hold. With the planner tests that this release adds it kills 97.08 %,
+  and 96.82 % counting code that no test reaches. The gates
   added in this release reported 98 % covered for file restore, 100 % for the apply jobs and
   99.87 % for ZIP downloads; they kill 81.84 %, 83.58 % and 84.98 %, and the database gate
   about 86 %, which varies between runs. The tests of a mutant now run with PHP's own wrapper,
