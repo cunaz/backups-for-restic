@@ -573,10 +573,11 @@ final class TestSite {
 	}
 
 	/**
-	 * An individual fixture may supply its own WP-CLI. The installer normally shares
-	 * the pinned PHAR between all sites in a checkout.
+	 * The WP-CLI that runs commands on the site. An individual fixture may supply its own;
+	 * the installer normally shares the pinned PHAR between all sites in a checkout. A test
+	 * that starts WP-CLI in a process of its own finds it here too, as wp() does.
 	 */
-	private static function wp_cli(): string {
+	public static function wp_cli(): string {
 		$fixture = self::tools_dir() . '/bin/wp';
 		return is_file( $fixture ) && is_readable( $fixture ) ? $fixture : dirname( __DIR__, 2 ) . '/.tools/bin/wp';
 	}

@@ -322,12 +322,14 @@ final class DatabaseExchangeRequestTest extends TestCase {
 	/**
 	 * Starts this plugin's WP-CLI command without a terminal and without waiting for it, as a
 	 * second run of the operator's: WordPress boots it in the maintenance that holds the site.
+	 * It finds WP-CLI as TestSite::wp() does; before, it looked only in the fixture's own tools,
+	 * and failed to start where the fixture used the checkout's shared WP-CLI.
 	 *
 	 * @param list<string> $arguments Arguments after the command's name.
 	 * @return array{0:resource,1:resource,2:int} Process, its output, its PID.
 	 */
 	private static function background( array $arguments ): array {
-		$command = [ 'php', '-d', 'opcache.jit=disable', '-d', 'memory_limit=512M', TestSite::tools_dir() . '/bin/wp', '--no-color', '--path=' . TestSite::root(), 'backups-for-restic', ...$arguments ];
+		$command = [ 'php', '-d', 'opcache.jit=disable', '-d', 'memory_limit=512M', TestSite::wp_cli(), '--no-color', '--path=' . TestSite::root(), 'backups-for-restic', ...$arguments ];
 		$process = proc_open(
 			$command,
 			[
