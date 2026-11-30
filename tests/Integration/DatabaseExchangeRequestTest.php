@@ -2202,6 +2202,49 @@ final class DatabaseExchangeRequestTest extends TestCase {
 	}
 
 	/**
+	 * Whether the request that the entry sent came is answered from the entry's own record also
+	 * where chaining was switched off after it arrived: such a request came, and the job counts the
+	 * lapse and tries again. Without a key, a lookup while chaining is off still answers that none
+	 * came, since none was sent. The test puts the records and the setting back as it found them.
+	 * Before, every lookup while chaining was off answered that none came, and a request that came
+	 * and began no attempt ended the job as unadmitted.
+	 */
+	#[DependsExternal( WordPressSiteTest::class, self::SETUP )]
+	public function test_the_entrys_request_is_looked_up_in_its_record_also_while_chaining_is_off(): void {
+		[ , $settings ] = TestSite::api( 'GET', '/settings' );
+		$chaining       = (string) ( $settings['values']['advanced.loopback_chaining'] ?? 'auto' );
+		self::settings( 'off' );
+		try {
+			$printed = TestSite::php(
+				'$container = new BackupsForRestic\WordPress\Container( WP_PLUGIN_DIR . "/" . $arguments[0] );
+				$names     = [ BackupsForRestic\Jobs\SelfRequests::ENTRY, BackupsForRestic\Jobs\SelfRequests::MISSED ];
+				$kept      = array_map( "get_transient", $names );
+				try {
+					$now = microtime( true );
+					$key = sprintf( "%.22F", $now - 5 );
+					delete_transient( BackupsForRestic\Jobs\SelfRequests::MISSED );
+					// The entry\'s request arrived: its record holds its arrival with its key.
+					set_transient( BackupsForRestic\Jobs\SelfRequests::ENTRY, sprintf( "%.6F", $now - 4 ) . " " . $key, DAY_IN_SECONDS );
+					$came = BackupsForRestic\WordPress\Cron::missed( $container, $key, $now - 10 );
+					// It did not: the record holds its key alone.
+					set_transient( BackupsForRestic\Jobs\SelfRequests::ENTRY, $key, DAY_IN_SECONDS );
+					$lost = BackupsForRestic\WordPress\Cron::missed( $container, $key, $now - 10 );
+					$none = BackupsForRestic\WordPress\Cron::missed( $container, null, $now - 10 );
+					echo "\n", json_encode( [ $came, $lost, $none ] );
+				} finally {
+					foreach ( $names as $index => $name ) {
+						false === $kept[ $index ] ? delete_transient( $name ) : set_transient( $name, $kept[ $index ], DAY_IN_SECONDS );
+					}
+				}',
+				[ TestSite::PLUGIN ]
+			);
+			self::assertSame( [ false, true, true ], json_decode( TestSite::last_line( $printed ), true ), 'With the entry\'s key the record answers; without one, none came while chaining is off. ' . $printed );
+		} finally {
+			self::settings( $chaining );
+		}
+	}
+
+	/**
 	 * The arrival of a request that carries the key of the plugin's last request is the moment at
 	 * which the request began, wherever in it the plugin notes it: a request that began before a
 	 * job's confirmation and that the plugin notes again after it, at its tick, says nothing of

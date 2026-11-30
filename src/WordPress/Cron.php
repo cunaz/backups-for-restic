@@ -673,19 +673,23 @@ final class Cron {
 	 * Records that a request that the plugin sent to the site itself for a database exchange did
 	 * not come where that is so: the one with the given key, which the entry into maintenance
 	 * sent, where the entry's own record does not show its arrival, whatever else the plugin sent
-	 * or arrived meanwhile; or, without a key, those that it sent since the given time, where none
-	 * arrived since. The job ended without a request that could run its exchange (DatabaseChanges,
-	 * database_exchange_unadmitted). Until one arrives again no tick counts on such a request
-	 * (requests_itself()), and the next review says so. Nothing is recorded while chaining is off:
-	 * no such request was sent.
+	 * or arrived meanwhile and whatever chaining is set to now; or, without a key, those that it
+	 * sent since the given time, where none arrived since. The job ended without a request that
+	 * could run its exchange (DatabaseChanges, database_exchange_unadmitted). Until one arrives
+	 * again no tick counts on such a request (requests_itself()), and the next review says so.
+	 * Without a key nothing is recorded while chaining is off: no such request was sent. With the
+	 * entry's key its record answers also where chaining was switched off after that request
+	 * arrived, so that a request that came and began no attempt counts as one that came, and the
+	 * job counts the lapse and tries again. Until 2026-11-30 every lookup while chaining was off
+	 * answered that none came.
 	 *
 	 * @param Container   $container Services.
 	 * @param string|null $key The key of the request that the entry sent, or null for every one since the time.
 	 * @param float       $since Unix time from which on the plugin sent them.
-	 * @return bool Whether it did not come, as far as is known; true while chaining is off.
+	 * @return bool Whether it did not come, as far as is known; true without a key while chaining is off.
 	 */
 	public static function missed( Container $container, ?string $key, float $since ): bool {
-		if ( 'off' === $container->settings()->string( 'advanced.loopback_chaining' ) ) {
+		if ( null === $key && 'off' === $container->settings()->string( 'advanced.loopback_chaining' ) ) {
 			return true;
 		}
 		return self::requests()->missed( $key, $since, microtime( true ) );
