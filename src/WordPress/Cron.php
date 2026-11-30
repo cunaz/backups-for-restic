@@ -345,12 +345,9 @@ final class Cron {
 	private static function requests(): SelfRequests {
 		return new SelfRequests(
 			static fn ( string $name ): mixed => get_transient( $name ),
-			static function ( string $name, ?string $value ): void {
-				if ( null === $value ) {
-					delete_transient( $name );
-					return;
-				}
-				set_transient( $name, $value, DAY_IN_SECONDS );
+			static function ( string $name, ?string $value ): bool {
+				// A removal answers whether this request took the value away (SelfRequests::probed()).
+				return null === $value ? delete_transient( $name ) : set_transient( $name, $value, DAY_IN_SECONDS );
 			}
 		);
 	}

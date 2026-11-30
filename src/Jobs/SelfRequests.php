@@ -61,7 +61,7 @@ final readonly class SelfRequests {
 	 * Keeps the record in the given store, the site's transients.
 	 *
 	 * @param \Closure(string):mixed        $read Reads a value, false where there is none.
-	 * @param \Closure(string,?string):void $write Keeps a value for a day, or removes it for null.
+	 * @param \Closure(string,?string):bool $write Keeps a value for a day, or removes it for null, and answers whether it did; for a removal, whether it took a value away.
 	 */
 	public function __construct( private \Closure $read, private \Closure $write ) {
 	}
@@ -191,8 +191,16 @@ final readonly class SelfRequests {
 	 * Records the arrival of a review's probe, as its request boots: where that request carries
 	 * the key of the review's last probe exactly and began within PROBE_SECONDS of the probe's
 	 * sending, as an arrival of the plugin's requests at the time at which it began. Once: the
-	 * record of the probe goes with its first request, whether that one counted or came too late.
-	 * The probe runs no event, so this is the only place that sees it.
+	 * record of the probe goes with its first request, whether that one counted or came too late,
+	 * and the removal is the claim. Two requests that carry the key in the same moment can both
+	 * read the record before either removes it; only the one whose own removal took the record
+	 * away counts, as the site's transients tell: delete_transient() answers so, its DELETE in the
+	 * options table affects the row for one caller only, and an object cache's delete answers
+	 * whether it found the key. Where a cache cannot tell and answers yes to every caller, both
+	 * count, the later one with its own start, which can lie after a confirmation that the first
+	 * began before; where it answers no although it took the key, the probe counts for nothing, as
+	 * one that did not come within its minute. The probe runs no event, so this is the only place
+	 * that sees it. Until 2026-11-30 every request that read the record before it went counted.
 	 *
 	 * @param string $key The key that the request carries, as it was sent.
 	 * @param float  $began Unix time at which the request began.
@@ -203,8 +211,7 @@ final readonly class SelfRequests {
 		if ( $probe !== $key || null === $sent ) {
 			return false;
 		}
-		( $this->write )( self::PROBE, null );
-		if ( $began - $sent >= self::PROBE_SECONDS ) {
+		if ( ! ( $this->write )( self::PROBE, null ) || $began - $sent >= self::PROBE_SECONDS ) {
 			return false;
 		}
 		( $this->write )( self::ARRIVED, sprintf( '%.6F', $began ) . ' ' . $key );

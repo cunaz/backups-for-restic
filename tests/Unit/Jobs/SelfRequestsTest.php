@@ -158,14 +158,27 @@ final class SelfRequestsTest extends TestCase {
 	private static function record( \ArrayObject $store ): SelfRequests {
 		return new SelfRequests(
 			static fn ( string $name ): mixed => $store[ $name ] ?? false,
-			static function ( string $name, ?string $value ) use ( $store ): void {
-				if ( null === $value ) {
-					unset( $store[ $name ] );
-					return;
-				}
-				$store[ $name ] = $value;
-			}
+			self::writer( $store )
 		);
+	}
+
+	/**
+	 * The write of a record over an array, which answers for a removal whether it took a value
+	 * away, as delete_transient() does.
+	 *
+	 * @param \ArrayObject<string,string> $store Values.
+	 * @return \Closure(string,?string):bool Write.
+	 */
+	private static function writer( \ArrayObject $store ): \Closure {
+		return static function ( string $name, ?string $value ) use ( $store ): bool {
+			if ( null === $value ) {
+				$had = isset( $store[ $name ] );
+				unset( $store[ $name ] );
+				return $had;
+			}
+			$store[ $name ] = $value;
+			return true;
+		};
 	}
 
 	public function test_only_the_last_request_that_the_plugin_sent_shows_that_the_site_requests_itself(): void {
@@ -354,6 +367,27 @@ final class SelfRequestsTest extends TestCase {
 		$probe  = SelfRequests::probe_key( 1000.0 );
 		$record->probe( $probe, 1000.0 );
 		self::assertTrue( $record->probed( $probe, 1001.0 ), 'The probe\'s record takes its key.' );
+	}
+
+	public function test_of_two_requests_with_the_probes_key_in_the_same_moment_only_the_one_that_took_its_record_counts(): void {
+		// Both read the probe's record before either removed it. The first one's removal took it
+		// away; the second one's found nothing, so it counts nothing and writes no arrival of its
+		// own, whose start could lie after a confirmation that the first began before. Before,
+		// both counted, and the second wrote its start over the first's.
+		$store = new \ArrayObject();
+		$first = self::record( $store );
+		$probe = SelfRequests::probe_key( 1000.0 );
+		$first->asked( 1000.0 );
+		$first->probe( $probe, 1000.0 );
+		$seen   = $store[ SelfRequests::PROBE ];
+		$second = new SelfRequests(
+			static fn ( string $name ): mixed => SelfRequests::PROBE === $name ? $seen : ( $store[ $name ] ?? false ),
+			self::writer( $store )
+		);
+		self::assertTrue( $first->probed( $probe, 1001.0 ) );
+		self::assertFalse( $second->probed( $probe, 1002.0 ), 'Its removal took nothing away.' );
+		self::assertSame( '1001.000000 ' . $probe, $store[ SelfRequests::ARRIVED ] );
+		self::assertArrayNotHasKey( SelfRequests::PROBE, $store->getArrayCopy() );
 	}
 
 	public function test_a_probe_that_was_not_sent_goes_missing_and_leaves_no_note_that_a_review_asked(): void {
