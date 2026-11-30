@@ -1443,9 +1443,10 @@ final readonly class DatabaseChanges implements StepProvider {
 				$connection->rows( 'SELECT 1 FROM ' . SqlFormatter::identifier( $table ) . ' LIMIT 0' );
 				return false;
 			} catch ( DatabaseFailed $refused ) {
-				// The site's connection names the error number errno, a direct one code.
-				$context = $refused->context();
-				if ( 1146 !== ( $context['errno'] ?? $context['code'] ?? null ) ) {
+				// The connection of the restore side (MysqliConnection, on the site over WordPress's
+				// own handle) names the server's error number code. A number under another key,
+				// which no connection that reaches this gives, says nothing either.
+				if ( 1146 !== ( $refused->context()['code'] ?? null ) ) {
 					return false;
 				}
 			}

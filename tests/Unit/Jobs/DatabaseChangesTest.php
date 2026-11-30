@@ -1134,8 +1134,9 @@ final class DatabaseChangesTest extends TestCase {
 	/**
 	 * A MySQL server that answers who it is and which of the tables asked about it holds, at most
 	 * as many as the query's limit, and records the names that it was asked about. A query of a
-	 * table that it does not hold fails as the site's connection reports a table that is not there;
-	 * the names of the tables queried so are recorded too, where the caller asks.
+	 * table that it does not hold fails as the connection of the restore side (MysqliConnection)
+	 * reports a table that is not there; the names of the tables queried so are recorded too, where
+	 * the caller asks.
 	 *
 	 * @param list<string>                   $present Tables that it holds.
 	 * @param \ArrayObject<int, string>      $asked Names asked about, in order.
@@ -1164,7 +1165,7 @@ final class DatabaseChangesTest extends TestCase {
 					if ( in_array( $probe[1], $this->present, true ) ) {
 						return [];
 					}
-					DatabaseFailed::raise( "Table 'site." . $probe[1] . "' doesn't exist", [ 'errno' => 1146 ] );
+					DatabaseFailed::raise( "Table 'site." . $probe[1] . "' doesn't exist", [ 'code' => 1146 ] );
 				}
 				return $this->identity->rows( $sql );
 			}
@@ -1348,15 +1349,17 @@ final class DatabaseChangesTest extends TestCase {
 	}
 
 	/**
-	 * What a server answers to a query of a table that the listing of its tables did not show.
+	 * What a server answers to a query of a table that the listing of its tables did not show, as
+	 * the connection of the restore side (MysqliConnection) gives it: the server's error number as
+	 * `code`.
 	 *
 	 * @return iterable<string,array{\Closure():array<int,mixed>,bool}>
 	 */
 	public static function unlisted_tables(): iterable {
-		yield 'it is not there, on the site\'s connection' => [ static fn (): array => DatabaseFailed::raise( 'Table doesn\'t exist', [ 'errno' => 1146 ] ), true ];
-		yield 'it is not there, on a connection of its own' => [ static fn (): array => DatabaseFailed::raise( 'Table doesn\'t exist', [ 'code' => 1146 ] ), true ];
-		yield 'the account may not query it' => [ static fn (): array => DatabaseFailed::raise( 'SELECT command denied', [ 'errno' => 1142 ] ), false ];
-		yield 'the account may not query it, on a connection of its own' => [ static fn (): array => DatabaseFailed::raise( 'SELECT command denied', [ 'code' => 1142 ] ), false ];
+		yield 'it is not there' => [ static fn (): array => DatabaseFailed::raise( 'Table doesn\'t exist', [ 'code' => 1146 ] ), true ];
+		yield 'the account may not query it' => [ static fn (): array => DatabaseFailed::raise( 'SELECT command denied', [ 'code' => 1142 ] ), false ];
+		// No connection that reaches the question names a number so; it says nothing of the table.
+		yield 'the number of a missing table under another key' => [ static fn (): array => DatabaseFailed::raise( 'Table doesn\'t exist', [ 'errno' => 1146 ] ), false ];
 		yield 'a failure that names no error' => [ static fn (): array => DatabaseFailed::raise( 'The database restore connection is no longer usable.' ), false ];
 		yield 'it answers' => [ static fn (): array => [], false ];
 	}
