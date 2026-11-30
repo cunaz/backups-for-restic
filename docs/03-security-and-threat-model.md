@@ -527,18 +527,41 @@ wherever the filter points, also to run the plugin's tick event that a refused r
 and on a site with an HTTP proxy it sends a request to a loopback address, or to the site's host
 spelt otherwise than in the site's address, through the proxy, which then sees the key, the plugin's
 too (`WP_HTTP_Proxy::send_through_proxy()` exempts only `localhost` and the site's host as written).
-Only the plugin's own requests count as evidence that the site requests itself: a request to
-`wp-cron.php` that carries the key of the last one that it sent, noted at the time at which the
-request began and once for its key, not WordPress's spawn, whose key is WordPress's, nor a cron
-service's request, which carries none. A request that replays that key counts only where the
-plugin's own request with it did not arrive (the first record of a key stays), and can at worst give
-one entry a minute of maintenance for nothing, after which that entry's own key is found missing. A
-review where nothing is known sends one such request, only where it is applicable, and looks for it
-for two seconds; where nothing came, the reviews of the next hour send none, and WordPress's lock is
-released where it still holds the review's key. A database marker stops holding the site and
-admitting requests a minute
-after its last renewal. The admitted request renews it when it begins and every second while it
-waits, and once more before it accepts a quiet interval and under the write barrier right before
+Only the plugin's own requests count as evidence that the site requests itself, and only where
+WordPress runs them: a request to `wp-cron.php` that carries the key of the last one that it sent,
+or of the one that the last entry into maintenance sent, counts when its tick or heartbeat begins,
+which `wp-cron.php` runs only while WordPress's lock holds that key; it is noted at the time at
+which the request began, and once for its key, where PHP gives that time. WordPress's spawn, whose
+key is WordPress's, does not count, nor a cron service's request, which carries none. A review
+where nothing is known sends a probe, only where it is applicable: a request to `wp-cron.php` by
+the same route, with a key and a record of its own, which schedules no event and leaves WordPress's
+lock alone, so that it runs nothing. It is noted as its request boots, where `doing_wp_cron` is
+exactly its key, once, and only within a minute of its sending. The review notes that it asked
+before the probe goes and looks for it for two seconds; the reviews of the next hour send none
+unless a request of the plugin's arrived since. While the active job is at its database exchange
+the plugin sends no request to the site itself but the entry's.
+
+Who can know a key: a key is the time of its sending to 22 decimals, so that a second of
+uncertainty leaves about a million values, each a WordPress boot to try. It is in no answer of the
+plugin's and not in the job's log, but it is in the site's database (the plugin's transients and
+WordPress's `doing_cron`), in the job's document, in the access log of the web server that the
+request reached, at an HTTP proxy (above), and in the hands of other plugins' `cron_request` or
+HTTP-logging filters: with whoever can read one of them. What such a one can do with requests from
+outside at most: with a probe's key, within a minute of the probe and once, make the site count as
+one that requests itself, as the next review then says; with the key of another request of the
+plugin's, only while WordPress's lock still holds it (WordPress's next spawn takes the lock over
+once it is a minute old and an event is due), the same. Where the plugin's own requests do not
+arrive, that gives a job one entry into maintenance for a minute for a request that does not come,
+after which that request is recorded as missed and the job ends as unadmitted; the key of an
+entry's own request, replayed after its maintenance lapsed while the lock still holds it, lets the
+job try again with a new entry, one more minute for each such key, up to the job's attempts.
+Nothing else changes by it: a request from outside with the entry's key, while the lock still
+holds that key and the marker the site, is admitted and runs the job's confirmed exchange, as the
+entry's own request would.
+
+A database marker stops holding the site and admitting requests a minute after its last renewal.
+The admitted request saves that its attempt began, then renews it, and renews it every second while
+it waits, and once more before it accepts a quiet interval and under the write barrier right before
 the RENAME, each time in one step with a look at it: the step reads the time of the last renewal,
 renews the marker, reads the clock again, and answers that the marker held only where that reading
 is still within the window of the time read first, and only while the job's maintenance is still
