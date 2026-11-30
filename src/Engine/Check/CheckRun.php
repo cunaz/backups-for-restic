@@ -16,17 +16,23 @@ use BackupsForRestic\Crypto\RandomSource;
 use BackupsForRestic\Engine\Identity;
 use BackupsForRestic\Engine\IndexCache;
 use BackupsForRestic\Engine\Locking;
+use BackupsForRestic\Engine\MemoryBudget;
+use BackupsForRestic\Engine\Restore\BlobBatch;
 use BackupsForRestic\Engine\Prune\PackTable;
+use BackupsForRestic\Engine\RangeFile;
 use BackupsForRestic\Engine\Repository;
 use BackupsForRestic\Exception\BackendException;
 use BackupsForRestic\Exception\FormatException;
 use BackupsForRestic\Exception\InvalidArgument;
 use BackupsForRestic\Exception\IndexTooLarge;
+use BackupsForRestic\Exception\InsufficientDecodingMemory;
 use BackupsForRestic\Exception\NotFound;
 use BackupsForRestic\Exception\PluginException;
 use BackupsForRestic\Exception\RepositoryChanged;
+use BackupsForRestic\Exception\StorageFailed;
 use BackupsForRestic\Exception\UnsupportedRepository;
 use BackupsForRestic\Format\BlobType;
+use BackupsForRestic\Format\Chunker\RabinChunker;
 use BackupsForRestic\Format\Compression;
 use BackupsForRestic\Format\Id;
 use BackupsForRestic\Format\Index\IndexFile;
@@ -53,8 +59,11 @@ defined( 'ABSPATH' ) || exit;
  *    indexed; every tree decrypts and parses.
  * 4. read: a random sample of packs is downloaded and verified completely: the file name is
  *    the hash of the content, the header matches the index, and every blob decrypts to the
- *    content its ID names. A pack streams in pieces of READ_PIECE bytes (a blob is never
- *    split), so memory stays bounded by the piece and the largest blob, not by the pack.
+ *    content its ID names. A pack is downloaded in pieces of READ_PIECE bytes (a blob is never
+ *    split) into a private file, and its hash and its blobs are read from there, so memory
+ *    stays bounded by the largest blob, not by the piece or the pack. Memory that is short keeps
+ *    a blob from being opened, never the pack from being read: its hash and its header are
+ *    always checked (verify_pack()).
  *
  * Damage becomes a finding and the check goes on; nothing is ever repaired. Errors are what
  * restic check reports as errors; warnings are its hints, such as packs that no index lists.
@@ -89,8 +98,17 @@ final class CheckRun {
 	private const int ENTRY_SIZE            = 37;
 	private const int COMPRESSED_ENTRY_SIZE = 41;
 
-	/** Bytes read from a pack at once by default; a piece holds whole blobs, so one large blob may exceed it. */
+	/**
+	 * Bytes downloaded from a pack in one request by default; a piece holds whole blobs, so one
+	 * large blob may exceed it.
+	 */
 	public const int READ_PIECE = 8388608;
+
+	/**
+	 * The private file in the working directory into which a piece of a pack is downloaded
+	 * (Engine\RangeFile); it holds sealed bytes only and is removed when the pack is read.
+	 */
+	public const string RANGE_FILE = 'pack-range';
 
 	/**
 	 * Requests that may end while reading the same pack before the check reports the pack as
@@ -98,6 +116,16 @@ final class CheckRun {
 	 * so only a marker written before the read tells the next request what happened.
 	 */
 	public const int READ_ATTEMPTS = 3;
+
+	/**
+	 * What the finding pack_memory says of one blob not verified, with the blobs in the header,
+	 * of several, and of the only blob of a pack.
+	 */
+	private const array PACK_MEMORY = [
+		'one'  => '1 of the %2$d blobs of the pack could not be opened in the memory that PHP has left and was not verified; the pack matches its name, and its header matches the index. Raise PHP\'s memory limit and check again, or run restic check --read-data on another computer to verify it.',
+		'more' => '%1$d of the %2$d blobs of the pack could not be opened in the memory that PHP has left and were not verified; the pack matches its name, and its header matches the index. Raise PHP\'s memory limit and check again, or run restic check --read-data on another computer to verify them.',
+		'only' => 'The only blob of the pack could not be opened in the memory that PHP has left and was not verified; the pack matches its name, and its header matches the index. Raise PHP\'s memory limit and check again, or run restic check --read-data on another computer to verify it.',
+	];
 
 	/** Within a call, the checkpoint is written again once it is this many seconds old. */
 	private const int CHECKPOINT_SECONDS = 5;
@@ -439,6 +467,7 @@ final class CheckRun {
 	 * Reads one index file and records the expected size and blob count of its packs.
 	 *
 	 * @throws BackendException If the server cannot be reached.
+	 * @throws InsufficientDecodingMemory If the file cannot be decoded in the memory left, which is no damage.
 	 */
 	private function check_index_file(): void {
 		$name = $this->state['index_files'][ $this->state['position'] ] ?? null;
@@ -452,7 +481,7 @@ final class CheckRun {
 		} catch ( NotFound ) {
 			$this->find( 'error', 'index_unreadable', $name, 'The index file disappeared from the server.' );
 			$packs = [];
-		} catch ( BackendException | UnsupportedRepository | IndexTooLarge $exception ) {
+		} catch ( BackendException | UnsupportedRepository | IndexTooLarge | InsufficientDecodingMemory $exception ) {
 			throw $exception;
 		} catch ( PluginException $exception ) {
 			$this->find( 'error', 'index_unreadable', $name, $exception->getMessage() );
@@ -609,6 +638,7 @@ final class CheckRun {
 	 * hundreds of snapshots still advances in short ticks.
 	 *
 	 * @throws BackendException If the server cannot be reached.
+	 * @throws InsufficientDecodingMemory If the snapshot cannot be decoded in the memory left, which is no damage.
 	 */
 	private function check_snapshot(): void {
 		$name = $this->state['snapshot_names'][ $this->state['position'] ] ?? null;
@@ -624,7 +654,7 @@ final class CheckRun {
 			$this->state['roots'][ Snapshot::from_json( $this->repository->load_unpacked( ObjectType::Snapshots, Id::from_hex( $name ) ) )->tree->hex() ] = true;
 		} catch ( NotFound ) {
 			$this->find( 'error', 'snapshot_unreadable', $name, 'The snapshot disappeared from the server.' );
-		} catch ( BackendException | UnsupportedRepository $exception ) {
+		} catch ( BackendException | UnsupportedRepository | InsufficientDecodingMemory $exception ) {
 			throw $exception;
 		} catch ( PluginException $exception ) {
 			$this->find( 'error', 'snapshot_unreadable', $name, $exception->getMessage() );
@@ -635,6 +665,7 @@ final class CheckRun {
 	 * Walks one tree.
 	 *
 	 * @throws BackendException If the server cannot be reached.
+	 * @throws InsufficientDecodingMemory If the tree cannot be decoded in the memory left, which is no damage.
 	 */
 	private function check_tree(): void {
 		$hex = array_pop( $this->state['frontier'] );
@@ -660,7 +691,8 @@ final class CheckRun {
 			// Damage, not a transport error: the pack that holds the tree is gone.
 			$this->find( 'error', 'tree_unreadable', $hex, 'The pack that holds the tree is missing on the server.' );
 			return;
-		} catch ( BackendException | UnsupportedRepository $exception ) {
+		} catch ( BackendException | UnsupportedRepository | InsufficientDecodingMemory $exception ) {
+			// Too little memory to decode the tree is no damage, and the walk cannot go on without it.
 			throw $exception;
 		} catch ( PluginException $exception ) {
 			$this->find( 'error', 'tree_unreadable', $hex, $exception->getMessage() );
@@ -740,13 +772,30 @@ final class CheckRun {
 	}
 
 	/**
-	 * Streams a pack in pieces and verifies it: the hash of all its bytes, its header against
-	 * the index, and every blob. Findings follow restic: a pack whose content does not match its
-	 * name is reported as that alone.
+	 * Downloads a pack and verifies it: the hash of all its bytes, its header against the index,
+	 * and every blob. Findings follow restic: a pack whose content does not match its name is
+	 * reported as that alone, then a header that cannot be read, then what the header and the
+	 * blobs show.
+	 *
+	 * The pack is downloaded into the run's private file (RangeFile), its header first, then its
+	 * data in pieces of the check's piece size, each a request of its own that holds whole blobs
+	 * (a blob larger than a piece is a piece of its own): a long request is what a host and the
+	 * HTTP layer's time limit cut, and a slow connection takes a pack of 16 MiB in pieces where it
+	 * could not in one request. Each piece is added to the pack's hash from the file and its blobs
+	 * are opened from the file one at a time, so a pack is never held in memory and is read in the
+	 * same requests whatever memory is left. Memory decides only whether a blob is opened: one whose
+	 * opening does not fit beside the memory in use (MemoryBudget::blob()), measured right before,
+	 * or whose decoding the decoder finds too large for the memory left, is hashed with its piece
+	 * but not opened. Only a pack whose hash and header are right reports such blobs, as the warning
+	 * pack_memory. PHP gives back what it keeps for reuse only when a blob would not fit otherwise,
+	 * once for each piece. The private file is removed once the pack is read, and when its reading
+	 * fails; that failure is the one raised where the file cannot be removed either, and the next
+	 * request removes what is left before it downloads.
 	 *
 	 * @param string $pack Pack ID (hex).
 	 * @throws BackendException If the server cannot be reached.
 	 * @throws UnsupportedRepository If a blob is compressed and PHP lacks the zstd extension.
+	 * @throws StorageFailed With the code RangeFile::WRITE_FAILED if a piece cannot be written to the private file, or the file cannot be removed once the pack is read.
 	 */
 	private function verify_pack( string $pack ): void {
 		$backend = $this->repository->backend();
@@ -755,8 +804,11 @@ final class CheckRun {
 			$this->pack_missing( $pack );
 			return;
 		}
+		$memory  = $this->repository->memory();
+		$file    = new RangeFile( $this->work_dir . '/' . self::RANGE_FILE );
+		$failure = null;
 		try {
-			[ $entries, $header_error ] = $this->pack_header( $pack, $size );
+			[ $entries, $header_error ] = $this->pack_header( $pack, $size, $file );
 			$index                      = $this->index();
 			$statuses                   = [];
 			foreach ( $entries as $position => $entry ) {
@@ -764,26 +816,36 @@ final class CheckRun {
 			}
 			$context  = hash_init( 'sha256' );
 			$failed   = [];
+			$skipped  = [];
 			$verified = 0;
 			$offset   = 0;
 			$next     = 0;
+			$since    = MemoryBudget::mark();
 			while ( $offset < $size ) {
 				[ $end, $last ] = self::piece( $entries, $next, $offset, $size, $this->state['piece'] );
-				$bytes          = $backend->load( ObjectType::Data, $pack, $offset, $end - $offset );
-				hash_update( $context, $bytes );
-				if ( strlen( $bytes ) !== $end - $offset ) {
-					break; // The pack changed while it was read; its hash cannot match.
-				}
+				$file->load( $backend, $pack, $offset, $end - $offset );
+				$file->hash( $context );
+				$given = false;
 				for ( $position = $next; $position < $last; $position++ ) {
 					if ( 'verify' !== $statuses[ $position ] ) {
 						continue;
 					}
 					$entry = $entries[ $position ];
+					if ( null !== $memory && ! self::fits( $memory, $entry, $given, $since ) ) {
+						$skipped[ $position ] = true;
+						continue;
+					}
 					try {
-						PackReader::open_blob( $this->repository->cipher(), $entry, substr( $bytes, $entry->offset - $offset, $entry->length ) );
+						// The stored bytes are a temporary value: open_blob() lets them go before it decodes.
+						PackReader::open_blob( $this->repository->cipher(), $entry, $file->read( $entry->offset - $offset, $entry->length ) );
 						++$verified;
-					} catch ( UnsupportedRepository $exception ) {
+					} catch ( UnsupportedRepository | StorageFailed $exception ) {
+						// A file that cannot be read back is the site's disk, not damage of the blob.
 						throw $exception;
+					} catch ( InsufficientDecodingMemory ) {
+						// Not damage: decoding the blob takes more than the memory left, as for a
+						// frame without a declared size and with a large window.
+						$skipped[ $position ] = true;
 					} catch ( PluginException $exception ) {
 						$failed[ $position ] = $exception->getMessage();
 					}
@@ -794,7 +856,20 @@ final class CheckRun {
 			}
 		} catch ( NotFound ) {
 			$this->pack_missing( $pack );
+			$file->remove();
 			return;
+		} catch ( \Throwable $error ) {
+			$failure = $error;
+		}
+		try {
+			$file->remove();
+		} catch ( \Throwable $error ) {
+			// A removal that fails after the pack's reading failed does not replace that failure;
+			// the next request removes the file before it downloads.
+			throw $failure ?? $error;
+		}
+		if ( null !== $failure ) {
+			throw $failure;
 		}
 		$this->count( 'packs_read' );
 		$this->count( 'bytes_read', $size );
@@ -806,12 +881,16 @@ final class CheckRun {
 			$this->find( 'error', 'pack_header', $pack, $header_error );
 			return;
 		}
-		if ( count( $entries ) !== ( $this->state['packs'][ $pack ][1] ?? -1 ) ) {
+		$header_right = count( $entries ) === ( $this->state['packs'][ $pack ][1] ?? -1 );
+		if ( ! $header_right ) {
 			$this->find( 'error', 'pack_header', $pack, 'The pack header and the index list different blobs.' );
 		}
 		foreach ( $entries as $position => $entry ) {
 			if ( 'misplaced' === $statuses[ $position ] ) {
-				$this->find( 'error', 'pack_header', $pack, 'A blob in the pack header is not indexed at this place: ' . $entry->id->hex() );
+				$header_right = false;
+				$this->find( 'error', 'pack_header', $pack, 'A blob in the pack header is not indexed as the header lists it: ' . $entry->id->hex() );
+			} elseif ( 'oversized' === $statuses[ $position ] ) {
+				$this->find( 'error', 'blob_corrupt', $entry->id->hex(), 'The pack header gives the data blob a length that restic never writes.' );
 			} elseif ( 'compressed' === $statuses[ $position ] ) {
 				$this->find( 'warning', 'compressed_unverified', $pack, 'Compressed blobs cannot be verified without the zstd extension.' );
 			} elseif ( isset( $failed[ $position ] ) ) {
@@ -819,6 +898,68 @@ final class CheckRun {
 			}
 		}
 		$this->count( 'blobs_verified', $verified );
+		if ( $header_right && [] !== $skipped ) {
+			$text = match ( true ) {
+				1 === count( $entries ) => self::PACK_MEMORY['only'],
+				1 === count( $skipped ) => self::PACK_MEMORY['one'],
+				default                 => self::PACK_MEMORY['more'],
+			};
+			$this->find( 'warning', 'pack_memory', $pack, sprintf( $text, count( $skipped ), count( $entries ) ) );
+		}
+	}
+
+	/**
+	 * The next piece to download: whole blobs from the next entry on, together at most $limit
+	 * bytes unless a single blob is larger; where no blob starts, up to $limit bytes and not into
+	 * the next blob. The header lists its blobs back to back from offset 0, so the pieces cover the
+	 * pack exactly once, and none splits a blob.
+	 *
+	 * @param list<PackEntry> $entries Header entries in pack order.
+	 * @param int             $next    First entry not read yet.
+	 * @param int             $offset  First byte not read yet.
+	 * @param int             $size    Size of the pack.
+	 * @param int             $limit   Bytes to read at once.
+	 * @return array{int, int} End of the piece (exclusive) and the first entry after it.
+	 */
+	private static function piece( array $entries, int $next, int $offset, int $size, int $limit ): array {
+		$end  = $offset;
+		$last = $next;
+		while ( isset( $entries[ $last ] ) && $entries[ $last ]->offset === $end && ( $end === $offset || $entries[ $last ]->offset + $entries[ $last ]->length - $offset <= $limit ) ) {
+			$end = $entries[ $last ]->offset + $entries[ $last ]->length;
+			++$last;
+		}
+		if ( $end === $offset ) {
+			$end = min( $size, $offset + $limit, $entries[ $last ]->offset ?? $size );
+		}
+		return [ $end, $last ];
+	}
+
+	/**
+	 * Whether opening a blob fits into the memory left, measured now (MemoryBudget::blob()). When
+	 * it would not, PHP first gives back what it keeps for reuse, once for each piece: that walks
+	 * every free slot of the heap, and a piece of thousands of blobs that do not fit would ask for
+	 * it thousands of times. A block that the pack's blobs before it emptied and that PHP keeps in
+	 * its cache takes this blob's strings that go into blocks: PHP is asked about its free pages
+	 * where it holds such blocks (MemoryBudget::kept()).
+	 *
+	 * @param MemoryBudget                    $memory The job's budget.
+	 * @param PackEntry                       $entry  The blob.
+	 * @param bool                            $given  Whether PHP gave back for this piece already; set when it does.
+	 * @param array{reserved: int, used: int} $since  The memory before the pack's first piece, lowered where PHP gave memory back since.
+	 * @return bool Whether it fits.
+	 */
+	private static function fits( MemoryBudget $memory, PackEntry $entry, bool &$given, array &$since ): bool {
+		$room = $memory->measure();
+		if ( MemoryBudget::plainly_fits( $entry, $room ) || MemoryBudget::blob( $entry, $room, $memory->kept( $since ) ) <= $room ) {
+			return true;
+		}
+		if ( $given ) {
+			return false;
+		}
+		$given = true;
+		$room  = $memory->measure( true );
+		$since = MemoryBudget::lowered( $since );
+		return MemoryBudget::blob( $entry, $room, $memory->kept( $since ) ) <= $room;
 	}
 
 	/**
@@ -832,22 +973,27 @@ final class CheckRun {
 	}
 
 	/**
-	 * Reads and decodes the header of a pack with two ranged requests.
+	 * Reads and decodes the header of a pack with two ranged requests into the run's private file,
+	 * so that the header, too, is one string in memory.
 	 *
-	 * @param string $pack Pack ID (hex).
-	 * @param int    $size Size of the pack on the server.
+	 * @param string    $pack Pack ID (hex).
+	 * @param int       $size Size of the pack on the server.
+	 * @param RangeFile $file The run's private file.
 	 * @return array{list<PackEntry>, string} Entries, and why the header is unusable (empty if it is fine).
 	 * @throws BackendException If the server cannot be reached or the pack is gone.
+	 * @throws StorageFailed With the code RangeFile::WRITE_FAILED if it cannot be written to the private file.
 	 */
-	private function pack_header( string $pack, int $size ): array {
+	private function pack_header( string $pack, int $size, RangeFile $file ): array {
 		if ( $size < 4 ) {
 			return [ [], 'The pack is too small for a header.' ];
 		}
 		$backend = $this->repository->backend();
 		try {
-			$length  = PackReader::header_length( $backend->load( ObjectType::Data, $pack, $size - 4, 4 ), $size );
-			$entries = PackReader::read_header( $this->repository->cipher(), $backend->load( ObjectType::Data, $pack, $size - 4 - $length, $length ), $size );
-		} catch ( BackendException | UnsupportedRepository $exception ) {
+			$file->load( $backend, $pack, $size - 4, 4 );
+			$length = PackReader::header_length( $file->read( 0, 4 ), $size );
+			$file->load( $backend, $pack, $size - 4 - $length, $length );
+			$entries = PackReader::read_header( $this->repository->cipher(), $file->read( 0, $length ), $size );
+		} catch ( BackendException | StorageFailed | UnsupportedRepository $exception ) {
 			throw $exception;
 		} catch ( PluginException $exception ) {
 			return [ [], $exception->getMessage() ];
@@ -856,49 +1002,29 @@ final class CheckRun {
 	}
 
 	/**
-	 * Decides what reading a header entry can tell: misplaced (the index does not lead to it),
-	 * compressed (zstd is missing), or verify.
+	 * Decides what reading a header entry can tell: misplaced (the index does not lead to it, or
+	 * lists it in this pack at another place or with another stored or content length, as restic
+	 * compares the whole entry), oversized (a data blob whose stored or content length restic
+	 * never writes: damage, not a blob too large for the memory left), compressed (zstd is
+	 * missing), or verify.
 	 *
 	 * @param IndexSet  $index Index.
 	 * @param string    $pack  Pack ID (hex).
 	 * @param PackEntry $entry Header entry.
-	 * @return string misplaced, compressed or verify.
+	 * @return string misplaced, oversized, compressed or verify.
 	 */
 	private function entry_status( IndexSet $index, string $pack, PackEntry $entry ): string {
 		$location = $index->find( $entry->id, $entry->type );
-		if ( null === $location || ( $location->pack->hex() === $pack && ( $location->entry->offset !== $entry->offset || $location->entry->length !== $entry->length ) ) ) {
+		if ( null === $location || ( $location->pack->hex() === $pack && ( $location->entry->offset !== $entry->offset || $location->entry->length !== $entry->length || $location->entry->uncompressed_length !== $entry->uncompressed_length ) ) ) {
 			return 'misplaced';
+		}
+		if ( BlobType::Data === $entry->type && ( $entry->uncompressed_length > RabinChunker::MAX_SIZE || $entry->length > BlobBatch::max_length( $entry ) ) ) {
+			return 'oversized';
 		}
 		if ( $entry->uncompressed_length > 0 && ! Compression::available() ) {
 			return 'compressed';
 		}
 		return 'verify';
-	}
-
-	/**
-	 * The next piece to read: whole blobs from the next entry on, together at most $limit bytes
-	 * unless a single blob is larger; after the last blob, the rest of the pack (any unlisted
-	 * bytes, the header and its length) in pieces of $limit bytes. The header lists its blobs
-	 * back to back from offset 0, so the pieces cover the pack exactly once.
-	 *
-	 * @param list<PackEntry> $entries Header entries in pack order.
-	 * @param int             $next    First entry not read yet.
-	 * @param int             $offset  First byte not read yet.
-	 * @param int             $size    Size of the pack.
-	 * @param int             $limit   Bytes to read at once.
-	 * @return array{int, int} End of the piece (exclusive) and the first entry after it.
-	 */
-	private static function piece( array $entries, int $next, int $offset, int $size, int $limit ): array {
-		$end  = $offset;
-		$last = $next;
-		while ( isset( $entries[ $last ] ) && ( $last === $next || $entries[ $last ]->offset + $entries[ $last ]->length - $offset <= $limit ) ) {
-			$end = $entries[ $last ]->offset + $entries[ $last ]->length;
-			++$last;
-		}
-		if ( $last === $next ) {
-			$end = min( $size, $offset + $limit );
-		}
-		return [ $end, $last ];
 	}
 
 	/**
@@ -995,16 +1121,18 @@ final class CheckRun {
 	/**
 	 * Returns the index, loading it on first use: through the cache if there is one, and from
 	 * the index files that can be read if the cache meets a damaged one. A damaged index file
-	 * is a finding of the index phase; it must not stop the check that is to find it.
+	 * is a finding of the index phase; it must not stop the check that is to find it. A file
+	 * that cannot be decoded in the memory left is no damage and stops the check.
 	 *
 	 * @return IndexSet Index.
 	 * @throws BackendException If the server cannot be reached.
+	 * @throws InsufficientDecodingMemory If an index file cannot be decoded in the memory left.
 	 */
 	private function index(): IndexSet {
 		if ( null === $this->index ) {
 			try {
 				$this->index = null === $this->cache ? $this->readable_index() : $this->cache->load( $this->repository );
-			} catch ( BackendException | UnsupportedRepository | IndexTooLarge $exception ) {
+			} catch ( BackendException | UnsupportedRepository | IndexTooLarge | InsufficientDecodingMemory $exception ) {
 				throw $exception;
 			} catch ( PluginException ) {
 				$this->index = $this->readable_index();
@@ -1015,10 +1143,12 @@ final class CheckRun {
 
 	/**
 	 * The index from every index file that can be read. A damaged index file is a finding of
-	 * the index phase; it must not stop the rest of the check.
+	 * the index phase; it must not stop the rest of the check. One that cannot be decoded in the
+	 * memory left is not left out, which would report its blobs as missing: it stops the check.
 	 *
 	 * @return IndexSet Index.
 	 * @throws BackendException If the server cannot be reached.
+	 * @throws InsufficientDecodingMemory If an index file cannot be decoded in the memory left.
 	 */
 	private function readable_index(): IndexSet {
 		$index = new IndexSet();
@@ -1032,7 +1162,7 @@ final class CheckRun {
 				}
 			} catch ( NotFound ) {
 				continue;
-			} catch ( BackendException | UnsupportedRepository | IndexTooLarge $exception ) {
+			} catch ( BackendException | UnsupportedRepository | IndexTooLarge | InsufficientDecodingMemory $exception ) {
 				throw $exception;
 			} catch ( PluginException ) {
 				continue;
