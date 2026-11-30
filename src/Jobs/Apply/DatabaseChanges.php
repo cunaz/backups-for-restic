@@ -1337,6 +1337,21 @@ final readonly class DatabaseChanges implements StepProvider {
 			}
 			JobConflict::raise( 'No request that WordPress started in maintenance came to run the database exchange in time.', [ 'code' => 'database_exchange_unadmitted' ] );
 		}
+		if ( self::begun( $job ) ) {
+			// An attempt is the only attempt of its maintenance. One began in this entry and has not
+			// ended, so its process stopped: the runner lock keeps a live attempt to itself, and a
+			// request that waits for the runner ends once one has begun (Cron::run()). Its last
+			// renewal may have come too late, and a process stopped before its second reading of
+			// the clock leaves a fresh marker and no record of the lapse (FileMaintenance::renews()).
+			// This request neither renews that marker nor waits nor exchanges: it ends the
+			// maintenance, counted, and the job tries again from a new entry, whose grace and wait
+			// have everything from before it behind them. An attempt that stopped after its RENAME
+			// committed was recorded above (status()), and is not counted.
+			self::leave( $job );
+			$this->release_own( $job, $directory, (float) $entered );
+			self::counted( $job );
+			DatabaseFailed::raise( 'An earlier request began the database exchange in this maintenance and stopped before it ran the exchange: the maintenance ends without the exchange, and the job tries again.', [ 'code' => 'database_exchange_lapsed' ] );
+		}
 		// The attempt renews the marker only in one step with a look at it, and only while the job's
 		// maintenance is the entry that the attempt began in (kept()): first now, then about once a
 		// second while it waits for earlier requests and once more before the wait accepts a quiet
@@ -1346,11 +1361,10 @@ final readonly class DatabaseChanges implements StepProvider {
 		// without the exchange, and the job tries again.
 		$keep = fn (): bool => $this->kept( $job, $directory, (float) $entered );
 		if ( ! $keep() ) {
-			$begun = self::begun( $job );
 			self::leave( $job );
 			$this->release_own( $job, $directory, (float) $entered );
 			self::counted( $job );
-			DatabaseFailed::raise( $begun ? 'The request that began the database exchange stopped, or was held up, before it ran the exchange, and the maintenance for it ended.' : 'The maintenance for the database exchange had ended when the request that WordPress started in it was to begin the exchange: it came, or was held up, too late.', [ 'code' => 'database_exchange_lapsed' ] );
+			DatabaseFailed::raise( 'The maintenance for the database exchange had ended when the request that WordPress started in it was to begin the exchange: it came, or was held up, too late.', [ 'code' => 'database_exchange_lapsed' ] );
 		}
 		$attempted = false;
 		$refreshed = false;

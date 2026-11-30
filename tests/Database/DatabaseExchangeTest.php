@@ -4094,24 +4094,33 @@ final class DatabaseExchangeTest extends TestCase {
 
 	/**
 	 * The next tick after the killed request: one that the maintenance admitted when it booted,
-	 * or one that it did not admit, as every request that boots after the marker lapsed.
+	 * or one that it did not admit, as every request that boots after the marker lapsed; or one
+	 * that a marker admitted which the killed request renewed too late, as where its process was
+	 * stopped between its touch() and its second reading of the clock and nothing recorded the
+	 * lapse (FileMaintenance::renews()). An admitted request that finds the attempt begun ends the
+	 * maintenance: an attempt is the only attempt of its maintenance.
 	 *
-	 * @return array<string, array{bool}>
+	 * @return array<string, array{bool, bool, string}>
 	 */
 	public static function next_ticks(): array {
+		$stopped = 'The request that began the database exchange stopped, or was held up, before it ran the exchange, and the maintenance for it ended.';
+		$only    = 'An earlier request began the database exchange in this maintenance and stopped before it ran the exchange: the maintenance ends without the exchange, and the job tries again.';
 		return [
-			'a request that the maintenance admitted' => [ true ],
-			'a tick that it did not admit'            => [ false ],
+			'a request that the maintenance admitted'    => [ true, false, $only ],
+			'a tick that it did not admit'               => [ false, false, $stopped ],
+			'a request that the renewed marker admitted' => [ true, true, $only ],
 		];
 	}
 
 	#[DataProvider( 'next_ticks' )]
-	public function test_an_admitted_request_killed_in_its_wait_is_a_failed_attempt_and_the_job_tries_again( bool $admitted ): void {
+	public function test_an_admitted_request_killed_in_its_wait_is_a_failed_attempt_and_the_job_tries_again( bool $admitted, bool $renewed, string $message ): void {
 		$this->mysql_only();
 		// The request that the maintenance admitted dies while it waits for earlier requests: the
 		// host's watchdog, a PHP worker that is recycled, an out-of-memory kill. Its lease keeps
 		// every tick out for longer than the marker holds the site, so the next tick finds the
-		// maintenance over. Before, that ended the job as if no request had come.
+		// maintenance over, or renewed too late by that request. Before, the first ended the job as
+		// if no request had come, and an admitted request that the late renewal let in began an
+		// attempt of its own in that maintenance and exchanged.
 		$next     = new \ArrayObject( [ 'admitted' => $admitted ] );
 		$services = $this->services( admitted: static fn ( string $job ): bool => true === $next['admitted'] );
 		$job      = self::in_maintenance( $services );
@@ -4135,9 +4144,10 @@ final class DatabaseExchangeTest extends TestCase {
 		} finally {
 			self::reap( $process, $pipes );
 		}
-		// The lease of the killed tick ends, and the marker has stopped holding the site.
+		// The lease of the killed tick ends, and the marker has stopped holding the site, or holds it
+		// again after the killed request's late renewal.
 		$services['clock']->seconds += 91;
-		self::assertTrue( touch( $services['site'] . '/.maintenance', time() - DatabaseChanges::WINDOW ) );
+		self::assertTrue( touch( $services['site'] . '/.maintenance', $renewed ? time() : time() - DatabaseChanges::WINDOW ) );
 		$after = $services['runner']->tick( 5.0 )->job;
 		self::assertNotNull( $after );
 		self::assertSame( JobState::Running, $after->state, $after->error?->message ?? '' );
@@ -4148,13 +4158,41 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertSame( 'live-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
 		$errors = array_values( array_filter( $services['jobs']->log( $after )->read( 50 ), static fn ( array $entry ): bool => 'error' === $entry['level'] ) );
 		self::assertSame( 'database_exchange_lapsed', $errors[0]['context']['code'] ?? null, (string) json_encode( $errors ) );
-		self::assertSame( 'The request that began the database exchange stopped, or was held up, before it ran the exchange, and the maintenance for it ended.', $errors[0]['message'] ?? null );
+		self::assertSame( $message, $errors[0]['message'] ?? null );
+		self::assertNotContains( 'The database exchange ran in a request that WordPress started in maintenance.', array_column( $services['jobs']->log( $after )->read( 50 ), 'message' ), 'Nothing was exchanged in that maintenance.' );
 		// The next attempt's request is admitted by its own maintenance.
 		$next['admitted']           = true;
 		$services['clock']->seconds = $after->not_before + 1;
 		$applied                    = self::advance( $services['runner'], $after );
 		self::assertSame( JobState::Succeeded, $applied->state, $applied->error?->message ?? '' );
 		self::assertSame( 'snapshot-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
+	}
+
+	public function test_an_admitted_request_that_finds_the_rename_of_a_stopped_attempt_committed_completes_it_and_counts_nothing(): void {
+		$this->mysql_only();
+		// The attempt of an admitted request began, ran the RENAME and was stopped before it
+		// recorded it, and its late renewal left the marker holding the site. The next admitted
+		// request asks the tables first (status()): it records the exchange and leaves maintenance,
+		// and the attempt is neither counted nor ended as one that stopped before the exchange.
+		$services = $this->services();
+		$job      = self::in_maintenance( $services );
+		$entered  = $job->data['database_maintenance'] ?? null;
+		self::assertTrue( is_float( $entered ) || is_int( $entered ) );
+		$job->data['database_swapping_at'] = $services['clock']->now()[0];
+		$job->data['database_admitted']    = $entered;
+		$services['jobs']->save( $job );
+		self::assertSame( 'exchanging', DatabaseChanges::exchange( $job ) );
+		$plan = DatabaseGeneration::load( $this->direct, $job )->exchange();
+		( new TableExchange( $this->direct ) )->run( $plan, 1, false, self::continuity( self::OWN ), self::no_copies( ... ) );
+		$services['clock']->seconds += 91;
+		self::assertTrue( touch( $services['site'] . '/.maintenance', time() ) );
+		$applied = self::advance( $services['runner'], $job );
+		self::assertSame( JobState::Succeeded, $applied->state, $applied->error?->message ?? '' );
+		self::assertSame( 'snapshot-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
+		self::assertFileDoesNotExist( $services['site'] . '/.maintenance' );
+		self::assertArrayNotHasKey( 'database_exchange_failures', $applied->data );
+		$errors = array_values( array_filter( $services['jobs']->log( $applied )->read( 50 ), static fn ( array $entry ): bool => 'error' === $entry['level'] ) );
+		self::assertSame( [], $errors, (string) json_encode( $errors ) );
 	}
 
 	public function test_an_entry_whose_request_to_the_site_did_not_come_is_remembered(): void {
