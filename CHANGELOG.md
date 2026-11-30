@@ -464,11 +464,18 @@ All notable changes are documented here. The format follows
   PHP's fatal error or `decompression_limit`. The block kept free costs the last 2 MiB: a file
   of full chunks that the version before restored with 102 MiB in use, and the small files of a
   repository that restic wrote with 124 MiB, now stop with `restore_blob_memory`.
-- An answer of the repository server, or of a proxy before it, that names another part of an
-  object in its `Content-Range` than was requested is refused as a fault of the answer, which the
+- An answer of the repository server, or of a proxy before it, whose `Content-Range` names
+  another part of an object than was requested is refused as a fault of the answer, which the
   next request asks for again. It was taken, and a restore reported its blobs as damaged and a
-  check the pack. An answer that names the part asked for and holds other bytes is still told only
-  when its blobs are opened.
+  check the pack. The header is read value by value, as a header sent twice arrives with its
+  values joined by commas, and one value in the form of RFC 9110 that names other bytes refuses
+  the answer; a value in no such form tells nothing, and the answer is judged by its length as
+  before. A request for the rest of an object from an offset takes only a partial answer whose
+  value names the rest: a 200 is the whole object there (no part of the plugin asks for such a
+  rest today). Nothing else changed for answers that the version before read: an answer that names
+  the part asked for, in any case and form of the RFC, one without the header, and a 200 that holds
+  exactly the part are read as before. An answer that names the part asked for and holds other
+  bytes is still told when a restore opens its blobs, and by a check also by the pack's hash.
 - A check reads every sampled pack whole once the pack's header is read, whatever memory is
   left, and so reports damage to the pack's bytes at any memory. It downloads the pack into its
   private file in pieces of 8 MiB, compares the content with the pack's name from that file, and

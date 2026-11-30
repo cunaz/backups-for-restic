@@ -264,53 +264,175 @@ final class RestBackendTest extends TestCase {
 	}
 
 	/**
-	 * A server or a proxy that answers a range with another part of the object and says so in
-	 * Content-Range is refused as a fault of the answer, before a blob of it could be taken for
-	 * damage in the repository; an answer that names the range asked for is taken, and one
-	 * without the header is judged by its length, as before.
+	 * Loads bytes 4096 to 4195 of the object through each way, into a file and into memory, from
+	 * a backend that answers each with the given answer, and gives what each way read, or the
+	 * refusal's message and context.
+	 *
+	 * @return array<string, string|array{string, array<string, mixed>}> By way.
 	 */
-	public function test_an_answer_that_names_another_part_of_the_object_is_refused(): void {
+	private function both_ways( HttpResponse $answer ): array {
 		$directory = \BackupsForRestic\Tests\Support\TempDir::create( 'range-download' );
 		try {
-			$bytes = random_bytes( 100 );
-			foreach ( [ 'bytes 8192-8291/20000', 'bytes 4096-4196/20000', 'bytes */20000', 'pages 4096-4195/20000' ] as $named ) {
-				[ $backend ] = $this->backend( [ new HttpResponse( 206, [ 'content-range' => $named ], $bytes ), new HttpResponse( 206, [ 'content-range' => $named ], $bytes ) ] );
-				foreach ( [ 'into a file', 'into memory' ] as $way ) {
-					try {
-						if ( 'into a file' === $way ) {
-							$backend->load_to_file( ObjectType::Data, self::NAME, 4096, 100, self::range_file( $directory ) );
-						} else {
-							$backend->load( ObjectType::Data, self::NAME, 4096, 100 );
-						}
-						self::fail( 'Another part than was asked for: ' . $named . ', ' . $way . '.' );
-					} catch ( BackendException $error ) {
-						self::assertSame( 'The server returned another part of the object than was requested.', $error->getMessage() );
-						self::assertSame( 'bytes 4096-4195', $error->context()['expected'] ?? null );
-						self::assertSame( $named, $error->context()['received'] ?? null );
+			[ $backend ] = $this->backend( [ $answer, $answer ] );
+			$read        = [];
+			foreach ( [ 'into a file', 'into memory' ] as $way ) {
+				try {
+					if ( 'into a file' === $way ) {
+						$file = self::range_file( $directory );
+						$backend->load_to_file( ObjectType::Data, self::NAME, 4096, 100, $file );
+						$read[ $way ] = (string) file_get_contents( $file );
+					} else {
+						$read[ $way ] = $backend->load( ObjectType::Data, self::NAME, 4096, 100 );
 					}
+				} catch ( BackendException $error ) {
+					$read[ $way ] = [ $error->getMessage(), $error->context() ];
 				}
 			}
-			$file              = self::range_file( $directory );
-			[ $backend, $log ] = $this->backend( [ new HttpResponse( 206, [ 'content-range' => 'bytes 4096-4195/20000' ], $bytes ), new HttpResponse( 206, [ 'content-range' => 'bytes 4096-19999/20000' ], str_repeat( 'r', 15904 ) ) ] );
-			$backend->load_to_file( ObjectType::Data, self::NAME, 4096, 100, $file );
-			self::assertSame( $bytes, file_get_contents( $file ) );
-			self::assertSame( str_repeat( 'r', 15904 ), $backend->load( ObjectType::Data, self::NAME, 4096 ), 'The rest of the object from an offset.' );
-			self::assertCount( 2, $log );
-			// The unit in any case and space around the value, as HTTP allows them.
-			[ $backend ] = $this->backend( [ new HttpResponse( 206, [ 'content-range' => ' Bytes 4096-4195/20000 ' ], $bytes ), new HttpResponse( 206, [ 'content-range' => 'BYTES 4096-4195/*' ], $bytes ) ] );
-			$backend->load_to_file( ObjectType::Data, self::NAME, 4096, 100, $file );
-			self::assertSame( $bytes, $backend->load( ObjectType::Data, self::NAME, 4096, 100 ) );
-			// What a long header names is kept in the context, printable and cut to 80 characters.
-			$long        = "bytes 1-2/\x01" . str_repeat( '9', 100 );
-			[ $backend ] = $this->backend( [ new HttpResponse( 206, [ 'content-range' => $long ], $bytes ) ] );
-			try {
-				$backend->load( ObjectType::Data, self::NAME, 4096, 100 );
-				self::fail( 'A header that names no range of the request is refused.' );
-			} catch ( BackendException $error ) {
-				self::assertSame( 'bytes 1-2/' . str_repeat( '9', 70 ), $error->context()['received'] ?? null );
-			}
+			return $read;
 		} finally {
 			\BackupsForRestic\Tests\Support\TempDir::remove( $directory );
+		}
+	}
+
+	/**
+	 * A server or a proxy that answers a range with another part of the object and says so in
+	 * Content-Range is refused as a fault of the answer, before a blob of it could be taken for
+	 * damage in the repository: also where one of the values of a header sent twice says so.
+	 */
+	public function test_an_answer_that_names_another_part_of_the_object_is_refused(): void {
+		$bytes = random_bytes( 100 );
+		foreach ( [ 'bytes 8192-8291/20000', 'bytes 4096-4196/20000', 'bytes 4095-4194/20000', 'bytes 4096-4195/20000, bytes 0-0/20000', 'bytes 0-0/20000,bytes 4096-4195/20000' ] as $named ) {
+			$refused = [
+				'The server returned another part of the object than was requested.',
+				[
+					'expected' => 'bytes 4096-4195',
+					'received' => $named,
+				],
+			];
+			self::assertSame(
+				[
+					'into a file' => $refused,
+					'into memory' => $refused,
+				],
+				$this->both_ways( new HttpResponse( 206, [ 'content-range' => $named ], $bytes ) ),
+				$named
+			);
+		}
+		// What a long header names is kept in the context, printable and cut to 80 characters.
+		$long = "bytes 1-2/5000,\x01" . str_repeat( ', bytes 4096-4195/5000', 4 );
+		$read = $this->both_ways( new HttpResponse( 206, [ 'content-range' => $long ], $bytes ) );
+		self::assertSame( substr( 'bytes 1-2/5000,' . str_repeat( ', bytes 4096-4195/5000', 4 ), 0, 80 ), $read['into memory'][1]['received'] ?? null );
+	}
+
+	/**
+	 * The value names the range asked for: in any case of its unit, with space around it, with or
+	 * without the object's length, and twice where the header was sent twice. A length of the
+	 * object that cannot be says nothing about the bytes, which are judged by their number.
+	 */
+	public function test_an_answer_that_names_the_range_asked_for_is_read(): void {
+		$bytes = random_bytes( 100 );
+		foreach ( [ 'bytes 4096-4195/20000', ' Bytes 4096-4195/20000 ', 'BYTES 4096-4195/*', 'bytes 4096-4195/20000, bytes 4096-4195/20000', 'bytes 4096-4195/4195' ] as $named ) {
+			self::assertSame(
+				[
+					'into a file' => $bytes,
+					'into memory' => $bytes,
+				],
+				$this->both_ways( new HttpResponse( 206, [ 'content-range' => $named ], $bytes ) ),
+				$named
+			);
+		}
+	}
+
+	/**
+	 * A value in no form of RFC 9110 tells nothing about the bytes: the answer is judged as one
+	 * without the header, by its length, as a 200 that holds exactly the range's bytes is. Read
+	 * where it holds as many bytes as asked for, refused where it does not.
+	 */
+	public function test_a_value_in_no_form_of_the_rfc_tells_nothing(): void {
+		$bytes = random_bytes( 100 );
+		foreach ( [ 'bytes=4096-4195/20000', '4096-4195/20000', 'bytes  4096-4195/20000', 'bytes */20000', 'pages 4096-4195/20000', 'bytes 4096-4195', 'bytes=4096-4195/20000, bytes 4096-4195/20000' ] as $named ) {
+			self::assertSame(
+				[
+					'into a file' => $bytes,
+					'into memory' => $bytes,
+				],
+				$this->both_ways( new HttpResponse( 206, [ 'content-range' => $named ], $bytes ) ),
+				$named
+			);
+			$short = [
+				'The server did not return the number of bytes that were requested.',
+				[
+					'expected' => 100,
+					'received' => 99,
+				],
+			];
+			self::assertSame(
+				[
+					'into a file' => $short,
+					'into memory' => $short,
+				],
+				$this->both_ways( new HttpResponse( 206, [ 'content-range' => $named ], substr( $bytes, 1 ) ) ),
+				$named . ', a byte short'
+			);
+		}
+		self::assertSame(
+			[
+				'into a file' => $bytes,
+				'into memory' => $bytes,
+			],
+			$this->both_ways( new HttpResponse( 200, [], $bytes ) ),
+			'A 200 that holds the range is read, as without the header.'
+		);
+	}
+
+	/**
+	 * For the rest of an object from an offset no length tells what the answer holds: only a
+	 * partial answer (206) is one, a 200 is the whole object, and a value of Content-Range names an
+	 * interval as long as the body that, where it gives the object's length, ends at its last
+	 * byte. A partial answer without the header is taken as before.
+	 */
+	public function test_the_rest_of_an_object_is_taken_only_from_a_partial_answer_that_names_it(): void {
+		$rest = str_repeat( 'r', 15904 );
+		$load = function ( HttpResponse $answer ): string|array {
+			[ $backend, $log ] = $this->backend( [ $answer ] );
+			try {
+				return $backend->load( ObjectType::Data, self::NAME, 4096 );
+			} catch ( BackendException $error ) {
+				return [ $error->getMessage(), $error->context() ];
+			} finally {
+				self::assertSame( 'bytes=4096-', $log[0][2]['Range'] );
+			}
+		};
+		self::assertSame( $rest, $load( new HttpResponse( 206, [ 'content-range' => 'bytes 4096-19999/20000' ], $rest ) ) );
+		self::assertSame( $rest, $load( new HttpResponse( 206, [ 'content-range' => 'bytes 4096-19999/*' ], $rest ) ) );
+		self::assertSame( $rest, $load( new HttpResponse( 206, [], $rest ) ), 'Without the header, as before.' );
+		self::assertSame( $rest, $load( new HttpResponse( 206, [ 'content-range' => 'bytes=4096-19999/20000' ], $rest ) ), 'A value in no form of the RFC tells nothing.' );
+		$whole = [
+			'The server returned the whole object where the rest of it from an offset was requested.',
+			[
+				'expected' => 'bytes 4096-',
+				'status'   => 200,
+			],
+		];
+		self::assertSame( $whole, $load( new HttpResponse( 200, [], str_repeat( 'w', 20000 ) ) ) );
+		self::assertSame( $whole, $load( new HttpResponse( 200, [ 'content-range' => 'bytes 4096-19999/20000' ], $rest ) ), 'A 200 is the whole object, whatever it names.' );
+		foreach ( [
+			'bytes 4096-4195/20000'  => substr( $rest, 0, 100 ),
+			'bytes 4096-19999/30000' => $rest,
+			'bytes 4096-19999/*'     => substr( $rest, 1 ),
+			'bytes 4096-4095/20000'  => '',
+		] as $named => $body ) {
+			self::assertSame(
+				[
+					'The server returned another part of the object than was requested.',
+					[
+						'expected' => 'bytes 4096-',
+						'received' => $named,
+					],
+				],
+				$load( new HttpResponse( 206, [ 'content-range' => $named ], $body ) ),
+				$named
+			);
 		}
 	}
 

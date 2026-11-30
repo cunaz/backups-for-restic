@@ -160,7 +160,7 @@ final class RestBackend implements Backend {
 		$response = $this->send( 'GET', $this->url( $type, $name ), $headers, '', true, $limit );
 		$this->expect_success( $response, 'load' );
 		if ( [] !== $headers ) {
-			self::expect_range( $response, $offset, $length );
+			self::expect_range( $response, $offset, $length, strlen( $response->body ) );
 		}
 		if ( null === $length && strlen( $response->body ) > $limit ) {
 			FormatException::raise(
@@ -205,7 +205,7 @@ final class RestBackend implements Backend {
 		}
 		$response = $this->send( 'GET', $this->url( $type, $name ), [ 'Range' => 'bytes=' . $offset . '-' . ( $offset + $length - 1 ) ], '', true, $length, $file );
 		$this->expect_success( $response, 'load' );
-		self::expect_range( $response, $offset, $length );
+		self::expect_range( $response, $offset, $length, $length );
 		$download = new WorkFile( $file );
 		$size     = $download->size();
 		$download->close();
@@ -221,32 +221,55 @@ final class RestBackend implements Backend {
 	}
 
 	/**
-	 * Refuses an answer whose Content-Range names another range than was asked for, where it
-	 * names one: a server or a proxy that served other bytes of the object, which a restore would
-	 * report as damage of the repository. An answer without the header is judged by its length;
-	 * one that names the range and sends other bytes is told only when the blobs are opened.
+	 * Refuses an answer whose status or Content-Range says that it holds other bytes of the object
+	 * than were asked for: a server or a proxy that served another part, which a restore would
+	 * report as damage of the repository. The header is read value by value, as a header sent more
+	 * than once arrives with its values joined by commas, and each value in the form of RFC 9110
+	 * (bytes first-last/length, the length or *) is compared: one that names other bytes refuses
+	 * the answer. A value in no such form tells nothing, and an answer whose values all are so is
+	 * judged as one without the header, by its length. For the rest of an object from an offset,
+	 * where no length tells, only a partial answer (206) is one, as a 200 is the whole object, and
+	 * a value names an interval as long as the body that, where it gives the object's length, ends
+	 * at its last byte: a server may send less than the rest. An answer that names the range and
+	 * holds other bytes is told by a restore when its blobs are opened, and by a check by the
+	 * pack's hash.
 	 *
 	 * @param HttpResponse $response The answer.
 	 * @param int          $offset   First byte asked for.
 	 * @param int|null     $length   Bytes asked for; null for the rest of the object.
-	 * @throws BackendException If it names another range, or names one in a form that is no range.
+	 * @param int          $received Bytes of the answer's body.
+	 * @throws BackendException If the status or a value of the header says that the bytes are others.
 	 */
-	private static function expect_range( HttpResponse $response, int $offset, ?int $length ): void {
-		$named = $response->header( 'Content-Range' );
-		if ( '' === $named ) {
-			return;
-		}
-		$right = 1 === preg_match( '/\Abytes (\d{1,18})-(\d{1,18})\/(\d{1,18}|\*)\z/i', trim( $named ), $parts )
-			&& (int) $parts[1] === $offset
-			&& ( null === $length || (int) $parts[2] === $offset + $length - 1 );
-		if ( ! $right ) {
+	private static function expect_range( HttpResponse $response, int $offset, ?int $length, int $received ): void {
+		$expected = 'bytes ' . $offset . '-' . ( null === $length ? '' : (string) ( $offset + $length - 1 ) );
+		if ( null === $length && 206 !== $response->status ) {
 			BackendException::raise(
-				'The server returned another part of the object than was requested.',
+				'The server returned the whole object where the rest of it from an offset was requested.',
 				[
-					'expected' => 'bytes ' . $offset . '-' . ( null === $length ? '' : (string) ( $offset + $length - 1 ) ),
-					'received' => substr( (string) preg_replace( '/[^\x20-\x7e]/', '', $named ), 0, 80 ),
+					'expected' => $expected,
+					'status'   => $response->status,
 				]
 			);
+		}
+		$named = $response->header( 'Content-Range' );
+		foreach ( explode( ',', $named ) as $value ) {
+			if ( 1 !== preg_match( '/\Abytes (\d{1,18})-(\d{1,18})\/(\d{1,18}|\*)\z/i', trim( $value ), $parts ) ) {
+				continue;
+			}
+			$first = (int) $parts[1];
+			$last  = (int) $parts[2];
+			$right = $first === $offset && ( null === $length
+				? $last - $first + 1 === $received && ( '*' === $parts[3] || $last === (int) $parts[3] - 1 )
+				: $last === $offset + $length - 1 );
+			if ( ! $right ) {
+				BackendException::raise(
+					'The server returned another part of the object than was requested.',
+					[
+						'expected' => $expected,
+						'received' => substr( (string) preg_replace( '/[^\x20-\x7e]/', '', $named ), 0, 80 ),
+					]
+				);
+			}
 		}
 	}
 
