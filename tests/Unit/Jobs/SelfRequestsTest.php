@@ -183,6 +183,23 @@ final class SelfRequestsTest extends TestCase {
 		self::assertNull( $record->requests_itself( 200.6 ), 'An arrival before the given time says nothing of what came after.' );
 	}
 
+	public function test_a_second_note_of_a_key_leaves_the_time_of_the_first(): void {
+		// The arrival is the moment at which the request began; the plugin notes the request at its
+		// heartbeat and again at its tick. Before, each note wrote its own time, so that a request
+		// that began before a job's confirmation counted as one that arrived after it.
+		$store  = new \ArrayObject();
+		$record = self::record( $store );
+		$record->sent( self::KEY );
+		self::assertTrue( $record->arrived( self::KEY, 200.0 ) );
+		self::assertTrue( $record->arrived( self::KEY, 250.0 ), 'It is still the plugin\'s request.' );
+		self::assertSame( '200.000000 ' . self::KEY, $store[ SelfRequests::ARRIVED ] );
+		self::assertNull( $record->requests_itself( 240.0 ), 'It began before a confirmation at 240.' );
+		// The next request that the plugin sends is noted at its own time.
+		$record->sent( '1795979700.1000000000000000000000' );
+		self::assertTrue( $record->arrived( '1795979700.1000000000000000000000', 300.0 ) );
+		self::assertSame( '300.000000 1795979700.1000000000000000000000', $store[ SelfRequests::ARRIVED ] );
+	}
+
 	public function test_the_request_that_the_entry_sent_goes_missing_where_its_key_did_not_arrive_whatever_else_arrived(): void {
 		$store  = new \ArrayObject();
 		$record = self::record( $store );

@@ -1460,4 +1460,42 @@ final class DatabaseExchangeRequestTest extends TestCase {
 		);
 		self::assertSame( [ null, true ], json_decode( TestSite::last_line( $printed ), true ), $printed );
 	}
+
+	/**
+	 * The arrival of a request that carries the key of the plugin's last request is the moment at
+	 * which the request began, wherever in it the plugin notes it: a request that began before a
+	 * job's confirmation and that the plugin notes again after it, at its tick, says nothing of
+	 * that job, which then waits one tick with the site up
+	 * (DatabaseExchangeTest::test_a_job_whose_tick_finds_no_request_of_the_site_to_itself_since_its_confirmation_waits_one_tick_and_says_so).
+	 * Before, each note took the moment at which it ran, and the second one counted the request as
+	 * one that arrived after the confirmation.
+	 */
+	#[DependsExternal( WordPressSiteTest::class, self::SETUP )]
+	public function test_a_request_counts_from_the_moment_it_began_however_late_the_plugin_notes_it(): void {
+		$printed = TestSite::php(
+			'$container = new BackupsForRestic\WordPress\Container( WP_PLUGIN_DIR . "/" . $arguments[0] );
+			$began   = (float) $_SERVER["REQUEST_TIME_FLOAT"];
+			$key     = sprintf( "%.22F", $began - 1 );
+			set_transient( "doing_cron", $key );
+			set_transient( "backups_for_restic_chain", $key, DAY_IN_SECONDS );
+			delete_transient( "backups_for_restic_chained" );
+			delete_transient( "backups_for_restic_unchained" );
+			$_GET["doing_wp_cron"] = $key;
+			add_filter( "wp_doing_cron", "__return_true" );
+			// The plugin notes this request as its first tick begins; then a job is confirmed, and
+			// the plugin notes the request again as its next tick begins.
+			BackupsForRestic\WordPress\Cron::tick( $container, 1.0, false );
+			usleep( 200000 );
+			$confirmed = microtime( true );
+			usleep( 200000 );
+			BackupsForRestic\WordPress\Cron::tick( $container, 1.0, false );
+			echo "\n", json_encode( [ BackupsForRestic\WordPress\Cron::requests_itself( $container, $confirmed ), BackupsForRestic\WordPress\Cron::requests_itself( $container, $began ), sprintf( "%.6F", $began ) . " " . $key, get_transient( "backups_for_restic_chained" ) ] );
+			delete_transient( "doing_cron" );',
+			[ TestSite::PLUGIN ]
+		);
+		$answer  = json_decode( TestSite::last_line( $printed ), true );
+		self::assertIsArray( $answer, $printed );
+		self::assertSame( $answer[2], $answer[3], 'The arrival is the moment at which the request began.' );
+		self::assertSame( [ null, true ], [ $answer[0], $answer[1] ], 'It says nothing of a job confirmed after it began: ' . $printed );
+	}
 }

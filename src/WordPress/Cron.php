@@ -620,10 +620,22 @@ final class Cron {
 
 	/**
 	 * Records the arrival of this request where it is the last one that the plugin sent to the
-	 * site itself, before anything in it sends the next one.
+	 * site itself, before anything in it sends the next one: at the time at which the request
+	 * began, which is the same wherever in the request the plugin notes it, at its heartbeat, at
+	 * its tick, or after another plugin's event, and once for its key (SelfRequests::arrived()).
 	 */
 	private static function note_chain(): void {
-		self::requests()->arrived( self::key_here(), microtime( true ) );
+		self::requests()->arrived( self::key_here(), self::began() );
+	}
+
+	/**
+	 * The time at which this request began, as PHP took it when the request came.
+	 *
+	 * @return float Unix time.
+	 */
+	private static function began(): float {
+		$began = $_SERVER['REQUEST_TIME_FLOAT'] ?? null;
+		return is_float( $began ) || is_int( $began ) ? (float) $began : microtime( true );
 	}
 
 	/**

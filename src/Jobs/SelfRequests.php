@@ -74,18 +74,26 @@ final readonly class SelfRequests {
 	}
 
 	/**
-	 * Records the arrival of a request to wp-cron.php whose tick runs now, where it carries the
-	 * key of the last request that the plugin sent.
+	 * Records the arrival of a request to wp-cron.php, where it carries the key of the last
+	 * request that the plugin sent, at the time at which that request began. The first record of
+	 * a key stays: a second note of it, as by the request's heartbeat and then its tick, writes
+	 * nothing, so that no note that comes later in the request makes it count as one that arrived
+	 * after a confirmation that it began before. Until 2026-11-30 each note wrote the moment at
+	 * which it ran. One consequence, on the safe side: a miss that another process records while
+	 * such a request boots then counts as later than its arrival, so the site counts as one that
+	 * does not request itself until the next arrival.
 	 *
 	 * @param string $key The key that the request carries, empty for none.
-	 * @param float  $now Unix time of its tick.
+	 * @param float  $began Unix time at which the request began.
 	 * @return bool Whether it was the plugin's request.
 	 */
-	public function arrived( string $key, float $now ): bool {
+	public function arrived( string $key, float $began ): bool {
 		if ( '' === $key || ( $this->read )( self::SENT ) !== $key ) {
 			return false;
 		}
-		( $this->write )( self::ARRIVED, sprintf( '%.6F', $now ) . ' ' . $key );
+		if ( $this->arrival()[1] !== $key ) {
+			( $this->write )( self::ARRIVED, sprintf( '%.6F', $began ) . ' ' . $key );
+		}
 		return true;
 	}
 
