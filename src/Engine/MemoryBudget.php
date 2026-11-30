@@ -109,7 +109,12 @@ final class MemoryBudget {
 	 * any of them at the boundary ends the request with PHP's fatal error, without a message; the
 	 * job is retried, and a check reports the pack as unverified with no cause. With it, a blob
 	 * that would have fitted into the last block is refused, or not verified, with a text that
-	 * says what to do (ADR 0036).
+	 * says what to do (ADR 0036). Where PHP is asked with less than a block of room (blob(), where
+	 * kept() finds a block that PHP holds free), the asking may take this block itself, and the
+	 * small allocations of the count beside it have only the free pages and the blocks that PHP
+	 * holds: in a heap with neither, where memory that other code keeps was taken for a block of
+	 * the read's own (kept()), one of them could need a second block. No measured history made
+	 * such a heap.
 	 */
 	public const int MARGIN = self::BLOCK;
 

@@ -55,16 +55,19 @@ final class BlobBatch {
 	 * Downloads one group into the private file and hands its blobs, verified, to the writer one
 	 * at a time.
 	 *
-	 * A group is as large as the transfer allows (MAX_BYTES, MAX_BLOBS, contiguous in one pack),
-	 * and memory does not make it smaller: the group is never held in memory, only the blob being
-	 * opened. With a memory budget each blob is counted (MemoryBudget::blob()) against the memory
-	 * left, measured right before: a first blob that does not fit is refused before anything is
-	 * downloaded, and a later one that does not fit ends the group before it, so that it is the
-	 * first of the next group. Once the group has arrived, each blob is counted again before it is
-	 * opened: a block that the blobs before it emptied and that PHP keeps takes its strings that go
-	 * into blocks (still_fits()), and a blob that no longer fits, because other code took memory
-	 * meanwhile, is refused. Only when a blob would not fit does PHP first give back what it keeps
-	 * for reuse. A blob's bytes are let go once the writer returns.
+	 * MAX_BYTES, MAX_BLOBS and a run of blobs contiguous in one pack bound a group; the group is
+	 * never held in memory, only the blob being opened, so memory does not lower those bounds. It
+	 * can end a group earlier: with a memory budget each blob is counted (MemoryBudget::blob())
+	 * against the memory left, measured right before, and a later blob that does not fit ends the
+	 * group before it, so that it is the first of the next group; only a first blob that does not
+	 * fit is refused, before anything is downloaded. Once the group has arrived, each blob is
+	 * counted again before it is opened: a block that the blobs before it emptied and that PHP
+	 * keeps takes its strings that go into blocks (still_fits()), also where the plan fitted only
+	 * once PHP gave back (the mark of the read is then lowered, MemoryBudget::lowered()); a blob
+	 * that no longer fits, because other code took memory meanwhile, is refused, and so is one
+	 * whose decoding the decoder finds too large, as for a frame that does not declare its size.
+	 * Only when a blob would not fit does PHP first give back what it keeps for reuse. A blob's
+	 * bytes are let go once the writer returns.
 	 *
 	 * @param Repository                  $repository Locked repository.
 	 * @param IndexSet                    $index Current index loaded under that lock.
@@ -170,8 +173,10 @@ final class BlobBatch {
 	 * memory left (MemoryBudget::blob()). A block that the blobs before it emptied and that PHP
 	 * keeps in its cache is counted in the reserved memory, but takes this blob's strings that go
 	 * into blocks: PHP is asked about its free pages where it holds such blocks
-	 * (MemoryBudget::kept()), so that the group the plan let through is read. What is refused is
-	 * a blob for which other code took memory meanwhile.
+	 * (MemoryBudget::kept()), so that the group the plan let through is read. Where PHP gave back
+	 * (here or at the plan), the mark is lowered to what PHP reserves afterwards, so that such a
+	 * block is seen above it. What is refused is a blob for which other code took memory
+	 * meanwhile.
 	 *
 	 * @param MemoryBudget                    $memory The job's budget.
 	 * @param PackEntry                       $entry  The blob.
