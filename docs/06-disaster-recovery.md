@@ -713,7 +713,9 @@ database that the site uses, for those whose job does not say where, and where t
 not tell its identity, so that it cannot be told apart from the one that held them. Where the
 site uses another database, or another database server, than the one that holds them, uninstall
 does not ask about them and goes on, also with such an account, and their names are deleted with
-the plugin's files: drop them on that server first.
+the plugin's files: drop them on that server first. A table with one of the listed names that is
+visible in the database that the site uses still refuses the deletion there, as after a
+migration that copied the private tables along: drop it, or mark the tables, then retry.
 
 **After the database moved to another server.** A migration, a failover to a replica or a
 restore of the database server's data directory gives the server a new identity, and a site
