@@ -687,14 +687,16 @@ the new tests run in a process of their own, where `tests/Fixtures/restore-file-
 in for `function_exists()`, `opcache_invalidate()`, `disk_free_space()` and `time()` as the
 classes of `BackupsForRestic\Restore` call them: a host with and without an opcode cache, one
 that disables `link()` or the free-space probe, a probe that reports what the test says, and a
-worker clock behind the file system's. Four make a change in another process, as another request
-would: PHP keeps the status of the last file that it looked at and what `realpath()` found, and
-a change by another process does not reach them. One needs a folder on another file system than
-the temporary directory's, `/dev/shm`, `/tmp` or `/var/tmp`, to show that a journal there is
-refused. Without coverage the gate's suite took 87.9 s instead of 87.4 s. The apply gate's suite
-holds `tests/Unit/Restore` as well; the new tests reach no class of `src/Jobs/Apply`, so they
-add only to its initial run: with the coverage of that folder its suite took 153.8 s instead of
-146.6 s.
+worker clock behind the file system's. Infection ends a mutant's PHPUnit process at its timeout,
+but not such a process of a test's own, so these end themselves after 10 s of CPU time: before
+they did, one ran on for 73 minutes under a mutant that made a loop endless. Four make a change
+in another process, as another request would: PHP keeps the status of the last file that it
+looked at and what `realpath()` found, and a change by another process does not reach them. One
+needs a folder on another file system than the temporary directory's, `/dev/shm`, `/tmp` or
+`/var/tmp`, to show that a journal there is refused. Without coverage the gate's suite took
+87.9 s instead of 87.4 s. The apply gate's suite holds `tests/Unit/Restore` as well; the new
+tests reach no class of `src/Jobs/Apply`, so they add only to its initial run: with the coverage
+of that folder its suite took 153.8 s instead of 146.6 s.
 
 The database gate's figures in this table come from one server that all its processes shared;
 with a server per process the same code scores 80.69 % and 84.59 % ("One server per process",
