@@ -459,74 +459,91 @@ final class RestoreRunTest extends TestCase {
 		}
 	}
 
-	/**
-	 * The private file of a range lies in the working directory and is removed when the request
-	 * that downloaded into it ends: when the restore completes, and when a step fails.
-	 */
-	public function test_the_private_file_of_a_range_is_removed_when_a_request_ends_complete_or_failed(): void {
-		$range    = $this->work . '/' . RestoreRun::RANGE_FILE;
-		$seen     = [];
-		$observed = new HookedBackend(
-			$this->backend,
-			static function ( string $method, ?ObjectType $type ) use ( $range, &$seen ): void {
-				// A download into the file finds it made; a tree is loaded without it.
-				clearstatcache();
-				if ( 'load' === $method && ObjectType::Data === $type && is_file( $range ) ) {
-					$seen[] = fileperms( $range ) & 0777;
-				}
-			}
-		);
-		$snapshot = $this->snapshot( [ $this->file( 'a.bin', random_bytes( 3000 ) ), $this->file( 'b.bin', random_bytes( 5000 ) ) ] );
-		$this->finish( $this->start( $snapshot, repository: Repository::open( $observed, $this->repository->master_key(), new SystemRandom() ) ), false );
-		self::assertNotSame( [], $seen );
-		self::assertSame( [ 0600 ], array_values( array_unique( $seen ) ), 'Each range went into the owner-only file in the working directory.' );
-		self::assertFileDoesNotExist( $range, 'Removed when the restore completed.' );
+	/** The private file of the ranges in the working directory. */
+	private function range_file(): string {
+		return $this->work . '/' . RestoreRun::RANGE_FILE;
+	}
 
-		TempDir::remove( $this->target );
-		TempDir::remove( $this->work );
-		mkdir( $this->target, 0700 );
-		mkdir( $this->work, 0700 );
-		$run = $this->start( $snapshot );
+	/**
+	 * A restore of one file whose plan is made, so that its next step downloads.
+	 *
+	 * @param Repository|null $repository The repository as the run opens it; the test's own if null.
+	 */
+	private function planned( string $name = 'a.bin', ?Repository $repository = null ): RestoreRun {
+		$run = $this->start( $this->snapshot( [ $this->file( $name, random_bytes( 3000 ) ) ] ), repository: $repository );
 		$this->plan( $run );
+		return $run;
+	}
+
+	/**
+	 * The repository as a run opens it, with a hook that sees every request first.
+	 *
+	 * @param \Closure(string, ?ObjectType, string, int, ?int): void $hook Sees the method, type, name and, for loads, the range.
+	 */
+	private function hooked( \Closure $hook ): Repository {
+		return Repository::open( new HookedBackend( $this->backend, $hook ), $this->repository->master_key(), new SystemRandom() );
+	}
+
+	public function test_each_range_goes_into_an_owner_only_file_in_the_working_directory(): void {
+		$range = $this->range_file();
+		$seen  = [];
+		$run   = $this->planned(
+			repository: $this->hooked(
+				static function ( string $method, ?ObjectType $type ) use ( $range, &$seen ): void {
+					// A download into the file finds it made; a tree is loaded without it.
+					clearstatcache();
+					if ( 'load' === $method && ObjectType::Data === $type && is_file( $range ) ) {
+						$seen[] = fileperms( $range ) & 0777;
+					}
+				}
+			)
+		);
+		$this->finish( $run, false );
+		self::assertNotSame( [], $seen );
+		self::assertSame( [ 0600 ], array_values( array_unique( $seen ) ) );
+	}
+
+	public function test_the_private_file_is_removed_when_the_restore_completes(): void {
+		$this->finish( $this->planned(), false );
+		self::assertFileDoesNotExist( $this->range_file() );
+	}
+
+	public function test_the_private_file_is_removed_when_a_step_fails(): void {
+		$run = $this->planned();
 		$this->damage_data_blobs();
 		try {
 			$run->advance( INF );
 			self::fail( 'A damaged blob ends the step.' );
 		} catch ( AuthenticationFailed ) {
-			self::assertFileDoesNotExist( $range, 'Removed when the step failed.' );
+			self::assertFileDoesNotExist( $this->range_file() );
 		}
 		self::assertSame( [], $this->backend->list( ObjectType::Locks ) );
 	}
 
-	/**
-	 * What a killed request left at the path of the file, a file or a link, is removed by the next
-	 * request before it downloads, and a link is not followed; cancelling the restore removes it too.
-	 */
-	public function test_what_a_killed_request_left_in_place_of_the_range_file_is_removed_and_not_followed(): void {
-		$range   = $this->work . '/' . RestoreRun::RANGE_FILE;
+	public function test_a_link_in_place_of_the_private_file_is_removed_by_the_next_download_and_not_followed(): void {
 		$outside = $this->scratch . '/outside';
 		file_put_contents( $outside, 'not to be written' );
-		$run = $this->start( $this->snapshot( [ $this->file( 'a.bin', random_bytes( 3000 ) ) ] ) );
-		$this->plan( $run );
-		symlink( $outside, $range );
-		$run = $this->finish( $run );
+		$run = $this->planned();
+		symlink( $outside, $this->range_file() );
+		$this->finish( $run );
 		self::assertSame( 'not to be written', file_get_contents( $outside ) );
-		self::assertFalse( is_link( $range ) );
-		self::assertFileDoesNotExist( $range );
-		// A request killed after the restore was complete leaves the file; the next one removes it.
-		file_put_contents( $range, 'sealed bytes of a killed request' );
-		self::assertTrue( RestoreRun::resume( $this->repository, $this->work, $this->clock )->advance( 0.0 ) );
-		self::assertFileDoesNotExist( $range, 'Removed by a request after the restore was complete.' );
+		self::assertFalse( is_link( $this->range_file() ) );
+		self::assertFileDoesNotExist( $this->range_file() );
+	}
 
-		TempDir::remove( $this->target );
-		TempDir::remove( $this->work );
-		mkdir( $this->target, 0700 );
-		mkdir( $this->work, 0700 );
-		$run = $this->start( $this->snapshot( [ $this->file( 'b.bin', random_bytes( 3000 ) ) ] ) );
-		$this->plan( $run );
-		file_put_contents( $range, 'sealed bytes of a killed request' );
+	/** A request killed after the restore was complete leaves the file; the next one removes it. */
+	public function test_a_private_file_left_after_the_restore_completed_is_removed_by_the_next_request(): void {
+		$this->finish( $this->planned() );
+		file_put_contents( $this->range_file(), 'sealed bytes of a killed request' );
+		self::assertTrue( RestoreRun::resume( $this->repository, $this->work, $this->clock )->advance( 0.0 ) );
+		self::assertFileDoesNotExist( $this->range_file() );
+	}
+
+	public function test_cancelling_the_restore_removes_the_private_file(): void {
+		$run = $this->planned();
+		file_put_contents( $this->range_file(), 'sealed bytes of a killed request' );
 		$run->abort();
-		self::assertFileDoesNotExist( $range, 'Removed when the restore was cancelled.' );
+		self::assertFileDoesNotExist( $this->range_file() );
 		self::assertSame( [], $this->backend->list( ObjectType::Locks ) );
 	}
 
