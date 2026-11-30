@@ -4284,6 +4284,52 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertSame( 'snapshot-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
 	}
 
+	public function test_an_attempt_whose_entry_was_made_at_an_exact_second_renews_its_own_maintenance_and_exchanges(): void {
+		$this->mysql_only();
+		// The job store writes a float without a fraction as a JSON integer: an entry made at an
+		// exact second, one in a million, comes back as an integer, and is still the attempt's own.
+		$services                          = $this->services();
+		$job                               = self::in_maintenance( $services );
+		$job->data['database_maintenance'] = (float) (int) ( $job->data['database_maintenance'] ?? 0 );
+		$services['jobs']->save( $job );
+		$stored = $services['jobs']->get( $job->id );
+		self::assertNotNull( $stored );
+		self::assertIsInt( $stored->data['database_maintenance'] ?? null, 'The document holds the entry as an integer.' );
+		$applied = self::advance( $services['runner'], $stored );
+		self::assertSame( JobState::Succeeded, $applied->state, $applied->error?->message ?? '' );
+		self::assertSame( 'snapshot-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
+	}
+
+	public function test_an_attempt_begun_at_an_exact_second_is_found_begun_by_the_next_admitted_request(): void {
+		$this->mysql_only();
+		// The entry and the beginning of its attempt, both at an exact second, come back from the
+		// document as integers: the attempt has begun, and the next admitted request ends that
+		// maintenance as the only attempt's, without an attempt of its own.
+		$services                          = $this->services();
+		$job                               = self::in_maintenance( $services );
+		$second                            = (float) (int) ( $job->data['database_maintenance'] ?? 0 );
+		$job->data['database_maintenance'] = $second;
+		$job->data['database_swapping_at'] = $services['clock']->now()[0];
+		$job->data['database_admitted']    = $second;
+		$services['jobs']->save( $job );
+		$stored = $services['jobs']->get( $job->id );
+		self::assertNotNull( $stored );
+		self::assertIsInt( $stored->data['database_admitted'] ?? null );
+		self::assertSame( 'exchanging', DatabaseChanges::exchange( $stored ) );
+		$services['clock']->seconds += 91;
+		self::assertTrue( touch( $services['site'] . '/.maintenance', time() ) );
+		$after = $services['runner']->tick( 5.0 )->job;
+		self::assertNotNull( $after );
+		self::assertSame( JobState::Running, $after->state, $after->error?->message ?? '' );
+		self::assertSame( 1, $after->data['database_exchange_failures'] ?? null );
+		self::assertSame( 'live-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
+		$errors = array_values( array_filter( $services['jobs']->log( $after )->read( 50 ), static fn ( array $entry ): bool => 'error' === $entry['level'] ) );
+		self::assertSame( 'An earlier request began the database exchange in this maintenance and stopped before it ran the exchange: the maintenance ends without the exchange, and the job tries again.', $errors[0]['message'] ?? null, (string) json_encode( $errors ) );
+		$services['clock']->seconds = $after->not_before + 1;
+		$applied                    = self::advance( $services['runner'], $after );
+		self::assertSame( JobState::Succeeded, $applied->state, $applied->error?->message ?? '' );
+	}
+
 	public function test_an_admitted_request_that_finds_the_rename_of_a_stopped_attempt_committed_completes_it_and_counts_nothing(): void {
 		$this->mysql_only();
 		// The attempt of an admitted request began, ran the RENAME and was stopped before it
