@@ -108,6 +108,42 @@ ends the same way.
   loaded (34 MiB), such a file loads with a peak of 84.9 MiB; from a baseline of 64 MiB the
   budget refuses it ([ADR 0019](0019-repository-format-and-chunker.md) has the
   measurements).
+- Restore and check read stored blobs beside the index within the same budget
+  (2026-11-26, ADR 0036). Since 2026-11-29 a range of a pack goes from the server into a
+  private file of the job and is never held in memory, and the budget decides only whether
+  one blob can be opened from that file: `MemoryBudget::blob()` counts its stored bytes, its
+  ciphertext, Poly1305's pages and its plaintext, and for a compressed blob its frame beside
+  what decoding takes, the larger of what the decoder requires and what the buffers of the
+  loaded zstd extension take; each string at most what PHP asks for, the smaller ones in new
+  blocks of 2 MiB that leave 8 of their pages to the read's small allocations and stay counted
+  while the blob is opened, Poly1305's pages as kept until the plaintext is made (2026-11-29).
+  `MemoryBudget::measure()` says what the limit leaves beside the reserved memory and one
+  block that a read keeps free (2026-11-28): the count and that block together bound what PHP
+  reserves for the blob. Where the room holds a plain bound of four times each string, at
+  least a block each, the blob is not counted (2026-11-29). A full chunk stored uncompressed
+  takes 26.0 MiB so counted, a full chunk that restic stored compressed in 2.5 MiB 22.5 MiB
+  (30.5 MiB with ext-zstd 0.15, which copies its output once more), and the budget for the
+  index leaves at least 32 MiB. A restore whose next blob does not fit is refused with
+  `restore_blob_memory` at one of three moments, which the job's log names (`moment`, since
+  2026-11-30): before its group is downloaded (`before_download`); once it is, where other code
+  took memory meanwhile (`after_download`): a block that the group's own earlier blobs emptied
+  is free for the next blob's strings that go into blocks (2026-11-29, `MemoryBudget::kept()`),
+  also where the plan fitted only once PHP gave back, which lowers the read's mark to what PHP
+  reserves afterwards (2026-11-30, `MemoryBudget::lowered()`); and where the decoder finds that
+  a frame takes more than the count of its entry (`decoding`), with no other code involved: the
+  count is that of a blob as restic writes it, one frame that declares its size, and a frame
+  without a declared size and with a large window, or a blob of several frames, is the
+  decoder's own guard's to decide. A check hashes such a blob with its piece of the pack but
+  does not open it (`pack_memory`). For a blob that the index lists in more than one pack, the
+  check compares the place and lengths of its header entry only in the pack of the location
+  that the index keeps for it; the number of a pack's entries is compared for every pack. From 2026-11-26 to
+  2026-11-28 the budget counted a whole range instead, three copies of the response and every
+  blob before the last beside it (`RangePlan`); ADR 0036 says why that was given up. What
+  decodes outside the reads of blobs does not count ext-zstd 0.15's third copy yet: the
+  decoding check of the index budget and `Compression`'s own check of a frame count twice the
+  content, where 0.15 takes three times. With that version a compressed index file of 150,000
+  blobs takes 72.6 MiB where `MemoryBudgetTest` allows 54.7 MiB beside WordPress, and
+  `CompressionTest`'s measures of the decoder's peak fail, as before this change.
 - The cache file has a new layout. A cache of the old layout is not recognised and is built
   again, once.
 - Prune and check now examine and rewrite index files pack by pack. Per-file summaries are

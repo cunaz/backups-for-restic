@@ -108,7 +108,8 @@ for coverage and mutation runs.
   documented with the byte layouts they implement and, where one exists, the name of the
   restic type they mirror. Changes follow the solo-maintainer regime of
   [ADR 0024](adr/0024-governance-and-quality-assurance.md): self-review checklist (§9.1),
-  24-hour cooling-off before merge, green conformance run and mutation gate.
+  24-hour cooling-off before merge, unless an entry of ADR 0024's "As built" list waives
+  it for a stated time, green conformance run and mutation gate.
 - `final` by default, immutable value objects, enums for closed sets, one exception base
   class, no static mutable state, docblocks explain *why*.
 - JavaScript: one classic script in ES2020, `assets/js/admin.js`; no modules, no frameworks,
@@ -1405,8 +1406,9 @@ for every point that applies, "not affected" for the others.
    2026-11-23 and never below 90 %, and no mutation gate falls below its floors (§5.6).
    Documents and decision records say what changed.
 9. **Cooling-off.** A change to `Crypto`, `Format` or `Engine` is merged no earlier than 24
-   hours after the last commit that touches these namespaces, and the author reads the
-   whole diff once more before merging.
+   hours after the last commit that touches these namespaces, unless an entry of ADR 0024's
+   "As built" list waives them for a stated time, and the author reads the whole diff once
+   more before merging.
 
 ## 10. Licensing and attribution
 

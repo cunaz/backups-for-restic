@@ -62,6 +62,20 @@ final class HookedBackend implements Backend {
 	}
 
 	/**
+	 * Downloads a range into a file; the hook sees it as a load of that range.
+	 *
+	 * @param ObjectType $type   Type.
+	 * @param string     $name   Name.
+	 * @param int        $offset Offset.
+	 * @param int        $length Length.
+	 * @param string     $file   Existing file.
+	 */
+	public function load_to_file( ObjectType $type, string $name, int $offset, int $length, string $file ): void {
+		( $this->hook )( 'load', $type, $name, $offset, $length );
+		$this->inner->load_to_file( $type, $name, $offset, $length, $file );
+	}
+
+	/**
 	 * Saves an object.
 	 *
 	 * @param ObjectType $type Type.

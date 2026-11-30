@@ -3,6 +3,7 @@ declare( strict_types=1 );
 
 namespace BackupsForRestic\Tests\Unit\Engine;
 
+use BackupsForRestic\Backend\Http\StreamedBody;
 use BackupsForRestic\Backend\ObjectType;
 use BackupsForRestic\Crypto\ScryptParameters;
 use BackupsForRestic\Crypto\Cipher;
@@ -11,10 +12,12 @@ use BackupsForRestic\Engine\BlobStore;
 use BackupsForRestic\Engine\Identity;
 use BackupsForRestic\Engine\IndexCache;
 use BackupsForRestic\Engine\Locking;
+use BackupsForRestic\Engine\RangeFile;
 use BackupsForRestic\Engine\Repository;
 use BackupsForRestic\Engine\Restore\Files;
 use BackupsForRestic\Engine\Restore\RestoreRun;
 use BackupsForRestic\Engine\Restore\State;
+use BackupsForRestic\Exception\AuthenticationFailed;
 use BackupsForRestic\Exception\BackendException;
 use BackupsForRestic\Exception\FormatException;
 use BackupsForRestic\Exception\InvalidArgument;
@@ -23,6 +26,7 @@ use BackupsForRestic\Exception\RepositoryChanged;
 use BackupsForRestic\Exception\StorageFailed;
 use BackupsForRestic\Format\BlobType;
 use BackupsForRestic\Format\Id;
+use BackupsForRestic\Format\Index\IndexFile;
 use BackupsForRestic\Format\Index\IndexSet;
 use BackupsForRestic\Format\Snapshot;
 use BackupsForRestic\Format\Tree\Node;
@@ -196,6 +200,39 @@ final class RestoreRunTest extends TestCase {
 		self::assertSame( 900, $run->progress()['bytes'] );
 	}
 
+	public function test_a_restore_rests_after_every_blob_it_writes(): void {
+		$content  = [ $this->store->save( BlobType::Data, 'one' ), $this->store->save( BlobType::Data, 'two' ), $this->store->save( BlobType::Data, 'six' ) ];
+		$snapshot = $this->snapshot( [ new Node( 'three.bin', NodeType::File, 0644, '2026-01-01T00:00:00Z', size: 9, content: $content ) ] );
+		$this->plan( $this->start( $snapshot ) );
+		$target     = $this->target . '/three.bin';
+		$sizes      = [];
+		$throttle   = new Throttle(
+			0.0,
+			0.0,
+			static fn (): float => 1.0,
+			static function () use ( $target, &$sizes ): void {
+				clearstatcache( true, $target );
+				$sizes[] = is_file( $target ) ? filesize( $target ) : null;
+			}
+		);
+		$range      = $this->range_file();
+		$downloads  = 0;
+		$repository = $this->hooked(
+			static function ( string $method, ?ObjectType $type ) use ( $range, &$downloads ): void {
+				clearstatcache();
+				if ( 'load' === $method && ObjectType::Data === $type && is_file( $range ) ) {
+					++$downloads;
+				}
+			}
+		);
+		self::assertTrue( RestoreRun::resume( $repository, $this->work, $this->clock, $throttle )->advance( INF ) );
+		self::assertSame( 'onetwosix', file_get_contents( $target ) );
+		// The three blobs are one group, downloaded in one range of the pack; the run rests after
+		// each blob, with three and six bytes written.
+		self::assertSame( 1, $downloads, 'One range holds the three blobs.' );
+		self::assertSame( [ 3, 6, 9 ], array_values( array_unique( array_filter( $sizes, 'is_int' ) ) ) );
+	}
+
 	public function test_interrupted_planning_replays_only_the_uncommitted_blob_batch(): void {
 		$run = $this->start( $this->snapshot( [ $this->file( 'large', 'abc', 300 ) ] ) );
 		$run->advance( 0.0 );
@@ -366,33 +403,273 @@ final class RestoreRunTest extends TestCase {
 		);
 	}
 
-	#[RunInSeparateProcess]
-	public function test_a_write_that_the_file_system_refuses_is_a_local_storage_failure(): void {
-		if ( ! function_exists( 'posix_setrlimit' ) || ! function_exists( 'pcntl_signal_get_handler' ) || ! defined( 'POSIX_RLIMIT_FSIZE' ) ) {
-			self::markTestSkipped( 'This failure injection needs POSIX file-size limits and signals.' );
-		}
-		$run = $this->start( $this->snapshot( [ $this->file( 'large.bin', str_repeat( 'x', 65536 ), 4 ) ] ), space: static fn (): float => 1073741824.0 );
+	/**
+	 * Restores a file of four equal blobs of 16 KiB, each a group of its own, while no file may grow
+	 * beyond the given bytes, as a full disk or a quota refuses a write, and gives what ended it.
+	 *
+	 * @param int $limit Bytes a file may hold.
+	 */
+	private function restore_with_file_size_limit( int $limit ): StorageFailed {
+		$run = $this->start( $this->snapshot( [ $this->file( 'large.bin', str_repeat( 'x', 16384 ), 4 ) ] ), space: static fn (): float => 1073741824.0 );
 		$this->plan( $run );
 		$limits  = posix_getrlimit();
 		$soft    = is_int( $limits['soft filesize'] ) ? $limits['soft filesize'] : POSIX_RLIMIT_INFINITY;
 		$hard    = is_int( $limits['hard filesize'] ) ? $limits['hard filesize'] : POSIX_RLIMIT_INFINITY;
 		$handler = pcntl_signal_get_handler( SIGXFSZ );
-		// As a full disk or a quota refuses a write: the file may not grow beyond its first blob.
 		pcntl_signal( SIGXFSZ, SIG_IGN );
-		self::assertTrue( posix_setrlimit( POSIX_RLIMIT_FSIZE, 65536, $hard ) );
+		self::assertTrue( posix_setrlimit( POSIX_RLIMIT_FSIZE, $limit, $hard ) );
 		set_error_handler( static fn (): bool => true, E_WARNING | E_NOTICE );
 		try {
 			$run->advance( INF );
-			self::fail( 'A refused write must stop the restore.' );
 		} catch ( StorageFailed $error ) {
-			self::assertSame( 'staging_write', JobError::from_throwable( $error )->code, 'The user is told about the disk, not about damage in the repository.' );
+			return $error;
 		} finally {
 			restore_error_handler();
 			posix_setrlimit( POSIX_RLIMIT_FSIZE, $soft, $hard );
 			pcntl_signal( SIGXFSZ, $handler );
+			self::assertSame( [], $this->backend->list( ObjectType::Locks ), 'The lock is released.' );
+			self::assertFileDoesNotExist( $this->work . '/' . RestoreRun::RANGE_FILE );
 		}
-		self::assertSame( 65536, filesize( $this->target . '/large.bin' ) );
+		self::fail( 'A refused write must stop the restore.' );
+	}
+
+	#[RunInSeparateProcess]
+	public function test_a_write_that_the_file_system_refuses_is_a_local_storage_failure(): void {
+		if ( ! function_exists( 'posix_setrlimit' ) || ! function_exists( 'pcntl_signal_get_handler' ) || ! defined( 'POSIX_RLIMIT_FSIZE' ) ) {
+			self::markTestSkipped( 'This failure injection needs POSIX file-size limits and signals.' );
+		}
+		// The range of a blob, 16,416 bytes, fits; the staged file may not grow beyond its first blob and a part.
+		$error = $this->restore_with_file_size_limit( 20000 );
+		self::assertSame( 'staging_write', JobError::from_throwable( $error )->code, 'The user is told about the disk, not about damage in the repository.' );
+		self::assertSame( 20000, filesize( $this->target . '/large.bin' ) );
+	}
+
+	#[RunInSeparateProcess]
+	public function test_a_range_that_the_file_system_refuses_to_write_is_a_storage_failure_of_its_own(): void {
+		if ( ! function_exists( 'posix_setrlimit' ) || ! function_exists( 'pcntl_signal_get_handler' ) || ! defined( 'POSIX_RLIMIT_FSIZE' ) ) {
+			self::markTestSkipped( 'This failure injection needs POSIX file-size limits and signals.' );
+		}
+		// Not even the range of one blob, 16,416 bytes, may be written into the private file.
+		$error = $this->restore_with_file_size_limit( 16000 );
+		self::assertSame( RangeFile::WRITE_FAILED, JobError::from_throwable( $error )->code, 'The disk, not the repository.' );
+		self::assertSame( 'The next range of the pack could not be written to the private working directory.', $error->getMessage() );
+		self::assertSame( 0, filesize( $this->target . '/large.bin' ), 'Nothing of the blob was staged.' );
+	}
+
+	/**
+	 * Flips a bit in the ciphertext of every data blob, so that opening it fails its authentication.
+	 */
+	private function damage_data_blobs(): void {
+		foreach ( array_keys( $this->backend->list( ObjectType::Index ) ) as $name ) {
+			foreach ( IndexFile::decode( $this->repository->load_unpacked( ObjectType::Index, Id::from_hex( $name ) ) ) as $pack => $entries ) {
+				foreach ( $entries as $entry ) {
+					if ( BlobType::Data === $entry->type ) {
+						$at = $entry->offset + 20;
+						$this->backend->objects['data'][ $pack ][ $at ] = chr( ord( $this->backend->objects['data'][ $pack ][ $at ] ) ^ 1 );
+					}
+				}
+			}
+		}
+	}
+
+	/** The private file of the ranges in the working directory. */
+	private function range_file(): string {
+		return $this->work . '/' . RestoreRun::RANGE_FILE;
+	}
+
+	/**
+	 * A restore of one file whose plan is made, so that its next step downloads.
+	 *
+	 * @param Repository|null $repository The repository as the run opens it; the test's own if null.
+	 */
+	private function planned( string $name = 'a.bin', ?Repository $repository = null ): RestoreRun {
+		$run = $this->start( $this->snapshot( [ $this->file( $name, random_bytes( 3000 ) ) ] ), repository: $repository );
+		$this->plan( $run );
+		return $run;
+	}
+
+	/**
+	 * The repository as a run opens it, with a hook that sees every request first.
+	 *
+	 * @param \Closure(string, ?ObjectType, string, int, ?int): void $hook Sees the method, type, name and, for loads, the range.
+	 */
+	private function hooked( \Closure $hook ): Repository {
+		return Repository::open( new HookedBackend( $this->backend, $hook ), $this->repository->master_key(), new SystemRandom() );
+	}
+
+	/**
+	 * A hook that puts a directory in place of the copy that a chunked answer is decoded into,
+	 * once a range goes into the private file: the file can then not be removed.
+	 *
+	 * @param bool $placed Set once the directory is there.
+	 * @return \Closure(string, ?ObjectType): void
+	 */
+	private function blocking_removal( bool &$placed ): \Closure {
+		$range = $this->range_file();
+		return static function ( string $method, ?ObjectType $type ) use ( $range, &$placed ): void {
+			clearstatcache();
+			if ( ! $placed && 'load' === $method && ObjectType::Data === $type && is_file( $range ) ) {
+				$placed = true;
+				mkdir( $range . StreamedBody::DECODED, 0700 );
+			}
+		};
+	}
+
+	public function test_each_range_goes_into_an_owner_only_file_in_the_working_directory(): void {
+		$range = $this->range_file();
+		$seen  = [];
+		$run   = $this->planned(
+			repository: $this->hooked(
+				static function ( string $method, ?ObjectType $type ) use ( $range, &$seen ): void {
+					// A download into the file finds it made; a tree is loaded without it.
+					clearstatcache();
+					if ( 'load' === $method && ObjectType::Data === $type && is_file( $range ) ) {
+						$seen[] = fileperms( $range ) & 0777;
+					}
+				}
+			)
+		);
+		$this->finish( $run, false );
+		self::assertNotSame( [], $seen );
+		self::assertSame( [ 0600 ], array_values( array_unique( $seen ) ) );
+	}
+
+	public function test_the_private_file_is_removed_when_the_restore_completes(): void {
+		$this->finish( $this->planned(), false );
+		self::assertFileDoesNotExist( $this->range_file() );
+	}
+
+	public function test_the_private_file_is_removed_when_a_step_fails(): void {
+		$run = $this->planned();
+		$this->damage_data_blobs();
+		try {
+			$run->advance( INF );
+			self::fail( 'A damaged blob ends the step.' );
+		} catch ( AuthenticationFailed ) {
+			self::assertFileDoesNotExist( $this->range_file() );
+		}
+		self::assertSame( [], $this->backend->list( ObjectType::Locks ) );
+	}
+
+	/**
+	 * A step fails, and the private file cannot be removed either: the step's failure is the one
+	 * raised, not the storage error of the removal, and the lock is released; the next request
+	 * removes what is left before it downloads.
+	 */
+	public function test_a_failed_step_is_the_error_raised_where_the_private_file_cannot_be_removed_either(): void {
+		$placed = false;
+		$run    = $this->planned( repository: $this->hooked( $this->blocking_removal( $placed ) ) );
+		$this->damage_data_blobs();
+		try {
+			$run->advance( INF );
+			self::fail( 'A damaged blob ends the step.' );
+		} catch ( AuthenticationFailed ) {
+			self::assertTrue( $placed );
+			self::assertDirectoryExists( $this->range_file() . StreamedBody::DECODED, 'The removal failed.' );
+		}
+		self::assertSame( [], $this->backend->list( ObjectType::Locks ) );
+	}
+
+	/**
+	 * The restore completes, and only then its private file cannot be removed: the request ends
+	 * with the storage error of the file, as a failed removal always did, and the lock is
+	 * released; once the file can go, the next request completes.
+	 */
+	public function test_a_private_file_that_cannot_be_removed_once_the_restore_completed_ends_the_request_as_a_storage_error(): void {
+		$placed = false;
+		$run    = $this->planned( repository: $this->hooked( $this->blocking_removal( $placed ) ) );
+		try {
+			$run->advance( INF );
+			self::fail( 'The file cannot be removed.' );
+		} catch ( StorageFailed $error ) {
+			self::assertSame( RangeFile::WRITE_FAILED, JobError::from_throwable( $error )->code );
+			self::assertSame( 'The file of an earlier range of a pack cannot be removed.', $error->getMessage() );
+		}
+		self::assertTrue( $placed );
+		self::assertSame( 'complete', $run->progress()['phase'] );
+		self::assertSame( [], $this->backend->list( ObjectType::Locks ) );
+		rmdir( $this->range_file() . StreamedBody::DECODED );
+		self::assertTrue( RestoreRun::resume( $this->repository, $this->work, $this->clock )->advance( 0.0 ) );
+		self::assertFileDoesNotExist( $this->range_file() );
+	}
+
+	public function test_a_link_in_place_of_the_private_file_is_removed_by_the_next_download_and_not_followed(): void {
+		$outside = $this->scratch . '/outside';
+		file_put_contents( $outside, 'not to be written' );
+		$run = $this->planned();
+		symlink( $outside, $this->range_file() );
+		$this->finish( $run );
+		self::assertSame( 'not to be written', file_get_contents( $outside ) );
+		self::assertFalse( is_link( $this->range_file() ) );
+		self::assertFileDoesNotExist( $this->range_file() );
+	}
+
+	/** A request killed after the restore was complete leaves the file; the next one removes it. */
+	public function test_a_private_file_left_after_the_restore_completed_is_removed_by_the_next_request(): void {
+		$this->finish( $this->planned() );
+		file_put_contents( $this->range_file(), 'sealed bytes of a killed request' );
+		self::assertTrue( RestoreRun::resume( $this->repository, $this->work, $this->clock )->advance( 0.0 ) );
+		self::assertFileDoesNotExist( $this->range_file() );
+	}
+
+	public function test_cancelling_the_restore_removes_the_private_file(): void {
+		$run = $this->planned();
+		file_put_contents( $this->range_file(), 'sealed bytes of a killed request' );
+		$run->abort();
+		self::assertFileDoesNotExist( $this->range_file() );
+		self::assertSame( [], $this->backend->list( ObjectType::Locks ) );
+	}
+
+	/**
+	 * A cancelled restore removes the private file before it releases its lock: where the release
+	 * fails, no range of sealed bytes stays behind, and the release's error is the one raised.
+	 */
+	public function test_a_cancelled_restore_removes_the_range_file_before_it_releases_its_lock(): void {
+		$range    = $this->work . '/' . RestoreRun::RANGE_FILE;
+		$refuse   = false;
+		$unstable = Repository::open(
+			new HookedBackend(
+				$this->backend,
+				static function ( string $method, ?ObjectType $type ) use ( &$refuse ): void {
+					if ( $refuse && 'delete' === $method && ObjectType::Locks === $type ) {
+						throw new BackendException( 'The server answered 503.' );
+					}
+				}
+			),
+			$this->repository->master_key(),
+			new SystemRandom()
+		);
+		$run      = $this->start( $this->snapshot( [ $this->file( 'a.bin', random_bytes( 3000 ) ) ] ), repository: $unstable );
+		$this->plan( $run );
+		file_put_contents( $range, 'sealed bytes of a killed request' );
+		$refuse = true;
+		try {
+			$run->abort();
+			self::fail( 'The lock cannot be released.' );
+		} catch ( BackendException $error ) {
+			self::assertSame( 'The server answered 503.', $error->getMessage() );
+		}
+		self::assertFileDoesNotExist( $range, 'Removed before the lock was released.' );
+		self::assertCount( 1, $this->backend->list( ObjectType::Locks ), 'The lock stays for the next attempt.' );
+	}
+
+	/**
+	 * A cancelled restore whose private file cannot be removed, as a directory in its place, still
+	 * releases its lock, and then raises the removal's error.
+	 */
+	public function test_a_cancelled_restore_whose_range_file_cannot_be_removed_releases_its_lock_and_says_so(): void {
+		$range = $this->work . '/' . RestoreRun::RANGE_FILE;
+		$run   = $this->start( $this->snapshot( [ $this->file( 'a.bin', random_bytes( 3000 ) ) ] ) );
+		$this->plan( $run );
+		mkdir( $range, 0700 );
+		try {
+			$run->abort();
+			self::fail( 'A directory in place of the file cannot be removed.' );
+		} catch ( StorageFailed $error ) {
+			self::assertSame( RangeFile::WRITE_FAILED, JobError::from_throwable( $error )->code );
+		}
 		self::assertSame( [], $this->backend->list( ObjectType::Locks ), 'The lock is released.' );
+		self::assertDirectoryExists( $range );
 	}
 
 	public function test_nonempty_target_is_refused_without_changing_existing_content(): void {
