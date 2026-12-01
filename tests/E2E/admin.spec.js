@@ -573,6 +573,30 @@ async function finishLiveJob( page, url, job ) {
 }
 
 /**
+ * Undoes a live apply through the REST API, as the page does after the review of the undo, and
+ * lets the undo go on to its end through its own control requests.
+ *
+ * @param {import('@playwright/test').Page} page Page.
+ * @param {string}                          url  Site address.
+ * @param {Object}                          job  The apply's `id`, and the REST `nonce`.
+ */
+async function undoLiveApply( page, url, job ) {
+	const route = ( rest ) => url + '/index.php?rest_route=' + encodeURIComponent( '/backups-for-restic/v1/undo/' + job.id + rest );
+	const headers = { 'x-wp-nonce': job.nonce };
+	const reviewed = await page.request.post( route( '/plan' ), { headers, data: { plan_job: null, offset: 0 } } );
+	if ( 200 !== reviewed.status() ) {
+		throw new Error( 'The review of the undo was answered with ' + reviewed.status() + ': ' + await reviewed.text() );
+	}
+	const plan = await reviewed.json();
+	const confirmed = await page.request.post( route( '' ), { headers, data: { reviewed: true, site_url: plan.site_url, digest: plan.digest, review_token: plan.review_token, plan_job: plan.plan_job || null, user_password: ADMIN.password } } );
+	if ( 201 !== confirmed.status() ) {
+		throw new Error( 'The confirmation of the undo was answered with ' + confirmed.status() + ': ' + await confirmed.text() );
+	}
+	const undo = await confirmed.json();
+	await finishLiveJob( page, url, { id: undo.job.id, token: undo.control_token, nonce: job.nonce } );
+}
+
+/**
  * Opens the review of a live apply on the page's clock, with the live file changed, and confirms it
  * with a request that never reaches the server, so that the page looks for the job that the
  * confirmation may have started. `answer` gets each of the page's requests for the status or the
@@ -1068,13 +1092,14 @@ test( 'a confirmation whose answer was lost looks again while its job keeps the 
 		}
 	} );
 	let maintenance = null;
+	let job = null;
+	let undoing = false;
 	try {
 		fs.writeFileSync( file, 'Changed before an apply whose answer is lost.\n' );
 		await staged.getByText( 'Restore files to the live site', { exact: true } ).click();
 		await staged.getByRole( 'button', { name: 'Preview live file changes' } ).click();
 		await expect( staged.getByRole( 'cell', { name: 'Replace file', exact: true } ) ).toBeVisible();
 		maintenance = holdMaintenance();
-		let job = null;
 		let held = false;
 		await page.route( isLiveApply, async ( route ) => {
 			const nonce = route.request().headers()[ 'x-wp-nonce' ];
@@ -1102,11 +1127,24 @@ test( 'a confirmation whose answer was lost looks again while its job keeps the 
 		// The apply is undone, so that the tests after this one find no apply of it to undo.
 		const undo = page.locator( 'section.bfr-card' ).filter( { hasText: 'Preview undo' } );
 		await undo.getByRole( 'button', { name: 'Preview undo' } ).click();
+		undoing = true;
 		await confirmLiveChange( undo, 'Undo live file changes', url, ADMIN.password );
 		await expect( notice( page, 'success', 'The apply is fully undone' ) ).toBeVisible( { timeout: 120 * 1000 } );
 	} finally {
 		if ( maintenance ) {
 			await maintenance.release();
+		}
+		// An apply that the server accepted and that the test did not get to undo, as after an
+		// assertion that failed, is taken to its end and undone here, before the file is put back:
+		// the tests after this one find no apply of it to undo. Only a test that failed gets here, and
+		// a clean-up that fails too is attached to it, so that the failure that came first stands.
+		if ( job && ! undoing ) {
+			try {
+				await finishLiveJob( page, url, job );
+				await undoLiveApply( page, url, job );
+			} catch ( error ) {
+				await test.info().attach( 'clean-up after the failure', { body: String( error.stack || error ), contentType: 'text/plain' } );
+			}
 		}
 		fs.writeFileSync( file, original );
 	}
