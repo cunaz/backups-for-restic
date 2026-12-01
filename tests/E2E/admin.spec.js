@@ -473,29 +473,46 @@ async function confirmLiveChange( form, label, address, password ) {
  * as the job's marker appears, which the test looks for every millisecond. The tick that entered
  * maintenance ends and gives the lock to that process, and the tick after it finds the lock
  * taken, which is no reason to chain another: the job stays in maintenance until release().
- * `held` says whether the process held the lock within 30 seconds.
+ * `held` gives true once the process holds the lock, and otherwise why it does not: it could not
+ * be started, it ended, or it did not hold the lock within 30 seconds.
  *
- * @return {{held: Promise<boolean>, release: () => Promise<void>}} The holder.
+ * @return {{held: Promise<true|string>, release: () => Promise<void>}} The holder.
  */
 function holdMaintenance() {
 	const lock = path.join( siteRoot(), 'wp-content/backups-for-restic/runner.lock' );
 	const marker = path.join( siteRoot(), '.maintenance' );
 	const holder = spawn( 'php', [ '-r', '$lock = fopen( $argv[1], "c" ); if ( false === $lock || false === fgets( STDIN ) || ! flock( $lock, LOCK_EX ) ) { exit( 1 ); } echo "held\n"; fgets( STDIN );', lock ], { stdio: [ 'pipe', 'pipe', 'inherit' ] } );
 	const ended = new Promise( ( resolve ) => holder.once( 'close', resolve ) );
+	// A process that cannot be started emits an error, which unheard would end the test's worker
+	// before its clean-up. It holds nothing, and its input never opened: nothing is written to it.
+	let failure = null;
+	const failed = new Promise( ( resolve ) => {
+		holder.on( 'error', ( error ) => {
+			if ( null === failure ) {
+				failure = error;
+				resolve( 'the lock holder could not be started: ' + error.message );
+			}
+		} );
+	} );
+	// A word to a process that ended meanwhile goes nowhere, and says so here, not to the worker.
+	holder.stdin.on( 'error', () => {} );
 	let bound;
 	const held = Promise.race( [
 		new Promise( ( resolve ) => {
 			holder.stdout.setEncoding( 'utf8' );
 			holder.stdout.on( 'data', ( data ) => data.includes( 'held' ) && resolve( true ) );
 		} ),
-		ended.then( () => false ),
+		failed,
+		ended.then( () => 'the lock holder ended without holding the lock' ),
 		new Promise( ( resolve ) => {
-			bound = setTimeout( () => resolve( false ), 30 * 1000 );
+			bound = setTimeout( () => resolve( 'the lock holder did not hold the lock within 30 seconds' ), 30 * 1000 );
 		} ),
 	] );
 	let watch = null;
 	const look = () => {
-		if ( fs.existsSync( marker ) ) {
+		if ( null !== failure ) {
+			watch = null;
+		} else if ( fs.existsSync( marker ) ) {
 			watch = null;
 			holder.stdin.write( 'take\n' );
 		} else {
@@ -518,10 +535,13 @@ function holdMaintenance() {
 		// A process that holds the lock, or still waits for the word to take it, ends when its input
 		// closes. One that waits in flock() for a lock that a tick keeps does not: it is terminated
 		// after five seconds, and killed if it is still there five seconds later, so that the test's
-		// clean-up always runs.
+		// clean-up always runs. One that could not be started has nothing to release.
 		async release() {
 			clearTimeout( watch );
 			clearTimeout( bound );
+			if ( undefined === holder.pid ) {
+				return;
+			}
 			holder.stdin.end();
 			if ( ! await gone( 5 ) ) {
 				holder.kill( 'SIGTERM' );
