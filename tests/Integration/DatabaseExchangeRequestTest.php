@@ -54,8 +54,13 @@ final class DatabaseExchangeRequestTest extends TestCase {
 	 */
 	private static array $granted = [];
 
-	/** Loopback chaining as the site had it. */
-	private static string $chaining = 'auto';
+	/**
+	 * Loopback chaining as the site had it before the class, or null where it was not read. Read
+	 * in setUpBeforeClass(), so that the class's cleanup puts back only what it read. Before, it
+	 * had a default and was read in the fixture's test, and a test that failed before that reading
+	 * left the cleanup to write the default to a site that may have had another value.
+	 */
+	private static ?string $chaining = null;
 
 	/** How often the site backed up by its schedule before this class, or null where it was not read. */
 	private static ?string $frequency = null;
@@ -75,6 +80,9 @@ final class DatabaseExchangeRequestTest extends TestCase {
 		// as it was, and a cleanup that could not put it back said nothing.
 		[ $status, $settings, $raw ] = TestSite::api( 'GET', '/settings' );
 		self::assertSame( 200, $status, 'The settings could not be read before the class: ' . $raw );
+		$chaining = $settings['values']['advanced.loopback_chaining'] ?? null;
+		self::assertIsString( $chaining, 'The settings name loopback chaining: ' . $raw );
+		self::$chaining     = $chaining;
 		$frequency          = (string) ( $settings['values']['schedule.backup.frequency'] ?? 'daily' );
 		[ $status, , $raw ] = TestSite::api( 'PUT', '/settings', [ 'values' => [ 'schedule.backup.frequency' => 'manual' ] ] );
 		self::assertSame( 200, $status, 'The schedule could not be switched to backups by hand before the class: ' . $raw );
@@ -108,13 +116,15 @@ final class DatabaseExchangeRequestTest extends TestCase {
 			// the cleanup, which a failure of either would leave undone; the grants go last. Before, a
 			// chaining setting that could not be put back skipped the schedule, the stagings and the
 			// private generations, whose removal needs the grants.
-			$chaining = TestSite::api( 'PUT', '/settings', [ 'values' => [ 'advanced.loopback_chaining' => self::$chaining ] ] );
+			$chaining = null === self::$chaining ? null : TestSite::api( 'PUT', '/settings', [ 'values' => [ 'advanced.loopback_chaining' => self::$chaining ] ] );
 			$schedule = null === self::$frequency ? null : TestSite::api( 'PUT', '/settings', [ 'values' => [ 'schedule.backup.frequency' => self::$frequency ] ] );
 			foreach ( (array) glob( TestSite::private_dir() . '/restores/*', GLOB_ONLYDIR ) as $staging ) {
 				TempDir::remove( (string) $staging );
 			}
 			self::remove_generations();
-			self::assertSame( 200, $chaining[0], 'Loopback chaining could not be put back to "' . self::$chaining . '" after the class: ' . $chaining[2] );
+			if ( null !== $chaining ) {
+				self::assertSame( 200, $chaining[0], 'Loopback chaining could not be put back to "' . self::$chaining . '" after the class: ' . $chaining[2] );
+			}
 			if ( null !== $schedule ) {
 				self::assertSame( 200, $schedule[0], 'The schedule could not be put back to "' . self::$frequency . '" after the class: ' . $schedule[2] );
 			}
@@ -532,8 +542,6 @@ final class DatabaseExchangeRequestTest extends TestCase {
 	#[DependsExternal( WordPressSiteTest::class, self::SETUP )]
 	public function test_a_backup_and_its_rehearsal_without_the_plugin_of_the_earlier_site(): array {
 		TestSite::idle( 600 );
-		[ , $settings ] = TestSite::api( 'GET', '/settings' );
-		self::$chaining = (string) ( $settings['values']['advanced.loopback_chaining'] ?? 'auto' );
 		self::write_plugin( self::EARLIER );
 		// A run before may have left them; the backup is of a site without them.
 		self::forget_plugins();
