@@ -912,6 +912,122 @@ test( 'a lookup for the job of a lost confirmation follows the job with the dige
 	}
 } );
 
+test( 'a search for the job of a lost confirmation ends without a word once "Inspect again" has replaced its review', async ( { page } ) => {
+	// A stored preview, as one that a background job of this tab finished, is confirmed, and the
+	// answer to the confirmation is lost. While the page looks for the job, "Inspect again" replaces
+	// the review with a new inspection, which the test holds. Then the list of the lookup under way
+	// names the job of the confirmation: the page stays on the new inspection, which keeps the busy
+	// marker, looks no more and says nothing at LOOKUP_MS. Before, the search went on: it followed
+	// the job away from the new review, and where it ended without one, it cleared the busy marker.
+	const file = siteRoot() + '/license.txt';
+	const original = fs.readFileSync( file );
+	const plan = '20991231T235957Z-0c0c0a';
+	const isApplyPlan = ( requestURL ) => /\/restores\/[^/?&]+\/apply-plan(?:[?&]|$)/.test( decodeURIComponent( requestURL.href ) );
+	const lookups = [];
+	let holdInspection = false;
+	let inspection = null;
+	let list = null;
+	let own = null;
+	try {
+		await page.clock.install();
+		await page.route( '**/*', ( route ) => route.fallback() );
+		await openBackups( page, 'restores' );
+		const staged = page.locator( 'section.bfr-card' ).filter( { hasText: 'Download ZIP' } );
+		const preview = staged.getByRole( 'button', { name: 'Preview live file changes' } );
+		fs.writeFileSync( file, 'Changed before the confirmation of a stored preview whose answer is lost.\n' );
+		// The tab keeps the ID of the background preview that it began, which finished a minute ago.
+		const restore = ( await staged.textContent() ).match( /\d{8}T\d{6}Z-[0-9a-f]{6}/ )[ 0 ];
+		await page.evaluate( ( [ id, job ] ) => globalThis.sessionStorage.setItem( 'backups-for-restic-plan:' + globalThis.backupsForRestic.pageUrl + ':/restores/' + encodeURIComponent( id ), job ), [ restore, plan ] );
+		const finished = Math.floor( Date.now() / 1000 ) - 60;
+		await page.route( ( url ) => decodeURIComponent( url.href ).includes( '/backups-for-restic/v1/jobs/' + plan ), ( route ) => route.fulfill( { json: { job: { id: plan, type: 'file_plan', state: 'succeeded', created_at: finished - 60, finished_at: finished } } } ) );
+		await page.route( isApplyPlan, async ( route ) => {
+			const body = route.request().postDataJSON();
+			if ( plan === body.plan_job ) {
+				// The pages of the stored preview: the live site as it is now.
+				return route.fulfill( { response: await route.fetch( { postData: JSON.stringify( { ...body, plan_job: null } ) } ) } );
+			}
+			if ( holdInspection ) {
+				holdInspection = false;
+				await new Promise( ( resolve ) => {
+					inspection = resolve;
+				} );
+			}
+			return route.fallback();
+		} );
+		await staged.getByText( 'Restore files to the live site', { exact: true } ).click();
+		await preview.click();
+		await expect( staged ).toContainText( 'This preview was finished on' );
+		await expect( staged.getByRole( 'cell', { name: 'Replace file', exact: true } ) ).toBeVisible();
+		let sent;
+		const confirmation = new Promise( ( resolve ) => {
+			sent = resolve;
+		} );
+		await page.route( isLiveApply, ( route ) => {
+			sent( route.request().postDataJSON() );
+			return route.abort( 'connectionreset' );
+		}, { times: 1 } );
+		await page.route( isJobLookup, async ( route ) => {
+			const name = decodeURIComponent( route.request().url() ).includes( '/v1/jobs' ) ? 'jobs' : 'status';
+			lookups.push( name );
+			if ( 'jobs' === name && null === list ) {
+				await new Promise( ( resolve ) => {
+					list = resolve;
+				} );
+				return route.fulfill( { json: { jobs: [ own ] } } );
+			}
+			return answerInMaintenance( route );
+		} );
+		const calls = await listCalls( page );
+		await pauseClock( page );
+		await confirmLiveChange( staged, 'Apply to live site', new URL( page.url() ).origin, ADMIN.password );
+		const { digest } = await confirmation;
+		own = { id: '20991231T235959Z-0c0c0c', type: 'apply', created_at: 4102444800, digest };
+		await expect.poll( () => list ).not.toBeNull();
+		await expect( preview ).toHaveAttribute( 'aria-disabled', 'true' );
+		// "Inspect again" replaces the review while the page looks for the job.
+		holdInspection = true;
+		await staged.getByRole( 'button', { name: 'Inspect again' } ).click();
+		await expect.poll( () => inspection ).not.toBeNull();
+		await expect( staged ).toContainText( 'Inspecting files…' );
+		const navigations = [];
+		page.on( 'request', ( request ) => request.isNavigationRequest() && navigations.push( request.url() ) );
+		const where = page.url();
+		list();
+		// The list has been answered and handled: only the new inspection is under way.
+		const open = () => calls().then( ( counted ) => counted.open, ( error ) => {
+			if ( page.url() !== where || String( error.message ).includes( 'navigation' ) ) {
+				return 'navigated away';
+			}
+			throw error;
+		} );
+		await expect.poll( open, { message: 'the page stays on the new inspection', intervals: [ 10 ] } ).toBe( 1 );
+		expect( navigations ).toEqual( [] );
+		expect( page.url() ).toBe( where );
+		await expect( staged ).toContainText( 'Inspecting files…' );
+		await expect( preview ).toHaveAttribute( 'aria-disabled', 'true' );
+		await page.clock.runFor( LOOKUP_MS );
+		await page.evaluate( () => 0 );
+		expect( lookups ).toEqual( [ 'status', 'jobs' ] );
+		await expect( staged ).not.toContainText( 'could not read the list of jobs' );
+		await expect( preview ).toHaveAttribute( 'aria-disabled', 'true' );
+		// The new inspection goes on and shows its review, which is not a stored one.
+		inspection();
+		await expect( staged.getByRole( 'cell', { name: 'Replace file', exact: true } ) ).toBeVisible();
+		await expect( staged ).not.toContainText( 'This preview was finished on' );
+		await expect( preview ).toHaveAttribute( 'aria-disabled', 'false' );
+		await expect( staged.getByRole( 'button', { name: 'Apply to live site', exact: true } ) ).toBeEnabled();
+		expect( navigations ).toEqual( [] );
+	} finally {
+		if ( list ) {
+			list();
+		}
+		if ( inspection ) {
+			inspection();
+		}
+		fs.writeFileSync( file, original );
+	}
+} );
+
 test( 'a confirmation whose answer was lost looks again while its job keeps the site in maintenance and follows the job once that has ended', async ( { page } ) => {
 	// The server accepts the confirmation, and a proxy answers with an error page of its own, as
 	// in the test of live apply and undo below. Here the job is held in its maintenance, in which

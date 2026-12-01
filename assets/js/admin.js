@@ -1742,7 +1742,10 @@
 		// use up the bound. That includes the one with which apiFetch renews a nonce that the site no
 		// longer takes, which no signal of the page reaches; a late answer of a lookup given up changes
 		// nothing. The form stays busy meanwhile, as a second confirmation could meet the first one
-		// still at work.
+		// still at work. The search ends without a word once its review is no longer on the page, as
+		// after "Inspect again" of a stored preview, which replaces the review while the search runs:
+		// it navigates nowhere, leaves the busy marker to what replaced the review, looks no more and
+		// aborts the lookup under way.
 		function lookFor( since, digest ) {
 			let ended = false;
 			let bound = null;
@@ -1756,7 +1759,17 @@
 					lookup.abort();
 				}
 			}
+			function gone() {
+				if ( message.isConnected ) {
+					return false;
+				}
+				end();
+				return true;
+			}
 			function look() {
+				if ( gone() ) {
+					return;
+				}
 				const patience = new window.AbortController();
 				const slow = window.setTimeout( () => patience.abort(), READING_MS );
 				lookup = patience;
@@ -1767,7 +1780,7 @@
 					window.clearTimeout( slow );
 					lookup = null;
 				} ).then( function ( job ) {
-					if ( ended ) {
+					if ( ended || gone() ) {
 						return;
 					}
 					end();
@@ -1777,7 +1790,7 @@
 						unknown();
 					}
 				}, function () {
-					if ( ended ) {
+					if ( ended || gone() ) {
 						return;
 					}
 					replace( message, [ notice( 'info', __( 'The answer to the confirmation did not arrive, and the site does not answer this page\'s questions about its jobs either, as while a job keeps it in maintenance. This page asks again every few seconds and offers nothing meanwhile.', 'backups-for-restic' ), false ) ] );
@@ -1785,8 +1798,10 @@
 				} ).catch( unknown );
 			}
 			bound = window.setTimeout( function () {
-				end();
-				unread();
+				if ( ! gone() ) {
+					end();
+					unread();
+				}
 			}, LOOKUP_MS );
 			look();
 		}
