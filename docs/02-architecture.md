@@ -1245,7 +1245,8 @@ Every REST endpoint requires the configured backup capability (default `manage_o
 WordPress authenticates cookie requests with its REST nonce and also accepts Application
 Passwords. Download grants, review tokens and recovery kits carry `Cache-Control: no-store`.
 A job summary names in `user` (`id` and `login`, the login empty for a deleted account) who
-started a restore or confirmed a database change; other jobs have null there.
+started a restore or confirmed a live change of files or the database, where the job records
+one; other jobs have null there.
 
 Every route that asks for the WordPress password asks through one check
 (`WordPress\PasswordConfirmation`): the recovery kit, `create` and `connect` after the

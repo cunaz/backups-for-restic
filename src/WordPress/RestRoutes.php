@@ -2011,8 +2011,8 @@ final class RestRoutes {
 	}
 
 	/**
-	 * Who started a job that records it: a restore, or a database change that its
-	 * administrator confirmed.
+	 * Who started a job that records it: a restore, or a live change of files or the database
+	 * that its administrator confirmed.
 	 *
 	 * @param Job $job Job.
 	 * @return array{id: int, login: string}|null User ID and login, '' for a deleted account; null if the job records none.
