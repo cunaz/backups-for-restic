@@ -1246,7 +1246,10 @@ WordPress authenticates cookie requests with its REST nonce and also accepts App
 Passwords. Download grants, review tokens and recovery kits carry `Cache-Control: no-store`.
 A job summary names in `user` (`id` and `login`, the login empty for a deleted account) who
 started a restore or confirmed a live change of files or the database, where the job records
-one; other jobs have null there.
+one; other jobs have null there. In `digest` it gives the digest that the confirmation of a
+file or database apply or undo carried, the `digest` of the review that was confirmed, by which
+the admin page tells the job of a confirmation whose answer was lost; other jobs have null
+there. Of a job's data the summary gives these two and nothing else.
 
 Every route that asks for the WordPress password asks through one check
 (`WordPress\PasswordConfirmation`): the recovery kit, `create` and `connect` after the

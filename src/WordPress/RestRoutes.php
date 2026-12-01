@@ -2007,7 +2007,22 @@ final class RestRoutes {
 			'warnings'         => $job->warnings,
 			'error'            => $error,
 			'user'             => self::job_user( $job ),
+			'digest'           => self::job_digest( $job ),
 		];
+	}
+
+	/**
+	 * The digest that the confirmation of a live change carried, which its job records: a page
+	 * whose answer to the confirmation was lost tells the job of that confirmation by it. Of the
+	 * job's data the summary gives this and the user (job_user()), nothing else, such as the
+	 * hash of a maintenance grant.
+	 *
+	 * @param Job $job Job.
+	 * @return string|null SHA-256 in hex; null for a job that records none.
+	 */
+	private static function job_digest( Job $job ): ?string {
+		$digest = $job->data['digest'] ?? null;
+		return is_string( $digest ) && 1 === preg_match( '/\A[0-9a-f]{64}\z/', $digest ) ? $digest : null;
 	}
 
 	/**
