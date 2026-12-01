@@ -760,8 +760,9 @@ counted on that request and the request could not be sent, the site leaves maint
 tick. A request that the maintenance admitted waits for the runner as long as no attempt has begun
 and the marker holds the site, and ends at once when another one has begun. Any other tick, such as
 a cron service's request to a site that does not request itself, leaves the site up: the job
-waits, says what for, and ends with `database_exchange_unadmitted` after 15 minutes without such a
-request. A database marker stops holding the site a minute after its last renewal; the admitted
+waits, says what for, and ends with `database_exchange_unadmitted` at its next tick once it has
+waited 15 minutes without such a request. A database marker stops holding the site a minute
+after its last renewal; the admitted
 request renews it when it begins and every second while it waits, and once more before it accepts
 a quiet interval and under the write barrier before the RENAME, each time in one step with a look
 that answers whether the marker held until the renewal (`FileMaintenance::renews()`), and only

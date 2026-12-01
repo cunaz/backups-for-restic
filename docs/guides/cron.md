@@ -64,8 +64,9 @@ confirm. Where the site's own calls to itself need a `cron_request` filter, as b
 authentication, the plugin's calls go through that filter too. A filter that sends them to
 another host than the site's or a loopback address, as to the name of a container's web server,
 is not followed: such a site counts as one that does not call itself, and needs the tab or the
-command. Without either, the restore waits with the site up and stops after 15 minutes, before
-it changes the live database, and the next review says that the site does not call itself;
+command. Without either, the restore waits with the site up, and once it has waited for 15
+minutes its next run stops it, before it changes the live database, and the next review says
+that the site does not call itself;
 backups and file restores are not affected.
 
 ## Optional: turn off WP-Cron on visits

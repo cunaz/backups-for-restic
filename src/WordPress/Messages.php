@@ -908,7 +908,7 @@ final class Messages {
 			return [
 				/* translators: %s: kind of job, such as "Restore database tables". */
 				'message' => sprintf( __( 'Another job is still running: "%s", which waits for the request that runs its exchange of the live database tables.', 'backups-for-restic' ), self::job_type( $active->type->value ) ),
-				'hint'    => __( 'It waits, with the site up, for the Restores tab open in the browser that confirmed it, or for "wp backups-for-restic tick" at a terminal, and ends by itself after 15 minutes. Open that tab, or cancel the job, then start this one.', 'backups-for-restic' ),
+				'hint'    => __( 'It waits, with the site up, for the Restores tab open in the browser that confirmed it, or for "wp backups-for-restic tick" at a terminal; once it has waited for 15 minutes, its next run stops it without changing a table. Open that tab, or cancel the job, then start this one.', 'backups-for-restic' ),
 			];
 		}
 		if ( 'maintenance' === $state ) {

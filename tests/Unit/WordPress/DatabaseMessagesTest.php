@@ -93,7 +93,11 @@ final class DatabaseMessagesTest extends TestCase {
 		$waiting = Messages::job_conflict( $job( JobType::DatabaseApply, [ 'database_waiting_since' => 1767225600 ] ) );
 		self::assertStringContainsString( 'which waits for the request that runs its exchange of the live database tables', $waiting['message'] );
 		self::assertStringContainsString( 'the Restores tab open in the browser that confirmed it', $waiting['hint'] );
-		self::assertStringContainsString( '15 minutes', $waiting['hint'] );
+		// Nothing ends the job at the end of its wait: its next run stops it, and until then it keeps
+		// other jobs out. Before, the hint said that it ended by itself after 15 minutes.
+		self::assertStringContainsString( 'once it has waited for 15 minutes, its next run stops it without changing a table', $waiting['hint'] );
+		self::assertStringNotContainsString( 'by itself', $waiting['hint'] );
+		self::assertStringEndsWith( 'Open that tab, or cancel the job, then start this one.', $waiting['hint'] );
 		// In maintenance, before a request began the attempt, the job waits for that request; once
 		// one began it, the exchange is under way. Neither says that the site is in maintenance now:
 		// the job's record of its entry can outlast the marker. Before, both said that the job was

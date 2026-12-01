@@ -270,8 +270,9 @@ All notable changes are documented here. The format follows
   sent, the site leaves maintenance at once; while the site is in maintenance for an exchange the
   plugin sends no other request to the site itself. Any other tick, such as a cron
   service's request to a site that does not request itself while the tab is closed, leaves the
-  site up: the job waits, says what for, and stops with `database_exchange_unadmitted` after 15
-  minutes, after which the next review says that the site does not request itself. Where the
+  site up: the job waits, says what for, and once it has waited for 15 minutes its next tick
+  stops it with `database_exchange_unadmitted`, after which the next review says that the site
+  does not request itself. Where the
   site is not known to request itself, the review says before the confirmation that the tab has
   to stay open until the exchange has run, or that `wp backups-for-restic tick --until-idle` has
   to run at a terminal and `wp backups-for-restic tick` again when it says so, and the tab with

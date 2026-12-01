@@ -557,8 +557,9 @@ runs the restore up to its exchange and puts the site into maintenance, and then
 exchange. No other plugin of either database runs after the exchange in that request. Where the
 site cannot request itself, or such requests do not arrive, keep the tab open until the exchange
 has run, or run the commands; the review says so before you confirm. A cron service alone, as on such a site with the tab closed, does not
-take the site into maintenance: the restore waits with the site up and stops after 15 minutes,
-before it changes the live tables, and the next review says that the site does not request
+take the site into maintenance: the restore waits with the site up, and once it has waited for
+15 minutes its next run stops it before it changes the live tables (until then it keeps other
+jobs out; cancel it to start one), and the next review says that the site does not request
 itself. If the request that the plugin brings does not come, as when the browser is closed in
 that moment on a site that cannot request itself, the site leaves maintenance after a minute and
 the restore stops before it changes the live tables, with a message that says what to do. If the
