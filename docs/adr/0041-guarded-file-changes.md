@@ -423,17 +423,27 @@ A native tmpfs capacity test used a 1,292,345,344-byte sparse live file occupyin
   queued or running. A preview that it finished before is shown with the time it was
   finished, a control that inspects the live site again, and the confirmation, which the
   worker checks entry by entry against the live site in any case. A confirmation whose
-  answer is lost or is no JSON is looked for by its job's type and the time of the review
-  (`reviewed_at`), and followed if it started. A lookup that gets no list of jobs is no
-  answer about the job: while the job keeps the site in maintenance, WordPress answers the
-  page with its maintenance page, since the control token came with the lost answer. The page
-  looks again three seconds after each such lookup, gives up a lookup that has not answered
-  within thirty seconds, and stops eleven minutes after the first: WordPress honours a file
-  job's marker for ten minutes after its last renewal, a database exchange keeps the site in
-  maintenance for about two, and one minute is to spare. Then it says that it could not read
-  the list of jobs, that the change may have been started and to load the page again, and a
-  lookup still under way changes nothing. Before, the page looked once and said that no job of
-  the confirmation was listed, although its job held the site in maintenance.
+  answer is lost or is no JSON is looked for by its job's type, the digest of the review,
+  which the job's summary gives (`digest`), and the time of the review (`reviewed_at`), and
+  followed if it started. A job that another session started from another review is not taken
+  for it; one that another administrator started from the same review is, as it makes the
+  changes that this confirmation asked for. The time stays: the same review of the same state
+  can have been confirmed and undone before, which left an older job with the same digest. A
+  review without a digest finds no job, and the page says so. A lookup that gets no list of
+  jobs is no answer about the job: while the job keeps the site in maintenance, WordPress
+  answers the page with its maintenance page, since the control token came with the lost
+  answer. The page looks again three seconds after each such lookup, gives up a lookup that
+  has not answered within thirty seconds whatever its requests do (apiFetch renews a nonce that
+  the site no longer takes with a request that no signal of the page reaches), and stops eleven
+  minutes after the first: WordPress honours a file job's marker for ten minutes after its last
+  renewal, a database exchange keeps the site in maintenance for about two, and one minute is
+  to spare. Then it says that it could not read the list of jobs, that the change may have been
+  started and to load the page again, and a lookup still under way changes nothing. A search
+  whose review is no longer on the page, as after "Inspect again" of a stored preview, which
+  replaces the review while the search runs, ends without a word: it navigates nowhere, leaves
+  the busy marker to what replaced the review and looks no more. Before, the page looked once
+  and took any job of the confirmation's type created no earlier than the review; where its job
+  held the site in maintenance, it said that no job of the confirmation was listed.
 - The index of names of a folder with more than 2,048 names, which a background review and the
   apply's check before maintenance keep, holds one reading of the folder during which the
   folder did not change. The index starts again whenever a lookup finds that the folder's

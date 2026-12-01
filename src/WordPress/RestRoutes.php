@@ -1133,7 +1133,8 @@ final class RestRoutes {
 		$plan['write_allowed'] = $database ? self::database_writes_allowed() : self::live_writes_allowed();
 		$plan['review_token']  = $plan['applicable'] && $plan['write_allowed'] ? wp_create_nonce( self::review_action( $operation, $id, $include_config, $plan['digest'], $plan['plan_job'] ?? null, $database ) ) : null;
 		// A job that a confirmation of this review starts is created at this time or later: the
-		// page looks for it by its type and this time when the answer to the confirmation is lost.
+		// page looks for it by its type, the review's digest and this time when the answer to the
+		// confirmation is lost.
 		$plan['reviewed_at'] = time();
 		return $this->respond( $database ? self::utf8( $plan ) : $plan, 200, true );
 	}

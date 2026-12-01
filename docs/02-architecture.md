@@ -1282,16 +1282,21 @@ usual. Once it succeeds, send the same preview request with its `plan_job` ID an
 `plan_job` ID and digest. Completed previews expire after one hour; a page of one that
 expired or is gone is refused with 409 `file_preview_expired`. Every review answer, of
 files and of tables, has `reviewed_at`, the server's time of the review: a job that its
-confirmation starts is created then or later, and the admin page looks for it by its type
-and that time when the answer to the confirmation is lost or is not JSON. A lookup that gets
-no list of jobs is no answer about the job: while the job keeps the site in maintenance,
-WordPress answers each request of that page with its maintenance page, since the control
-token came with the lost answer. The page then looks again every three seconds, for at most
-eleven minutes: WordPress honours a file job's marker for ten minutes after its last renewal,
-a database exchange keeps the site in maintenance for about two, and one is to spare. A lookup
-that has not answered within thirty seconds is given up and the next one sent, and at the bound
-a lookup still under way is aborted, so that its answer changes nothing. Then the page says
-that it could not read the list and that the change may have been started. Other refusals
+confirmation starts is created then or later, and the admin page looks for it by its type,
+the review's `digest`, which the job summary gives, and that time when the answer to the
+confirmation is lost or is not JSON. A job that another session started from another review
+is not taken for it, and the time stays, since the same review of the same state can have
+been confirmed and undone before. A lookup that gets no list of jobs is no answer about the
+job: while the job keeps the site in maintenance, WordPress answers each request of that page
+with its maintenance page, since the control token came with the lost answer. The page then
+looks again every three seconds, for at most eleven minutes: WordPress honours a file job's
+marker for ten minutes after its last renewal, a database exchange keeps the site in
+maintenance for about two, and one is to spare. A lookup that has not answered within thirty
+seconds is given up and the next one sent, whatever its requests do, as the one with which
+apiFetch renews a nonce that the site no longer takes; at the bound a lookup still under way is
+aborted, so that its answer changes nothing. Then the page says that it could not read the list
+and that the change may have been started. A search whose review is no longer on the page, as
+after "Inspect again" of a stored preview, ends without a word. Other refusals
 of the file routes: 409 `live_plan_changed` when a file changed after the review, 409
 `undo_unavailable` for an apply past its recovery window or undone completely, 409
 `undo_records_unreadable` for one whose undo records cannot be looked up, 400

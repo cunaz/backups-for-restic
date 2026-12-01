@@ -513,11 +513,17 @@ the page follows the job when the maintenance has ended; and on the page's clock
 lookup gets WordPress's maintenance page, until the page says after eleven minutes that it
 could not read the list of jobs and asks no more, also where the last lookup before that fails
 only a second before it. On the page's clock too: where no lookup ever answers, each is given
-up after thirty seconds and the next one sent, up to the same end; an answer that comes after
-that end changes nothing, even where the page cannot abort its request; and a list without a
-job of the confirmation ends the search at once. The two-installation test uses a second
-real WordPress, database, URL and content
-directory, created for that test from the same package. Where the database exchange is
+up after thirty seconds and the next one sent, up to the same end, and so is one whose renewal
+of the REST nonce never answers; an answer that comes after the page said that it could not
+read the list changes nothing, even where the page cannot abort its request; a list without a
+job of the confirmation ends the search at once; where the system time jumps past the end while
+the timers stand still, as while the computer sleeps, the page looks again and follows the job;
+it follows the job with the review's digest, not one of the same type and time with another;
+and once "Inspect again" of a stored preview has replaced the review, the search ends without a
+word. Where the server accepted the apply and the test fails before its own undo, its clean-up
+undoes the apply through the REST API before it puts the file back. The two-installation test
+uses a second real WordPress, database, URL and content directory, created for that test from
+the same package. Where the database exchange is
 expected, its review must say what the exchange keeps from the site and that roles, plugins
 and scheduled events come from the backup, or with the undo from the earlier database.
 
