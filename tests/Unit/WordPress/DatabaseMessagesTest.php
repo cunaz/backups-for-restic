@@ -99,9 +99,11 @@ final class DatabaseMessagesTest extends TestCase {
 		self::assertStringNotContainsString( 'by itself', $waiting['hint'] );
 		self::assertStringEndsWith( 'Open that tab, or cancel the job, then start this one.', $waiting['hint'] );
 		// In maintenance, before a request began the attempt, the job waits for that request; once
-		// one began it, the exchange is under way. Neither says that the site is in maintenance now:
-		// the job's record of its entry can outlast the marker. Before, both said that the job was
-		// exchanging the tables while the site was in maintenance.
+		// one began it, that is what is known: the state stays so also where that request was
+		// killed in its wait, until the next tick finds the marker lapsed. Neither says that the site
+		// is in maintenance now: the job's record of its entry can outlast the marker. Before, both
+		// said that the job was exchanging the tables while the site was in maintenance, and then
+		// that the exchange was under way and that the tables were being switched.
 		$maintenance = Messages::job_conflict( $job( JobType::DatabaseUndo, [ 'database_maintenance' => 1767225600.5 ] ) );
 		self::assertStringContainsString( 'which waits for the request that WordPress starts in maintenance to run its exchange of the live database tables', $maintenance['message'] );
 		$exchanging = Messages::job_conflict(
@@ -113,7 +115,8 @@ final class DatabaseMessagesTest extends TestCase {
 				]
 			)
 		);
-		self::assertStringContainsString( 'whose exchange of the live database tables is under way', $exchanging['message'] );
+		self::assertStringContainsString( 'whose exchange of the live database tables a request that WordPress started in maintenance has begun; it waits for earlier requests first', $exchanging['message'] );
+		self::assertStringNotContainsString( 'under way', $exchanging['message'] );
 		foreach ( [ $maintenance, $exchanging ] as $texts ) {
 			self::assertStringNotContainsString( 'while the site is in maintenance', $texts['message'] . ' ' . $texts['hint'] );
 		}
@@ -129,7 +132,7 @@ final class DatabaseMessagesTest extends TestCase {
 		}
 		self::assertSame( 'Waiting for the request that WordPress starts in maintenance to switch the live database tables', Messages::job_step( $job( JobType::DatabaseApply, [ 'database_maintenance' => 1767225600.5 ] ) ) );
 		self::assertStringStartsWith(
-			'Switching the live database tables',
+			'Exchange of the live database tables begun by a request that WordPress started in maintenance',
 			Messages::job_step(
 				$job(
 					JobType::DatabaseApply,
