@@ -146,15 +146,22 @@ final class MemoryBudgetTest extends TestCase {
 	 * In a process of its own: PHP reserves an allocation above a block by the page, so that one
 	 * that another test of the run still holds leaves the reserved memory off a whole number of
 	 * blocks. Run after 2,051 other tests of the unit suite, it found 512 KiB more and failed,
-	 * although the budget measured what PHP had reserved.
+	 * although the budget measured what PHP had reserved. The figure of the refusal is compared
+	 * with an independent reading taken right before the budget's own, and with the memory in use,
+	 * which differs from it; before, the test asked for whole blocks, which holds only while no
+	 * allocation above a block is alive.
 	 */
 	#[RunInSeparateProcess]
 	public function test_a_loaded_index_is_measured_by_the_memory_php_has_reserved(): void {
 		( new MemoryBudget( self::reserved() + self::SMALLEST_JOB + 2 * self::BLOCK ) )->check_loaded_index();
 
-		$limit = self::reserved() + self::SMALLEST_JOB - 2 * self::BLOCK;
+		$limit  = self::reserved() + self::SMALLEST_JOB - 2 * self::BLOCK;
+		$budget = new MemoryBudget( $limit );
+		// Read as the budget reads it, right before: nothing between the two takes a block.
+		$reserved = self::reserved();
+		$in_use   = memory_get_usage();
 		try {
-			( new MemoryBudget( $limit ) )->check_loaded_index();
+			$budget->check_loaded_index();
 			self::fail( 'Two blocks are missing.' );
 		} catch ( IndexTooLarge $e ) {
 			self::assertSame( 'The index of the repository does not fit into the memory this host allows.', $e->getMessage() );
@@ -162,7 +169,8 @@ final class MemoryBudgetTest extends TestCase {
 			self::assertSame( $limit, $e->context()['memory_limit'] );
 			self::assertSame( $limit - self::SMALLEST_JOB, $e->context()['room'] );
 			self::assertGreaterThan( $e->context()['room'], $e->context()['reserved'] );
-			self::assertSame( 0, $e->context()['reserved'] % self::BLOCK, 'Reserved memory, which comes in blocks, not the memory in use.' );
+			self::assertSame( $reserved, $e->context()['reserved'], 'What PHP has reserved, as an independent reading gives it.' );
+			self::assertNotSame( $in_use, $e->context()['reserved'], 'Not the memory in use, which differs from it.' );
 		}
 	}
 
