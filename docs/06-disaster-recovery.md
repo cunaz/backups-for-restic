@@ -1065,10 +1065,15 @@ is damaged. A backup first tries smaller packs, down to 4 MiB, and records that 
 in the job log. If the budget still does not fit, the job stops.
 
 The budget is checked after each pack in an index has been decoded. A compressed index file
-is also checked before it is decoded, against what decoding it takes. A single large index
-file or pack can exhaust PHP memory before these checks, so a PHP out-of-memory error is
-also possible. The same capacity guidance below applies; neither error proves repository
-damage.
+is also checked before it is decoded, against what decoding it takes. That depends on the
+version of PHP's zstd extension: version 0.15, which the ondrej/php packages for Ubuntu ship
+(2026-12), holds three copies of the decoded file at once, later versions two. Under 128 MiB,
+an index file of 150,000 blobs, as restic 0.14 to 0.16 write it in a compressed repository,
+therefore loads while up to 52 MiB are in use with version 0.15 and up to 74 MiB with later
+versions; above that it is `index_too_large`. A newer zstd extension needs less memory for the
+same repository. A single large index file or pack can exhaust PHP memory before these checks,
+so a PHP out-of-memory error is also possible. The same capacity guidance below applies;
+neither error proves repository damage.
 
 Ask the host to increase PHP's `memory_limit`, then confirm the effective value under
 **Backups → Environment** and start the job again. WordPress and other active plugins also
