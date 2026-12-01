@@ -1657,20 +1657,25 @@
 
 	/**
 	 * Looks once for the job that a confirmation started, when its answer did not arrive: the
-	 * active job, or the newest job in the list, of the type the confirmation starts and
-	 * created no earlier than the review that it confirmed. The list is searched also when
-	 * the status cannot be read. A lookup that gets no list of jobs is no answer about the job,
-	 * and the promise is rejected: a request that fails, an answer that is no success, as the
-	 * maintenance page that WordPress sends while a live job keeps the site in maintenance, or
-	 * an answer without a list.
+	 * active job, or the newest job in the list, of the type the confirmation starts, with the
+	 * digest that it confirmed, and created no earlier than the review. A job that another
+	 * session started from another review is not taken for it; one that another administrator
+	 * started from the same review is, as it makes the changes that this confirmation asked
+	 * for. The time stays, as the same review of the same state can have been confirmed and
+	 * undone before, which left an older job with the same digest. The list is searched also
+	 * when the status cannot be read. A lookup that gets no list of jobs is no answer about the
+	 * job, and the promise is rejected: a request that fails, an answer that is no success, as
+	 * the maintenance page that WordPress sends while a live job keeps the site in maintenance,
+	 * or an answer without a list.
 	 *
 	 * @param {string}      type   Job type: apply, undo, database_apply or database_undo.
 	 * @param {number}      since  Server time of the review, from its answer.
+	 * @param {string}      digest Digest of the review, which the confirmation carried.
 	 * @param {AbortSignal} signal Aborts the lookup's requests.
 	 * @return {Promise<Object|null>} The job, or null if the list does not have it.
 	 */
-	function startedJob( type, since, signal ) {
-		const started = ( job ) => job && type === job.type && job.created_at >= since;
+	function startedJob( type, since, digest, signal ) {
+		const started = ( job ) => job && type === job.type && digest === job.digest && job.created_at >= since;
 		return api( '/status', { signal } ).then( ( status ) => status && status.active_job, () => null ).then( function ( active ) {
 			if ( started( active ) ) {
 				return active;
@@ -1735,7 +1740,7 @@
 		// of the lists, a lookup that has not answered READING_MS after it began is given up, and the
 		// next follows POLL_MS later: a request that hangs does not use up the bound. The form stays
 		// busy meanwhile, as a second confirmation could meet the first one still at work.
-		function lookFor( since ) {
+		function lookFor( since, digest ) {
 			let ended = false;
 			let bound = null;
 			let next = null;
@@ -1752,7 +1757,7 @@
 				const patience = new window.AbortController();
 				const slow = window.setTimeout( () => patience.abort(), READING_MS );
 				lookup = patience;
-				startedJob( options.jobType, since, patience.signal ).finally( function () {
+				startedJob( options.jobType, since, digest, patience.signal ).finally( function () {
 					window.clearTimeout( slow );
 					lookup = null;
 				} ).then( function ( job ) {
@@ -1817,8 +1822,8 @@
 				if ( ! error || ! error.data || 'number' !== typeof error.data.status ) {
 					// No answer of the REST API: the request may have reached the server.
 					replace( message, [ notice( 'info', __( 'The answer to the confirmation did not arrive. Looking for the job that it may have started…', 'backups-for-restic' ), false ) ] );
-					if ( 'number' === typeof plan.reviewed_at ) {
-						lookFor( plan.reviewed_at );
+					if ( 'number' === typeof plan.reviewed_at && 'string' === typeof plan.digest ) {
+						lookFor( plan.reviewed_at, plan.digest );
 					} else {
 						unknown();
 					}

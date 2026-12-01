@@ -729,27 +729,29 @@ test( 'a lookup for the job of a lost confirmation that never answers is given u
 test( 'an answer to a lookup for the job of a lost confirmation that comes after LOOKUP_MS changes nothing', async ( { page } ) => {
 	// Every request for the status or the jobs gets WordPress's maintenance page, except the list of
 	// the last lookup that begins before LOOKUP_MS: it answers after the bound, and with a job of
-	// the confirmation. The page aborts a lookup that is still under way at the bound; here the test
-	// takes the signal from its requests, so that the answer does arrive. It changes nothing: the
-	// page stays where it is and says that it could not read the list.
+	// the confirmation, with the digest of its review. The page aborts a lookup that is still under
+	// way at the bound; here the test takes the signal from its requests, so that the answer does
+	// arrive. It changes nothing: the page stays where it is and says that it could not read the list.
 	const file = siteRoot() + '/license.txt';
 	const original = fs.readFileSync( file );
 	let hold = false;
 	let release = null;
 	let late = false;
+	let digest = null;
 	try {
-		const { staged, lookups, settled } = await loseConfirmationOnClock( page, async ( route, name ) => {
+		const { staged, lookups, settled, confirmation } = await loseConfirmationOnClock( page, async ( route, name ) => {
 			if ( 'jobs' === name && hold ) {
 				hold = false;
 				await new Promise( ( resolve ) => {
 					release = resolve;
 				} );
-				await route.fulfill( { json: { jobs: [ { id: '20991231T235959Z-0c0c0c', type: 'apply', created_at: 4102444800 } ] } } );
+				await route.fulfill( { json: { jobs: [ { id: '20991231T235959Z-0c0c0c', type: 'apply', created_at: 4102444800, digest } ] } } );
 				late = true;
 				return;
 			}
 			await answerInMaintenance( route );
 		} );
+		( { digest } = await confirmation );
 		await page.evaluate( () => {
 			const send = globalThis.wp.apiFetch;
 			globalThis.wp.apiFetch = Object.assign( function ( options ) {
@@ -849,6 +851,31 @@ test( 'a lookup for the job of a lost confirmation goes on where the system time
 		if ( release ) {
 			release();
 		}
+		fs.writeFileSync( file, original );
+	}
+} );
+
+test( 'a lookup for the job of a lost confirmation follows the job with the digest of its review, not another one of its type and time', async ( { page } ) => {
+	// The first lookup gets WordPress's maintenance page. In the second, the status names an active
+	// job of the confirmation's type, created after the review, with another digest, as one that
+	// another session started from another review; the list has that job first and then one with
+	// the review's digest. The page follows the second. Before, it took any job of the type created
+	// no earlier than the review, and followed the active one.
+	const file = siteRoot() + '/license.txt';
+	const original = fs.readFileSync( file );
+	let answers = null;
+	try {
+		const { lookups, settled, confirmation } = await loseConfirmationOnClock( page, ( route, name ) => answers ? route.fulfill( { json: answers[ name ] } ) : answerInMaintenance( route ) );
+		const { digest } = await confirmation;
+		await expect.poll( () => lookups ).toEqual( [ 'status', 'jobs' ] );
+		await settled();
+		const other = { id: '20991231T235959Z-0c0c0d', type: 'apply', created_at: 4102444800, digest: ( 'f' === digest[ 0 ] ? 'e' : 'f' ) + digest.slice( 1 ) };
+		const own = { id: '20991231T235958Z-0c0c0c', type: 'apply', created_at: 4102444799, digest };
+		answers = { status: { active_job: other }, jobs: { jobs: [ other, own ] } };
+		await page.clock.runFor( POLL_MS );
+		await expect( page, 'the page follows the job with the review\'s digest' ).toHaveURL( ( current ) => own.id === current.searchParams.get( 'job' ) );
+		expect( lookups ).toEqual( [ 'status', 'jobs', 'status', 'jobs' ] );
+	} finally {
 		fs.writeFileSync( file, original );
 	}
 } );
