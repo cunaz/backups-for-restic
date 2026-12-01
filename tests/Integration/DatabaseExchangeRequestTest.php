@@ -2221,6 +2221,7 @@ final class DatabaseExchangeRequestTest extends TestCase {
 			'$container = new BackupsForRestic\WordPress\Container( WP_PLUGIN_DIR . "/" . $arguments[0] );
 			$names   = [ "doing_cron", "backups_for_restic_chain", "backups_for_restic_chained", "backups_for_restic_unchained" ];
 			$kept    = array_map( "get_transient", $names );
+			$expires = array_map( static fn ( $name ) => (int) get_option( "_transient_timeout_" . $name ), $names );
 			try {
 				$arrived = microtime( true ) - 2;
 				$key     = sprintf( "%.22F", $arrived );
@@ -2233,10 +2234,13 @@ final class DatabaseExchangeRequestTest extends TestCase {
 				add_filter( "wp_doing_cron", "__return_true" );
 				echo "\n", json_encode( [ BackupsForRestic\WordPress\Cron::requests_itself( $container, $arrived + 1 ), BackupsForRestic\WordPress\Cron::requests_itself( $container, $arrived - 1 ) ] );
 			} finally {
-				// The records go back as the test found them, before its assertions look at what it saw;
-				// before, the test left them for the next to read as requests that arrived.
+				// The records go back as the test found them, before its assertions look at what it saw,
+				// each with what is left of the time that it had: a fresh day would let a later review
+				// read a record that had expired. Before, the test left them for the next to read as
+				// requests that arrived.
 				foreach ( $names as $index => $name ) {
-					false === $kept[ $index ] ? delete_transient( $name ) : set_transient( $name, $kept[ $index ], "doing_cron" === $name ? 0 : DAY_IN_SECONDS );
+					$left = $expires[ $index ] - time();
+					false === $kept[ $index ] || ( 0 !== $expires[ $index ] && $left < 1 ) ? delete_transient( $name ) : set_transient( $name, $kept[ $index ], 0 === $expires[ $index ] ? 0 : $left );
 				}
 			}',
 			[ TestSite::PLUGIN ]
@@ -2262,6 +2266,7 @@ final class DatabaseExchangeRequestTest extends TestCase {
 				'$container = new BackupsForRestic\WordPress\Container( WP_PLUGIN_DIR . "/" . $arguments[0] );
 				$names     = [ BackupsForRestic\Jobs\SelfRequests::ENTRY, BackupsForRestic\Jobs\SelfRequests::MISSED ];
 				$kept      = array_map( "get_transient", $names );
+				$expires   = array_map( static fn ( $name ) => (int) get_option( "_transient_timeout_" . $name ), $names );
 				try {
 					$now = microtime( true );
 					$key = sprintf( "%.22F", $now - 5 );
@@ -2275,8 +2280,10 @@ final class DatabaseExchangeRequestTest extends TestCase {
 					$none = BackupsForRestic\WordPress\Cron::missed( $container, null, $now - 10 );
 					echo "\n", json_encode( [ $came, $lost, $none ] );
 				} finally {
+					// Each record goes back with what is left of the time that it had.
 					foreach ( $names as $index => $name ) {
-						false === $kept[ $index ] ? delete_transient( $name ) : set_transient( $name, $kept[ $index ], DAY_IN_SECONDS );
+						$left = $expires[ $index ] - time();
+						false === $kept[ $index ] || ( 0 !== $expires[ $index ] && $left < 1 ) ? delete_transient( $name ) : set_transient( $name, $kept[ $index ], 0 === $expires[ $index ] ? 0 : $left );
 					}
 				}',
 				[ TestSite::PLUGIN ]
@@ -2302,6 +2309,7 @@ final class DatabaseExchangeRequestTest extends TestCase {
 			'$container = new BackupsForRestic\WordPress\Container( WP_PLUGIN_DIR . "/" . $arguments[0] );
 			$names   = [ "doing_cron", "backups_for_restic_chain", "backups_for_restic_chained", "backups_for_restic_unchained" ];
 			$kept    = array_map( "get_transient", $names );
+			$expires = array_map( static fn ( $name ) => (int) get_option( "_transient_timeout_" . $name ), $names );
 			try {
 				$began   = (float) $_SERVER["REQUEST_TIME_FLOAT"];
 				$key     = sprintf( "%.22F", $began - 1 );
@@ -2320,10 +2328,13 @@ final class DatabaseExchangeRequestTest extends TestCase {
 				BackupsForRestic\WordPress\Cron::tick( $container, 1.0, false );
 				echo "\n", json_encode( [ BackupsForRestic\WordPress\Cron::requests_itself( $container, $confirmed ), BackupsForRestic\WordPress\Cron::requests_itself( $container, $began ), sprintf( "%.6F", $began ) . " " . $key, get_transient( "backups_for_restic_chained" ) ] );
 			} finally {
-				// The records go back as the test found them, before its assertions look at what it saw;
-				// before, the test left them for the next to read as requests that arrived.
+				// The records go back as the test found them, before its assertions look at what it saw,
+				// each with what is left of the time that it had: a fresh day would let a later review
+				// read a record that had expired. Before, the test left them for the next to read as
+				// requests that arrived.
 				foreach ( $names as $index => $name ) {
-					false === $kept[ $index ] ? delete_transient( $name ) : set_transient( $name, $kept[ $index ], "doing_cron" === $name ? 0 : DAY_IN_SECONDS );
+					$left = $expires[ $index ] - time();
+					false === $kept[ $index ] || ( 0 !== $expires[ $index ] && $left < 1 ) ? delete_transient( $name ) : set_transient( $name, $kept[ $index ], 0 === $expires[ $index ] ? 0 : $left );
 				}
 			}',
 			[ TestSite::PLUGIN ]
