@@ -100,6 +100,7 @@ final class DatabaseExchangeRequestTest extends TestCase {
 	public static function tearDownAfterClass(): void {
 		// The grants that this class added go whatever the site's cleanup does, and only those.
 		// Before, a cleanup that failed, or a site that no longer answered, left them.
+		$failure = null;
 		try {
 			if ( ! TestSite::available() ) {
 				return;
@@ -128,11 +129,27 @@ final class DatabaseExchangeRequestTest extends TestCase {
 			if ( null !== $schedule ) {
 				self::assertSame( 200, $schedule[0], 'The schedule could not be put back to "' . self::$frequency . '" after the class: ' . $schedule[2] );
 			}
+		} catch ( \Throwable $caught ) {
+			$failure = $caught;
+			throw $caught;
 		} finally {
+			// Each grant is taken back by itself, and the accounts that kept theirs are reported after
+			// the loop, with a failure of the cleanup before it, which the report would otherwise hide.
+			// Before, the first refusal ended the loop and left the second account its grant, and no
+			// connection as root took back nothing without a word.
+			$kept = [];
 			foreach ( self::$granted as $account ) {
-				self::root()?->execute( 'REVOKE PROCESS ON *.* FROM ' . $account );
+				try {
+					( self::root() ?? throw new \RuntimeException( 'No connection as root.' ) )->execute( 'REVOKE PROCESS ON *.* FROM ' . $account );
+				} catch ( \Throwable $refused ) {
+					$kept[] = $account . ': ' . $refused->getMessage();
+				}
 			}
 			self::$granted = [];
+			if ( [] !== $kept ) {
+				$report = 'PROCESS could not be taken back from ' . implode( '; ', $kept );
+				throw new \PHPUnit\Framework\AssertionFailedError( null === $failure ? $report : $report . '. Before it, the cleanup failed: ' . $failure->getMessage(), 0, $failure );
+			}
 		}
 	}
 
