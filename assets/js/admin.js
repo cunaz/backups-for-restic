@@ -1737,9 +1737,12 @@
 		// search: a lookup due before the bound runs, and the bound's timer, set before any lookup's,
 		// clears one that is due at the bound or after it. The wall clock decides nothing, since it
 		// can jump past the bound while timers stand still, as while the computer sleeps. As a reading
-		// of the lists, a lookup that has not answered READING_MS after it began is given up, and the
-		// next follows POLL_MS later: a request that hangs does not use up the bound. The form stays
-		// busy meanwhile, as a second confirmation could meet the first one still at work.
+		// of the lists, a lookup that has not answered READING_MS after it began is given up, whatever
+		// the requests under it do, and the next follows POLL_MS later: a request that hangs does not
+		// use up the bound. That includes the one with which apiFetch renews a nonce that the site no
+		// longer takes, which no signal of the page reaches; a late answer of a lookup given up changes
+		// nothing. The form stays busy meanwhile, as a second confirmation could meet the first one
+		// still at work.
 		function lookFor( since, digest ) {
 			let ended = false;
 			let bound = null;
@@ -1757,7 +1760,10 @@
 				const patience = new window.AbortController();
 				const slow = window.setTimeout( () => patience.abort(), READING_MS );
 				lookup = patience;
-				startedJob( options.jobType, since, digest, patience.signal ).finally( function () {
+				const givenUp = new Promise( function ( resolve, reject ) {
+					patience.signal.addEventListener( 'abort', () => reject( new Error( 'The lookup was given up.' ) ), { once: true } );
+				} );
+				Promise.race( [ startedJob( options.jobType, since, digest, patience.signal ), givenUp ] ).finally( function () {
 					window.clearTimeout( slow );
 					lookup = null;
 				} ).then( function ( job ) {

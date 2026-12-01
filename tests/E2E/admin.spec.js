@@ -726,6 +726,38 @@ test( 'a lookup for the job of a lost confirmation that never answers is given u
 	}
 } );
 
+test( 'a lookup for the job of a lost confirmation whose nonce renewal never answers is given up after READING_MS, and the next follows POLL_MS later', async ( { page } ) => {
+	// The status answers that the REST nonce is no longer valid, as after a long absence, and
+	// apiFetch asks for a new one with a request of its own, which no signal of the page reaches:
+	// here it never answers. The lookup is given up READING_MS after it began all the same, and the
+	// next one begins POLL_MS later. Before, the lookup waited for that request, and none followed
+	// until the bound.
+	const file = siteRoot() + '/license.txt';
+	const original = fs.readFileSync( file );
+	const renewals = [];
+	try {
+		await page.route( ( url ) => url.pathname.endsWith( '/admin-ajax.php' ) && 'rest-nonce' === url.searchParams.get( 'action' ), ( route ) => {
+			renewals.push( route.request().url() );
+			return new Promise( () => {} );
+		} );
+		const { staged, lookups } = await loseConfirmationOnClock( page, ( route, name ) => 'status' === name ? route.fulfill( { status: 403, json: { code: 'rest_cookie_invalid_nonce', message: 'Cookie check failed', data: { status: 403 } } } ) : answerInMaintenance( route ) );
+		await expect.poll( () => renewals ).toHaveLength( 1 );
+		await page.clock.runFor( READING_MS - 1 );
+		await page.evaluate( () => 0 );
+		await expect( staged ).toContainText( 'Looking for the job that it may have started…' );
+		await page.clock.runFor( 1 );
+		await expect( staged ).toContainText( 'This page asks again every few seconds and offers nothing meanwhile.' );
+		await page.clock.runFor( POLL_MS - 1 );
+		await page.evaluate( () => 0 );
+		expect( lookups ).toEqual( [ 'status' ] );
+		await page.clock.runFor( 1 );
+		await expect.poll( () => lookups ).toEqual( [ 'status', 'status' ] );
+		await expect.poll( () => renewals ).toHaveLength( 2 );
+	} finally {
+		fs.writeFileSync( file, original );
+	}
+} );
+
 test( 'an answer to a lookup for the job of a lost confirmation that comes after LOOKUP_MS changes nothing', async ( { page } ) => {
 	// Every request for the status or the jobs gets WordPress's maintenance page, except the list of
 	// the last lookup that begins before LOOKUP_MS: it answers after the bound, and with a job of
