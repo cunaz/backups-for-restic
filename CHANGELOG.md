@@ -302,11 +302,13 @@ All notable changes are documented here. The format follows
   every request, admits nothing. A session that stays still ends the job after its first
   attempt and five more, each in a maintenance of its own after a back-off of 30 seconds,
   doubling. The wait for earlier requests begins in the request that WordPress started in
-  maintenance, however late in the window it comes, and lasts up to a minute, bounded by the
-  end of that request's tick (its budget is 20 seconds by default) and at least five seconds. A request whose exchange may have committed and failed afterwards, as after a
-  lost reply, drops what it cached of the options, so that it writes no cron array of the
-  earlier database back. A capability that only a regular plugin or the theme grants the
-  confirming administrator now stops the job at the exchange, as for a file change.
+  maintenance, however late in the window it comes. It is over once the site's database
+  account has had no other session for a second, and it gives up after what is left of that
+  request's tick (20 seconds by default), at least five seconds and at most a minute. A
+  request whose exchange may have committed and failed afterwards, as after a lost reply,
+  drops what it cached of the options, so that it writes no cron array of the earlier
+  database back. A capability that only a regular plugin or the theme grants the confirming
+  administrator now stops the job at the exchange, as for a file change.
 - The discard of a database restore binding whose private tables are on another database
   server or in another database is reviewed and confirmed as an undo is. Before, the REST
   route forgot the binding, and with it the undo of that restore, after the WordPress password

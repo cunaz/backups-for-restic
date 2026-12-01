@@ -563,16 +563,20 @@ itself. If the request that the plugin brings does not come, as when the browser
 that moment on a site that cannot request itself, the site leaves maintenance after a minute and
 the restore stops before it changes the live tables, with a message that says what to do. If the
 request that runs the exchange stops before MySQL committed the exchange, or is held up for longer
-than that minute, the site leaves maintenance without the exchange and the restore tries again by
-itself; one that stopped after the commit and before the job recorded it is recognised by the next
-tick, which completes the restore without a second exchange. It tries again too where the
+than that minute before its last check that the site is still in maintenance, which it makes right
+before the exchange, the site leaves maintenance without the exchange and the restore tries again
+by itself. A request that is held up after that check still exchanges: requests that arrive
+meanwhile wait for its lock on the tables and then read the restored ones. One that stopped after
+the commit and before the job recorded it is recognised by the next tick, which completes the
+restore without a second exchange. The restore tries again too where the
 request that put the site into maintenance dies after it sent the one that runs the exchange, and
 a request that finds that an earlier one began the exchange in that maintenance and stopped ends
 that maintenance rather than beginning another attempt in it.
-Before it takes the locks, the job waits for up to a minute, as long as the tick of the request
-that runs the exchange lasts (20 seconds by default), until requests that started before
-maintenance have ended: the site's database account must have had no other connection to the
-site database for a second, so a request that reconnected in between is waited for as well.
+Before it takes the locks, the job waits until requests that started before maintenance have
+ended: the site's database account must have had no other connection to the site database for a
+second, so a request that reconnected in between is waited for as well. The wait is over as soon
+as that second has passed, and it gives up after what is left of the tick of the request that
+runs the exchange (20 seconds by default), at least five seconds and at most a minute.
 Persistent database connections, long-running WP-CLI processes or another application using
 the same database account keep it waiting; it then leaves maintenance and tries again later,
 at most five times, before the restore stops. Each driver kept the site in maintenance for
