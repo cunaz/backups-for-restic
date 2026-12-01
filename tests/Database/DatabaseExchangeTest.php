@@ -2924,9 +2924,11 @@ final class DatabaseExchangeTest extends TestCase {
 		$ran = array_values( array_filter( $log, static fn ( array $entry ): bool => 'The database exchange ran in a request that WordPress started in maintenance.' === $entry['message'] ) );
 		self::assertCount( 1, $ran );
 		$seconds = $ran[0]['context']['seconds'] ?? null;
-		self::assertIsFloat( $seconds, 'The log says how long the site was in maintenance.' );
-		self::assertGreaterThan( 0.0, $seconds );
-		self::assertLessThan( 60.0, $seconds );
+		// A duration of whole seconds, to the millisecond, comes back from the log's JSON as an
+		// integer; before, the test refused it.
+		self::assertTrue( is_float( $seconds ) || is_int( $seconds ), 'The log says how long the site was in maintenance.' );
+		self::assertGreaterThan( 0.0, (float) $seconds );
+		self::assertLessThan( 60.0, (float) $seconds );
 	}
 
 	public function test_maintenance_that_no_admitted_request_reaches_ends_and_stops_the_job_before_a_change(): void {
