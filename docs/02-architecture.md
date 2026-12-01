@@ -768,8 +768,10 @@ that answers whether the marker held until the renewal (`FileMaintenance::renews
 while the job's maintenance is the entry that the attempt began in. Where no request came, the job
 stops with `database_exchange_unadmitted` before it changes a table; where the marker lapsed while
 the admitted request was held up, before or within a renewal, or the request stopped in its
-attempt, or the request that the entry sent came and began none, the attempt ends without the
-exchange and counts as failed (`database_exchange_lapsed`), and the job tries again. In that request the job waits until the
+attempt before the RENAME was committed, or the request that the entry sent came and began none,
+the attempt ends without the exchange and counts as failed (`database_exchange_lapsed`), and the
+job tries again; a request that stopped after the commit left the exchange done, which the next
+tick recognises and records without a second one. In that request the job waits until the
 requests that started earlier have ended, for at most a minute from the beginning of its wait; a
 failed attempt counts towards the five retries of §14 also though the tick that enters
 maintenance for the next one returns without an error. One

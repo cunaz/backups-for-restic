@@ -509,15 +509,19 @@ All notable changes are documented here. The format follows
   said that the repository contained data that the plugin could not read.
 
 ### Fixed
-- A database restore and its undo never leave another copy of Backups for restic active. A
-  list of active plugins that named a copy in another folder started it next to the running
-  one, and the copy first in the list gave every class to both. Every such entry now stays
-  inactive: a file on the site whose plugin header has this plugin's text domain, also in a
-  renamed folder or under a renamed main file, or, without a file, a main file named as this
-  plugin's. The review lists these copies apart, with whether each file is on the site, before
-  the administrator confirms, its digest binds every one of them, and the exchange stops where
-  the list names a copy that the review did not find, also under its write barrier, where a
-  folder could have received this plugin's header while the site waited in maintenance.
+- A database restore and its undo no longer leave active another copy of Backups for restic that
+  they can recognise. A list of active plugins that named a copy in another folder started it
+  next to the running one, and the copy first in the list gave every class to both. Every such
+  entry now stays inactive: a file on the site whose plugin header has this plugin's text
+  domain, also in a renamed folder or under a renamed main file, or, without a file, a main file
+  named as this plugin's. One copy cannot be recognised: a main file under another name that is
+  not on the site is not told from another plugin's, so its entry stays in the list, and the
+  copy starts beside this one once the file is put back; the recovery guide says what to do
+  before that (docs/06). The review lists the recognised copies apart, with whether each file is
+  on the site, before the administrator confirms, its digest binds every one of them, and the
+  exchange stops where the list names a copy that the review did not find, also under its write
+  barrier, where a folder could have received this plugin's header while the site waited in
+  maintenance.
 - On a site whose database tables and connection use latin1, the review, the exchange and the
   undo read the backup's and the earlier database's roles, active plugins and the
   administrator's record as WordPress reads them. Before, they were read in utf8mb4, and a
