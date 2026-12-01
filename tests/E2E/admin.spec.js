@@ -559,11 +559,12 @@ async function finishLiveJob( page, url, job ) {
  * jobs, with its name, and settles it, or not; `lookups` lists their names as they came, and
  * `settled()` waits until every REST call of the page has settled, which counts them without a
  * timer (listCalls()): then the page has handled the answers, and the lookup after them is due on
- * its clock. The page's clock is paused before the confirmation. The caller puts the live file back.
+ * its clock. `confirmation` gives the body that the confirmation sent, with the review's digest.
+ * The page's clock is paused before the confirmation. The caller puts the live file back.
  *
  * @param {import('@playwright/test').Page}                                   page   Page.
  * @param {function(import('@playwright/test').Route, string): Promise<void>} answer Settles one request, given its name: 'status' or 'jobs'.
- * @return {Promise<Object>} `staged`, the card of the staged restore, `lookups` and `settled`.
+ * @return {Promise<Object>} `staged`, the card of the staged restore, `lookups`, `settled` and `confirmation`.
  */
 async function loseConfirmationOnClock( page, answer ) {
 	await page.clock.install();
@@ -575,7 +576,14 @@ async function loseConfirmationOnClock( page, answer ) {
 	await staged.getByText( 'Restore files to the live site', { exact: true } ).click();
 	await staged.getByRole( 'button', { name: 'Preview live file changes' } ).click();
 	await expect( staged.getByRole( 'cell', { name: 'Replace file', exact: true } ) ).toBeVisible();
-	await page.route( isLiveApply, ( route ) => route.abort( 'connectionreset' ), { times: 1 } );
+	let sent;
+	const confirmation = new Promise( ( resolve ) => {
+		sent = resolve;
+	} );
+	await page.route( isLiveApply, ( route ) => {
+		sent( route.request().postDataJSON() );
+		return route.abort( 'connectionreset' );
+	}, { times: 1 } );
 	await page.route( isJobLookup, ( route ) => {
 		const name = decodeURIComponent( route.request().url() ).includes( '/v1/jobs' ) ? 'jobs' : 'status';
 		lookups.push( name );
@@ -585,7 +593,7 @@ async function loseConfirmationOnClock( page, answer ) {
 	await pauseClock( page );
 	await confirmLiveChange( staged, 'Apply to live site', new URL( page.url() ).origin, ADMIN.password );
 	const settled = () => expect.poll( async () => ( await calls() ).open, { intervals: [ 10 ] } ).toBe( 0 );
-	return { staged, lookups, settled };
+	return { staged, lookups, settled, confirmation };
 }
 
 /**
@@ -798,6 +806,49 @@ test( 'a lookup for the job of a lost confirmation that gets a list without the 
 		await expect( staged ).not.toContainText( 'could not read the list of jobs' );
 		expect( lookups ).toEqual( [ 'status', 'jobs' ] );
 	} finally {
+		fs.writeFileSync( file, original );
+	}
+} );
+
+test( 'a lookup for the job of a lost confirmation goes on where the system time jumped past LOOKUP_MS while timers stood still', async ( { page } ) => {
+	// As after the computer slept: the page's system time moves past the bound and its timers do
+	// not run. The lookup under way fails, the next one begins POLL_MS later on the timers' clock and
+	// finds the job of the confirmation, which the page follows. Before, the page compared the system
+	// time with the bound and began no next lookup, while the bound's timer had minutes to run: for
+	// that time it said that it asked again every few seconds, and asked nothing.
+	const file = siteRoot() + '/license.txt';
+	const original = fs.readFileSync( file );
+	let hold = true;
+	let release = null;
+	let found = null;
+	try {
+		const { staged, lookups, settled, confirmation } = await loseConfirmationOnClock( page, async ( route, name ) => {
+			if ( 'jobs' === name && hold ) {
+				hold = false;
+				await new Promise( ( resolve ) => {
+					release = resolve;
+				} );
+			}
+			if ( 'jobs' === name && found ) {
+				return route.fulfill( { json: { jobs: [ found ] } } );
+			}
+			return answerInMaintenance( route );
+		} );
+		const { digest } = await confirmation;
+		await expect.poll( () => release ).not.toBeNull();
+		await page.clock.setSystemTime( await page.evaluate( () => Date.now() ) + LOOKUP_MS + ( 60 * 1000 ) );
+		release();
+		await settled();
+		await expect( staged ).toContainText( 'This page asks again every few seconds and offers nothing meanwhile.' );
+		expect( lookups ).toEqual( [ 'status', 'jobs' ] );
+		found = { id: '20991231T235959Z-0c0c0c', type: 'apply', created_at: 4102444800, digest };
+		await page.clock.runFor( POLL_MS );
+		await expect( page, 'the page follows the job that the next lookup finds' ).toHaveURL( ( current ) => found.id === current.searchParams.get( 'job' ) );
+		expect( lookups ).toEqual( [ 'status', 'jobs', 'status', 'jobs' ] );
+	} finally {
+		if ( release ) {
+			release();
+		}
 		fs.writeFileSync( file, original );
 	}
 } );

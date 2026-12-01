@@ -1728,12 +1728,14 @@
 		// Looks for the job until a lookup answers about it, POLL_MS after each lookup that got no
 		// answer, for LOOKUP_MS at most. A timer of its own ends the search at the bound: the page
 		// says that it could not read the list, no lookup begins any more, and the one still under
-		// way is aborted, so that its answer changes nothing. As a reading of the lists, a lookup that
-		// has not answered READING_MS after it began is given up, and the next follows POLL_MS later:
-		// a request that hangs does not use up the bound. The form stays busy meanwhile, as a second
-		// confirmation could meet the first one still at work.
+		// way is aborted, so that its answer changes nothing. The timers are the one clock of the
+		// search: a lookup due before the bound runs, and the bound's timer, set before any lookup's,
+		// clears one that is due at the bound or after it. The wall clock decides nothing, since it
+		// can jump past the bound while timers stand still, as while the computer sleeps. As a reading
+		// of the lists, a lookup that has not answered READING_MS after it began is given up, and the
+		// next follows POLL_MS later: a request that hangs does not use up the bound. The form stays
+		// busy meanwhile, as a second confirmation could meet the first one still at work.
 		function lookFor( since ) {
-			const deadline = Date.now() + LOOKUP_MS;
 			let ended = false;
 			let bound = null;
 			let next = null;
@@ -1768,10 +1770,7 @@
 						return;
 					}
 					replace( message, [ notice( 'info', __( 'The answer to the confirmation did not arrive, and the site does not answer this page\'s questions about its jobs either, as while a job keeps it in maintenance. This page asks again every few seconds and offers nothing meanwhile.', 'backups-for-restic' ), false ) ] );
-					// No lookup begins at the bound or after it.
-					if ( Date.now() + POLL_MS < deadline ) {
-						next = window.setTimeout( look, POLL_MS );
-					}
+					next = window.setTimeout( look, POLL_MS );
 				} ).catch( unknown );
 			}
 			bound = window.setTimeout( function () {
