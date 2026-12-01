@@ -1028,8 +1028,20 @@ test( 'the advice of the tab that confirmed a database change goes back once the
 		held = false;
 		await holder.release();
 		await running.getByRole( 'button', { name: 'Cancel' } ).click();
+		// The test's own backup, by the ID that its start answered: the first row of the list can
+		// be the backup that the test before it cancelled. Before, the test took that row for its
+		// own, and a cancellation still pending or failed skipped the cleanup.
+		const id = null === started ? null : await started;
+		expect( id, 'The start of the backup answered its ID.' ).not.toBeNull();
+		await expect.poll( () => {
+			try {
+				return jobState( id );
+			} catch ( error ) {
+				return 'unreadable: ' + error.message;
+			}
+		}, { message: 'The backup that the test started is cancelled.', timeout: 3 * 60 * 1000, intervals: [ 1000 ] } ).toBe( 'cancelled' );
 		const jobs = page.locator( 'table' ).filter( { has: page.getByRole( 'columnheader', { name: 'Result' } ) } );
-		await expect( jobs.locator( 'tbody tr' ).first() ).toContainText( 'Cancelled', { timeout: 3 * 60 * 1000 } );
+		await expect( jobs.locator( 'tbody tr' ).first() ).toContainText( 'Cancelled', { timeout: 60 * 1000 } );
 		ended = true;
 	} catch ( error ) {
 		failure = error;
@@ -1264,6 +1276,16 @@ async function holdRunnerLock( root = siteRoot() ) {
 			await ended;
 		},
 	};
+}
+
+/**
+ * The state of the job with the given ID on the test site, as its document stores it.
+ *
+ * @param {string} id Job ID.
+ * @return {string} The state, or "gone" where the job is no longer stored.
+ */
+function jobState( id ) {
+	return wordpress( siteRoot(), '$job = ( new BackupsForRestic\\WordPress\\Container( WP_PLUGIN_DIR . "/backups-for-restic/backups-for-restic.php" ) )->jobs()->get( $argv[2] ); echo null === $job ? "gone" : $job->state->value;', [ id ] );
 }
 
 /**
