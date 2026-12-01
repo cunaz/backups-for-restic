@@ -176,3 +176,11 @@ can operate.
   mutants and 83.20 % of the covered ones to 89.04 % and 91.13 %, the covered ones above this
   decision's 90 %, and its floors from 77 % and 81 % to 89 % and 91 %
   ([development guide](../04-development-and-quality.md) §5.6).
+- 2026-12-01: tests against the mutants that escaped the file restore gate in the code that
+  stages a restore and reads a folder's names, with `main` at `8b77cfd`, raised what that gate
+  kills from 89.04 % of its mutants and 91.13 % of the covered ones to 93.37 % and 94.85 %, and
+  its floors from 89 % and 91 % to 93 % and 94 %. `Storage\Files`, which no gate mutated, is
+  mutated by the ZIP downloads gate since then: 83.91 % and 86.53 %, with floors of 83 % and
+  85 %. A floor that a pull request raises is now the whole percent below the measured score
+  that leaves at least five mutants to spare
+  ([development guide](../04-development-and-quality.md) §5.6).
