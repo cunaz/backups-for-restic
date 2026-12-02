@@ -54,6 +54,7 @@
             <directory>../Unit/Jobs/Apply</directory>
         </testsuite>
         <testsuite name="zip">
+            <file>../Unit/Storage/FilesStaleParentPathTest.php</file>
             <directory>../Unit/Storage/Zip</directory>
         </testsuite>
     </testsuites>

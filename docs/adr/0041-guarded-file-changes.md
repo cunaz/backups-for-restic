@@ -480,7 +480,14 @@ A native tmpfs capacity test used a 1,292,345,344-byte sparse live file occupyin
   missing one, so the apply stays open. Before, `is_file()` read every such marker as missing:
   a count that could not be looked up meant that nothing was attempted, so that the heartbeat
   deleted the journal and the staging lost its pin, and a link at the name of the reverted
-  marker meant an apply undone completely (2026-11-26). PHP gives no error number for a failed
+  marker meant an apply undone completely (2026-11-26). Since 2026-12-02 the canonical path of
+  the folder is read with PHP's whole cache of real paths cleared: clearing it for the folder
+  alone left the real paths that PHP had cached for its parents for two minutes, so that a
+  parent which another process had replaced with a link in the meantime counted as a folder, a
+  file below it as there and a name below it as missing. The checks that read a file only at its
+  canonical path, of the sealed review and the file plan, the kept entries, the spelling index
+  of a wide folder and the verification of live files, clear the whole cache the same way.
+  PHP gives no error number for a failed
   `stat()`, and its warning names no reason, so absence is established from the folder:
   `lstat()` of a name in a directory that the process can search fails only for a missing name
   or for an error of the file system itself, which is read as missing, the remaining risk. The

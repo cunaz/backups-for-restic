@@ -180,7 +180,10 @@ final class Files {
 	 * of the file system, and for anything other than a regular file, so that all of them count
 	 * as absent; PHP gives no error number for a failed lookup, and the text of its warning
 	 * names no reason. Here such a name gives null, and so do a directory or a link at the name
-	 * and a name below a link, where the folder that holds it may be anywhere.
+	 * and a name below a link, where the folder that holds it may be anywhere. Whether the folder
+	 * is at its canonical path is read with PHP's whole cache of real paths cleared: it keeps the
+	 * real path of every folder that it resolved for two minutes, so that a parent which another
+	 * process replaced with a link in the meantime would still count as a folder.
 	 *
 	 * @param string $path Absolute path.
 	 * @return bool|null Whether a regular file is there, or null where that cannot be established.
@@ -192,7 +195,7 @@ final class Files {
 			return self::missing( $path ) ? false : null;
 		}
 		$folder = dirname( $path );
-		clearstatcache( true, $folder );
+		clearstatcache( true );
 		return 0100000 === ( $stat['mode'] & 0170000 ) && realpath( $folder ) === $folder ? true : null;
 	}
 
@@ -205,7 +208,8 @@ final class Files {
 	 * error, which is read as missing too. Below a directory without search permission lstat()
 	 * also fails for a name that is there, and below a link the name may be anywhere: such a name
 	 * is not missing. The rule needs no error number and no extension, and Linux and the BSDs
-	 * answer these calls alike.
+	 * answer these calls alike. As in marker(), the canonical path of the folder is read with
+	 * PHP's whole cache of real paths cleared, as its parents may have changed.
 	 *
 	 * @param string $path Absolute path.
 	 * @return bool Whether nothing is at the path.
@@ -218,7 +222,7 @@ final class Files {
 		if ( $folder === $path ) {
 			return false;
 		}
-		clearstatcache( true, $folder );
+		clearstatcache( true );
 		$stat = @lstat( $folder ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- A folder that is missing or cannot be looked up is answered below.
 		if ( false === $stat ) {
 			return self::missing( $folder );
