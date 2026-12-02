@@ -452,6 +452,12 @@ All notable changes are documented here. The format follows
   sides, as restic does: a header that listed a blob that the index has in another pack, while
   the index listed another blob at its place, passed the check, and a blob in two packs was
   compared in one of them. Such a pack is now the error `pack_header`.
+- An entry whose staged files went away while an undo or its review ran is kept with the reason
+  `staging_unavailable` ("Staging is unavailable"). Before, it was kept with
+  `destination_changed` ("The site now maps this snapshot path to another live path"), although
+  the site still mapped its snapshot path to the same live path: every entry of a job names its
+  snapshot path, and the check took the refusal of a staging that is gone, which names no
+  destination, for a path that the site maps to none. The entry stayed as it was either way.
 - A restore and a check no longer hold a range of a pack in memory. A restore downloads each
   group of blobs of a file, up to 16 MiB and 128 blobs of one pack, into a private file in its
   working directory in one request, a check each piece of a sampled pack, and both open one blob
