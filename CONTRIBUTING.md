@@ -92,7 +92,8 @@ gate's with one server per process at `932d979`, the same code), or where a pull
 since raised them with tests, as for the apply jobs, the planner, file restore and the ZIP
 downloads with `Storage\Files`, at the state that its comment names: a pull request keeps them,
 and one that adds tests may raise them, to the whole percent below the measured score that
-leaves at least five mutants to spare (docs/04 §5.6). A new unit test of a class that a gate
+leaves at least five mutants to spare (docs/04 §5.6; the floors set before that rule were
+aligned to it once, on 2026-12-02). A new unit test of a class that a gate
 mutates goes into that gate's suite in `tests/Mutation`.
 The scripts run Infection through `bin/mutation-gate.sh`, which fails a gate when its mutant
 processes could not write durably, had no database server of their own, or did not all state

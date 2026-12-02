@@ -130,7 +130,8 @@ can operate.
   A floor is lowered only by a change of its own that measures the same commit again and shows
   that the measurement was at fault, as the database gate's kills through other processes on one
   shared server were until 2026-11-26; that change names the mutants that came out differently
-  and is recorded here.
+  and is recorded here. Once, on 2026-12-02, two floors were lowered to bring the floors set
+  before the rule of five mutants to spare in line with it (below).
   90 % stays the minimum that the core's covered score may never fall below, and the goal for
   the other gates. The database gate is too slow for every pull request; the release gate
   requires it.
@@ -184,3 +185,11 @@ can operate.
   85 %. A floor that a pull request raises is now the whole percent below the measured score
   that leaves at least five mutants to spare
   ([development guide](../04-development-and-quality.md) §5.6).
+- 2026-12-02: the floors set before that rule were aligned to it once, with the figures of CI's
+  run of `main` at `8b77cfd` and, for file restore and ZIP downloads, of the pull request that
+  raised theirs (#83). Two left fewer than five mutants to spare: the planner's covered floor of
+  97 % none and the apply gate's covered floor of 95 % four. They are 96 % and 94 % now, which
+  leave 8 and 22; every other floor leaves at least 6. A floor that one mutant which comes out
+  differently from run to run can break fails a required check of a pull request that changed
+  nothing of its gate, as `DirectorySpellings::slot()` showed. From then on floors only rise,
+  each by the rule ([development guide](../04-development-and-quality.md) §5.6).

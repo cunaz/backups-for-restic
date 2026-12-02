@@ -530,9 +530,9 @@ counted as killed that way. The gate runs that test again.
 | Gate (Composer script, configuration) | Mutated code | Runs in | MSI floor | Covered MSI |
 | --- | --- | --- | ---: | ---: |
 | Core (`mutation`, `infection.json5.dist`) | `Crypto`, `Format`, `Engine\Forget` and `Database\Restore` without the ten classes whose tests need the database server | `ci.yml` | 89 % | 92 % |
-| Planner (`mutation:planner`) | `Restore\ApplyPlan`, `Restore\SiteLayout` | `ci.yml` | 96 % | 97 % |
+| Planner (`mutation:planner`) | `Restore\ApplyPlan`, `Restore\SiteLayout` | `ci.yml` | 96 % | 96 % |
 | File restore (`mutation:restore`) | the rest of `src/Restore` | `ci.yml` | 93 % | 94 % |
-| File apply jobs (`mutation:apply`) | `src/Jobs/Apply` without its database half: the three `Database*` classes and `ExchangeSite` | `ci.yml` | 94 % | 95 % |
+| File apply jobs (`mutation:apply`) | `src/Jobs/Apply` without its database half: the three `Database*` classes and `ExchangeSite` | `ci.yml` | 94 % | 94 % |
 | ZIP downloads (`mutation:zip`) | `src/Storage/Zip` and, since 2026-12-01, `Storage\Files`: the atomic and durable writes, the markers and the removal of trees in the private directory | `ci.yml` | 83 % | 85 % |
 | Database (`mutation:database`) | all of `Database\Restore` and the database half of `src/Jobs/Apply`, killed by `tests/Unit/Database`, the unit tests of `DatabaseChanges` and `DatabaseReview`, and `tests/Database` against MySQL | `database-mutation.yml` | 80 % | 84 % |
 
@@ -542,15 +542,20 @@ covers, so code that no test reaches produced no mutant and counted nowhere: bef
 the database suite, created no mutant at all. The MSI counts such code as not killed.
 Every threshold is a floor: the score measured on 2026-11-23 with `main` at `e40ab18` (below),
 or for the database gate on 2026-11-26 with one server per process on the same code, rounded
-down, and never above the score over the mutants that every run of the gate killed. Since
-2026-12-01 a pull request that raises a floor sets it to the whole percent below the measured
-score that leaves at least five mutants to spare, or to the percent below that where it would
-leave fewer: one mutant that flips between runs must not fail a required check of a pull request
-that changed nothing of the gate's. The file restore floor of 89 % left one mutant (3,370
-detected, 3,369 needed); its floors of 93 % and 94 % leave 14 and 31, and those of the ZIP gate
-8 and 14. Of the floors set before, the planner's covered floor of 97 % leaves none (731
-detected of 753 covered mutants, 731 needed) and the apply gate's of 95 % four; the others leave
-at least ten.
+down, and never above the score over the mutants that every run of the gate killed.
+Since 2026-12-01 a pull request that raises a floor sets it to the whole percent below the
+measured score that leaves at least five mutants to spare, or to the percent below that where it
+would leave fewer: one mutant that flips between runs must not fail a required check of a pull
+request that changed nothing of the gate's. The file restore floor of 89 % left one mutant
+(3,370 detected, 3,369 needed). On 2026-12-02 the floors set before that rule were aligned to it
+once, with the figures of CI's runs of `main` at `8b77cfd` and, for file restore and ZIP
+downloads, whose floors the tests of 2026-12-01 raised, of #83's head: the core's 89 % and 92 %
+leave 92 and 43 mutants to spare; the planner's 96 % leaves 6, and its covered floor went from
+97 %, which left none (731 detected of 753 covered mutants, 731 needed), to 96 %, which leaves
+8; file restore's 93 % and 94 % leave 14 and 31; the apply gate's 94 % leaves 14, and its
+covered floor went from 95 %, which left four (1,708 of 1,793, 1,704 needed), to 94 %, which
+leaves 22; ZIP downloads' 83 % and 85 % leave 8 and 14; and the database gate's 80 % and 84 %
+leave 263 and 193 of its 5,052 mutants. From then on floors only rise, each by the rule.
 Pull requests merged after that keep them: a floor may only rise, and the pull request that adds
 the tests raises it, as for the apply jobs on 2026-11-27, the planner and file restore on
 2026-11-30 and file restore and the ZIP downloads on 2026-12-01 (below). ADR 0024's 90 % is the
@@ -677,30 +682,33 @@ four cores; its minutes are those of the Infection step.
 The file apply jobs were measured again on 2026-11-27, with `main` at `3651682` and the tests of
 `tests/Unit/Jobs/Apply`, on three threads instead of eight: their row gives that run, and its
 last column CI's run of the same tests (`799b180`), which left the same mutants escaped, not
-covered and timed out. The floors are those scores rounded down. Before those tests, the same
-code had 1,798 mutants, 75 of them not covered, 274 escaped and 3 timed out: 80.59 % and
-84.10 % covered in 27.8 minutes on three threads, and 80.65 % and 84.16 % in CI's run of
-`5308b0b` (27 minutes). The gate takes less time with the tests: a mutant that a test kills
-stops at that test, while an escaped one runs every test that covers it.
+covered and timed out. The floors were those scores rounded down, the covered one until the
+alignment of 2026-12-02 (above). Before those tests, the same code had 1,798 mutants, 75 of them
+not covered, 274 escaped and 3 timed out: 80.59 % and 84.10 % covered in 27.8 minutes on three
+threads, and 80.65 % and 84.16 % in CI's run of `5308b0b` (27 minutes). The gate takes less time
+with the tests: a mutant that a test kills stops at that test, while an escaped one runs every
+test that covers it.
 
 The planner gate was measured again on 2026-11-30, with `main` at `177d10d` and the tests of
 `PlannerAdmissionTest`, `PlannerFreshReadingTest`, `PlannerHostTest`, `PlannerSpellingIndexTest`
 and `PlannerSpoolTest`, on three threads: its row gives that run. CI's run on `main` at
 `328bd5e` (2026-11-30, three threads, the job "Mutation testing (file apply planner)") left the
-same mutants escaped, not covered and timed out: 755 mutants, 728 killed, one syntax error,
-2 timed out, 22 escaped and 2 not covered, none skipped, 96.82 % and 97.08 % covered, in 3.3
-minutes. The floors are those scores rounded down. Before those tests the same code had 755
-mutants, 13 of them not covered, 81 escaped and 2 timed out: 87.55 % and 89.08 % covered in 2.4
-minutes on three threads. Ten of the new tests need a second process. Five run in a process of
-their own, where `tests/Fixtures/restore-host.php` stands in for `function_exists()`, `defined()`
-and `posix_geteuid()` as the classes of `BackupsForRestic\Restore` call them, since PHP looks up a
-function of the caller's namespace first: a host that disables a POSIX function, a PHP that runs as
-root, and an intl without NFKC_Casefold. Five make a change in another process, as a deploy script
-or another request would: for two minutes PHP keeps what `realpath()` found for every folder on the
-way, and only `clearstatcache()` and PHP's own `rename()`, `unlink()` and `rmdir()` make the
-process that looked forget it. The gate's suite takes 7.0 s instead of 4.6 s: one test waits for
-two seconds to pass, as a review keeps the names of a folder only after the second of its last
-change, and the bounds of 2,048 and 16,384 entries and of 32,768 names take up to 37,000 files.
+same mutants escaped, not covered and timed out: 755 mutants, 728 killed, one syntax error, 2
+timed out, 22 escaped and 2 not covered, none skipped, 96.82 % and 97.08 % covered, in 3.3
+minutes. The floors were those scores rounded down, the covered one until the alignment of
+2026-12-02 (above). Before those tests the same code had 755 mutants, 13 of them not covered, 81
+escaped and 2 timed out: 87.55 % and 89.08 % covered in 2.4 minutes on three threads. Ten of the
+new tests need a second process. Five run in a process of their own, where
+`tests/Fixtures/restore-host.php` stands in for `function_exists()`, `defined()` and
+`posix_geteuid()` as the classes of `BackupsForRestic\Restore` call them, since PHP looks up a
+function of the caller's namespace first: a host that disables a POSIX function, a PHP that runs
+as root, and an intl without NFKC_Casefold. Five make a change in another process, as a deploy
+script or another request would: for two minutes PHP keeps what `realpath()` found for every
+folder on the way, and only `clearstatcache()` and PHP's own `rename()`, `unlink()` and
+`rmdir()` make the process that looked forget it. The gate's suite takes 7.0 s instead of 4.6 s:
+one test waits for two seconds to pass, as a review keeps the names of a folder only after the
+second of its last change, and the bounds of 2,048 and 16,384 entries and of 32,768 names take
+up to 37,000 files.
 
 The file restore gate was measured again on 2026-11-30, with `main` at `ed09a55` and the tests
 of the code that changes live files (`FileChange`, `DiskFilePlan`, `ApplyManifest`, `KeptList`,
@@ -807,7 +815,7 @@ two links that a fresh site maps in the other order kills it in every run) and o
 the apply gate and 77.88 % and 81.81 % for file restore, which are also the scores over the
 mutants that every run on the same code killed. On `662c8b1` CI scored the same for the planner,
 ZIP and core gates, 79.37 % and 83.58 % for the apply gate and 77.93 % and 81.86 % for file
-restore. The floors are the final figures rounded down, and none is above those.
+restore. The floors were the final figures rounded down, and none was above those.
 
 **One server per process.** Until 2026-11-26 Infection ran the database gate's processes against
 one MySQL server and account, and the exchange's tests look at the whole server: `SwapCatalog`
