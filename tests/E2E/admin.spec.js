@@ -1021,6 +1021,9 @@ test( 'the advice of the tab that confirmed a database change goes back once the
 		await page.getByRole( 'button', { name: 'Back up now' } ).click();
 		const running = page.locator( '.bfr-running' );
 		await expect( running.getByText( 'Keep this tab open until the database exchange has run: no request that this site sent to itself has arrived during the job' ) ).toBeVisible( { timeout: 60 * 1000 } );
+		// The whole sequence at a terminal: one tick returns before the site is in maintenance
+		// while the import still runs. Before, the advice named a single tick.
+		await expect( running.getByText( 'run "wp backups-for-restic tick --until-idle", then "wp backups-for-restic tick" when it says so.' ) ).toBeVisible();
 		arrived = true;
 		await expect( running.getByText( 'Keep this tab open to speed up the job on slow hosts.' ) ).toBeVisible( { timeout: 60 * 1000 } );
 		await expect( running.getByText( 'Keep this tab open until the database exchange has run' ) ).toHaveCount( 0 );
