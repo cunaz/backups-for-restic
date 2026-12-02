@@ -439,6 +439,15 @@ All notable changes are documented here. The format follows
   said that the repository contained data that the plugin could not read.
 
 ### Fixed
+- Seven checks that read a private or a live file, or decide whether a marker is there, only at
+  its canonical path now see a parent folder that another process replaced with a link. PHP
+  keeps the real path of every folder that it resolved for two minutes, and these checks
+  cleared that cache for the path itself only: a parent replaced in the meantime still counted
+  as a folder, so that a file below it counted as there and a name as missing, and the file
+  plan, the kept entries of an undo, the spelling index of a wide folder and the verification
+  of live files read their files through the link. They now clear the whole cache first and
+  refuse such a file, and the markers of an undo window and of a stored job count as neither
+  there nor missing, which keeps what an open window keeps.
 - An entry whose staged files went away while an undo or its review ran is kept with the reason
   `staging_unavailable` ("Staging is unavailable"). Before, it was kept with
   `destination_changed` ("The site now maps this snapshot path to another live path"), although

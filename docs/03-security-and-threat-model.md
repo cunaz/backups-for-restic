@@ -459,7 +459,14 @@ Every route that asks for the WordPress password asks through one check
   rely on the caller keeping staging private; portable PHP cannot eliminate races with a
   local process that controls those directories. The live planner binds each operation
   to the verified source and destination. The worker rechecks the reviewed state before
-  writing. Browser downloads require a single-use grant and a still-eligible staged file.
+  writing. PHP keeps the real path of every folder that a process resolved for two minutes
+  (`realpath_cache_ttl`), and clearing that cache for one path leaves those of its parents:
+  until 2026-12-02 seven checks that compare a path with its real path cleared it so, and a
+  parent that another process had replaced with a link after the worker resolved it still
+  counted as a folder in them. They clear the whole cache now: the markers of an undo window
+  and of a stored job (`Files::marker()`, `missing()`), the private files of a file plan, of
+  the kept entries and of the spelling index, and the live files of a verification. Browser
+  downloads require a single-use grant and a still-eligible staged file.
 - A live file apply synchronises each journal record to disk before the live change it
   authorises, and each private copy before the record that names it (ADR 0041). Every job
   document is synchronised too, and a new job directory in `jobs/` before its first
