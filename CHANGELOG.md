@@ -439,21 +439,26 @@ All notable changes are documented here. The format follows
   said that the repository contained data that the plugin could not read.
 
 ### Fixed
-- Seven checks that read a private or a live file, or decide whether a marker is there, only at
-  its canonical path now see a parent folder that another process replaced with a link. PHP
-  keeps the real path of every folder that it resolved for two minutes, and these checks
-  cleared that cache for the path itself only: a parent replaced in the meantime still counted
-  as a folder, so that a file below it counted as there and a name as missing, and the file
-  plan, the kept entries of an undo, the spelling index of a wide folder and the verification
-  of live files read their files through the link. They now clear the whole cache first and
-  refuse such a file, and the markers of an undo window and of a stored job count as neither
-  there nor missing, which keeps what an open window keeps.
 - An entry whose staged files went away while an undo or its review ran is kept with the reason
   `staging_unavailable` ("Staging is unavailable"). Before, it was kept with
   `destination_changed` ("The site now maps this snapshot path to another live path"), although
   the site still mapped its snapshot path to the same live path: every entry of a job names its
   snapshot path, and the check took the refusal of a staging that is gone, which names no
   destination, for a path that the site maps to none. The entry stayed as it was either way.
+- The checks that read or compare the real path of a folder see a parent folder that another
+  process replaced with a link. PHP keeps the real path of every folder that it resolved for
+  two minutes, in a PHP-FPM worker across requests, and 23 checks answered from that cache:
+  seven cleared it for their own path only, sixteen not at all. A parent replaced in the
+  meantime still counted as a folder, so that a file below it counted as there and a name as
+  missing in the markers of an undo window and of a stored job; the file plan, the kept entries
+  of an undo, the spelling index of a wide folder, the verification of live files, the restore
+  engine's directories and the tables of a database import read their files through the link; a
+  preview's removal deleted through it, an undo review could remove a created folder through
+  it, and maintenance could put its marker into another root; the private directory kept its
+  old real path, so that a backup could take in the directory it should leave out, a check of
+  its exposure could miss it below a web root and a probe's observation stayed with the old
+  path; and the zip writer could put an archive into the tree it reads. They now read the real
+  path with the whole cache cleared and refuse such a path.
 - A restore and a check no longer hold a range of a pack in memory. A restore downloads each
   group of blobs of a file, up to 16 MiB and 128 blobs of one pack, into a private file in its
   working directory in one request, a check each piece of a sampled pack, and both open one blob

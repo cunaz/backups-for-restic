@@ -460,12 +460,21 @@ Every route that asks for the WordPress password asks through one check
   local process that controls those directories. The live planner binds each operation
   to the verified source and destination. The worker rechecks the reviewed state before
   writing. PHP keeps the real path of every folder that a process resolved for two minutes
-  (`realpath_cache_ttl`), and clearing that cache for one path leaves those of its parents:
-  until 2026-12-02 seven checks that compare a path with its real path cleared it so, and a
-  parent that another process had replaced with a link after the worker resolved it still
-  counted as a folder in them. They clear the whole cache now: the markers of an undo window
-  and of a stored job (`Files::marker()`, `missing()`), the private files of a file plan, of
-  the kept entries and of the spelling index, and the live files of a verification. Browser
+  (`realpath_cache_ttl`), in a PHP-FPM worker across requests, and clearing that cache for
+  one path leaves those of its parents. Until 2026-12-02, 23 checks that read or compare
+  real paths answered from that cache, seven after clearing it for their own path and
+  sixteen without clearing it, so that a parent that another process had replaced with a
+  link after the worker resolved it still counted as a folder: the markers of an undo window
+  and of a stored job, the private files of a file plan, of the kept entries and of the
+  spelling index and the working directories that hold them, the live files of a
+  verification and the folders that an undo review would remove, the restore engine's
+  directories, the staging of a database import, the removal of a preview, the job folder
+  and root of maintenance, the private directory's own canonical path, its place below a web
+  root, a probe's observation and what a backup leaves out, and the zip writer's place for
+  an archive. They read the real path with the whole cache cleared now
+  (`Files::real_path()`). Every other call of `realpath()` comes after such a clearing in
+  the same step, or its answer is checked again after one, or it compares two real paths of
+  one request with what WordPress loaded in it (`Container::listed_plugin()`). Browser
   downloads require a single-use grant and a still-eligible staged file.
 - A live file apply synchronises each journal record to disk before the live change it
   authorises, and each private copy before the record that names it (ADR 0041). Every job

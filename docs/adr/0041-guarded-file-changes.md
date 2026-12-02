@@ -484,9 +484,13 @@ A native tmpfs capacity test used a 1,292,345,344-byte sparse live file occupyin
   the folder is read with PHP's whole cache of real paths cleared: clearing it for the folder
   alone left the real paths that PHP had cached for its parents for two minutes, so that a
   parent which another process had replaced with a link in the meantime counted as a folder, a
-  file below it as there and a name below it as missing. The checks that read a file only at its
-  canonical path, of the sealed review and the file plan, the kept entries, the spelling index
-  of a wide folder and the verification of live files, clear the whole cache the same way.
+  file below it as there and a name below it as missing. The other checks of an apply and an
+  undo that read or compare a real path do the same (`Files::real_path()`): the files of the
+  sealed review and the file plan, of the kept entries and of the spelling index and the working
+  directories that hold them, the verification of live files, a created folder that an undo
+  review would remove, the removal of a preview's data and the job folder and root of
+  maintenance. `FileChange::at()` needs no clearing of its own: each step reads its record
+  first, which clears the cache.
   PHP gives no error number for a failed
   `stat()`, and its warning names no reason, so absence is established from the folder:
   `lstat()` of a name in a directory that the process can search fails only for a missing name

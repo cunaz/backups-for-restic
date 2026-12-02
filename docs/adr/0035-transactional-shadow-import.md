@@ -18,7 +18,10 @@ implicitly commits, and reconnecting and retrying an INSERT can lose its transac
   manifest and 10,000 tables/views; numeric counts must fit this PHP host. Every character
   of a table or view name prints as itself (amended 2026-11-27, see "Table names that do not
   print as themselves" below).
-- `TableFile` reads regular files from a resolved private staging directory. It requires
+- `TableFile` reads regular files from a resolved private staging directory, which it
+  checks with PHP's whole cache of real paths cleared (2026-12-02): an import opens one table
+  after another for up to 20 seconds of a tick, and a parent replaced with a link in the
+  meantime went unseen before. It requires
   the exact header, five session-setting lines and expected DROP line, without executing
   those commands. It checks file size, column order, inserted rows, trailer bytes and EOF.
   File identity, size, timestamps and a header hash bind each resumed table to its source.
