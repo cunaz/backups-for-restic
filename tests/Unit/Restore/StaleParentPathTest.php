@@ -258,4 +258,13 @@ final class StaleParentPathTest extends TestCase {
 		self::refused( StorageFailed::class, 'The maintenance job identity or root is invalid.', static fn () => $maintenance->enter( self::RESTORE, $directory, '' ) );
 		self::assertFileDoesNotExist( $root . '/.maintenance' );
 	}
+
+	public function test_maintenance_refuses_a_job_directory_that_is_not_named_after_the_job(): void {
+		$root = $this->directory . '/site';
+		mkdir( $root . '/jobs/' . self::PLAN, 0700, true );
+		$maintenance = new FileMaintenance( $root );
+
+		self::refused( StorageFailed::class, 'The maintenance job identity or root is invalid.', static fn () => $maintenance->enter( self::RESTORE, $root . '/jobs/' . self::PLAN, '' ) );
+		self::assertFileDoesNotExist( $root . '/.maintenance' );
+	}
 }
