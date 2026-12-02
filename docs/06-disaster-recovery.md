@@ -564,8 +564,10 @@ take the site into maintenance: the restore waits with the site up, and once it 
 15 minutes its next run stops it before it changes the live tables (until then it keeps other
 jobs out; cancel it to start one), and the next review says that the site does not request
 itself. If the request that the plugin brings does not come, as when the browser is closed in
-that moment on a site that cannot request itself, the site leaves maintenance after a minute and
-the restore stops before it changes the live tables, with a message that says what to do. If the
+that moment on a site that cannot request itself, the marker stops holding the site after a
+minute, and the site is up again; the restore's next run stops it before it changes the live
+tables, with a message that says what to do (until then it keeps other jobs out; cancel it to
+start one). If the
 request that runs the exchange stops before MySQL committed the exchange, or is held up for longer
 than that minute before its last check that the site is still in maintenance, which it makes right
 before the exchange, the site leaves maintenance without the exchange and the restore tries again
