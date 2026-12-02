@@ -45,7 +45,7 @@ final class FileVerification {
 	 * @throws StorageFailed If a checkpoint is invalid.
 	 */
 	public function matches( string $path, string $expected, int $links ): bool {
-		clearstatcache( true, $path );
+		clearstatcache( true );
 		$stat = is_file( $path ) && ! is_link( $path ) && realpath( $path ) === $path ? lstat( $path ) : false;
 		if ( false === $stat || $stat['nlink'] !== $links ) {
 			return false;

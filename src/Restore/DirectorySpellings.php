@@ -202,7 +202,7 @@ final class DirectorySpellings {
 		$marker  = $prefix . '.head';
 		$records = $prefix . '.names';
 		foreach ( [ $marker, $records ] as $file ) {
-			clearstatcache( true, $file );
+			clearstatcache( true );
 			if ( is_link( $file ) || ( file_exists( $file ) && ( realpath( $file ) !== $file || ! is_file( $file ) ) ) ) {
 				throw new StorageFailed( 'A directory spelling index is no longer a private regular file.' );
 			}

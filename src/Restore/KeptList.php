@@ -266,7 +266,7 @@ final class KeptList {
 	 * @throws StorageFailed If the file is missing, oversized or not regular.
 	 */
 	private static function read( string $file, int $limit ): string {
-		clearstatcache( true, $file );
+		clearstatcache( true );
 		$text = ! is_link( $file ) && is_file( $file ) && realpath( $file ) === $file ? file_get_contents( $file, false, null, 0, $limit + 1 ) : false;
 		if ( false === $text || strlen( $text ) > $limit ) {
 			throw new StorageFailed( 'A file of the kept entries is missing or unreadable.' );
