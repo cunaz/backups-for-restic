@@ -920,7 +920,7 @@ final class Messages {
 		}
 		return [
 			/* translators: %s: kind of job, such as "Restore database tables". */
-			'message' => sprintf( __( 'Another job is still running: "%s", whose exchange of the live database tables a request that WordPress started in maintenance has begun; it waits for earlier requests first.', 'backups-for-restic' ), self::job_type( $active->type->value ) ),
+			'message' => sprintf( __( 'Another job is still running: "%s", whose exchange of the live database tables has begun in a request that WordPress started in maintenance; that request waits for earlier requests to end first.', 'backups-for-restic' ), self::job_type( $active->type->value ) ),
 			'hint'    => __( 'The exchange usually takes seconds, and longer where database sessions from before the maintenance stay open, after which the job may try again. Start this job again once the database job has ended.', 'backups-for-restic' ),
 		];
 	}

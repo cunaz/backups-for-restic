@@ -115,7 +115,7 @@ final class DatabaseMessagesTest extends TestCase {
 				]
 			)
 		);
-		self::assertStringContainsString( 'whose exchange of the live database tables a request that WordPress started in maintenance has begun; it waits for earlier requests first', $exchanging['message'] );
+		self::assertStringContainsString( 'whose exchange of the live database tables has begun in a request that WordPress started in maintenance; that request waits for earlier requests to end first', $exchanging['message'] );
 		self::assertStringNotContainsString( 'under way', $exchanging['message'] );
 		foreach ( [ $maintenance, $exchanging ] as $texts ) {
 			self::assertStringNotContainsString( 'while the site is in maintenance', $texts['message'] . ' ' . $texts['hint'] );
