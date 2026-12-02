@@ -15,7 +15,8 @@ use PHPUnit\Framework\TestCase;
  * Where the site maps an entry now. A fresh-site restore maps the snapshot's content tree into
  * the receiving one: an undo keeps an entry whose snapshot path the site now maps to another
  * live path (destination_changed, ADR 0041). An entry without a snapshot path of its own is
- * its own source, and the reason of a refusal that maps nothing stays its own.
+ * its own source, and the reason of a refusal that maps nothing stays its own. A staging that is
+ * gone is refused before the site maps anything, and keeps its reason for either kind of entry.
  */
 final class FileChangeMappingTest extends TestCase {
 
@@ -119,5 +120,65 @@ final class FileChangeMappingTest extends TestCase {
 			$plain->undo_review( $path, 'create' )
 		);
 		self::assertSame( 'plain', file_get_contents( $path ) );
+	}
+
+	public function test_a_staging_that_is_gone_keeps_its_own_reason_for_an_entry_with_a_snapshot_path_of_its_own(): void {
+		$source = '/old/content/themes/kept.php';
+		$path   = $this->site . '/content/themes/kept.php';
+		mkdir( $this->files . '/old/content/themes', 0700, true );
+		file_put_contents( $this->files . $source, 'kept' );
+		$journal = $this->root . '/journals/item-2';
+		$plan    = $this->plan( '/old/content', $this->site . '/content' );
+		self::assertTrue( ( new FileChange( $plan, $this->files, $journal, $source ) )->apply( $path, 'create', hash( 'sha256', 'kept' ), null, INF ) );
+		// The site still maps the snapshot path to the file that the apply created; only the
+		// staging is gone, which the plan refuses before it maps anything.
+		TempDir::remove( $this->files );
+		self::assertTrue( $plan->maps( $source, $path ) );
+		$undo = new FileChange( $plan, $this->files, $journal, $source, 'undo' );
+		self::assertSame(
+			[
+				'action' => 'keep',
+				'reason' => 'staging_unavailable',
+			],
+			$undo->undo_review( $path, 'create' )
+		);
+		self::assertSame(
+			[
+				'outcome' => 'kept',
+				'reason'  => 'staging_unavailable',
+			],
+			$undo->undo( $path, 'create', INF, 'remove' )
+		);
+		self::assertSame( 'kept', file_get_contents( $path ) );
+	}
+
+	public function test_a_staging_that_goes_away_right_before_the_rename_of_an_undo_keeps_its_own_reason(): void {
+		$source = '/old/content/themes/settings.php';
+		$path   = $this->site . '/content/themes/settings.php';
+		mkdir( $this->files . '/old/content/themes', 0700, true );
+		file_put_contents( $this->files . $source, 'new' );
+		file_put_contents( $path, 'old' );
+		$journal = $this->root . '/journals/item-3';
+		$plan    = $this->plan( '/old/content', $this->site . '/content' );
+		self::assertTrue( ( new FileChange( $plan, $this->files, $journal, $source ) )->apply( $path, 'replace', hash( 'sha256', 'new' ), hash( 'sha256', 'old' ), INF ) );
+		self::assertSame( 'restore', ( new FileChange( $plan, $this->files, $journal, $source, 'undo' ) )->undo_action( $path, 'replace' ) );
+		// The staging is removed after the undo decided to restore the original, right after
+		// the record that precedes the rename: the last check before the rename keeps the entry.
+		$removed  = false;
+		$observer = function ( string $step, string $on ) use ( &$removed ): void {
+			if ( ! $removed && 'journal' === $step && 'restore' === $on ) {
+				$removed = true;
+				TempDir::remove( $this->files );
+			}
+		};
+		self::assertSame(
+			[
+				'outcome' => 'kept',
+				'reason'  => 'staging_unavailable',
+			],
+			( new FileChange( $plan, $this->files, $journal, $source, 'undo', $observer ) )->undo( $path, 'replace', INF, 'restore' )
+		);
+		self::assertTrue( $removed );
+		self::assertSame( 'new', file_get_contents( $path ) );
 	}
 }
