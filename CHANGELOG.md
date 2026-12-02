@@ -267,7 +267,9 @@ All notable changes are documented here. The format follows
   saves the key of the request that it sends with the job before the request goes, so that a
   tick that dies after the sending is counted and tried again, keeps that key in a record of its
   own, whatever the plugin sends or what arrives after it, and where that request could not be
-  sent, the site leaves maintenance at once; while the site is in maintenance for an exchange the
+  sent and the entry counted on it alone, the site leaves maintenance at once (where the tab with
+  the job's token or the command entered maintenance, their next request runs the exchange);
+  while the site is in maintenance for an exchange the
   plugin sends no other request to the site itself. Any other tick, such as a cron
   service's request to a site that does not request itself while the tab is closed, leaves the
   site up: the job waits, says what for, and once it has waited for 15 minutes its next tick
