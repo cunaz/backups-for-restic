@@ -43,10 +43,13 @@ a state every restic tool understands.
   before. A blob that does not fit, or that cannot be decoded in the memory left, is hashed
   but not opened; a pack whose name and header are right then reports the warning
   `pack_memory`, which says how many of its blobs were not verified (they may still be
-  damaged), not `blob_corrupt`. The header itself and its entries are read outside the budget,
-  as before: about 280 bytes an entry, a peak of 33 MiB for a header of 100,000 entries; a
-  header that the memory left does not take ends the request with PHP's fatal error before the
-  pieces, and after three such requests the pack is `pack_unverified` (below). From
+  damaged), not `blob_corrupt`. What reading the header takes is counted before it is read
+  (2026-12, ADR 0036): where it does not fit, the header is not read, the pack is read for its
+  hash alone, and a sound pack is the warning `pack_header_memory`; until then the header and its
+  entries were read outside the budget, about 280 bytes an entry, a peak of 33 MiB for a header
+  of 100,000 entries, and a header that the memory left did not take ended the request with PHP's
+  fatal error before the pieces. A pack whose reading ends three requests is `pack_unverified`
+  (below). From
   2026-11-27 to 2026-11-28 the pieces were halved while three copies of one did not fit, down
   to 512 KiB, and a pack of which not even that piece fitted was the warning `pack_unread`;
   since the pieces go into the file, that warning is gone. Until 2026-11-27 a pack with a

@@ -1131,19 +1131,21 @@ and start the job again.
 
 A check downloads every sampled pack completely into its private file, in pieces of 8 MiB that
 never split a blob, whatever memory is left, and compares its content with its name and its
-header with the index, the content length of every compressed blob included (for a blob that the
-index lists in more than one pack, its place and lengths only in the pack of the location that
-the index keeps; the number of entries for every pack); damage is reported as errors, as before.
-Memory keeps the check only from opening a blob, which it opens only where it fits what PHP has
-left: in a pack of blobs of different sizes it can verify the smaller ones and not the larger
-ones. When blobs of a pack whose
-name and header are right could not be opened, the check reports the warning `pack_memory`: those
-blobs were not verified, and they may still be damaged. Raise the memory limit for WordPress or
+header with the index: the header and the index's entries for the pack must be the same blobs
+at the same places with the same lengths, the content length of every compressed blob
+included, also for a blob that the index lists in more than one pack; damage is reported as
+errors, as before. Memory keeps the check from reading a pack's header and from opening a blob,
+which it does only where they fit what PHP has left: in a pack of blobs of different sizes it can
+verify the smaller ones and not the larger ones. When blobs of a pack whose name and header are
+right could not be opened, the check reports the warning `pack_memory`: those blobs were not
+verified, and they may still be damaged. A pack whose header does not fit is read for its hash
+alone and is the warning `pack_header_memory` when it matches its name: none of its blobs was
+verified. A pack of 50,000 small blobs takes about 17 MB while its header is read, and the check
+counts about 23 MB for it before it reads the header: under 128 MiB its header is read while up to
+104 MiB are in use. Raise the memory limit for WordPress or
 PHP's `memory_limit` and check again; or verify such a pack with `restic check --read-data` on
-another computer ([ADR 0036](adr/0036-selected-file-staging.md)). The pack's header and its
-entries are read outside this budget, about 280 bytes an entry: a pack of 100,000 small blobs
-takes 33 MiB while its header is read, and with less left PHP ends the request; after three such
-requests the pack is the warning `pack_unverified`. An index file, a snapshot or a tree that the
+another computer ([ADR 0036](adr/0036-selected-file-staging.md)). A pack whose reading ends the
+request three times is the warning `pack_unverified`. An index file, a snapshot or a tree that the
 check cannot decode in the memory left stops the check with `decompression_limit`, since it cannot
 go on without them; the same guidance applies: raise the memory limit, or check the repository
 with restic on another computer.

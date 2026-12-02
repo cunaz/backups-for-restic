@@ -489,7 +489,17 @@ Final-head CI remains the merge gate.
   (since 2026-11-28; a header and an index that gave a blob different content lengths passed
   the check with memory enough and, with memory short, became `pack_memory`, which says that
   the header matches the index): such an entry is `pack_header` whatever memory is left, and
-  its blob is not opened. From 2026-11-27 to 2026-11-28 the pieces were halved while three
+  its blob is not opened. Since 2026-12 the header and the index's entries for the pack are
+  also compared as sets, from both sides: while the check walks the index file by file it takes
+  for each pack the sum, modulo 2^56, of the first seven bytes of the SHA-256 of each entry's
+  type, ID, place and lengths, which does not depend on the entries' order, and the header's
+  entries must give the same sum and number. Until then an entry was compared only where the
+  location that the index keeps for its blob is this pack: a header that listed a blob that the
+  index has in another pack, while the index listed another blob at its place, passed (the third
+  review's finding 5), and a blob in two packs was compared in one. A pack that several index
+  files list is compared with the first of them, as its number of entries is
+  (`pack_in_several_indexes`). The sum adds about 18 bytes to each pack of the check's state:
+  about 180 KB for a repository of 10,000 packs, where the packs took about 850 KB. From 2026-11-27 to 2026-11-28 the pieces were halved while three
   copies of one did not fit, down to 512 KiB, and a pack of which not even that fitted was
   the warning `pack_unread`; the warning is gone. Until 2026-11-27 a check that found a blob,
   or the rest of the pack after its blobs, too large for the memory left reported the pack as
@@ -497,10 +507,31 @@ Final-head CI remains the merge gate.
   not be read, or whose length was wrong, was read as one rest, so with 12 MiB left a damaged
   pack became the warning where the same pack undamaged was verified.
 
-  The header itself and its entries are read outside the budget, as before (the third
-  review's finding 3): its length and its bytes go through the file now, but the decrypted
-  header and the entries are held in memory, about 280 bytes an entry, and they set the peak,
-  the same before and now (`header_memory.php`):
+  What reading a pack's header takes is counted before it is read (since 2026-12, the third
+  review's finding 3; `CheckRun::header_fits()`): the sealed header opened as a blob of that
+  length is (`MemoryBudget::blob()`: the header read from the file, its ciphertext, Poly1305's
+  pages and its plaintext), and beside it 352 bytes for each entry that so many bytes can hold
+  (`CheckRun::ENTRY_MEMORY`, at least 37 bytes an entry) in small allocations, which take the
+  pages that the opening's strings leave in their new blocks and count page by page beyond them
+  (`PageSpace::fill()`), against the memory left beside the block kept free, measured right
+  then, and once more after PHP gave back what it keeps. A header of a few entries so counts what
+  its opening does, a block where PHP's free pages do not take its strings, and with less than a
+  block left a header is not read, as no blob is opened then. What the
+  check holds for an entry was measured on PHP 8.3.37, 8.4.28, 8.5.13 and 8.6.0 with headers of
+  100,000 and 400,000 entries: 332 bytes in use, and no more reserved, for the entry, its status
+  and its place among the blobs not opened, the same on every version; a place among the failed
+  blobs takes 16 bytes more. Where the header does not fit, it is neither downloaded nor read:
+  the pack is read for its hash alone, in the pieces of a header that cannot be read, so that a
+  damaged pack is still `pack_hash`, and a sound one is the warning `pack_header_memory` ("The
+  header of the pack does not fit into the memory that PHP has left and was not read, so the
+  blobs of the pack were not verified; the pack matches its name. …"). The length of the header
+  comes from the last four bytes of the pack, before anything is authenticated, and a damaged
+  pack can claim up to 16 MiB: such a claim is counted like any other.
+
+  Until then the header and its entries were read outside the budget, as before #69: its length
+  and its bytes went through the file, but the decrypted header and the entries were held in
+  memory, about 280 bytes an entry, and they set the peak (`header_memory.php` of the third
+  review):
 
   | Entries of the header | Header | Peak while it is read |
   | ---: | ---: | ---: |
@@ -508,9 +539,22 @@ Final-head CI remains the merge gate.
   | 50,000 | 1.76 MiB | 16.0 MiB |
   | 100,000 | 3.53 MiB | 33.1 MiB |
 
-  A default pack of files of 100 bytes holds about 99,000 entries; with less than its peak
-  left, PHP ends the request, and after three such requests the pack is the warning
-  `pack_unverified`.
+  Measured with PHP's real limit of 128 MiB in a process of its own, a check of a pack of 50,000
+  blobs of 100 bytes, with other code's small strings filling the memory to a baseline once the
+  index has loaded (`ReadMemoryTest`, `tests/Fixtures/memory/header.php`): before 2026-12 the
+  pack was verified up to a baseline of 106 MiB, read with no blob opened (`pack_memory`) at 108
+  and 110 MiB, and ended in PHP's fatal error from 112 MiB; now it is verified up to 104 MiB and
+  is `pack_header_memory` from 106 MiB, with no fatal error, in two runs. The count is above the
+  peak, as the ciphertext and Poly1305's pages, counted beside the entries, are let go before the
+  entries are made: 22.3 MiB for that header, whose reading took 16.5 MiB. The same pack cut short
+  so that its last four bytes claim a header of 6 to 10 MiB ended in the fatal error from a
+  baseline of 114 MiB in one run and of 116 MiB in another (the cut, and so the claim, is drawn
+  anew for each run); now it is `pack_size` and `pack_hash` at every baseline from 96 to
+  116 MiB. A default pack of the plugin's writer
+  of files of 100 bytes holds about 99,000 entries; the index file that lists such a pack is
+  already refused with `index_too_large` under 128 MiB, as decoding its record of 99,000 blobs
+  takes more than the index budget leaves (ADR 0031: an unusually large decoded pack still needs
+  a bound of its own).
 
   The second review's damage matrix, run again on 2026-11-29 on this head: one sampled pack in
   four shapes (40 blobs of 400 KiB; 20 of 400 KiB and a full chunk; 200 of 3 KB; format 2, 20

@@ -134,9 +134,13 @@ ends the same way.
   count is that of a blob as restic writes it, one frame that declares its size, and a frame
   without a declared size and with a large window, or a blob of several frames, is the
   decoder's own guard's to decide. A check hashes such a blob with its piece of the pack but
-  does not open it (`pack_memory`). For a blob that the index lists in more than one pack, the
-  check compares the place and lengths of its header entry only in the pack of the location
-  that the index keeps for it; the number of a pack's entries is compared for every pack. From 2026-11-26 to
+  does not open it (`pack_memory`). A pack's header and the index's entries for that pack must
+  be the same set (2026-12): the check takes, while it walks the index file by file, the number
+  of each pack's entries and a digest of them that does not depend on their order, and compares
+  both with its header, so that a blob that the index lists in more than one pack is compared in
+  each; until then the header's entry of such a blob was compared only in the pack of the
+  location that the index keeps, and an index entry was compared only by the number of the
+  pack's entries. From 2026-11-26 to
   2026-11-28 the budget counted a whole range instead, three copies of the response and every
   blob before the last beside it (`RangePlan`); ADR 0036 says why that was given up. What
   decodes outside the reads of blobs does not count ext-zstd 0.15's third copy yet: the
