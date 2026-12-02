@@ -84,6 +84,26 @@ final class FilesRemovalTest extends TestCase {
 		}
 	}
 
+	public function test_a_directory_that_cannot_be_listed_is_reported_as_one(): void {
+		$this->require_permissions();
+		$directory = $this->root . '/unlisted';
+		mkdir( $directory );
+		file_put_contents( $directory . '/keep', 'keep' );
+		chmod( $directory, 0300 );
+		set_error_handler( static fn (): bool => true, E_WARNING );
+		try {
+			Files::remove_tree( $directory );
+			self::fail( 'A directory that cannot be listed was removed.' );
+		} catch ( StorageFailed $error ) {
+			// Said of the listing, not of the removal that fails once it is taken for an empty one.
+			self::assertSame( 'A directory in the private directory could not be listed.', $error->getMessage() );
+		} finally {
+			restore_error_handler();
+			chmod( $directory, 0700 );
+		}
+		self::assertFileExists( $directory . '/keep' );
+	}
+
 	public function test_a_refused_rmdir_is_reported(): void {
 		$this->require_permissions();
 		mkdir( $this->root . '/locked/empty', 0700, true );
