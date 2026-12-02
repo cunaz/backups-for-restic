@@ -816,7 +816,8 @@ final readonly class FileChange {
 
 	/**
 	 * The current disposition of the live target with its reason. A source that the site now
-	 * maps to another destination gives destination_changed.
+	 * maps to another destination, or to none, gives destination_changed. A staging that is gone
+	 * keeps its own reason: the plan refuses it before it maps the source anywhere.
 	 *
 	 * @param string                  $path Live path.
 	 * @param DirectorySpellings|null $review Optional name index for a read-only undo preview.
@@ -825,7 +826,7 @@ final readonly class FileChange {
 	private function live_policy( string $path, ?DirectorySpellings $review = null ): array {
 		$source = $this->source_path ?? $path;
 		$entry  = $this->plan->inspect( $this->files, $source, $review );
-		if ( ( $entry['destination'] ?? ( null === $this->source_path ? $path : null ) ) !== $path ) {
+		if ( 'staging_unavailable' !== $entry['reason'] && ( $entry['destination'] ?? ( null === $this->source_path ? $path : null ) ) !== $path ) {
 			return [
 				'action' => 'refuse',
 				'reason' => 'destination_changed',
