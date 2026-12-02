@@ -179,6 +179,15 @@ Final-head CI remains the merge gate.
     double implements it, the in-memory backend in the pieces that WordPress writes.
     Measured through the integration site with both transports: a range of 16 MiB takes no
     memory that grows with it (`HttpStreamingTest`).
+    `Backend::load()`, which holds a range as a string, takes a length with every offset other
+    than 0 (since 2026-12): for the rest of an object from an offset no length tells whether an
+    answer holds all of it, and an answer without `Content-Range`, with a value in no form of
+    RFC 9110, or with `*` for the object's length took a short rest for whole (the sixth
+    review's note 1). No caller asked for such a rest; an implementation refuses the call before
+    any request as a programming error (`InvalidArgument`), and `RestBackend::expect_range()`
+    compares a value with the range asked for alone. Until then it took for the rest only a
+    partial answer (206) whose value, where it was in such a form, named an interval as long as
+    the body and, where it gave the object's length, ending at its last byte.
   - `RangeFile` is that file: `pack-range` in the run's working directory, which is owner-only
     like the run's other files (a restore's working directory, a check's work directory). One
     file serves every range of a request and is made anew for each: what stands at its path is
