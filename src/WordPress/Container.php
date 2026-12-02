@@ -39,6 +39,7 @@ use BackupsForRestic\Exception\BackendException;
 use BackupsForRestic\Exception\InvalidArgument;
 use BackupsForRestic\Exception\PluginException;
 use BackupsForRestic\Exception\SecretsUndecryptable;
+use BackupsForRestic\Exception\StorageFailed;
 use BackupsForRestic\Exception\Unauthorized;
 use BackupsForRestic\Exception\ValidationFailed;
 use BackupsForRestic\Format\Config;
@@ -453,9 +454,89 @@ final class Container {
 				$this->listed_plugin(),
 				static fn (): array => [ RestRoutes::capability(), ...RestRoutes::DATABASE_CAPABILITIES ],
 				// The test that wp_get_active_and_valid_plugins() applies to each entry.
-				static fn ( string $plugin ): bool => 0 === validate_file( $plugin ) && str_ends_with( $plugin, '.php' ) && file_exists( WP_PLUGIN_DIR . '/' . $plugin )
+				static fn ( string $plugin ): bool => 0 === validate_file( $plugin ) && str_ends_with( $plugin, '.php' ) && file_exists( WP_PLUGIN_DIR . '/' . $plugin ),
+				$this->copy_of_this_plugin( ... ),
+				static fn ( string $job ): bool => FileMaintenanceGate::admitted_for() === $job,
+				fn ( Job $job ): ?bool => Cron::requests_itself( $this, DatabaseChanges::since( $job ) ),
+				$this->exchange_driver( ... ),
+				fn ( Job $job, string $key ): bool => null !== Cron::chain( $this, $key ),
+				fn ( ?string $key, float $since ): bool => Cron::missed( $this, $key, $since )
 			)
 		);
+	}
+
+	/**
+	 * Which request the plugin starts at once in the maintenance that this request would enter
+	 * for a job's database exchange, to run it there (ExchangeSite::$driver). This request is
+	 * the job's tick from the admin page, with the control token that the confirming browser
+	 * holds, whose next tick the page sends at once (page); or this plugin's WP-CLI command at a
+	 * terminal, whose operator it tells to run it again (command); or the site requests itself, a
+	 * request that the plugin sent to it having arrived since the job was confirmed, and the entry
+	 * sends the next one (loopback). Otherwise none: a cron service's request to a site that does
+	 * not request itself, or whose requests to itself have not been seen to arrive during the job,
+	 * does not take the site into maintenance.
+	 *
+	 * @param Job  $job Database apply or undo.
+	 * @param bool $requests Whether the site requests itself, as the entry found it once.
+	 * @return string|null Driver, or null.
+	 */
+	private function exchange_driver( Job $job, bool $requests ): ?string {
+		if ( $this->controls( $job ) ) {
+			return 'page';
+		}
+		if ( CliCommand::drives_exchange() ) {
+			return 'command';
+		}
+		return $requests ? 'loopback' : null;
+	}
+
+	/**
+	 * Whether the maintenance of a job's database exchange holds the site now, as the gate of a
+	 * request that boots now finds it (FileMaintenance::holds()).
+	 *
+	 * @param Job $job Database apply or undo.
+	 * @return bool Whether it does.
+	 * @throws StorageFailed If another marker took the place of the job's.
+	 */
+	public function maintenance_holds( Job $job ): bool {
+		return $this->file_maintenance()->holds( $job->id, $this->jobs()->directory( $job ), DatabaseChanges::WINDOW );
+	}
+
+	/**
+	 * Whether this request carries the control token of a database apply or undo on a route of
+	 * the page that the job's maintenance admits (FileMaintenanceGate::admitted()): a tab of the
+	 * browser that confirmed it, which has the cookie, or a client that sends the header. Its
+	 * next tick runs the exchange where its tick put the site into maintenance.
+	 *
+	 * @param Job $job Database apply or undo.
+	 * @return bool Whether it does.
+	 */
+	public function controls( Job $job ): bool {
+		$grant = $job->data['maintenance_grant'] ?? null;
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended, WordPress.Security.NonceVerification.Missing -- The gate's own check of the token and the exact route; WordPress verifies the REST nonce at the route.
+		return is_string( $grant ) && '' !== $grant && FileMaintenanceGate::admitted( $job->id, $grant, rest_url( RestRoutes::REST_NAMESPACE ), admin_url( 'admin.php' ), $_SERVER, $_GET, $_POST, $_COOKIE );
+	}
+
+	/**
+	 * Whether a path of the list of active plugins names a copy of this plugin, which WordPress
+	 * would load next to this one: a file on the site whose plugin header has this plugin's text
+	 * domain, read as WordPress reads plugin headers, so that a copy in a renamed folder or with
+	 * a renamed main file is found and no other plugin is; or, where the site has no file at the
+	 * path, a main file named as this one is, since a copy can be put there afterwards, as a
+	 * restore of the backup's files would. A path that WordPress would never load is none.
+	 *
+	 * @param string $path Path below the plugins directory.
+	 * @return bool Whether it names a copy.
+	 */
+	private function copy_of_this_plugin( string $path ): bool {
+		if ( 0 !== validate_file( $path ) || ! str_ends_with( $path, '.php' ) ) {
+			return false;
+		}
+		$file = WP_PLUGIN_DIR . '/' . $path;
+		if ( ! is_file( $file ) ) {
+			return basename( $path ) === basename( $this->plugin_file );
+		}
+		return 'backups-for-restic' === get_file_data( $file, [ 'domain' => 'Text Domain' ] )['domain'];
 	}
 
 	/**

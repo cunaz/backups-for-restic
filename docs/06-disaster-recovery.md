@@ -545,24 +545,66 @@ Open the successful database rehearsal under **Backups > Restores** and review t
 database table plan. It distinguishes replacement, creation and tables kept on the
 destination. On a compatible host the initiating WordPress administrator confirms the
 current site address and password. The job imports verified data into private tables
-first. WordPress enters maintenance during the final write-locked exchange. Before it
-takes the locks, the job waits for up to a minute until requests that started before
-maintenance have ended: the site's database account must have had no other connection to
-the site database for a second, so a request that reconnected in between is waited for as
-well. Persistent database connections, long-running WP-CLI processes or another
-application using the same database account keep it waiting; it then leaves maintenance
-and tries again later, at most five times. The current home and site URLs, the
+first. WordPress enters maintenance during the final write-locked exchange, and the
+exchange itself runs only in a request that WordPress starts in that maintenance, which
+loads Backups for restic alone. The site goes into maintenance only when the plugin brings
+that request at once: where a request that the plugin sent to the site's own address arrived
+during the restore, the next WP-Cron run, which the plugin requests itself as it enters
+maintenance; the Restores tab kept open in the browser that confirmed the restore, whose next
+tick follows at once; or the command at a terminal: `wp backups-for-restic tick --until-idle`
+runs the restore up to its exchange and puts the site into maintenance, and then says to run
+`wp backups-for-restic tick`, which WordPress starts in that maintenance and which runs the
+exchange. No other plugin of either database runs after the exchange in that request. Where the
+site cannot request itself, or such requests do not arrive, keep the tab open until the exchange
+has run, or run the commands; the review says so before you confirm. A cron service alone, as on such a site with the tab closed, does not
+take the site into maintenance: the restore waits with the site up, and once it has waited for
+15 minutes its next run stops it before it changes the live tables (until then it keeps other
+jobs out; cancel it to start one), and the next review says that the site does not request
+itself. If the request that the plugin brings does not come, as when the browser is closed in
+that moment on a site that cannot request itself, the site leaves maintenance after a minute and
+the restore stops before it changes the live tables, with a message that says what to do. If the
+request that runs the exchange stops before MySQL committed the exchange, or is held up for longer
+than that minute before its last check that the site is still in maintenance, which it makes right
+before the exchange, the site leaves maintenance without the exchange and the restore tries again
+by itself. A request that is held up after that check still exchanges: requests that arrive
+meanwhile wait for its lock on the tables and then read the restored ones. One that stopped after
+the commit and before the job recorded it is recognised by the next tick, which completes the
+restore without a second exchange. The restore tries again too where the
+request that put the site into maintenance dies after it sent the one that runs the exchange, and
+a request that finds that an earlier one began the exchange in that maintenance and stopped ends
+that maintenance rather than beginning another attempt in it.
+Before it takes the locks, the job waits until requests that started before maintenance have
+ended: the site's database account must have had no other connection to the site database for a
+second, so a request that reconnected in between is waited for as well. The wait is over as soon
+as that second has passed, and it gives up after what is left of the tick of the request that
+runs the exchange (20 seconds by default), at least five seconds and at most a minute.
+Persistent database connections, long-running WP-CLI processes or another application using
+the same database account keep it waiting; it then leaves maintenance and tries again later,
+at most five times, before the restore stops. Each driver kept the site in maintenance for
+about three seconds in measurements on an idle test site (ADR 0043); a request that the host or
+WordPress's cURL transport holds up, a filter's longer timeout (about six seconds with one of
+ten, taken as five) and earlier database sessions that the exchange waits for make it longer. The
+current home and site URLs, the
 WordPress database version, WP-Cron's lock, the backup configuration and state of Backups
 for restic and the confirming administrator with all of their user metadata and sessions
 carry across. The roles, the active plugins and the scheduled events are those of the
 backup; Backups for restic is added to the backup's active plugins if they lack it. A plugin
 that is active now and not in the backup stops without its deactivation routine, and
 WordPress skips a plugin of the backup whose file is missing on this site; the review lists
-both. Install the plugins that you need before the restore.
+both. Install the plugins that you need before the restore. Another copy of Backups for restic
+that the backup lists as active, for example one in the folder of an earlier installation,
+stays inactive, also where its main file is not on this site, as long as that file is named
+`backups-for-restic.php`: the review names it. A copy whose main file had another name and is not
+on this site, with or without its folder, cannot be told from another plugin: its entry stays in
+the restored list, WordPress skips it while the file is missing, and it starts beside this one once
+the file is put back. The same holds after an undo of the exchange, which brings the earlier list
+back. Before you put such a file back, open **Plugins** once: WordPress removes an active plugin
+whose file is missing from the list, and says so.
 
 **What the review reads, and its limits.** The review reads the backup's user roles (at most
 1 MiB), its list of active plugins (at most 256 KiB, also with Backups for restic added to it)
-and your account's own record of roles and capabilities on this site (at most 64 KiB). A larger
+and your account's own record of roles and capabilities on this site (at most 64 KiB), as
+WordPress reads them on this site, also where the database and its connection use latin1. A larger
 value, or one that is not stored the way WordPress stores it, refuses the exchange with a
 message that names it: use the manual
 SQL import of Scenario D for such a backup, or repair your account's record, which WordPress
@@ -579,22 +621,21 @@ or the capability is granted to the account itself. If the capability that Backu
 requires is configured differently between your confirmation and the exchange, the exchange
 stops before it changes anything; review and confirm again.
 
-**Three things the review cannot show.**
-- A plugin that the backup starts can change what an account may do once it runs: it can
-  filter capabilities, change the capability that the pages of Backups for restic require
-  (the filter `backups_for_restic_capability`) or forbid file changes, which takes
-  `update_core` away. The review checks your account with the capability that this site
-  requires now and the roles as stored, without filters. If your account lacks access after
-  the restore, deactivate that plugin on the Plugins screen.
-- A WP-Cron request that ran the exchange goes on with the events that were due when it
-  started. WordPress moves each of them to its next time in the event list that is now live,
-  so such an event of the earlier site can appear in the restored list. The plugins of the
-  earlier site are still loaded in that request, so a due event of a plugin that is no longer
-  active can still run there once, against the restored database. In later requests its
-  event finds no plugin that answers it.
-- A backup whose list of active plugins names another copy of Backups for restic in another
-  directory starts that copy next to this one. The review lists it as a plugin that starts;
-  delete the other copy's directory first if it is still on the site.
+**What the review cannot show.** A plugin that the backup starts can change what an account
+may do once it runs: it can filter capabilities, change the capability that the pages of
+Backups for restic require (the filter `backups_for_restic_capability`) or forbid file
+changes, which takes `update_core` away. The review checks your account twice, and both must
+pass: WordPress must give it the capabilities of a database restore on this site now, filters
+of the active plugins included, so that a filter that takes one away refuses your account;
+and the roles of the backup as they are stored must give them too, without any filter, so
+that a capability that only a filter grants counts as missing. A plugin that the backup
+starts is not active at the review, so neither check sees its filters. If your account lacks
+access after the restore, deactivate that plugin on the Plugins screen; if your account can
+no longer open that screen, rename the plugin's folder on the server, which deactivates it.
+While the site is in maintenance for the exchange, only filters in `wp-config.php` and
+must-use plugins apply: a capability that only a regular plugin or the theme grants your
+account stops the restore before it changes the tables, and so does a capability for
+Backups for restic that only such code configures.
 
 The automatic exchange supports writable MySQL 8.0.22 or later with the Performance
 Schema enabled and enough of its thread instances to list every connection, InnoDB tables with InnoDB table locks, binary logging in the row or mixed
@@ -613,7 +654,10 @@ administrator to perform a manual import where these grants are unavailable.
 **Undo and edits made after apply.** An apply job records a 24-hour undo deadline.
 Within it, review and confirm the undo on the Restores screen. Undo brings the original
 generation live, with its own roles, active plugins and scheduled events, and copies across
-the same state from the running site as the apply. Its review compares the two generations
+the same state from the running site as the apply. Like the apply, it runs its exchange in a
+request that WordPress starts in maintenance, and another copy of Backups for restic that the
+earlier database lists as active, for example in a folder from which the plugin was moved,
+stays inactive. Its review compares the two generations
 in the same way. If the undo is refused because your account would lack a capability under
 the earlier roles, give your account on this site a role that the earlier database also has,
 for example Administrator, and review again; the staged SQL files hold the backup, which is

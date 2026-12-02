@@ -239,6 +239,77 @@ All notable changes are documented here. The format follows
   and so does `wp backups-for-restic database-discard` for the typed site address: with the
   output redirected into a file, the review and the prompt went into the file unseen, and a `y`
   or the site address typed on the terminal still undid the apply or discarded the binding.
+- A live database exchange runs only in a request that WordPress started in its maintenance
+  and that the maintenance gate admitted, which loads only this plugin: the job's WP-Cron
+  tick, a tick of the admin page with the job's control token, which a database apply and undo
+  now get as a file change does, or the plugin's WP-CLI command. Before, the request that
+  entered maintenance ran the exchange and went on with the code of every plugin that was
+  active when it started: WP-Cron ran the other due events of its list against the restored
+  database and rescheduled them into its cron array, and every request ran its plugins'
+  shutdown hooks there. The tick that enters maintenance now ends there, and enters it only
+  where the plugin brings that request at once: on a site whose request to itself arrived during
+  the job, the entry sends that request itself, whatever request entered and once; the Restores
+  tab with the job's control token sends its next tick at once; and the plugin's WP-CLI command
+  at a terminal says to run it again. A request that the maintenance admitted waits for the
+  runner as long as no attempt has begun and the marker holds the site, and ends at once when
+  another one has begun, a second run of the command too; a heartbeat whose tick put the site
+  into maintenance leaves its notifier and cleanup for the next heartbeat. Whether the site
+  requests itself rests on the plugin's own requests to itself that arrived after the job was
+  confirmed: not on a probe that waits for its answer, which hosts that drop the site's requests
+  that do not wait pass, nor on WordPress's own spawn; on such a host the job waits with the site
+  up. The plugin's requests to the site itself go through WordPress's `cron_request` filter, so
+  that they take the route that a filter gives WordPress's spawn, such as the credentials of HTTP
+  authentication; a request that the filter points away from the site's `wp-cron.php` is not
+  sent, and none follows a redirect. A request counts from the moment at which it began, and
+  only where `wp-cron.php` ran its tick or heartbeat, which needs WordPress's lock of WP-Cron to
+  hold its key; a review's probe, which runs nothing, counts by its own key without that lock,
+  once and within a minute of its sending. The entry into maintenance asks once whether the site requests itself,
+  saves the key of the request that it sends with the job before the request goes, so that a
+  tick that dies after the sending is counted and tried again, keeps that key in a record of its
+  own, whatever the plugin sends or what arrives after it, and where that request could not be
+  sent, the site leaves maintenance at once; while the site is in maintenance for an exchange the
+  plugin sends no other request to the site itself. Any other tick, such as a cron
+  service's request to a site that does not request itself while the tab is closed, leaves the
+  site up: the job waits, says what for, and once it has waited for 15 minutes its next tick
+  stops it with `database_exchange_unadmitted`, after which the next review says that the site
+  does not request itself. Where the
+  site is not known to request itself, the review says before the confirmation that the tab has
+  to stay open until the exchange has run, or that `wp backups-for-restic tick --until-idle` has
+  to run at a terminal and `wp backups-for-restic tick` again when it says so, and the tab with
+  the job's token says so while the job runs, until the site is known to request itself; where
+  nothing is known, an applicable review sends a probe to the site itself, which runs nothing and
+  leaves WordPress's lock of WP-Cron alone and counts once, within a minute; where none comes, the
+  reviews of the next hour send none. A database marker stops
+  holding the site a minute after its last renewal; the request that runs the exchange renews it,
+  every second while it waits for earlier requests, once more before it accepts a quiet interval
+  and under the write barrier before the RENAME, each time in one step with a look that answers
+  whether the marker held until the renewal, and only while the job's maintenance is still the
+  entry that its attempt began in: no ordinary request boots before the last look, and one that
+  boots after it waits for the write barrier and reads the restored generation, since no exchange
+  runs where a persistent object cache is in use. Where the marker lapsed while that request was
+  held up, or the request stopped in its attempt before its RENAME, or came and began none, the
+  site leaves maintenance without the exchange and the job tries again (`database_exchange_lapsed`, whose hint
+  points to the job's log for the cause); so does a request that finds an attempt begun in its
+  maintenance, which is the only attempt of it, also one that stopped in its first renewal, since
+  an attempt is recorded before it, and one that cannot read the job when it is to renew the
+  marker; an attempt whose RENAME committed and whose reply was lost changed the tables, and the
+  next tick recognises that exchange and completes the job (below); where no
+  request comes, the next tick leaves maintenance and stops the job before it changes a table. While a database apply or
+  undo waits for its exchange, another job is refused with a text that names it and what it
+  waits for, not as if a backup were running; that text and the job's step say that it waits for
+  the request that WordPress starts in maintenance until that request began the exchange. The
+  maintenance gate decides when WordPress boots a
+  request: a later look at the marker, as WordPress's fatal error handler takes at the end of
+  every request, admits nothing. A session that stays still ends the job after its first
+  attempt and five more, each in a maintenance of its own after a back-off of 30 seconds,
+  doubling. The wait for earlier requests begins in the request that WordPress started in
+  maintenance, however late in the window it comes. It is over once the site's database
+  account has had no other session for a second, and it gives up after what is left of that
+  request's tick (20 seconds by default), at least five seconds and at most a minute. A
+  request whose exchange may have committed and failed afterwards, as after a lost reply,
+  drops what it cached of the options, so that it writes no cron array of the earlier
+  database back. A capability that only a regular plugin or the theme grants the confirming
+  administrator now stops the job at the exchange, as for a file change.
 - The discard of a database restore binding whose private tables are on another database
   server or in another database is reviewed and confirmed as an undo is. Before, the REST
   route forgot the binding, and with it the undo of that restore, after the WordPress password
@@ -439,6 +510,39 @@ All notable changes are documented here. The format follows
   said that the repository contained data that the plugin could not read.
 
 ### Fixed
+- A database restore and its undo no longer leave active another copy of Backups for restic that
+  they can recognise. A list of active plugins that named a copy in another folder started it
+  next to the running one, and the copy first in the list gave every class to both. Every such
+  entry now stays inactive: a file on the site whose plugin header has this plugin's text
+  domain, also in a renamed folder or under a renamed main file, or, without a file, a main file
+  named as this plugin's. One copy cannot be recognised: a main file under another name that is
+  not on the site is not told from another plugin's, so its entry stays in the list, and the
+  copy starts beside this one once the file is put back; the recovery guide says what to do
+  before that (docs/06). The review lists the recognised copies apart, with whether each file is
+  on the site, before the administrator confirms, its digest binds every one of them, and the
+  exchange stops where the list names a copy that the review did not find, also under its write
+  barrier, where a folder could have received this plugin's header while the site waited in
+  maintenance.
+- On a site whose database tables and connection use latin1, the review, the exchange and the
+  undo read the backup's and the earlier database's roles, active plugins and the
+  administrator's record as WordPress reads them. Before, they were read in utf8mb4, and a
+  role or capability whose name is not ASCII refused the restore as a role map that WordPress
+  does not write; where the connection converts into latin1 tables, the list of active plugins
+  that the exchange wrote held bytes that WordPress read as others. A value that the site's
+  connection cannot receive as stored, a character of four bytes for a connection in utf8mb3 or
+  on MariaDB one that the site's character set lacks, is refused with the code of the value, as
+  WordPress cannot read it either.
+- The review of a database undo that the site's policy blocks answers with its blockers, as the
+  review of the restore does. Before, it compared the two generations first, and another request
+  working on the private tables ended it with an error that hid the blockers.
+- The confirmation of a live database restore without the digest and token of a review, for the
+  rehearsal of a snapshot that holds no database dump, is answered with what the review answers
+  for that restore. Before, it was answered as a review that changed
+  (`database_exchange_changed`).
+- The review's note on plugins that start says what the check of the confirming account reads:
+  the roles as stored, without the filters of any plugin, so that a capability that only a filter
+  grants counts as missing, while a filter of an active plugin that takes one away refuses the
+  account; and what to do where the account can no longer open the Plugins screen.
 - An entry whose staged files went away while an undo or its review ran is kept with the reason
   `staging_unavailable` ("Staging is unavailable"). Before, it was kept with
   `destination_changed` ("The site now maps this snapshot path to another live path"), although
@@ -548,7 +652,10 @@ All notable changes are documented here. The format follows
   such as `database_binding_unasked`, keeps them. A staged dump that names a table or view that
   the plugin does not restore (`database_restore_name`) is answered with that name, escaped, and
   with what changed since the rehearsal; before, its texts said that the job log named the
-  table, which a review does not have.
+  table, which a review does not have. So is a failure of the review that a confirmation without
+  a review's digest and token makes to say what is the case, and one of the request that a review
+  sends to the site itself, which reads the jobs; before, both got the code of the failure's
+  class, `repository_damaged` or `environment`.
 - A time in a job document so late that a span no longer fits into an integer after it, which
   only a change outside the plugin leaves, gives no end wherever the plugin adds a span to it:
   the end of a staging, of an apply's undo window in what keeps its staging and in the list of
