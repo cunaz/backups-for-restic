@@ -3621,15 +3621,33 @@ final class DatabaseExchangeTest extends TestCase {
 
 	public function test_a_copy_of_this_plugin_that_appears_while_the_site_waits_in_maintenance_stops_the_exchange_under_its_write_barrier(): void {
 		$this->mysql_only();
-		$appeared = new \ArrayObject( [ 'now' => false ] );
-		$services = $this->services( copy: static fn ( string $path ): bool => $appeared['now'] && self::SNAPSHOT_PLUGIN === $path );
+		$appeared = new \ArrayObject(
+			[
+				'armed' => false,
+				'now'   => false,
+			]
+		);
+		$services = $this->services(
+			connection: fn (): Connection => $this->watched(
+				static function ( string $sql ): void {},
+				static function ( string $sql ) use ( $appeared ): void {
+					if ( $appeared['armed'] && str_starts_with( $sql, 'LOCK TABLES ' ) && str_contains( $sql, 'wp_options' ) ) {
+						$appeared['now'] = true;
+					}
+				}
+			),
+			copy: static fn ( string $path ): bool => $appeared['now'] && self::SNAPSHOT_PLUGIN === $path
+		);
 		$job      = self::in_maintenance( $services );
 		self::assertSame( [], $job->data['plugin_copies'] );
-		// The folder of an entry of the backup's list receives this plugin's header after the
-		// activation of the private target. Before, the admitted request checked only the copies
-		// that the review had found, and both copies started after the exchange.
-		$appeared['now'] = true;
-		$stopped         = self::advance( $services['runner'], $job );
+		// The folder of an entry of the backup's list receives this plugin's header once the write
+		// barrier holds the live tables, so that only the check under it can see the copy. Before,
+		// the admitted request checked only the copies that the review had found, and both copies
+		// started after the exchange; the test made the copy appear before the admitted request
+		// began, which a check before the barrier alone saw as well.
+		$appeared['armed'] = true;
+		$stopped           = self::advance( $services['runner'], $job );
+		self::assertTrue( $appeared['now'], 'The copy appeared after the live tables were locked.' );
 		self::assertSame( JobState::Failed, $stopped->state );
 		self::assertSame( 'database_plugins_invalid', $stopped->error?->code );
 		self::assertFileDoesNotExist( $services['site'] . '/.maintenance' );
