@@ -115,7 +115,7 @@ final class DatabaseMessagesTest extends TestCase {
 				]
 			)
 		);
-		self::assertStringContainsString( 'whose exchange of the live database tables has begun in a request that WordPress started in maintenance; that request waits for earlier requests to end first', $exchanging['message'] );
+		self::assertStringContainsString( 'whose exchange of the live database tables has begun in a request that WordPress started in maintenance. An exchange waits for earlier requests to end before it switches the tables.', $exchanging['message'] );
 		self::assertStringNotContainsString( 'under way', $exchanging['message'] );
 		foreach ( [ $maintenance, $exchanging ] as $texts ) {
 			self::assertStringNotContainsString( 'while the site is in maintenance', $texts['message'] . ' ' . $texts['hint'] );
@@ -131,18 +131,23 @@ final class DatabaseMessagesTest extends TestCase {
 			self::assertStringNotContainsString( 'in a minute', $texts['hint'] );
 		}
 		self::assertSame( 'Waiting for the request that WordPress starts in maintenance to switch the live database tables', Messages::job_step( $job( JobType::DatabaseApply, [ 'database_maintenance' => 1767225600.5 ] ) ) );
-		self::assertStringStartsWith(
-			'Exchange of the live database tables begun by a request that WordPress started in maintenance',
-			Messages::job_step(
-				$job(
-					JobType::DatabaseApply,
-					[
-						'database_maintenance' => 1767225600.5,
-						'database_admitted'    => 1767225600.5,
-					]
-				)
+		$step = Messages::job_step(
+			$job(
+				JobType::DatabaseApply,
+				[
+					'database_maintenance' => 1767225600.5,
+					'database_admitted'    => 1767225600.5,
+				]
 			)
 		);
+		self::assertStringStartsWith( 'Exchange of the live database tables begun by a request that WordPress started in maintenance', $step );
+		// The state stays after the request that began the attempt stopped, until the next tick sees
+		// it: the texts name the wait as a step of an exchange, not as what that request does now.
+		foreach ( [ $exchanging['message'], $step ] as $text ) {
+			self::assertStringContainsString( 'n exchange waits for earlier requests to end before it switches the tables', $text );
+			self::assertStringNotContainsString( 'request waits', $text );
+			self::assertStringNotContainsString( 'which waits', $text );
+		}
 		self::assertSame( $generic, Messages::job_conflict( $job( JobType::DatabaseApply, [], 'importing_database' ) ), 'An import says nothing of waiting.' );
 		self::assertSame( $generic, Messages::job_conflict( $job( JobType::Backup, [], 'backing_up' ) ) );
 		self::assertSame( $generic, Messages::job_conflict( null ) );
