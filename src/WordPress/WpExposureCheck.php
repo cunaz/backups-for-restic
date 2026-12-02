@@ -12,6 +12,7 @@ namespace BackupsForRestic\WordPress;
 use BackupsForRestic\Crypto\RandomSource;
 use BackupsForRestic\Storage\BrowserProbe;
 use BackupsForRestic\Storage\ExposureCheck;
+use BackupsForRestic\Storage\Files;
 use BackupsForRestic\Storage\PrivateDirectory;
 use BackupsForRestic\Storage\SiteState;
 
@@ -316,7 +317,7 @@ final class WpExposureCheck implements ExposureCheck {
 	 */
 	private function public_urls(): array {
 		$path      = $this->directory->configured;
-		$real_path = realpath( $path );
+		$real_path = Files::real_path( $path );
 		$urls      = [];
 		$uploads   = wp_upload_dir( null, false );
 		$roots     = [
@@ -325,7 +326,7 @@ final class WpExposureCheck implements ExposureCheck {
 			[ ABSPATH, site_url() ],
 		];
 		foreach ( $roots as [ $directory, $url ] ) {
-			$real_root = realpath( $directory );
+			$real_root = Files::real_path( $directory );
 			foreach ( [ [ $directory, $path ], [ $real_root, $real_path ] ] as [ $root, $candidate ] ) {
 				if ( false === $root || false === $candidate ) {
 					continue;

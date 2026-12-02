@@ -189,7 +189,7 @@ final class BrowserProbe {
 	 * @return string Cache key.
 	 */
 	public function location( string $location ): string {
-		$real = realpath( $this->directory->path );
+		$real = Files::real_path( $this->directory->path );
 		return hash( 'sha256', ( false === $real ? $this->directory->path : $real ) . "\0" . $location );
 	}
 

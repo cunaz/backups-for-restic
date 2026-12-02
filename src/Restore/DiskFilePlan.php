@@ -86,7 +86,7 @@ final class DiskFilePlan {
 	 * @throws StorageFailed If the directory has become an alias.
 	 */
 	public function __construct( private readonly string $directory ) {
-		if ( realpath( $directory ) !== $directory || ! is_dir( $directory ) ) {
+		if ( Files::real_path( $directory ) !== $directory || ! is_dir( $directory ) ) {
 			throw new StorageFailed( 'The private file plan directory is unavailable.' );
 		}
 	}

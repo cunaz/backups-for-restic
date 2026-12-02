@@ -236,6 +236,23 @@ final class Files {
 	}
 
 	/**
+	 * The real path of a path as the file system has it now. PHP keeps the real path of every
+	 * folder that it resolved for two minutes (realpath_cache_ttl), in a PHP-FPM worker across
+	 * requests, and clearing that cache for one path leaves the real paths of its parents: a
+	 * parent that another process replaced with a link in the meantime would still count as a
+	 * folder. So the whole cache is cleared first, and PHP's status cache with it. A check that
+	 * a path is its own real path, or a comparison of real paths, reads them here.
+	 *
+	 * @param string $path Path.
+	 * @return string|false The real path, or false where realpath() resolves none.
+	 * @phpstan-impure Other processes replace folders.
+	 */
+	public static function real_path( string $path ): string|false {
+		clearstatcache( true );
+		return realpath( $path );
+	}
+
+	/**
 	 * Whether lstat() finds a name, a link included, without PHP's stat cache.
 	 *
 	 * @param string $path Path.

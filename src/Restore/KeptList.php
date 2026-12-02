@@ -61,7 +61,7 @@ final class KeptList {
 	 * @throws StorageFailed If the directory has become an alias.
 	 */
 	public function __construct( private readonly string $directory, private readonly ?\Closure $observer = null ) {
-		if ( realpath( $directory ) !== $directory || ! is_dir( $directory ) ) {
+		if ( Files::real_path( $directory ) !== $directory || ! is_dir( $directory ) ) {
 			throw new StorageFailed( 'The private file plan directory is unavailable.' );
 		}
 	}

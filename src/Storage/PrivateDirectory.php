@@ -83,6 +83,9 @@ final readonly class PrivateDirectory {
 			return $path;
 		}
 		$missing = '';
+		// The whole cache: a parent that another process replaced with a link would keep its old
+		// real path otherwise (Files::real_path()); realpath() below goes up from there.
+		clearstatcache( true );
 		for ( $existing = $path; ; $existing = dirname( $existing ) ) {
 			// An ancestor outside open_basedir cannot be resolved, and PHP warns about it.
 			$real = @realpath( $existing ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- A host's open_basedir may hide the ancestors of the directory.
@@ -241,7 +244,7 @@ final readonly class PrivateDirectory {
 		if ( ! self::clean( $this->configured ) ) {
 			return false;
 		}
-		$real = realpath( $this->path );
+		$real = Files::real_path( $this->path );
 		return dirname( $this->configured ) !== $this->configured && dirname( $this->path ) !== $this->path && ( false === $real || dirname( $real ) !== $real );
 	}
 
@@ -298,8 +301,8 @@ final readonly class PrivateDirectory {
 	 * @return bool True if inside or equal.
 	 */
 	public function is_inside( string $root ): bool {
-		$real_path = realpath( $this->path );
-		$real_root = realpath( $root );
+		$real_path = Files::real_path( $this->path );
+		$real_root = Files::real_path( $root );
 		return str_starts_with( $this->configured . '/', rtrim( $root, '/' ) . '/' )
 			|| str_starts_with( $this->path . '/', rtrim( $root, '/' ) . '/' )
 			|| ( false !== $real_path && false !== $real_root && str_starts_with( $real_path . DIRECTORY_SEPARATOR, rtrim( $real_root, DIRECTORY_SEPARATOR ) . DIRECTORY_SEPARATOR ) );

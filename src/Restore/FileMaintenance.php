@@ -203,7 +203,7 @@ final readonly class FileMaintenance {
 	 * @throws StorageFailed If the job or installation directory is ambiguous.
 	 */
 	private function require_directory( string $id, string $directory ): void {
-		if ( 1 !== preg_match( JobStore::ID_PATTERN, $id ) || basename( $directory ) !== $id || realpath( $directory ) !== $directory || realpath( $this->root ) !== $this->root ) {
+		if ( 1 !== preg_match( JobStore::ID_PATTERN, $id ) || basename( $directory ) !== $id || Files::real_path( $directory ) !== $directory || Files::real_path( $this->root ) !== $this->root ) {
 			throw new StorageFailed( 'The maintenance job identity or root is invalid.' );
 		}
 	}
