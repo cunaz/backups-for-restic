@@ -41,6 +41,7 @@ use BackupsForRestic\Format\Pack\PackEntry;
 use BackupsForRestic\Format\Pack\PackReader;
 use BackupsForRestic\Format\Snapshot;
 use BackupsForRestic\Storage\Files;
+use BackupsForRestic\Support\Bytes;
 use BackupsForRestic\Support\Clock;
 use BackupsForRestic\Support\Decoded;
 use BackupsForRestic\Support\Throttle;
@@ -58,7 +59,8 @@ defined( 'ABSPATH' ) || exit;
  * 3. trees: every snapshot decrypts, and every tree and data blob its trees reference is
  *    indexed; every tree decrypts and parses.
  * 4. read: a random sample of packs is downloaded and verified completely: the file name is
- *    the hash of the content, the header matches the index, and every blob decrypts to the
+ *    the hash of the content, the header and the index's entries for the pack are the same set,
+ *    compared from both sides (digest()), and every blob decrypts to the
  *    content its ID names. A pack is downloaded in pieces of READ_PIECE bytes (a blob is never
  *    split) into a private file, and its hash and its blobs are read from there, so memory
  *    stays bounded by the largest blob, not by the piece or the pack. Memory that is short keeps
@@ -142,6 +144,9 @@ final class CheckRun {
 	 */
 	private const int ENTRY_MEMORY = 352;
 
+	/** The digests of a pack's entries are sums modulo 2^56 (digest()). */
+	private const int DIGEST_MASK = 0xFFFFFFFFFFFFFF;
+
 	/** Within a call, the checkpoint is written again once it is this many seconds old. */
 	private const int CHECKPOINT_SECONDS = 5;
 
@@ -176,7 +181,7 @@ final class CheckRun {
 	/**
 	 * Checkpoint fields; see persist() for the shape.
 	 *
-	 * @var array{pid: int, lock: string, locked_at: int, begun: bool, restarts: int, listing_retries: int, phase: string, position: int, percent: int, piece: int, seed: string, index_files: list<string>, packs: array<string, array{int, int}>, missing: array<string, true>, snapshot_names: list<string>, roots: array<string, true>, frontier: list<string>, seen: array<string, true>, sample: list<string>, findings: list<array{severity: string, code: string, object: string, message: string}>, counts: array<string, int>, stats: array<string, int>}
+	 * @var array{pid: int, lock: string, locked_at: int, begun: bool, restarts: int, listing_retries: int, phase: string, position: int, percent: int, piece: int, seed: string, index_files: list<string>, packs: array<string, array{int, int, int}>, missing: array<string, true>, snapshot_names: list<string>, roots: array<string, true>, frontier: list<string>, seen: array<string, true>, sample: list<string>, findings: list<array{severity: string, code: string, object: string, message: string}>, counts: array<string, int>, stats: array<string, int>}
 	 */
 	private array $state;
 
@@ -200,8 +205,9 @@ final class CheckRun {
 	) {
 		$packs = [];
 		foreach ( is_array( $fields['packs'] ?? null ) ? $fields['packs'] : [] as $pack => $values ) {
-			$values                  = is_array( $values ) ? array_values( $values ) : [];
-			$packs[ (string) $pack ] = [ Decoded::int( $values[0] ?? null ), Decoded::count( $values[1] ?? null ) ];
+			$values = is_array( $values ) ? array_values( $values ) : [];
+			// A checkpoint of a check begun before the digests (2026-12) has none: -1, unknown.
+			$packs[ (string) $pack ] = [ Decoded::int( $values[0] ?? null ), Decoded::count( $values[1] ?? null ), Decoded::int( $values[2] ?? null, -1 ) ];
 		}
 		$findings = [];
 		foreach ( Decoded::arrays( $fields['findings'] ?? [] ) as $finding ) {
@@ -514,23 +520,41 @@ final class CheckRun {
 	}
 
 	/**
-	 * Collects only pack sizes and counts, not decoded blobs. A pack listed twice in one
-	 * file has the combined entries of both occurrences. An invalid later entry discards
-	 * the entire file, including its otherwise readable packs.
+	 * Collects only pack sizes, counts and digests of their entries (digest()), not decoded blobs. A
+	 * pack listed twice in one file has the combined entries of both occurrences. An invalid later
+	 * entry discards the entire file, including its otherwise readable packs.
 	 *
 	 * @param string $json Index JSON.
-	 * @return array<string, array{int, int}> Expected size and blob count by pack ID.
+	 * @return array<string, array{int, int, int}> Expected size, blob count and digest of the entries by pack ID.
 	 */
 	private function pack_sizes( string $json ): array {
 		$packs = [];
 		foreach ( IndexFile::packs( $json ) as $pack => $entries ) {
-			$packs[ $pack ] ??= [ 4 + Cipher::OVERHEAD, 0 ];
+			$packs[ $pack ] ??= [ 4 + Cipher::OVERHEAD, 0, 0 ];
 			foreach ( $entries as $entry ) {
 				$packs[ $pack ][0] += $entry->length + ( $entry->uncompressed_length > 0 ? self::COMPRESSED_ENTRY_SIZE : self::ENTRY_SIZE );
+				$packs[ $pack ][2]  = self::digest( $packs[ $pack ][2], $entry );
 			}
 			$packs[ $pack ][1] += count( $entries );
 		}
 		return $packs;
+	}
+
+	/**
+	 * Adds an entry to a digest of a pack's entries: the sum modulo 2^56 of the first seven bytes of
+	 * the SHA-256 of each entry's type, ID, offset, stored and content length, read as a
+	 * little-endian number. The sum does not
+	 * depend on the order of the entries, and counts an entry as often as it is listed, so that a
+	 * pack's header and the index's entries for the pack are the same set where their digests are
+	 * equal; the index is walked once, and the check keeps a number for each pack.
+	 *
+	 * @param int       $digest The digest so far.
+	 * @param PackEntry $entry  An entry of the index or of the pack's header.
+	 * @return int The digest with the entry.
+	 */
+	private static function digest( int $digest, PackEntry $entry ): int {
+		$hash = hash( 'sha256', ( BlobType::Tree === $entry->type ? "\x01" : "\x00" ) . $entry->id->bytes() . pack( 'VVV', $entry->offset, $entry->length, $entry->uncompressed_length ), true );
+		return ( $digest + Bytes::read_uint32_le( $hash ) + ( ( Bytes::read_uint32_le( $hash, 4 ) & 0xFFFFFF ) << 32 ) ) & self::DIGEST_MASK;
 	}
 
 	/**
@@ -900,13 +924,23 @@ final class CheckRun {
 			$this->find( 'warning', 'pack_header_memory', $pack, self::HEADER_MEMORY );
 			return;
 		}
-		$header_right = count( $entries ) === ( $this->state['packs'][ $pack ][1] ?? -1 );
-		if ( ! $header_right ) {
+		// The header and the index's entries for the pack must be the same set, compared from both
+		// sides as restic compares them: the same number, and the same digest of the entries. A
+		// checkpoint of a check begun before the digests knows none (-1) and compares the number.
+		[ , $indexed, $known ] = $this->state['packs'][ $pack ] ?? [ 0, -1, -1 ];
+		$digest                = 0;
+		foreach ( $entries as $entry ) {
+			$digest = self::digest( $digest, $entry );
+		}
+		// An entry that the index does not lead to as the header lists it is a finding of its own; the
+		// sets differ then, and their difference is told by those findings.
+		$misplaced    = in_array( 'misplaced', $statuses, true );
+		$header_right = count( $entries ) === $indexed && ( -1 === $known || $digest === $known ) && ! $misplaced;
+		if ( count( $entries ) !== $indexed || ( ! $header_right && ! $misplaced ) ) {
 			$this->find( 'error', 'pack_header', $pack, 'The pack header and the index list different blobs.' );
 		}
 		foreach ( $entries as $position => $entry ) {
 			if ( 'misplaced' === $statuses[ $position ] ) {
-				$header_right = false;
 				$this->find( 'error', 'pack_header', $pack, 'A blob in the pack header is not indexed as the header lists it: ' . $entry->id->hex() );
 			} elseif ( 'oversized' === $statuses[ $position ] ) {
 				$this->find( 'error', 'blob_corrupt', $entry->id->hex(), 'The pack header gives the data blob a length that restic never writes.' );

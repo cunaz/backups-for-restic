@@ -2337,6 +2337,205 @@ final class CheckTest extends TestCase {
 	}
 
 	/**
+	 * Stores a pack of data blobs of the given contents with its header, and gives its name and the
+	 * header's entries; no index file lists it. With $framed each blob is stored compressed, as a
+	 * zstd frame of one raw block that declares its size, which needs no extension to write.
+	 *
+	 * @param list<string> $contents Contents of the blobs, up to 128 KiB each.
+	 * @return array{string, list<PackEntry>} Name and the entries of its header.
+	 */
+	private function unindexed_pack( array $contents, bool $framed = false ): array {
+		$cipher  = $this->repository->cipher();
+		$body    = '';
+		$header  = '';
+		$entries = [];
+		foreach ( $contents as $content ) {
+			$id        = Id::of( $content );
+			$sealed    = $cipher->seal( $framed ? "\x28\xb5\x2f\xfd\xa0" . pack( 'V', strlen( $content ) ) . substr( pack( 'V', strlen( $content ) << 3 | 1 ), 0, 3 ) . $content : $content );
+			$header   .= $framed ? chr( 2 ) . pack( 'VV', strlen( $sealed ), strlen( $content ) ) . $id->bytes() : chr( 0 ) . pack( 'V', strlen( $sealed ) ) . $id->bytes();
+			$entries[] = new PackEntry( BlobType::Data, $id, strlen( $body ), strlen( $sealed ), $framed ? strlen( $content ) : 0 );
+			$body     .= $sealed;
+		}
+		$header                                  = $cipher->seal( $header );
+		$body                                   .= $header . pack( 'V', strlen( $header ) );
+		$name                                    = hash( 'sha256', $body );
+		$this->backend->objects['data'][ $name ] = $body;
+		return [ $name, $entries ];
+	}
+
+	/**
+	 * The third review's finding 5: the header of a pack lists a blob that the index has in
+	 * another pack, and the index lists another blob at its place in this one. The numbers of
+	 * entries agree, and the header's entry was compared only with the location that the index
+	 * keeps, in the other pack: the check reported nothing, while a restore of the other blob
+	 * refused it as damage. The header and the index's entries for the pack are compared as sets
+	 * now, from both sides, as restic compares them.
+	 */
+	public function test_a_header_entry_whose_place_the_index_gives_another_blob_is_a_header_error(): void {
+		$listed            = random_bytes( 1000 );
+		[ $first, $kept ]  = $this->unindexed_pack( [ $listed ] );
+		[ $second, $head ] = $this->unindexed_pack( [ $listed ] );
+		$other             = new PackEntry( BlobType::Data, Id::of( random_bytes( 1000 ) ), $head[0]->offset, $head[0]->length );
+		$this->repository->save_unpacked(
+			ObjectType::Index,
+			IndexFile::encode(
+				[
+					$first  => $kept,
+					$second => [ $other ],
+				]
+			)
+		);
+		try {
+			[ $findings, , , $messages ] = $this->read_one_pack( $second );
+			self::assertSame( [ 'error:pack_header' ], $findings );
+			self::assertSame( [ 'The pack header and the index list different blobs.' ], $messages );
+			[ $findings ] = $this->read_one_pack( $first );
+			self::assertSame( [], $findings, 'The first pack is as its index entries say.' );
+		} finally {
+			unset( $this->backend->objects['data'][ $first ], $this->backend->objects['data'][ $second ] );
+		}
+	}
+
+	/**
+	 * A blob that the index lists in two packs is compared with the header of each: the index
+	 * keeps one location of a blob (ADR 0031), and the header's entry was compared only in the
+	 * pack of that location. Here the index gives the blob another place in the second pack than
+	 * that pack's header gives it.
+	 */
+	public function test_a_blob_in_two_packs_is_compared_with_the_header_of_each(): void {
+		$shared            = random_bytes( 2000 );
+		[ $first, $kept ]  = $this->unindexed_pack( [ $shared ] );
+		[ $second, $head ] = $this->unindexed_pack( [ random_bytes( 1000 ), $shared ] );
+		$moved             = new PackEntry( BlobType::Data, $head[1]->id, $head[1]->offset - 1, $head[1]->length );
+		$this->repository->save_unpacked(
+			ObjectType::Index,
+			IndexFile::encode(
+				[
+					$first  => $kept,
+					$second => [ $head[0], $moved ],
+				]
+			)
+		);
+		try {
+			[ $findings ] = $this->read_one_pack( $second );
+			self::assertSame( [ 'error:pack_header' ], $findings );
+			[ $findings ] = $this->read_one_pack( $first );
+			self::assertSame( [], $findings );
+		} finally {
+			unset( $this->backend->objects['data'][ $first ], $this->backend->objects['data'][ $second ] );
+		}
+	}
+
+	/**
+	 * Index entries for the second pack of two that hold the same blobs, which differ from that
+	 * pack's header in one field: the index lists the first pack first and keeps its locations.
+	 *
+	 * @return iterable<string, array{string}>
+	 */
+	public static function changed_index_entries(): iterable {
+		yield 'none' => [ 'none' ];
+		yield 'the type of a blob' => [ 'type' ];
+		yield 'the stored lengths of two blobs, swapped' => [ 'lengths' ];
+		yield 'the content length of a compressed blob' => [ 'content' ];
+	}
+
+	/**
+	 * Every field of the index's entries for a pack is compared with the pack's header, also for
+	 * blobs whose location that the index keeps is another pack, as restic compares each header
+	 * entry with all of the index's locations of its blob: a blob listed as a tree where the header
+	 * has a data blob, two stored lengths swapped, which keeps the size of the pack, and a content
+	 * length one byte longer are each the error pack_header in the second pack, and the first pack
+	 * stays without a finding. Until 2026-12 the check compared such entries only by their number.
+	 */
+	#[DataProvider( 'changed_index_entries' )]
+	public function test_every_field_of_the_index_entries_for_a_pack_is_compared_with_its_header( string $change ): void {
+		if ( 'content' === $change ) {
+			$this->repository = $this->format_2();
+		}
+		$contents          = [ random_bytes( 1000 ), random_bytes( 3000 ) ];
+		[ $first, $kept ]  = $this->unindexed_pack( $contents, 'content' === $change );
+		[ $second, $head ] = $this->unindexed_pack( $contents, 'content' === $change );
+		$listed            = match ( $change ) {
+			'type'    => [ new PackEntry( BlobType::Tree, $head[0]->id, $head[0]->offset, $head[0]->length ), $head[1] ],
+			'lengths' => [ new PackEntry( BlobType::Data, $head[0]->id, $head[0]->offset, $head[1]->length ), new PackEntry( BlobType::Data, $head[1]->id, $head[1]->offset, $head[0]->length ) ],
+			'content' => [ new PackEntry( BlobType::Data, $head[0]->id, $head[0]->offset, $head[0]->length, $head[0]->uncompressed_length + 1 ), $head[1] ],
+			default   => $head,
+		};
+		$this->repository->save_unpacked(
+			ObjectType::Index,
+			IndexFile::encode(
+				[
+					$first  => $kept,
+					$second => $listed,
+				]
+			)
+		);
+		try {
+			// Only the comparison is asked about: without zstd the compressed blobs are not opened.
+			[ $findings, , , $messages ] = $this->read_one_pack( $second );
+			$header                      = array_values( array_filter( array_map( null, $findings, $messages ), static fn ( array $finding ): bool => 'error:pack_header' === $finding[0] ) );
+			self::assertSame( 'none' === $change ? [] : [ [ 'error:pack_header', 'The pack header and the index list different blobs.' ] ], $header );
+			self::assertNotContains( 'error:pack_size', $findings, 'The pack has the size that the index gives it.' );
+			[ $findings ] = $this->read_one_pack( $first );
+			self::assertSame( [], array_values( array_filter( $findings, static fn ( string $finding ): bool => str_starts_with( $finding, 'error:' ) ) ), 'The first pack is as its index entries say.' );
+		} finally {
+			unset( $this->backend->objects['data'][ $first ], $this->backend->objects['data'][ $second ] );
+		}
+	}
+
+	/**
+	 * What must stay without a finding where restic finds none: a blob in two packs whose index
+	 * entries are right, and a pack that two index files list alike, of which the check warns that
+	 * several index files list it (pack_in_several_indexes) and compares the header with the first.
+	 */
+	public function test_a_blob_in_two_packs_and_a_pack_in_two_index_files_are_no_header_error(): void {
+		$shared            = random_bytes( 2000 );
+		[ $first, $kept ]  = $this->unindexed_pack( [ $shared ] );
+		[ $second, $head ] = $this->unindexed_pack( [ random_bytes( 1000 ), $shared ] );
+		$listing           = [
+			$first  => $kept,
+			$second => $head,
+		];
+		$this->repository->save_unpacked( ObjectType::Index, IndexFile::encode( $listing ) );
+		$this->repository->save_unpacked( ObjectType::Index, IndexFile::encode( [ $second => array_reverse( $head ) ] ) );
+		try {
+			[ $findings, , , , , $verified ] = $this->read_one_pack( $second );
+			self::assertSame( [ 'warning:pack_in_several_indexes' ], $findings );
+			[ $findings ] = $this->read_one_pack( $first );
+			self::assertSame( [], $findings );
+			self::assertGreaterThanOrEqual( 3, $verified );
+		} finally {
+			unset( $this->backend->objects['data'][ $first ], $this->backend->objects['data'][ $second ] );
+		}
+	}
+
+	/**
+	 * A check begun before the digests of the packs' entries (2026-12) resumes with a checkpoint
+	 * that has none: it compares the number of a pack's entries as before, and reports nothing
+	 * about a sound pack.
+	 */
+	public function test_a_checkpoint_without_digests_compares_the_number_of_entries(): void {
+		$work = $this->work_dir();
+		$run  = CheckRun::start( $this->repository, $work, $this->identity, new SystemClock(), new SystemRandom(), 100 );
+		while ( 'read' !== $run->progress()['phase'] ) {
+			self::assertFalse( $run->advance( 0.0 ) );
+		}
+		$state = json_decode( (string) file_get_contents( $work . '/state.json' ), true, flags: JSON_THROW_ON_ERROR );
+		self::assertIsArray( $state );
+		foreach ( $state['packs'] as $pack => $values ) {
+			self::assertCount( 3, $values, 'Size, number and digest of the entries.' );
+			$state['packs'][ $pack ] = array_slice( $values, 0, 2 );
+		}
+		file_put_contents( $work . '/state.json', json_encode( $state, JSON_THROW_ON_ERROR ) );
+		$run = CheckRun::resume( $this->repository, $work, $this->identity, new SystemClock() );
+		while ( ! $run->advance( INF ) ) {
+			continue;
+		}
+		self::assertSame( [], $run->result()['findings'] );
+		self::assertGreaterThan( 0, $run->result()['stats']['blobs_verified'] ?? 0 );
+	}
+
+	/**
 	 * A sound pack whose header does not fit into the memory left is not read for its header: its
 	 * pieces are downloaded and hashed as for a header that cannot be read, and the pack is the
 	 * warning pack_header_memory, which says that it matches its name and that its blobs were not
