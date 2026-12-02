@@ -54,6 +54,13 @@ final class ReadMemoryTest extends TestCase {
 	 */
 	private static array $repositories = [];
 
+	/**
+	 * The repositories of tests/Fixtures/memory/header.php, built once.
+	 *
+	 * @var array{sound: array{directory: string, key: string, pack: string, claims: int, size: int}, cut: array{directory: string, key: string, pack: string, claims: int, size: int}}|null
+	 */
+	private static ?array $headers = null;
+
 	private static string $scratch = '';
 
 	public static function setUpBeforeClass(): void {
@@ -63,6 +70,7 @@ final class ReadMemoryTest extends TestCase {
 	public static function tearDownAfterClass(): void {
 		TempDir::remove( self::$scratch );
 		self::$repositories = [];
+		self::$headers      = null;
 	}
 
 	/**
@@ -195,6 +203,76 @@ final class ReadMemoryTest extends TestCase {
 		self::assertSame( 'complete', $result['outcome'], json_encode( $result, JSON_THROW_ON_ERROR ) );
 		self::assertSame( $file['sha256'], $result['sha256'], 'Staging holds exactly the file of the snapshot.' );
 		self::assertSame( $groups, $result['loads'], 'One request for each group, as with memory enough.' );
+	}
+
+	/**
+	 * The repositories of tests/Fixtures/memory/header.php, built once by a process of its own: a
+	 * pack of 50,000 data blobs of 100 bytes, sound and cut short.
+	 *
+	 * @return array{sound: array{directory: string, key: string, pack: string, claims: int, size: int}, cut: array{directory: string, key: string, pack: string, claims: int, size: int}}
+	 */
+	private static function header_repositories(): array {
+		if ( null === self::$headers ) {
+			/** @var array{sound: array{directory: string, key: string, pack: string, claims: int, size: int}, cut: array{directory: string, key: string, pack: string, claims: int, size: int}} $made */
+			$made = self::run_fixture(
+				'header.php',
+				'512M',
+				[
+					'mode'      => 'make',
+					'directory' => self::$scratch . '/header',
+					'blobs'     => 50000,
+				]
+			);
+			self::assertSame( 1850032, $made['sound']['claims'], 'The header of 50,000 entries.' );
+			self::assertGreaterThanOrEqual( 6 * self::MIB, $made['cut']['claims'], 'The cut pack claims a header of 6 to 10 MiB.' );
+			self::$headers = $made;
+		}
+		return self::$headers;
+	}
+
+	/**
+	 * A sound pack of 50,000 small blobs, whose header of 1.85 MB is about 17 MB with its entries
+	 * while it is read, and that pack cut short so that its last four bytes claim a header of
+	 * 6 to 10 MiB: each with memory enough and with memory short, where other code has filled
+	 * PHP's memory once the index is loaded.
+	 *
+	 * @return iterable<string, array{string, string, float, list<string>, bool}>
+	 */
+	public static function headers(): iterable {
+		yield 'a sound pack with memory enough' => [ 'sound', '128M', 34.0, [], true ];
+		yield 'a sound pack with memory short' => [ 'sound', '128M', 114.0, [ 'warning:pack_header_memory' ], false ];
+		yield 'a cut pack with memory enough' => [ 'cut', '512M', 34.0, [ 'error:pack_size', 'error:pack_hash' ], false ];
+		yield 'a cut pack with memory short' => [ 'cut', '128M', 116.0, [ 'error:pack_size', 'error:pack_hash' ], false ];
+	}
+
+	/**
+	 * In a process of its own with PHP's real limit, a check reads a pack's header only where what
+	 * reading it takes fits beside the memory in use, and reads the pack for its hash either way: a
+	 * sound pack whose header does not fit is the warning pack_header_memory, a damaged one stays
+	 * pack_hash, and none ends in PHP's fatal error. Until 2026-12 the header and its entries were
+	 * read outside the budget, and with the memory short of these cases PHP ended the request
+	 * (PackReader::read_header() building the entries for the sound pack, Cipher::open() for the
+	 * header that the cut pack claims).
+	 *
+	 * @param list<string> $findings Severity:code of the findings.
+	 */
+	#[DataProvider( 'headers' )]
+	public function test_a_check_reads_a_pack_header_only_where_it_fits_and_never_ends_in_a_fatal_error( string $kind, string $limit, float $before, array $findings, bool $verified ): void {
+		$repository = self::header_repositories()[ $kind ];
+		$result     = self::run_fixture(
+			'header.php',
+			$limit,
+			[
+				'mode'       => 'check',
+				'repository' => $repository['directory'],
+				'key'        => $repository['key'],
+				'before'     => $before,
+			]
+		);
+		self::assertSame( 'complete', $result['outcome'], json_encode( $result, JSON_THROW_ON_ERROR ) );
+		self::assertSame( $findings, $result['findings'] );
+		self::assertGreaterThanOrEqual( (int) ( $before * self::MIB ), $result['reserved'], 'The memory was filled as far as intended.' );
+		self::assertSame( $verified, $result['verified'] > 50000, 'The blobs of the pack are verified only where its header was read.' );
 	}
 
 	/**
@@ -428,7 +506,10 @@ final class ReadMemoryTest extends TestCase {
 	 * answer each: with a block more than the count and the block kept free, a restore reads the
 	 * blob in one request and a check verifies it; with a block less than the blob takes at least,
 	 * the restore refuses it before the download and the check opens none. A budget that refused
-	 * every blob at the boundary, or opened every one, would pass the matrix above, not these.
+	 * every blob at the boundary, or opened every one, would pass the matrix above, not these. A
+	 * block less leaves less than a block, in which a check since 2026-12 does not read the pack's
+	 * header either: it is counted before it is read, as a blob is (CheckRun::header_fits()), and
+	 * the pack is the warning pack_header_memory, where it was pack_memory for the blob.
 	 */
 	#[DataProvider( 'controls' )]
 	public function test_a_block_more_than_the_count_is_read_and_a_block_less_refused_before_the_download( string $job, string $blob, string $state, int $extra ): void {
@@ -444,7 +525,7 @@ final class ReadMemoryTest extends TestCase {
 				return;
 			}
 			self::assertSame( 1, $result['verified'] ?? null, 'The tree; the blob was not opened: ' . $said );
-			self::assertStringStartsWith( 'warning:pack_memory: The only blob of the pack could not be opened', ( $result['findings'] ?? [ '' ] )[0] ?? '', $said );
+			self::assertStringStartsWith( 'warning:pack_header_memory: The header of the pack does not fit', ( $result['findings'] ?? [ '' ] )[0] ?? '', $said );
 			return;
 		}
 		if ( $extra > 0 ) {
@@ -561,13 +642,16 @@ final class ReadMemoryTest extends TestCase {
 
 	/**
 	 * With less than a block left, 7fde8d9 could not read the pack at all and said so (the finding
-	 * pack_unread). The pack now goes into the private file whatever memory is left: its hash and
-	 * header are verified, and only its blob is not.
+	 * pack_unread). The pack now goes into the private file whatever memory is left, and its hash
+	 * is verified. Its header is counted before it is read since 2026-12, as a blob is, and with
+	 * less than a block left it is not read either: the pack is the warning pack_header_memory,
+	 * which says that its blobs were not verified. Until then the header was read outside the
+	 * budget, and the warning was pack_memory for the blob.
 	 */
 	public function test_a_check_with_less_than_a_block_left_verifies_the_pack_and_reports_its_blob_as_not_verified(): void {
 		$result = self::boundary( 'check', [ 'raw:1048576' ], 'short' );
 		self::assertSame( 'read', $result['outcome'], (string) json_encode( $result ) );
-		self::assertSame( [ 'warning:pack_memory: The only blob of the pack could not be opened in the memory that PHP has left and was not verified; the pack matches its name, and its header matches the index. Raise PHP\'s memory limit and check again, or run restic check --read-data on another computer to verify it.' ], $result['findings'] ?? null );
+		self::assertSame( [ 'warning:pack_header_memory: The header of the pack does not fit into the memory that PHP has left and was not read, so the blobs of the pack were not verified; the pack matches its name. Raise PHP\'s memory limit and check again, or run restic check --read-data on another computer to verify it.' ], $result['findings'] ?? null );
 		self::assertSame( 1, $result['verified'] ?? null, 'The tree.' );
 	}
 }

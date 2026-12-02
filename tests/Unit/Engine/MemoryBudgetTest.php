@@ -686,6 +686,40 @@ final class MemoryBudgetTest extends TestCase {
 	}
 
 	/**
+	 * Pages that need not be one run, such as many small allocations, take what the new blocks
+	 * have left, in any of them, and the space gives those that do not fit there without taking a
+	 * block for them.
+	 */
+	public function test_a_space_of_new_blocks_takes_pages_that_need_not_be_one_run_where_it_has_them_left(): void {
+		$space = new PageSpace();
+		self::assertSame( 10, $space->fill( 10 ), 'Without a block, every page is left over.' );
+		self::assertSame( 0, $space->blocks() );
+		self::assertSame( 0, $space->put( 400 ) );
+		self::assertSame( 0, $space->fill( 100 ), 'The block has 103 pages left.' );
+		self::assertSame( 0, $space->put( 3 ), 'And then 3.' );
+		self::assertSame( 1, $space->put( 1 ) );
+		self::assertSame( 2, $space->fill( 504 ), 'The second block has 502 pages left, the first none.' );
+		self::assertSame( 2, $space->blocks() );
+		self::assertSame( 2, $space->put( 1 ), 'Both blocks are taken.' );
+	}
+
+	/**
+	 * What a caller makes beside a blob's strings in small allocations, such as the entries of a
+	 * pack's header (Check\CheckRun), takes the pages that the strings leave in their new block and
+	 * counts page by page beyond them: the sealed header of three entries takes a page for its
+	 * stored bytes, its ciphertext and its plaintext each and Poly1305's 20 pages, so that 480 of
+	 * the 503 pages that strings share in the block are left.
+	 */
+	public function test_what_lies_beside_a_blobs_strings_takes_the_pages_that_they_leave_and_counts_by_the_page_beyond(): void {
+		$header = new PackEntry( BlobType::Tree, Id::of( 'header' ), 0, 3 * 37 + Cipher::OVERHEAD, 0 );
+		self::assertSame( MemoryBudget::BLOCK, MemoryBudget::blob( $header ) );
+		self::assertSame( MemoryBudget::BLOCK, MemoryBudget::blob( $header, PHP_INT_MAX, 0, 3 * 352 ), 'The entries of the three in the block.' );
+		self::assertSame( MemoryBudget::BLOCK, MemoryBudget::blob( $header, PHP_INT_MAX, 0, 480 * MemoryBudget::BLOCK_PAGE ) );
+		self::assertSame( MemoryBudget::BLOCK + MemoryBudget::BLOCK_PAGE, MemoryBudget::blob( $header, PHP_INT_MAX, 0, 480 * MemoryBudget::BLOCK_PAGE + 1 ), 'A byte more takes a page more.' );
+		self::assertSame( MemoryBudget::BLOCK + 100 * MemoryBudget::BLOCK_PAGE, MemoryBudget::blob( $header, PHP_INT_MAX, 0, 580 * MemoryBudget::BLOCK_PAGE ) );
+	}
+
+	/**
 	 * In a process of its own, whose blocks hold no strings that other tests let go. One block has
 	 * 495 free pages in a run, no other a run of 16: a compressed blob of 150 pages counts its
 	 * strings in a new block, and the decoder's first buffer in the run that its stored bytes
