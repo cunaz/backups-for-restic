@@ -2300,7 +2300,11 @@ final class DatabaseExchangeRequestTest extends TestCase {
 				// requests that arrived.
 				foreach ( $names as $index => $name ) {
 					$left = $expires[ $index ] - time();
-					false === $kept[ $index ] || ( 0 !== $expires[ $index ] && $left < 1 ) ? delete_transient( $name ) : set_transient( $name, $kept[ $index ], 0 === $expires[ $index ] ? 0 : $left );
+					// Deleted first: set_transient() without an expiry keeps a timeout that the test gave.
+					delete_transient( $name );
+					if ( false !== $kept[ $index ] && ( 0 === $expires[ $index ] || $left >= 1 ) ) {
+						set_transient( $name, $kept[ $index ], 0 === $expires[ $index ] ? 0 : $left );
+					}
 				}
 			}',
 			[ TestSite::PLUGIN ]
@@ -2347,7 +2351,11 @@ final class DatabaseExchangeRequestTest extends TestCase {
 					// Each record goes back with what is left of the time that it had.
 					foreach ( $names as $index => $name ) {
 						$left = $expires[ $index ] - time();
-						false === $kept[ $index ] || ( 0 !== $expires[ $index ] && $left < 1 ) ? delete_transient( $name ) : set_transient( $name, $kept[ $index ], 0 === $expires[ $index ] ? 0 : $left );
+						// Deleted first: set_transient() without an expiry keeps a timeout that the test gave.
+						delete_transient( $name );
+						if ( false !== $kept[ $index ] && ( 0 === $expires[ $index ] || $left >= 1 ) ) {
+							set_transient( $name, $kept[ $index ], 0 === $expires[ $index ] ? 0 : $left );
+						}
 					}
 				}',
 				[ TestSite::PLUGIN ]
@@ -2398,7 +2406,11 @@ final class DatabaseExchangeRequestTest extends TestCase {
 				// requests that arrived.
 				foreach ( $names as $index => $name ) {
 					$left = $expires[ $index ] - time();
-					false === $kept[ $index ] || ( 0 !== $expires[ $index ] && $left < 1 ) ? delete_transient( $name ) : set_transient( $name, $kept[ $index ], 0 === $expires[ $index ] ? 0 : $left );
+					// Deleted first: set_transient() without an expiry keeps a timeout that the test gave.
+					delete_transient( $name );
+					if ( false !== $kept[ $index ] && ( 0 === $expires[ $index ] || $left >= 1 ) ) {
+						set_transient( $name, $kept[ $index ], 0 === $expires[ $index ] ? 0 : $left );
+					}
 				}
 			}',
 			[ TestSite::PLUGIN ]
