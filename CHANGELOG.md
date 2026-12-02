@@ -523,6 +523,20 @@ All notable changes are documented here. The format follows
   space of the entries again to what the document had counted so far, so that it refused the
   apply for lack of space on a volume with the room that its review found needed. Only a
   damaged document has that shape.
+- After a confirmation of a live file change or a database exchange whose answer was lost, as
+  behind a proxy that timed out, the Restores tab looks for the job that it may have started
+  again while it gets no list of jobs, every three seconds for up to eleven minutes: while that
+  job keeps the site in maintenance, WordPress answers each request of the page with its
+  maintenance page, since the page's control token came with the lost answer. A lookup that has
+  not answered within thirty seconds is given up and the next one sent, also where the renewal
+  of the page's REST nonce does not answer. The tab follows the job once the site answers, and
+  only a job with the digest of the confirmed review, which job summaries in the REST API now
+  give as `digest`: before, it took any job of the same type created since the review, also one
+  that another session had started from another review. Where no lookup gets the list before
+  the end, it says that it could not read the list of jobs and that the change may have been
+  started, and an answer that comes after it said so changes nothing. A search whose review
+  "Inspect again" replaced ends without a word. Before, the tab looked once and then said that
+  no job of the confirmation was listed, although the job was running.
 - The review and the discard of a database binding answer what is the case: a binding that was
   discarded already, one whose job or undo has not ended, a server that reports no server UUID,
   a damaged record and an unreadable job document each have a code and text of their own, and a

@@ -118,7 +118,7 @@ reviews:
     - path: '**/*.md'
       instructions: >-
         English. Documents describe the current state and ADRs record why. When behaviour
-        changes, the matching ADR and the user-facing documents (README.md,
+        changes, the matching ADR and the user-facing documents that describe it (README.md,
         docs/06-disaster-recovery.md) change in the same pull request.
   tools:
     # CI runs these with the project's configuration, custom rules and dependencies.

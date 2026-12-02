@@ -1133,7 +1133,8 @@ final class RestRoutes {
 		$plan['write_allowed'] = $database ? self::database_writes_allowed() : self::live_writes_allowed();
 		$plan['review_token']  = $plan['applicable'] && $plan['write_allowed'] ? wp_create_nonce( self::review_action( $operation, $id, $include_config, $plan['digest'], $plan['plan_job'] ?? null, $database ) ) : null;
 		// A job that a confirmation of this review starts is created at this time or later: the
-		// page looks for it by its type and this time when the answer to the confirmation is lost.
+		// page looks for it by its type, the review's digest and this time when the answer to the
+		// confirmation is lost.
 		$plan['reviewed_at'] = time();
 		return $this->respond( $database ? self::utf8( $plan ) : $plan, 200, true );
 	}
@@ -2007,12 +2008,27 @@ final class RestRoutes {
 			'warnings'         => $job->warnings,
 			'error'            => $error,
 			'user'             => self::job_user( $job ),
+			'digest'           => self::job_digest( $job ),
 		];
 	}
 
 	/**
-	 * Who started a job that records it: a restore, or a database change that its
-	 * administrator confirmed.
+	 * The digest that the confirmation of a live change carried, which its job records: a page
+	 * whose answer to the confirmation was lost tells the job of that confirmation by it. Of the
+	 * job's data the summary gives this and the user (job_user()), nothing else, such as the
+	 * hash of a maintenance grant.
+	 *
+	 * @param Job $job Job.
+	 * @return string|null SHA-256 in hex; null for a job that records none.
+	 */
+	private static function job_digest( Job $job ): ?string {
+		$digest = $job->data['digest'] ?? null;
+		return is_string( $digest ) && 1 === preg_match( '/\A[0-9a-f]{64}\z/', $digest ) ? $digest : null;
+	}
+
+	/**
+	 * Who started a job that records it: a restore, or a live change of files or the database
+	 * that its administrator confirmed.
 	 *
 	 * @param Job $job Job.
 	 * @return array{id: int, login: string}|null User ID and login, '' for a deleted account; null if the job records none.

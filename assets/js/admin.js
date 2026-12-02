@@ -18,6 +18,17 @@
 	const DISCARD_READINGS = 4;
 	const READING_MS = 10 * POLL_MS;
 	const FAILED_READINGS = 10;
+	// How long a confirmation whose answer was lost goes on looking for the job that it may have
+	// started while its lookups get no answer about the job, POLL_MS after each (reviewConfirmation()).
+	// While a live job keeps the site in maintenance, WordPress answers every request of a browser
+	// without the job's control token, which came with the lost answer, with its maintenance page.
+	// Ten minutes and one to spare: a database exchange keeps the site in maintenance for about two
+	// minutes at most (the request that runs the exchange begins within a minute of the entry and
+	// waits up to a minute for the requests from before maintenance, SessionDrain), and a file apply
+	// or undo renews its marker in every tick, which WordPress honours until ten minutes after the
+	// last renewal (FileMaintenanceGate::stamp()). A file change that keeps working for longer
+	// outlasts the bound; the page then says that it could not read the list of jobs.
+	const LOOKUP_MS = 11 * 60 * 1000;
 	const JOB_ID = /^\d{8}T\d{6}Z-[0-9a-f]{6}$/;
 	// Refusals of a review or discard that say that a binding is gone, or not as the lists showed
 	// it: the Restores tab reads its lists again, so that no card goes on offering its review or
@@ -1645,22 +1656,36 @@
 	}
 
 	/**
-	 * Looks for the job that a confirmation started, when its answer did not arrive: the
-	 * active job, or the newest job in the list, of the type the confirmation starts and
-	 * created no earlier than the review that it confirmed. The list is searched also when
-	 * the status cannot be read.
+	 * Looks once for the job that a confirmation started, when its answer did not arrive: the
+	 * active job, or the newest job in the list, of the type the confirmation starts, with the
+	 * digest that it confirmed, and created no earlier than the review. A job that another
+	 * session started from another review is not taken for it; one that another administrator
+	 * started from the same review is, as it makes the changes that this confirmation asked
+	 * for. The time stays, as the same review of the same state can have been confirmed and
+	 * undone before, which left an older job with the same digest. The list is searched also
+	 * when the status cannot be read. A lookup that gets no list of jobs is no answer about the
+	 * job, and the promise is rejected: a request that fails, an answer that is no success, as
+	 * the maintenance page that WordPress sends while a live job keeps the site in maintenance,
+	 * or an answer without a list.
 	 *
-	 * @param {string} type  Job type: apply, undo, database_apply or database_undo.
-	 * @param {number} since Server time of the review, from its answer.
-	 * @return {Promise<Object|null>} The job, or null if none is listed.
+	 * @param {string}      type   Job type: apply, undo, database_apply or database_undo.
+	 * @param {number}      since  Server time of the review, from its answer.
+	 * @param {string}      digest Digest of the review, which the confirmation carried.
+	 * @param {AbortSignal} signal Aborts the lookup's requests.
+	 * @return {Promise<Object|null>} The job, or null if the list does not have it.
 	 */
-	function startedJob( type, since ) {
-		const started = ( job ) => job && type === job.type && job.created_at >= since;
-		return api( '/status' ).then( ( status ) => status.active_job, () => null ).then( function ( active ) {
+	function startedJob( type, since, digest, signal ) {
+		const started = ( job ) => job && type === job.type && digest === job.digest && job.created_at >= since;
+		return api( '/status', { signal } ).then( ( status ) => status && status.active_job, () => null ).then( function ( active ) {
 			if ( started( active ) ) {
 				return active;
 			}
-			return api( '/jobs' ).then( ( response ) => response.jobs.find( started ) || null );
+			return api( '/jobs', { signal } ).then( function ( response ) {
+				if ( ! response || ! Array.isArray( response.jobs ) ) {
+					throw new Error( 'The answer holds no list of jobs.' );
+				}
+				return response.jobs.find( started ) || null;
+			} );
 		} );
 	}
 
@@ -1668,7 +1693,9 @@
 	 * Confirms a reviewed live change without retaining a password or exposing it in a URL.
 	 * When the server's answer is lost or is not one of the REST API, as behind a proxy that
 	 * timed out, the job may have started all the same: the form looks for it and follows it,
-	 * and otherwise says that the request may have been accepted. A confirmation that starts no
+	 * and otherwise says that the request may have been accepted. It looks again while it gets
+	 * no list of jobs, as while that job keeps the site in maintenance, for up to LOOKUP_MS, and
+	 * then says that it could not read the list. A confirmation that starts no
 	 * job, as the discard of a database binding, passes `done`, which gets the answer, and
 	 * `lost`, the text for an answer that did not arrive.
 	 *
@@ -1691,6 +1718,92 @@
 			options.busy( false );
 			submit.disabled = false;
 			replace( message, [ notice( 'warning', __( 'The server did not answer in a way that this page can read, and no job of this confirmation is listed. The request may still have been accepted: reload this page, or look at the Logs tab, where every job is listed, before you confirm again.', 'backups-for-restic' ), false ) ] );
+		}
+		// No lookup got an answer about the job before the bound: the page cannot tell whether the
+		// confirmation started one.
+		function unread() {
+			options.busy( false );
+			submit.disabled = false;
+			replace( message, [ notice( 'warning', el( 'span', {}, [
+				__( 'The answer to the confirmation did not arrive, and this page could not read the list of jobs since then, so it cannot tell whether the confirmation started a job, and it stops asking. The change may have been started: load this page again once the site answers, and confirm again only if neither this tab nor the Logs tab lists a job of it.', 'backups-for-restic' ),
+				' ',
+				el( 'a', { href: window.location.href }, [ __( 'Load this page again', 'backups-for-restic' ) ] ),
+			] ), false ) ] );
+		}
+		// Looks for the job until a lookup answers about it, POLL_MS after each lookup that got no
+		// answer, for LOOKUP_MS at most. A timer of its own ends the search at the bound: the page
+		// says that it could not read the list, no lookup begins any more, and the one still under
+		// way is aborted, so that its answer changes nothing. The timers are the one clock of the
+		// search: a lookup due before the bound runs, and the bound's timer, set before any lookup's,
+		// clears one that is due at the bound or after it. The wall clock decides nothing, since it
+		// can jump past the bound while timers stand still, as while the computer sleeps. As a reading
+		// of the lists, a lookup that has not answered READING_MS after it began is given up, whatever
+		// the requests under it do, and the next follows POLL_MS later: a request that hangs does not
+		// use up the bound. That includes the one with which apiFetch renews a nonce that the site no
+		// longer takes, which no signal of the page reaches; a late answer of a lookup given up changes
+		// nothing. The form stays busy meanwhile, as a second confirmation could meet the first one
+		// still at work. The search ends without a word once its review is no longer on the page, as
+		// after "Inspect again" of a stored preview, which replaces the review while the search runs:
+		// it navigates nowhere, leaves the busy marker to what replaced the review, looks no more and
+		// aborts the lookup under way.
+		function lookFor( since, digest ) {
+			let ended = false;
+			let bound = null;
+			let next = null;
+			let lookup = null;
+			function end() {
+				ended = true;
+				window.clearTimeout( bound );
+				window.clearTimeout( next );
+				if ( lookup ) {
+					lookup.abort();
+				}
+			}
+			function gone() {
+				if ( message.isConnected ) {
+					return false;
+				}
+				end();
+				return true;
+			}
+			function look() {
+				if ( gone() ) {
+					return;
+				}
+				const patience = new window.AbortController();
+				const slow = window.setTimeout( () => patience.abort(), READING_MS );
+				lookup = patience;
+				const givenUp = new Promise( function ( resolve, reject ) {
+					patience.signal.addEventListener( 'abort', () => reject( new Error( 'The lookup was given up.' ) ), { once: true } );
+				} );
+				Promise.race( [ startedJob( options.jobType, since, digest, patience.signal ), givenUp ] ).finally( function () {
+					window.clearTimeout( slow );
+					lookup = null;
+				} ).then( function ( job ) {
+					if ( ended || gone() ) {
+						return;
+					}
+					end();
+					if ( job ) {
+						started( job.id );
+					} else {
+						unknown();
+					}
+				}, function () {
+					if ( ended || gone() ) {
+						return;
+					}
+					replace( message, [ notice( 'info', __( 'The answer to the confirmation did not arrive, and the site does not answer this page\'s questions about its jobs either, as while a job keeps it in maintenance. This page asks again every few seconds and offers nothing meanwhile.', 'backups-for-restic' ), false ) ] );
+					next = window.setTimeout( look, POLL_MS );
+				} ).catch( unknown );
+			}
+			bound = window.setTimeout( function () {
+				if ( ! gone() ) {
+					end();
+					unread();
+				}
+			}, LOOKUP_MS );
+			look();
 		}
 		const submit = button( options.submitLabel, function () {
 			submit.disabled = true;
@@ -1730,13 +1843,11 @@
 				if ( ! error || ! error.data || 'number' !== typeof error.data.status ) {
 					// No answer of the REST API: the request may have reached the server.
 					replace( message, [ notice( 'info', __( 'The answer to the confirmation did not arrive. Looking for the job that it may have started…', 'backups-for-restic' ), false ) ] );
-					( 'number' === typeof plan.reviewed_at ? startedJob( options.jobType, plan.reviewed_at ) : Promise.resolve( null ) ).then( function ( job ) {
-						if ( job ) {
-							started( job.id );
-						} else {
-							unknown();
-						}
-					} ).catch( unknown );
+					if ( 'number' === typeof plan.reviewed_at && 'string' === typeof plan.digest ) {
+						lookFor( plan.reviewed_at, plan.digest );
+					} else {
+						unknown();
+					}
 					return;
 				}
 				options.busy( false );
