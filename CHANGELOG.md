@@ -480,10 +480,11 @@ All notable changes are documented here. The format follows
   check the pack. The header is read value by value, as a header sent twice arrives with its
   values joined by commas, and one value in the form of RFC 9110 that names other bytes refuses
   the answer; a value in no such form tells nothing, and the answer is judged by its length as
-  before. A request for the rest of an object from an offset takes only a partial answer, a 200
-  being the whole object there, and a value there names an interval that does not end before it
-  starts, as long as the body, and ending at the object's last byte where it gives the object's
-  length (no part of the plugin asks for such a rest today). Nothing else changed for answers
+  before. A range from an offset other than 0 gives its length: for the rest of an object from an
+  offset no length tells whether an answer holds all of it, and an answer without
+  `Content-Range`, with a value in no form of RFC 9110 or with `*` for the object's length took a
+  short rest for whole. No part of the plugin asked for such a rest; `Backend::load()` now
+  refuses the call before any request as a programming error. Nothing else changed for answers
   that the version before read: an answer that names
   the part asked for, in any case and form of the RFC, one without the header, and a 200 that holds
   exactly the part are read as before. An answer that names the part asked for and holds other
