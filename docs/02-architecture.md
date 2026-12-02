@@ -781,7 +781,9 @@ witness. The destination
 keeps its site address, WordPress database version, WP-Cron lock, this plugin's options and
 the confirming administrator with their user meta. Roles, active plugins and scheduled events
 come from the backup, with this plugin added to its active plugins and every other copy of
-this plugin left out of them; under the backup's roles the administrator must keep the
+this plugin that the exchange recognises left out of them (a main file under another name that
+is not on the site is not told from another plugin's, and docs/06 says what to do before its file
+goes back); under the backup's roles the administrator must keep the
 capabilities of a database restore. The role map, the list of active plugins and the
 administrator's own record are read in the character set of the site's connection, the bytes
 that WordPress reads; a value that this connection cannot receive as stored, a character of four
