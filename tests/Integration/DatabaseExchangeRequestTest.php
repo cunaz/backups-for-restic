@@ -62,6 +62,14 @@ final class DatabaseExchangeRequestTest extends TestCase {
 	 */
 	private static ?string $chaining = null;
 
+	/**
+	 * The database applies and undos that this class confirmed, oldest first: the cleanup ends one
+	 * that still holds the site in maintenance before it asks the site again.
+	 *
+	 * @var list<string>
+	 */
+	private static array $confirmed = [];
+
 	/** How often the site backed up by its schedule before this class, or null where it was not read. */
 	private static ?string $frequency = null;
 
@@ -103,7 +111,18 @@ final class DatabaseExchangeRequestTest extends TestCase {
 		$failure = null;
 		try {
 			if ( ! TestSite::available() ) {
-				return;
+				// A job of this class that still holds the site in maintenance, by its marker, is ended
+				// first, and the site asked again; where it still does not answer, the skipped cleanup
+				// is reported. Before, the cleanup was skipped without a word.
+				foreach ( array_reverse( self::$confirmed ) as $job ) {
+					if ( self::marker_of( $job ) ) {
+						self::recover( $job );
+						break;
+					}
+				}
+				if ( ! TestSite::available() ) {
+					self::fail( 'The site did not answer after the class, so its cleanup was skipped: the plugins, the settings, the stagings and the private generations of the class stay on it.' );
+				}
 			}
 			TestSite::php(
 				'require_once ABSPATH . "wp-admin/includes/plugin.php"; deactivate_plugins( $arguments, true );',
@@ -267,6 +286,7 @@ final class DatabaseExchangeRequestTest extends TestCase {
 			]
 		);
 		self::assertSame( 201, $status, $raw );
+		self::$confirmed[] = (string) $started['job']['id'];
 		return [ (string) $started['job']['id'], (string) ( $started['control_token'] ?? '' ), $plan ];
 	}
 
