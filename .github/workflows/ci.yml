@@ -173,7 +173,7 @@ jobs:
           fi
 
   unit:
-    name: Unit tests (PHP ${{ matrix.php }}${{ matrix.zstd && ', zstd' || '' }})
+    name: Unit tests (PHP ${{ matrix.php }}${{ matrix.zstd && ', zstd' || '' }}${{ matrix.zstd_version && ' ' || '' }}${{ matrix.zstd_version }})
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
@@ -186,6 +186,13 @@ jobs:
         include:
           - php: '8.3'
             zstd: true
+          # ext-zstd 0.15 copies its output once more than the later versions, and the decoder
+          # counts a third copy of the content for it (Format\Compression::buffers(), ADR 0019):
+          # its measures of what decoding takes run on a build that has it, as hosts with the
+          # extension from the ondrej/php packages do. setup-php builds a pinned version from PECL.
+          - php: '8.3'
+            zstd: true
+            zstd_version: '0.15.2'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -193,7 +200,7 @@ jobs:
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: ${{ matrix.php }}
-          extensions: ${{ matrix.zstd && 'mbstring, openssl, sodium, zstd' || 'mbstring, openssl, sodium' }}
+          extensions: ${{ matrix.zstd && format('mbstring, openssl, sodium, zstd{0}', matrix.zstd_version && format('-{0}', matrix.zstd_version) || '') || 'mbstring, openssl, sodium' }}
           # Shared hosting rarely runs OPcache or JIT for CLI; test the slow path.
           ini-values: opcache.enable_cli=0
           coverage: none
@@ -201,8 +208,12 @@ jobs:
       - name: The zstd extension is ${{ matrix.zstd && 'loaded' || 'not loaded' }}
         env:
           ZSTD: ${{ matrix.zstd }}
+          ZSTD_VERSION: ${{ matrix.zstd_version }}
+        # The loaded version, as the decoder reads it: a pinned one must be the one PHP loaded.
         run: |
+          php -r "echo 'ext-zstd: ', phpversion('zstd') ?: 'not loaded', PHP_EOL;"
           php -r "exit(extension_loaded('zstd') === (\$argv[1] === 'true') ? 0 : 1);" "$ZSTD"
+          php -r "exit(\$argv[1] === '' || phpversion('zstd') === \$argv[1] ? 0 : 1);" "$ZSTD_VERSION"
       - run: composer install --no-interaction --no-progress --prefer-dist
       - run: vendor/bin/phpunit --testsuite unit --log-junit "$RUNNER_TEMP/unit.xml"
       # A test that skips because something is missing must not turn the job green.

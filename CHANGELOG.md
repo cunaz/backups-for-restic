@@ -439,6 +439,17 @@ All notable changes are documented here. The format follows
   said that the repository contained data that the plugin could not read.
 
 ### Fixed
+- Decoding compressed data counts what the version of PHP's zstd extension takes. Version 0.15
+  holds three copies of the decoded content at once, where the decoder, the check of a
+  compressed index file and the count of a blob before a restore or a check opened it counted
+  two: with it, a compressed index file, snapshot or tree, or a blob of a megabyte or more,
+  could end the request in PHP's fatal error at the memory the decoder had asked for. Where
+  PHP's blocks of 2 MiB have no free page left, the decoder now also counts the new blocks that
+  its buffers take, so that content of 1,044,481 to 1,048,575 bytes no longer ends a request
+  there with later versions either. Under 128 MiB, an index file of 150,000 blobs, as restic 0.14
+  to 0.16 write it, loads with version 0.15 while up to 52 MiB are in use and is
+  `index_too_large` above, where it ended in the fatal error from 56 MiB; with later versions
+  nothing changes (up to 74 MiB).
 - An entry whose staged files went away while an undo or its review ran is kept with the reason
   `staging_unavailable` ("Staging is unavailable"). Before, it was kept with
   `destination_changed` ("The site now maps this snapshot path to another live path"), although

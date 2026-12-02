@@ -13,6 +13,7 @@ use BackupsForRestic\Crypto\Cipher;
 use BackupsForRestic\Exception\IndexTooLarge;
 use BackupsForRestic\Format\Compression;
 use BackupsForRestic\Format\Pack\PackEntry;
+use BackupsForRestic\Support\PageSpace;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -66,16 +67,16 @@ final class MemoryBudget {
 	public const int PACK_COPIES = 3;
 
 	/** A block of PHP's memory manager: what it reserves at once for its smaller allocations. */
-	public const int BLOCK = 2097152;
+	public const int BLOCK = PageSpace::BLOCK;
 
 	/**
 	 * A page of a block: a string smaller than a block takes whole pages of one, of which a block
 	 * has 512 and the first holds the block's own header.
 	 */
-	public const int BLOCK_PAGE = 4096;
+	public const int BLOCK_PAGE = PageSpace::PAGE;
 
 	/** The pages of a block that allocations can use. */
-	public const int BLOCK_PAGES = 511;
+	public const int BLOCK_PAGES = PageSpace::PAGES;
 
 	/**
 	 * The pages that Poly1305 takes while it authenticates a blob, beside the blob's stored bytes
@@ -90,16 +91,16 @@ final class MemoryBudget {
 	 * a bin without a free slot takes a run of up to seven pages, and that run can land in the block
 	 * between a blob's strings, where it cuts the run that the next string needs.
 	 */
-	public const int BIN_PAGES = 8;
+	public const int BIN_PAGES = PageSpace::BIN_PAGES;
 
 	/**
 	 * The first output buffer of the zstd extension (ZSTD_DStreamOutSize()), which it grows to the
-	 * content a frame declares.
+	 * content a frame declares (Format\Compression::buffers()).
 	 */
-	public const int DECODER_BUFFER = 131072;
+	public const int DECODER_BUFFER = Compression::DECODER_BUFFER;
 
 	/** The largest allocation that PHP puts into a block; a larger one gets memory of its own. */
-	private const int LARGEST_IN_BLOCK = self::BLOCK - self::BLOCK_PAGE;
+	private const int LARGEST_IN_BLOCK = PageSpace::LARGEST;
 
 	/**
 	 * What a read keeps free beyond what it counts (measure()): one block, as the index budget
@@ -264,7 +265,8 @@ final class MemoryBudget {
 	 * - openssl_decrypt() makes its output with zend_string_alloc(), one byte longer than the
 	 *   ciphertext (the block size of AES-CTR), so a plaintext counts as a string of its length
 	 *   and one byte;
-	 * - the zstd extension makes its buffers with emalloc(), without a header (decoder_buffers()).
+	 * - the zstd extension makes its buffers with emalloc(), without a header
+	 *   (Format\Compression::buffers()).
 	 *
 	 * @param int $bytes Length of the string.
 	 * @return int Bytes.
@@ -307,41 +309,11 @@ final class MemoryBudget {
 	}
 
 	/**
-	 * The buffers that the zstd extension makes to decode a frame that declares its content,
-	 * counted as if they existed at once: its first output buffer (DECODER_BUFFER), which it grows
-	 * to the content, so that a block the first one took can stay reserved beside the grown one;
-	 * and the smart_str it appends the output to and returns, of whole pages of the content and 25
-	 * bytes (0.16 to 0.18; earlier versions decode into one string of the content, which these
-	 * cover). 0.15 appends to a smart_string instead, of whole pages of the content and a byte, and
-	 * copies the result out of it into a string of its own: three times the content where the
-	 * others take twice. The version is what PHP reports for the loaded extension
-	 * (phpversion( 'zstd' )); without one, as on a host without the extension, the later versions
-	 * count.
-	 *
-	 * @param int         $content Content length the frame declares.
-	 * @param string|null $version Version of the zstd extension; the one PHP has loaded if null.
-	 * @return list<int> Bytes of each buffer.
-	 */
-	public static function decoder_buffers( int $content, ?string $version = null ): array {
-		$version ??= (string) phpversion( 'zstd' );
-		$buffers   = [ self::DECODER_BUFFER ];
-		if ( $content > self::DECODER_BUFFER ) {
-			$buffers[] = $content;
-		}
-		if ( str_starts_with( $version, '0.15.' ) ) {
-			$buffers[] = self::whole_pages( $content + 1 );
-			$buffers[] = ( $content + 25 + 7 ) & ~7;
-		} else {
-			$buffers[] = self::whole_pages( $content + 25 );
-		}
-		return $buffers;
-	}
-
-	/**
 	 * What decoding a compressed blob takes beside the memory in use: what the decoder requires
-	 * free before it decodes (Format\Compression: twice the content and the reserve it keeps),
-	 * or what the extension's buffers take, whichever is more. The buffers that go into blocks
-	 * count as new blocks, together where they fit; the others as memory of their own.
+	 * free before it decodes (Format\Compression::requires(): the copies of the content that the
+	 * loaded zstd extension holds at once, and the reserve it keeps), or what the extension's
+	 * buffers take (Format\Compression::buffers()), whichever is more. The buffers that go into
+	 * blocks count as new blocks, together where they fit; the others as memory of their own.
 	 *
 	 * @param int         $content Uncompressed length of the blob.
 	 * @param string|null $version Version of the zstd extension; the one PHP has loaded if null.
@@ -584,12 +556,12 @@ final class MemoryBudget {
 		$own   = 0;
 		$made  = 0;
 		sort( $freed, SORT_NUMERIC );
-		foreach ( self::decoder_buffers( $content, $version ) as $bytes ) {
+		foreach ( Compression::buffers( $content, $version ) as $bytes ) {
 			if ( $bytes > self::LARGEST_IN_BLOCK ) {
 				$own += self::rounded( $bytes );
 				continue;
 			}
-			$pages  = intdiv( $bytes + self::BLOCK_PAGE - 1, self::BLOCK_PAGE );
+			$pages  = PageSpace::pages( $bytes );
 			$placed = $made++ < $free;
 			foreach ( $freed as $run => $left ) {
 				if ( $pages <= $left ) {
@@ -602,7 +574,7 @@ final class MemoryBudget {
 				$space->put( $pages );
 			}
 		}
-		return max( Compression::decoding( $content ) + Compression::RESERVE, $space->blocks() * self::BLOCK + $own );
+		return max( Compression::requires( $content, $version ) + Compression::RESERVE, $space->blocks() * self::BLOCK + $own );
 	}
 
 	/**
@@ -653,7 +625,7 @@ final class MemoryBudget {
 		unset( $poly, $cipher, $stored );
 		$buffers = [];
 		if ( self::decoded( $entry ) ) {
-			foreach ( self::decoder_buffers( $entry->uncompressed_length ) as $bytes ) {
+			foreach ( Compression::buffers( $entry->uncompressed_length ) as $bytes ) {
 				if ( $bytes <= self::LARGEST_IN_BLOCK ) {
 					$buffers[] = str_repeat( "\0", max( 1, $bytes - 32 ) );
 					if ( $grew() ) {
@@ -676,17 +648,6 @@ final class MemoryBudget {
 	private static function rounded( int $bytes ): int {
 		$page = self::page();
 		return intdiv( $bytes + $page - 1, $page ) * $page;
-	}
-
-	/**
-	 * What PHP's smart strings reserve for the given bytes: whole pages of 4 KiB, or 256 bytes for
-	 * a few.
-	 *
-	 * @param int $bytes Bytes of the string and its header.
-	 * @return int Bytes.
-	 */
-	private static function whole_pages( int $bytes ): int {
-		return $bytes > 256 ? intdiv( $bytes + self::BLOCK_PAGE - 1, self::BLOCK_PAGE ) * self::BLOCK_PAGE : 256;
 	}
 
 	/**

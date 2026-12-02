@@ -12,6 +12,7 @@ use BackupsForRestic\Format\ZstdFrame;
 use BackupsForRestic\Tests\Support\ResticFrame;
 use BackupsForRestic\Tests\Support\ResticIndexFile;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use PHPUnit\Framework\TestCase;
 
 final class CompressionTest extends TestCase {
@@ -223,7 +224,7 @@ final class CompressionTest extends TestCase {
 	public static function declared_sizes_beyond_the_pack_entry(): iterable {
 		yield 'one frame' => [ self::SIZED, 4, [] ];
 		// The first frame of 14 bytes is copied out and decoded; the second is not.
-		yield 'the second frame' => [ self::SIZED . self::SIZED, 9, [ 14 + 10 ] ];
+		yield 'the second frame' => [ self::SIZED . self::SIZED, 9, [ 14 + Compression::copies() * 5 ] ];
 	}
 
 	/**
@@ -249,13 +250,16 @@ final class CompressionTest extends TestCase {
 
 	/** @return iterable<string, array{string, list<int>, string}> */
 	public static function decoding_needs(): iterable {
-		yield 'twice a declared size' => [ self::SIZED, [ 10 ], 'books' ];
+		// The copies of the content that the loaded zstd extension holds at once: two, or three
+		// with ext-zstd 0.15 (Compression::copies()).
+		$five = Compression::copies() * 5;
+		yield 'the copies of a declared size' => [ self::SIZED, [ $five ], 'books' ];
 		yield 'four times the window of a stream' => [ self::STREAMED, [ 4096 ], 'books' ];
 		yield 'four times the blocks of a stream' => [ self::RLE_STREAM, [ 5200 ], str_repeat( 'a', 600 ) . str_repeat( 'b', 700 ) ];
 		// Each frame of 14 bytes is copied out of the input, and appending the second frame's
 		// output can copy the five bytes decoded before it.
-		yield 'frames after padding' => [ self::PADDING . self::SIZED . self::SIZED, [ 14 + 10, 14 + 5 + 10 ], 'booksbooks' ];
-		yield 'a stream after a frame' => [ self::SIZED . self::STREAMED, [ 14 + 10, 14 + 5 + 4096 ], 'booksbooks' ];
+		yield 'frames after padding' => [ self::PADDING . self::SIZED . self::SIZED, [ 14 + $five, 14 + 5 + $five ], 'booksbooks' ];
+		yield 'a stream after a frame' => [ self::SIZED . self::STREAMED, [ 14 + $five, 14 + 5 + 4096 ], 'booksbooks' ];
 	}
 
 	/**
@@ -302,16 +306,20 @@ final class CompressionTest extends TestCase {
 		}
 	}
 
-	public function test_a_pack_entry_is_refused_up_front_when_twice_its_size_is_not_free(): void {
+	/**
+	 * Up front, a pack entry needs what a frame that declares its content asks for: the copies of
+	 * the content that the loaded zstd extension holds at once, two, or three with ext-zstd 0.15.
+	 */
+	public function test_a_pack_entry_is_refused_up_front_when_the_copies_of_its_size_are_not_free(): void {
 		if ( ! Compression::available() ) {
 			self::markTestSkipped( 'Needs the zstd extension.' );
 		}
-		self::leave_free( 10 );
+		self::leave_free( Compression::copies() * 5 );
 		self::assertSame( 'books', Compression::decompress( self::SIZED, 5 ) );
-		self::leave_free( 9 );
+		self::leave_free( Compression::copies() * 5 - 1 );
 		try {
 			Compression::decompress( self::SIZED, 5 );
-			self::fail( 'Five bytes cannot be decoded with nine free.' );
+			self::fail( 'Five bytes cannot be decoded with a byte less than their copies free.' );
 		} catch ( FormatException $error ) {
 			self::assertSame( 'The uncompressed blob exceeds the decompression limit.', $error->getMessage() );
 			self::assertSame( 'decompression_limit', $error->context()['code'] ?? null );
@@ -374,7 +382,11 @@ final class CompressionTest extends TestCase {
 
 	/**
 	 * The bound this class reserves rests on what ext-zstd allocates. If an installed version
-	 * took more, this test fails before a job runs into PHP's limit.
+	 * took more, this test fails before a job runs into PHP's limit. For a frame that declares its
+	 * size the bound is the copies of the content that the loaded version holds at once, at their
+	 * length (Compression::buffers()): the output buffer and the string that it returns, of whole
+	 * pages, and with ext-zstd 0.15 the copy that it makes of that string; the first buffer of
+	 * 128 KiB, which grows into the output buffer, is left to the reserve.
 	 */
 	#[DataProvider( 'native_decoders' )]
 	public function test_the_native_decoder_takes_no_more_than_the_frame_says( bool $sized ): void {
@@ -410,9 +422,10 @@ final class CompressionTest extends TestCase {
 		self::assertSame( $digest, hash( 'sha256', $decoded ) );
 		self::assertCount( 1, $told );
 		if ( $sized ) {
-			self::assertSame( 2 * strlen( $decoded ), $told[0] );
+			self::assertSame( array_sum( Compression::buffers( strlen( $decoded ) ) ) - Compression::DECODER_BUFFER, $told[0] );
+			self::assertGreaterThanOrEqual( Compression::copies() * strlen( $decoded ), $told[0] );
 		}
-		// Within page rounding of the two buffers and the bookkeeping of the call.
+		// Within page rounding of the buffers and the bookkeeping of the call.
 		self::assertLessThanOrEqual( $told[0] + 131072, $peak );
 	}
 
@@ -493,8 +506,9 @@ final class CompressionTest extends TestCase {
 		$decoded = Unpacked::decode( "\x02" . $frame, 2 );
 		$peak    = memory_get_peak_usage() - $before;
 		self::assertSame( $digest, hash( 'sha256', $decoded ) );
-		// Twice the JSON beside one copy of the compressed bytes; the plaintext would be another.
-		self::assertLessThan( 2 * strlen( $decoded ) + 1.5 * strlen( $frame ), $peak );
+		// The decoder's copies of the JSON (two, or three with ext-zstd 0.15) beside one copy of the
+		// compressed bytes; the plaintext would be another.
+		self::assertLessThan( Compression::copies() * strlen( $decoded ) + 1.5 * strlen( $frame ), $peak );
 	}
 
 	/**
@@ -508,8 +522,8 @@ final class CompressionTest extends TestCase {
 			self::markTestSkipped( 'Needs the zstd extension.' );
 		}
 		$refusals = [
-			'twice the pack entry up front' => [ static fn (): string => Compression::decompress( self::SIZED, 5 ), true ],
-			'twice the declared size'       => [ static fn (): string => Compression::decompress( self::SIZED ), true ],
+			'the pack entry up front'       => [ static fn (): string => Compression::decompress( self::SIZED, 5 ), true ],
+			'the declared size'             => [ static fn (): string => Compression::decompress( self::SIZED ), true ],
 			'a pack entry of 128 MiB'       => [ static fn (): string => Compression::decompress( self::SIZED, Compression::MAX_DECOMPRESSED_SIZE ), true ],
 			'a pack entry beyond 128 MiB'   => [ static fn (): string => Compression::decompress( self::SIZED, Compression::MAX_DECOMPRESSED_SIZE + 1 ), false ],
 			'a frame that declares 129 MiB' => [ static fn (): string => Compression::decompress( "\x28\xb5\x2f\xfd\x80\x50" . pack( 'V', 129 * self::MIB ) . "\x29\x00\x00books" ), false ],
@@ -526,12 +540,204 @@ final class CompressionTest extends TestCase {
 		}
 	}
 
-	public function test_decoding_takes_twice_the_content_or_four_times_the_window_of_a_small_frame(): void {
-		self::assertSame( 2 * 8388608, Compression::decoding( 8388608 ), 'restic declares the size of content of 256 bytes or more.' );
+	/**
+	 * restic declares the size of content of 256 bytes or more. ext-zstd 0.16 to 0.18 hold its
+	 * output buffer of the content and the string they return, of whole pages of the content and
+	 * 25 bytes; 0.15 also the copy that it makes of that string, the content and 32 bytes. Measured
+	 * for 8 MiB at the reserved peak of decoding, on PHP 8.3.37 with ext-zstd 0.18.0 and on PHP
+	 * 8.3.31 with 0.15.2: 16,781,312 and 25,174,016 bytes, the latter within the reserve.
+	 */
+	public function test_decoding_takes_the_copies_of_the_content_or_four_times_the_window_of_a_small_frame(): void {
+		self::assertSame( 8388608 + 8392704, Compression::decoding( 8388608, '0.18.0' ) );
+		self::assertSame( 8388608 + 8392704 + 8388640, Compression::decoding( 8388608, '0.15.2' ) );
+		self::assertSame( Compression::decoding( 8388608, (string) phpversion( 'zstd' ) ), Compression::decoding( 8388608 ), 'Without a version, the one PHP has loaded.' );
 		// Below 256 bytes restic writes no size and a window of 1 KiB, which the decoder counts four times.
-		self::assertSame( 4096, Compression::decoding( 200 ) );
-		self::assertSame( 4096, Compression::decoding( 2048 ) );
-		self::assertSame( 4098, Compression::decoding( 2049 ) );
+		self::assertSame( 4096, Compression::decoding( 200, '0.18.0' ) );
+		self::assertSame( 4096, Compression::decoding( 200, '0.15.2' ) );
+		self::assertSame( 4096, Compression::decoding( 2048, '0.18.0' ) );
+		self::assertSame( 4098, Compression::decoding( 2049, '0.18.0' ) );
+		self::assertSame( 3 * 2049, Compression::decoding( 2049, '0.15.2' ), 'Three copies.' );
+	}
+
+	/**
+	 * The buffers of the zstd extension for a frame that declares its content, by its version, as
+	 * its zstd_uncompress() makes them (the sources of 0.13.3, 0.15.2 and 0.18.0): the first output
+	 * buffer of 128 KiB, grown to the content where that is more, and the smart_str of whole pages
+	 * of the content and 25 bytes (256 bytes for a few) that 0.16 to 0.18 return. 0.15 appends to a
+	 * smart_string of whole pages of the content and a byte, and copies it into a string of the
+	 * content and 25 bytes, aligned to eight. 0.13 decodes into one string of the content, which
+	 * the later versions' buffers cover, and so counts as they do.
+	 */
+	public function test_the_buffers_and_copies_of_the_zstd_extension_follow_its_version(): void {
+		self::assertSame( [ 131072, 8388608, 8392704 ], Compression::buffers( 8388608, '0.18.0' ) );
+		self::assertSame( [ 131072, 256 ], Compression::buffers( 231, '0.17.0' ), 'A smart_str of a few bytes.' );
+		self::assertSame( [ 131072, 4096 ], Compression::buffers( 232, '0.16.0' ) );
+		self::assertSame( [ 131072, 135168 ], Compression::buffers( 131072, '0.18.0' ), 'Content that the first buffer holds: it is not grown.' );
+		self::assertSame( [ 131072, 131073, 135168 ], Compression::buffers( 131073, '0.18.0' ) );
+		self::assertSame( [ 131072, 8388608, 8392704, 8388640 ], Compression::buffers( 8388608, '0.15.2' ) );
+		self::assertSame( [ 131072, 4096, 4120 ], Compression::buffers( 4095, '0.15.0' ) );
+		self::assertSame( [ 131072, 8192, 4128 ], Compression::buffers( 4096, '0.15.2' ), 'One page more for the smart_string.' );
+		self::assertSame( [ 131072, 256, 280 ], Compression::buffers( 255, '0.15.2' ) );
+		self::assertSame( [ 131072, 131073, 135168, 131104 ], Compression::buffers( 131073, '0.15.2' ) );
+		self::assertSame( Compression::buffers( 40000, '0.18.0' ), Compression::buffers( 40000, '0.13.3' ), 'An earlier version counts as the later ones.' );
+		self::assertSame( Compression::buffers( 40000, '0.18.0' ), Compression::buffers( 40000, '' ), 'Without the extension, the later versions count.' );
+		self::assertSame( Compression::buffers( 40000, (string) phpversion( 'zstd' ) ), Compression::buffers( 40000 ), 'Without a version, the one PHP has loaded.' );
+		self::assertSame( 3, Compression::copies( '0.15.2' ) );
+		self::assertSame( 3, Compression::copies( '0.15.0' ) );
+		self::assertSame( 2, Compression::copies( '0.18.0' ) );
+		self::assertSame( 2, Compression::copies( '0.16.0' ) );
+		self::assertSame( 2, Compression::copies( '0.13.3' ) );
+		self::assertSame( 2, Compression::copies( '' ) );
+		self::assertSame( Compression::copies( (string) phpversion( 'zstd' ) ), Compression::copies() );
+	}
+
+	/**
+	 * Where PHP's blocks have no free page, the buffers that go into a block take new blocks of
+	 * 2 MiB, together where they fit, and the decoder asks for them where that is more than the
+	 * copies of the content, less the reserve. In a process whose blocks had no free run of 16
+	 * pages, the decoder at exactly what it asked for ended in PHP's fatal error when it asked for
+	 * the copies alone: from 1,044,481 to 1,048,575 bytes of content with ext-zstd 0.18.0, and from
+	 * 1,044,480 bytes with 0.15.2 (ADR 0019).
+	 */
+	public function test_the_decoder_asks_for_the_new_blocks_of_its_buffers_where_they_are_more_than_its_copies(): void {
+		// ext-zstd 0.18: the first buffer of 32 pages and the content's 255 share a block, the
+		// smart_str's 256 take a second; from 256 pages of content on, twice the content covers it.
+		self::assertSame( 2 * 1044480 + 8192, Compression::decoding( 1044480, '0.18.0' ) );
+		self::assertSame( 2097152, Compression::decoding( 1044481, '0.18.0' ) );
+		self::assertSame( 2 * 1048575 + 2, Compression::decoding( 1048575, '0.18.0' ) );
+		self::assertSame( 2 * 1048576, Compression::decoding( 1048576, '0.18.0' ) );
+		// The content's 471 pages fill the 503 of a block with the first buffer; one page more and
+		// the three take three blocks.
+		self::assertSame( 2 * 1929216, Compression::decoding( 1929216, '0.18.0' ) );
+		self::assertSame( 2 * 2097152, Compression::decoding( 1929217, '0.18.0' ) );
+		// Content as long as the largest allocation in a block goes into one; the smart_str has memory
+		// of its own, counted by its length; a byte more and the content has memory of its own too.
+		self::assertSame( 2 * 2097152, Compression::decoding( 2093056, '0.18.0' ) );
+		self::assertSame( 2093057 + 2097152, Compression::decoding( 2093057, '0.18.0' ) );
+		// ext-zstd 0.15: its three buffers of 170 or 171 pages and the first take two blocks, of 256
+		// pages and more three.
+		self::assertSame( 2097152, Compression::decoding( 696320, '0.15.2' ) );
+		self::assertSame( 3 * 699051, Compression::decoding( 699051, '0.15.2' ) );
+		self::assertSame( 2 * 2097152, Compression::decoding( 1044480, '0.15.2' ) );
+		self::assertSame( 2 * 2097152, Compression::decoding( 1398101, '0.15.2' ) );
+		self::assertSame( 3 * 1398102, Compression::decoding( 1398102, '0.15.2' ) );
+		self::assertSame( 3 * 2097152, Compression::decoding( 1929217, '0.15.2' ) );
+		// The first buffer and the content take a block each, the smart_string and its copy memory
+		// of their own, by their length.
+		self::assertSame( 2 * 2097152 + 2097152 + 2093088 - Compression::RESERVE, Compression::decoding( 2093056, '0.15.2' ) );
+	}
+
+	/**
+	 * What the decoder requires beside the blocks of its buffers, which the engine's count of a
+	 * blob adds where PHP's free pages do not take them: the copies of the content, at least four
+	 * times the window of 1 KiB of restic's frames below 256 bytes.
+	 */
+	public function test_the_decoder_requires_the_copies_of_the_content_beside_the_blocks_of_its_buffers(): void {
+		self::assertSame( 2 * 1044481, Compression::requires( 1044481, '0.18.0' ) );
+		self::assertSame( 3 * 1044481, Compression::requires( 1044481, '0.15.2' ) );
+		self::assertSame( 2 * 8388608, Compression::requires( 8388608, '0.18.0' ) );
+		self::assertSame( 3 * 8388608, Compression::requires( 8388608, '0.15.2' ) );
+		self::assertSame( 4096, Compression::requires( 200, '0.15.2' ) );
+		self::assertSame( 4096, Compression::requires( 2048, '0.18.0' ) );
+		self::assertSame( 4098, Compression::requires( 2049, '0.18.0' ) );
+		self::assertSame( Compression::requires( 40000, (string) phpversion( 'zstd' ) ), Compression::requires( 40000 ), 'Without a version, the one PHP has loaded.' );
+	}
+
+	/**
+	 * In a process of its own whose blocks have no free run of 16 pages, so that the decoder's
+	 * buffers take new blocks: a frame of 1,044,481 bytes of content decodes with exactly what the
+	 * decoder asks for left beside the reserve, with the zstd extension that PHP has loaded, and is
+	 * refused a byte short. With ext-zstd 0.18 its buffers take two blocks, with 0.15 three; until
+	 * 2026-12 the decoder asked for twice the content there, and PHP ended the request at its limit.
+	 */
+	#[RunInSeparateProcess]
+	public function test_a_frame_whose_buffers_take_new_blocks_decodes_with_what_the_decoder_asks_for(): void {
+		if ( ! Compression::available() ) {
+			self::markTestSkipped( 'Needs the zstd extension.' );
+		}
+		set_time_limit( 10 );
+		self::limit_memory( -1 );
+		$content = random_bytes( 348160 ) . str_repeat( 'a', 696321 );
+		$frame   = (string) zstd_compress( $content, 3 );
+		$digest  = hash( 'sha256', $content );
+		unset( $content );
+		self::assertSame( 'warm', Compression::decompress( (string) zstd_compress( 'warm', 3 ) ) );
+		$hold    = self::without_free_runs();
+		$told    = [];
+		$exactly = static function ( int $bytes ) use ( &$told ): void {
+			$told[] = $bytes;
+			self::leave_free( $bytes );
+		};
+		$decoded = Compression::decompress( $frame, 1044481, $exactly );
+		self::limit_memory( -1 );
+		self::assertSame( $digest, hash( 'sha256', $decoded ) );
+		self::assertSame( [ Compression::decoding( 1044481 ) ], $told );
+		unset( $decoded );
+		$short = static function ( int $bytes ): void {
+			self::leave_free( $bytes - 1 );
+		};
+		try {
+			Compression::decompress( $frame, null, $short );
+			self::fail( 'The frame was decoded with a byte less than the decoder asks for.' );
+		} catch ( InsufficientDecodingMemory $error ) {
+			self::assertSame( 'decompression_limit', $error->context()['code'] ?? null );
+		}
+		self::assertGreaterThan( 0, count( $hold ) );
+	}
+
+	/**
+	 * In a process of its own, with version 0.15 of the zstd extension as the repository format
+	 * sees it: the decoder asks for three copies of a declared size, up front for a pack entry and
+	 * for each frame, and tells that to its caller, as the index budget's check of a compressed
+	 * index file hears it. The extension that decodes is still the one PHP has loaded; what 0.15
+	 * itself takes shows only on a build of PHP with it (the unit job with ext-zstd 0.15.2).
+	 */
+	#[RunInSeparateProcess]
+	public function test_with_ext_zstd_015_the_decoder_asks_for_three_copies_of_a_declared_size(): void {
+		require dirname( __DIR__, 2 ) . '/Fixtures/zstd-0.15.php';
+		if ( ! Compression::available() ) {
+			self::markTestSkipped( 'Needs the zstd extension.' );
+		}
+		set_time_limit( 10 );
+		self::assertSame( 3, Compression::copies() );
+		$told    = [];
+		$tell    = static function ( int $bytes ) use ( &$told ): void {
+			$told[] = $bytes;
+		};
+		$content = str_repeat( 'ab', 4194304 );
+		self::assertSame( $content, Compression::decompress( (string) zstd_compress( $content, 3 ), null, $tell ) );
+		self::assertSame( [ 8388608 + 8392704 + 8388640 ], $told, 'The output buffer, the smart_string and its copy.' );
+		self::leave_free( 15 );
+		self::assertSame( 'books', Compression::decompress( self::SIZED, 5 ) );
+		self::leave_free( 14 );
+		try {
+			Compression::decompress( self::SIZED, 5 );
+			self::fail( 'Five bytes take fifteen with ext-zstd 0.15.' );
+		} catch ( InsufficientDecodingMemory $error ) {
+			self::assertSame( 'The uncompressed blob exceeds the decompression limit.', $error->getMessage() );
+		}
+	}
+
+	/**
+	 * Takes every free run of 16 pages and more in PHP's blocks, so that an allocation of more pages
+	 * than that takes a new block: strings of 16 pages until PHP reserves a new block, then in that
+	 * block too, and the string that opened the next one is let go.
+	 *
+	 * @return list<string> The strings, to be held while it matters.
+	 */
+	private static function without_free_runs(): array {
+		$hold = [];
+		$made = 0;
+		for ( $round = 0; $round < 2; ++$round ) {
+			$before = memory_get_usage( true );
+			while ( $made < 8192 && memory_get_usage( true ) === $before ) {
+				$hold[] = str_repeat( 'f', 16 * 4096 - 32 );
+				++$made;
+			}
+		}
+		array_pop( $hold );
+		gc_mem_caches();
+		return $hold;
 	}
 
 	public function test_the_memory_left_for_a_decoder_is_what_the_limit_leaves_less_the_reserve(): void {

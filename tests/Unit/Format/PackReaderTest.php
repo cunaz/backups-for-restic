@@ -139,10 +139,10 @@ final class PackReaderTest extends TestCase {
 
 	/**
 	 * A data blob of 8 MiB that does not compress, as restic stores it in format 2: decrypted
-	 * it is a frame of the same size, and decoding it takes twice the chunk. Passed as a
-	 * temporary value, as a restore passes the slice of its group, the stored bytes are let go
-	 * before the frame is decoded, so they are not a fourth copy beside the frame and the two
-	 * of the decoder.
+	 * it is a frame of the same size, and decoding it takes the decoder's copies of the chunk,
+	 * two, or three with ext-zstd 0.15 (Compression::copies()). Passed as a temporary value, as a
+	 * restore passes the slice of its group, the stored bytes are let go before the frame is
+	 * decoded, so they are not a copy more beside the frame and those of the decoder.
 	 */
 	public function test_the_stored_bytes_of_a_compressed_blob_are_let_go_before_it_is_decoded(): void {
 		if ( ! Compression::available() ) {
@@ -162,10 +162,10 @@ final class PackReaderTest extends TestCase {
 		$peak   = memory_get_peak_usage() - $before;
 		self::assertTrue( Id::of( $plain )->equals( $id ) );
 		// Beside the stored bytes, which were there before the call: decrypting adds the
-		// ciphertext and the frame, and decoding the decoder's buffer and output once the
-		// ciphertext and the stored bytes are gone. Twice the chunk; three times if the stored
-		// bytes stayed.
-		self::assertLessThan( 2 * RabinChunker::MAX_SIZE + self::MIB, $peak );
+		// ciphertext and the frame, and decoding the decoder's copies once the ciphertext and the
+		// stored bytes are gone. Twice the chunk, three times with ext-zstd 0.15; once more if the
+		// stored bytes stayed.
+		self::assertLessThan( Compression::copies() * RabinChunker::MAX_SIZE + self::MIB, $peak );
 	}
 
 	/**
