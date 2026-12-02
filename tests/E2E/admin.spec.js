@@ -449,6 +449,7 @@ const POLL_MS = 3000;
 const LOOKUP_MS = 11 * 60 * 1000;
 const READING_MS = 10 * POLL_MS;
 const isLiveApply = ( requestURL ) => /\/restores\/[^/?&]+\/apply(?:[?&]|$)/.test( decodeURIComponent( requestURL.href ) );
+const isUndoConfirmation = ( requestURL ) => /\/undo\/[^/?&]+(?:[?&]|$)/.test( decodeURIComponent( requestURL.href ) );
 const isJobLookup = ( requestURL ) => /\/backups-for-restic\/v1\/(?:status|jobs)(?:[?&]|$)/.test( decodeURIComponent( requestURL.href ) );
 // What WordPress answers while a job keeps the site in maintenance (wp_maintenance()).
 const MAINTENANCE_PAGE = '<!DOCTYPE html><html><head><title>Maintenance</title></head><body><p>Briefly unavailable for scheduled maintenance. Check back in a minute.</p></body></html>';
@@ -594,6 +595,53 @@ async function undoLiveApply( page, url, job ) {
 	}
 	const undo = await confirmed.json();
 	await finishLiveJob( page, url, { id: undo.job.id, token: undo.control_token, nonce: job.nonce } );
+}
+
+/**
+ * Waits until no job is at work on the site, for at most a minute: the status names no active
+ * job. A maintenance page counts as a job at work, and so does any other answer than the status.
+ *
+ * @param {import('@playwright/test').Page} page  Page.
+ * @param {string}                          url   Site address.
+ * @param {string}                          nonce REST nonce.
+ */
+async function idleSite( page, url, nonce ) {
+	await expect.poll( async () => {
+		const answered = await page.request.get( url + '/index.php?rest_route=' + encodeURIComponent( '/backups-for-restic/v1/status' ), { headers: { 'x-wp-nonce': nonce } } );
+		if ( 200 !== answered.status() ) {
+			return answered.status();
+		}
+		const active = ( await answered.json() ).active_job;
+		return active ? active.id : null;
+	}, { message: 'no job is at work', timeout: 60 * 1000, intervals: [ 1000 ] } ).toBeNull();
+}
+
+/**
+ * Leaves the site without an apply that a test confirmed and did not get to undo to its end, as
+ * after an assertion that failed, and decides by what the server has. The apply is taken to its
+ * end. An undo of it that the server accepted from the test is taken to its end, and no second one
+ * is started. Otherwise, once no job is at work, the apply's summary says whether it is undone,
+ * and where it is not, the undo is reviewed and confirmed through the REST API.
+ *
+ * @param {import('@playwright/test').Page} page Page.
+ * @param {string}                          url  Site address.
+ * @param {Object}                          job  The apply's `id`, its control `token` and the REST `nonce`.
+ * @param {Object|null}                     undo The test's own undo that the server accepted, with the same fields, or null.
+ */
+async function cleanUpLiveApply( page, url, job, undo ) {
+	await finishLiveJob( page, url, job );
+	if ( undo ) {
+		await finishLiveJob( page, url, undo );
+		return;
+	}
+	await idleSite( page, url, job.nonce );
+	const answered = await page.request.get( url + '/index.php?rest_route=' + encodeURIComponent( '/backups-for-restic/v1/jobs/' + job.id ), { headers: { 'x-wp-nonce': job.nonce } } );
+	if ( 200 !== answered.status() ) {
+		throw new Error( 'The apply was answered with ' + answered.status() + ' once no job was at work: ' + await answered.text() );
+	}
+	if ( 'undone' !== ( ( await answered.json() ).job.result || {} ).undo_state ) {
+		await undoLiveApply( page, url, job );
+	}
 }
 
 /**
@@ -1093,7 +1141,8 @@ test( 'a confirmation whose answer was lost looks again while its job keeps the 
 	} );
 	let maintenance = null;
 	let job = null;
-	let undoing = false;
+	let undoJob = null;
+	let ended = false;
 	try {
 		fs.writeFileSync( file, 'Changed before an apply whose answer is lost.\n' );
 		await staged.getByText( 'Restore files to the live site', { exact: true } ).click();
@@ -1124,24 +1173,33 @@ test( 'a confirmation whose answer was lost looks again while its job keeps the 
 		await finishLiveJob( page, url, job );
 		await expect( page, 'the page follows the job once the site answers' ).toHaveURL( ( current ) => job.id === current.searchParams.get( 'job' ), { timeout: 30 * 1000 } );
 		await expect( notice( page, 'success', 'Finished successfully.' ) ).toBeVisible( { timeout: 120 * 1000 } );
-		// The apply is undone, so that the tests after this one find no apply of it to undo.
+		// The apply is undone, so that the tests after this one find no apply of it to undo. The
+		// answer to the undo's confirmation is kept for the clean-up, as the apply's is.
 		const undo = page.locator( 'section.bfr-card' ).filter( { hasText: 'Preview undo' } );
+		await page.route( isUndoConfirmation, async ( route ) => {
+			const nonce = route.request().headers()[ 'x-wp-nonce' ];
+			const response = await route.fetch();
+			if ( 201 === response.status() ) {
+				const answer = await response.json();
+				undoJob = { id: answer.job.id, token: answer.control_token, nonce };
+			}
+			await route.fulfill( { response } );
+		}, { times: 1 } );
 		await undo.getByRole( 'button', { name: 'Preview undo' } ).click();
-		undoing = true;
 		await confirmLiveChange( undo, 'Undo live file changes', url, ADMIN.password );
 		await expect( notice( page, 'success', 'The apply is fully undone' ) ).toBeVisible( { timeout: 120 * 1000 } );
+		ended = true;
 	} finally {
 		if ( maintenance ) {
 			await maintenance.release();
 		}
-		// An apply that the server accepted and that the test did not get to undo, as after an
-		// assertion that failed, is taken to its end and undone here, before the file is put back:
-		// the tests after this one find no apply of it to undo. Only a test that failed gets here, and
-		// a clean-up that fails too is attached to it, so that the failure that came first stands.
-		if ( job && ! undoing ) {
+		// Where the test did not reach its end, as after an assertion that failed, the clean-up
+		// leaves the site without an apply of it to undo, as the server has it (cleanUpLiveApply()),
+		// before the file is put back: the tests after this one find none. A clean-up that fails is
+		// attached to the test, so that the failure that came first stands.
+		if ( job && ! ended ) {
 			try {
-				await finishLiveJob( page, url, job );
-				await undoLiveApply( page, url, job );
+				await cleanUpLiveApply( page, url, job, undoJob );
 			} catch ( error ) {
 				await test.info().attach( 'clean-up after the failure', { body: String( error.stack || error ), contentType: 'text/plain' } );
 			}
