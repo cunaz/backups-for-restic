@@ -407,15 +407,16 @@ final class DatabaseExchangeRequestTest extends TestCase {
 	 * marker goes as its expiry would take it, the job is cancelled, and ticks of WP-Cron run its
 	 * cleanup, which removes its private marker. It returns only once the job has ended: the next
 	 * test would find it active and could not confirm its own. Before, a cancellation that failed
-	 * and a job still running at the deadline went unnoticed.
+	 * and a job still running at the deadline went unnoticed. Where the test created no job, the
+	 * marker is another's and stays; for the test's job, it goes only where it is that job's
+	 * (marker_of()). Before, the marker went whoever's it was, also where no job of the test existed.
 	 */
 	private static function recover( ?string $job ): void {
-		$marker = TestSite::root() . '/.maintenance';
-		if ( is_file( $marker ) ) {
-			unlink( $marker );
-		}
 		if ( null === $job ) {
 			return;
+		}
+		if ( self::marker_of( $job ) ) {
+			unlink( TestSite::root() . '/.maintenance' );
 		}
 		$ended = static fn (): bool => in_array( TestSite::job_document( $job )['state'] ?? null, [ 'succeeded', 'failed', 'cancelled' ], true );
 		if ( ! $ended() ) {
@@ -431,6 +432,17 @@ final class DatabaseExchangeRequestTest extends TestCase {
 		}
 		self::assertTrue( $ended(), 'The job ended: ' . json_encode( TestSite::job_document( $job ) ) );
 		self::marker_gone();
+	}
+
+	/**
+	 * Whether the site's maintenance marker is the given job's: the same file as the job's private
+	 * marker, which the live one links (FileMaintenance::enter()).
+	 */
+	private static function marker_of( string $job ): bool {
+		clearstatcache( true );
+		$live = @lstat( TestSite::root() . '/.maintenance' );
+		$own  = @lstat( TestSite::private_dir() . '/jobs/' . $job . '/maintenance.php' );
+		return false !== $live && false !== $own && $live['dev'] === $own['dev'] && $live['ino'] === $own['ino'];
 	}
 
 	/**
