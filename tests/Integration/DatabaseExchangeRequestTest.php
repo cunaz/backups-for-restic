@@ -2283,8 +2283,12 @@ final class DatabaseExchangeRequestTest extends TestCase {
 	 */
 	#[DependsExternal( WordPressSiteTest::class, self::SETUP )]
 	public function test_the_entrys_request_is_looked_up_in_its_record_also_while_chaining_is_off(): void {
-		[ , $settings ] = TestSite::api( 'GET', '/settings' );
-		$chaining       = (string) ( $settings['values']['advanced.loopback_chaining'] ?? 'auto' );
+		// The setting is changed only where its value was read, so that the test puts back what the
+		// site had; before, a reading that failed made it put back the default.
+		[ $status, $settings, $raw ] = TestSite::api( 'GET', '/settings' );
+		self::assertSame( 200, $status, 'The settings could not be read before the test: ' . $raw );
+		$chaining = $settings['values']['advanced.loopback_chaining'] ?? null;
+		self::assertIsString( $chaining, 'The settings name loopback chaining: ' . $raw );
 		self::settings( 'off' );
 		try {
 			$printed = TestSite::php(
