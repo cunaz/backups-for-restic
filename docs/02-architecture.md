@@ -748,7 +748,8 @@ before it records its binding, so that an import that `Session` refuses, for exa
 A separately confirmed database apply reimports the source on supported MySQL sites,
 compares its transcript and checks native table identities. The tick that puts WordPress
 into maintenance ends there; the exchange runs only in a request that WordPress starts in
-that maintenance and that the maintenance gate admits, which loads only this plugin: WP-Cron,
+that maintenance and that the maintenance gate admits, which loads this plugin as its only
+regular plugin (must-use plugins, drop-ins and `wp-config.php` load as in every request): WP-Cron,
 a tick of the admin page with the job's control token, or the plugin's WP-CLI command. A tick
 enters maintenance only where the plugin brings that request at once: a request that the site
 sent to itself arrived during the job (the site requests itself), the tick is the admin page's

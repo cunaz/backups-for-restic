@@ -240,7 +240,8 @@ All notable changes are documented here. The format follows
   output redirected into a file, the review and the prompt went into the file unseen, and a `y`
   or the site address typed on the terminal still undid the apply or discarded the binding.
 - A live database exchange runs only in a request that WordPress started in its maintenance
-  and that the maintenance gate admitted, which loads only this plugin: the job's WP-Cron
+  and that the maintenance gate admitted, which loads this plugin as its only regular plugin
+  (must-use plugins, drop-ins and `wp-config.php` load as in every request): the job's WP-Cron
   tick, a tick of the admin page with the job's control token, which a database apply and undo
   now get as a file change does, or the plugin's WP-CLI command. Before, the request that
   entered maintenance ran the exchange and went on with the code of every plugin that was

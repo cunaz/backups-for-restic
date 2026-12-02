@@ -547,14 +547,17 @@ destination. On a compatible host the initiating WordPress administrator confirm
 current site address and password. The job imports verified data into private tables
 first. WordPress enters maintenance during the final write-locked exchange, and the
 exchange itself runs only in a request that WordPress starts in that maintenance, which
-loads Backups for restic alone. The site goes into maintenance only when the plugin brings
+loads Backups for restic as its only regular plugin; must-use plugins, drop-ins and
+`wp-config.php` load there as in every request. The site goes into maintenance only when the
+plugin brings
 that request at once: where a request that the plugin sent to the site's own address arrived
 during the restore, the next WP-Cron run, which the plugin requests itself as it enters
 maintenance; the Restores tab kept open in the browser that confirmed the restore, whose next
 tick follows at once; or the command at a terminal: `wp backups-for-restic tick --until-idle`
 runs the restore up to its exchange and puts the site into maintenance, and then says to run
 `wp backups-for-restic tick`, which WordPress starts in that maintenance and which runs the
-exchange. No other plugin of either database runs after the exchange in that request. Where the
+exchange. No other regular plugin of either database runs after the exchange in that request,
+whose must-use plugins, drop-ins and `wp-config.php` load as in every request. Where the
 site cannot request itself, or such requests do not arrive, keep the tab open until the exchange
 has run, or run the commands; the review says so before you confirm. A cron service alone, as on such a site with the tab closed, does not
 take the site into maintenance: the restore waits with the site up, and once it has waited for
