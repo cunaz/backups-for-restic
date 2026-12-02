@@ -592,7 +592,10 @@ final class DatabaseExchangeRequestTest extends TestCase {
 	public function test_a_backup_and_its_rehearsal_without_the_plugin_of_the_earlier_site(): array {
 		TestSite::idle( 600 );
 		self::write_plugin( self::EARLIER );
-		// A run before may have left them; the backup is of a site without them.
+		// A run before may have left them; the backup is of a site without them. An activation that
+		// an interrupted run left goes first: the request that clears the traces would load the
+		// plugin, which writes its trace again. Before, it stayed.
+		TestSite::php( 'require_once ABSPATH . "wp-admin/includes/plugin.php"; deactivate_plugins( $arguments, true );', [ self::EARLIER . '/' . self::EARLIER . '.php' ] );
 		self::forget_plugins();
 		self::assertSame(
 			[
