@@ -248,12 +248,14 @@ All notable changes are documented here. The format follows
   and such a restore stopped as `repository_damaged`. Where an earlier version applied files
   to such a file system, look for live files whose name is another spelling of a path that
   the apply restored, such as `strasse.jpg` where the snapshot held `straße.jpg`: such a file
-  may hold the snapshot's content. Within 24 hours the undo of that apply restores it; later,
-  take it from a backup made before the apply. An apply that stopped with
-  `file_changed_after_review` left the entries that it had changed, which its undo reverts. The
-  cost: on a file system that keeps such names apart, two new names in one folder that only such
-  a difference separates, and without the intl extension also two new names that differ only in
-  letters outside ASCII, such as `Müller.pdf` and `Möller.pdf`, now need a restore of each.
+  may hold the snapshot's content. Within 24 hours the undo of that apply restores it where it
+  is still as the apply left it; the undo keeps a file that changed since. Take such a file,
+  and any file after those 24 hours, from a backup made before the apply. An apply that
+  stopped with `file_changed_after_review` left the entries that it had changed, which its
+  undo reverts. The cost: on a file system that keeps such names apart, two new names in one
+  folder that only such a difference separates, and without the intl extension also two new
+  names that differ only in letters outside ASCII, such as `Müller.pdf` and `Möller.pdf`, now
+  need a restore of each.
 - The undo of live file changes through WP-CLI is bound to a review that the command printed,
   on a terminal or by its digest: on a terminal, `wp backups-for-restic undo` prints the review
   and asks; without one it undoes only with `--digest` and the digest of a review that an
