@@ -965,6 +965,14 @@ is a group of its own, because each carries the tag of the job that wrote it, an
 removed. If several sites with the same host name share the repository, select one site with
 `--tag backups-for-restic,site:<hash>`; `restic snapshots` shows each site's tag.
 
+For a site of very many small files, add `--repack-cacheable-only` to the prune on a host
+with less than 128 MiB for PHP. Without it, restic writes the blobs of the plugin's small
+packs again into packs of its own size (16 MiB, or `--pack-size`) once ten of them are smaller
+than 80 % of 4 MiB, so that a pack holds tens of thousands of small blobs, more than the plugin
+reads under 96 MiB (25 packs of 2,000 files of 100 bytes became one of 50,000; see Index
+memory limit). With it, restic still deletes the packs that no snapshot uses, but keeps every
+data pack that is still in use as the plugin wrote it, and so reclaims less space.
+
 With append-only enabled, temporarily disable it first (rest-server: restart without
 `--append-only`; BorgBase: repository settings) and re-enable it afterwards. The plugin notices
 both changes, but it never starts deleting on its own after append-only was turned off. **Do not** run
@@ -1136,9 +1144,48 @@ Ask the host to increase PHP's `memory_limit`, then confirm the effective value 
 **Backups → Environment** and start the job again. WordPress and other active plugins also
 use that allowance, so a given limit does not guarantee a fixed number of blobs. If the
 host cannot supply enough memory, use restic and the recovery kit on another computer to
-check and restore the repository. Do not prune or repair it merely because of this error.
+check and restore the repository. Do not prune or repair it merely because of this error;
+packs of very many small blobs, below, are the one case where rewriting part of it helps.
 The index measurements and their limits are documented in
 [ADR 0031](adr/0031-compact-index-and-memory-budget.md).
+
+A pack of many small blobs takes more memory to read than its size suggests: every job decodes
+its entries in the index at once, and a check reads every entry of its header. Since 2026-12
+the plugin closes a pack at 2,000 blobs, which its jobs read under 96 MiB beside WordPress. A
+repository that an earlier version wrote for a site of very many small files, or that restic
+wrote, can hold packs of far more: the earlier version put about 99,000 files of 100 bytes
+into one pack, and restic puts up to 409,199 blobs into one. Measured beside the 34 MiB that
+WordPress takes, the index and a check of packs of up to 50,000 such blobs completed under
+128 MiB and were `index_too_large` under 96 MiB; a pack of 99,273 ended the request in PHP's
+fatal error under 128 MiB, was `index_too_large` under 160 MiB and was read from 192 MiB. To
+list the packs of more than 2,000 blobs with their number, run on a computer with restic, `jq`
+and the recovery kit:
+
+```bash
+restic list index | while read -r id; do restic cat index "$id"; done | jq -r '.packs[] | select((.blobs | length) > 2000) | "\(.id) \(.blobs | length)"'
+```
+
+Then either raise the memory limit for WordPress (`WP_MAX_MEMORY_LIMIT`) or PHP's
+`memory_limit` as far as the largest of them needs, or have restic write those packs again in
+packs of 4 MiB, its smallest size. For that, no job of the plugin may run, append-only must be
+off (Scenario G), and `restic check --read-data` must report no errors first, as `repair packs`
+keeps only the blobs that it can read. Run it in an empty folder with room for a copy of the
+packs:
+
+```bash
+restic --pack-size 4 repair packs <pack ID> <pack ID>
+restic check --read-data
+```
+
+`repair packs` saves a copy of each pack in the current folder (`pack-<ID>`), writes its blobs
+into new packs and removes it from the repository; delete the copies once the second check
+reports no errors. Its closing hint about `restic repair snapshots --forget` concerns blobs that
+could not be read; where the check reports no errors, there is nothing to forget. A pack of
+4 MiB holds about 32,000 files of 100 bytes, more of smaller ones: rewritten so, the pack of
+99,273 became four of 17,647 to 31,776 blobs, which the plugin read under 128 MiB and refused
+with `index_too_large` under 96 MiB. On a host that cannot give more than 96 MiB, a new
+repository, whose packs this version writes, has no such packs; keep the old one and its
+recovery kit to restore from it with restic.
 
 A restore reads a file in parts of up to 8 MiB. It downloads a group of parts, up to 16 MiB and
 128 parts of one pack, into a private file in its working directory in one request, and opens one

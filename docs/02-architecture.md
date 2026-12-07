@@ -92,11 +92,12 @@ Participants:
    repositories that restic wrote and checks.
 3. **Everything streams, and memory does not grow with file sizes.** Files are read in
    512 KiB buffers and cut into chunks of at most 8 MiB, blobs are encrypted one at a time,
-   packs are built in memory up to the pack size (16 MiB by default) and uploaded with one
-   request each, index files follow restic's limit of 50 000 blobs. A file or a database
-   table of any size therefore costs the same memory. What does grow is the index: every run
-   holds the merged index of the whole repository, as records of 48 bytes in buckets, 60 to
-   80 bytes per blob with the buckets' own cost (`Format\Index\IndexSet`,
+   packs are built in memory up to the pack size (16 MiB by default) or up to 2 000 blobs and
+   uploaded with one request each, index files follow restic's limit of 50 000 blobs. A file
+   or a database table of any size therefore costs the same memory, and so does the record of
+   a pack of many small files, which every job decodes whole. What does grow is the index:
+   every run holds the merged index of the whole repository, as records of 48 bytes in
+   buckets, 60 to 80 bytes per blob with the buckets' own cost (`Format\Index\IndexSet`,
    [ADR 0031](adr/0031-compact-index-and-memory-budget.md)): 33 MB for half a million
    blobs, 61 MB for a million. A job knows PHP's memory limit (`Engine\MemoryBudget`). The
    index stops loading with the error `index_too_large` when a backup with the smallest
@@ -481,9 +482,16 @@ header entry (v1) = type(1: 0 = data, 1 = tree) ‖ uint32_le(encrypted blob len
 ```
 
 Pack id = SHA-256 of the whole file. Target pack size 16 MiB (restic: minimum 4, maximum
-128), header at most 16 MiB. Data blobs and tree blobs never share a pack. Packs are
-assembled in memory as ciphertext, uploaded with one `POST`, and only then recorded in the
-checkpoint as unindexed; the index file follows in the same or a later tick.
+128), header at most 16 MiB. A pack is also closed once it holds 2 000 blobs
+(`Engine\BlobStore::MAX_PACK_ENTRIES`), where restic closes one only at its size or once its
+header is full, at 409 199 entries: every job decodes a pack's record in the index whole, and
+a check holds every entry of the pack's header, so the number of small blobs in a pack, not
+its size, sets what reading it takes. 2 000 files of 100 bytes make a pack of about 340 KB;
+the bound closes a pack before its size only where its stored blobs average less than about
+8 KiB ([ADR 0031](adr/0031-compact-index-and-memory-budget.md), As built 2026-12). Data
+blobs and tree blobs never share a pack. Packs are assembled in memory as ciphertext,
+uploaded with one `POST`, and only then recorded in the checkpoint as unindexed; the index
+file follows in the same or a later tick.
 
 ### 5.7 Index
 

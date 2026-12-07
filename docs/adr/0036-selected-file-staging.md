@@ -583,11 +583,13 @@ Final-head CI remains the merge gate.
   so that its last four bytes claim a header of 6 to 10 MiB ended in the fatal error from a
   baseline of 114 MiB in one run and of 116 MiB in another (the cut, and so the claim, is drawn
   anew for each run); now it is `pack_size` and `pack_hash` at every baseline from 96 to
-  116 MiB. A default pack of the plugin's writer
-  of files of 100 bytes holds about 99,000 entries; the index file that lists such a pack is
-  already refused with `index_too_large` under 128 MiB, as decoding its record of 99,000 blobs
-  takes more than the index budget leaves (ADR 0031: an unusually large decoded pack still needs
-  a bound of its own).
+  116 MiB. Until 2026-12 a default pack of the plugin's writer of files of 100 bytes held
+  99,273 entries; such a pack did not reach its check: under 128 MiB beside what WordPress had
+  reserved (34 MiB), decoding its record in the index file ended the loading of the index in
+  PHP's fatal error before the budget measured again, also under 96 MiB; under 160 MiB the
+  index was `index_too_large`, and from 192 MiB it loaded and the check verified the pack.
+  Since then the writer closes a pack at 2,000 blobs, whose header a check counts as about
+  1 MB (ADR 0031, As built 2026-12).
 
   The second review's damage matrix, run again on 2026-11-29 on this head: one sampled pack in
   four shapes (40 blobs of 400 KiB; 20 of 400 KiB and a full chunk; 200 of 3 KB; format 2, 20
