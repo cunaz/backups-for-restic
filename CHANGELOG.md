@@ -539,7 +539,9 @@ All notable changes are documented here. The format follows
   reviewed before this update and a table of the site has the option `CHECKSUM` or
   `DELAY_KEY_WRITE`, applying it stops before anything is changed, and its log says that a
   table definition changed after the database review: rehearse the database restore again and
-  review it again.
+  review it again. A database restore whose exchange was prepared or applied before this update
+  is not affected: the plugin reads its tables as the version that prepared it did, so its
+  exchange goes on, and it can still be undone in its 24 hours.
 - A database table whose column, key or constraint has a line break in its name now comes back
   from the database dump as it was, through a database client. SQL has no escape for such a
   line break, so the dump writes the name as it is and the table's statements span lines.

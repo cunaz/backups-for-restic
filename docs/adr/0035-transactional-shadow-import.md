@@ -102,7 +102,10 @@ with the options it had. Until 2026-12-07 the shadow dropped `CHECKSUM` and `DEL
 and the parser refused the others. The structure digests of the review cover the options. A
 review made by an earlier version, of a table with `CHECKSUM` or `DELAY_KEY_WRITE`, therefore
 no longer matches what this version reads, and the exchange refuses it before it changes
-anything: rehearse and review again. A table of another engine is read into an InnoDB shadow
+anything: rehearse and review again. An exchange's saved plan says which reading its digests
+hold (ADR 0043, "Plans saved before a change of the reading"): a plan that an earlier version
+saved is compared without the two options, so that an exchange that such a version prepared goes
+on and one that it applied can still be undone. A table of another engine is read into an InnoDB shadow
 with the same options, but without such a layout, and the exchange does not apply it
 (`snapshot_engine`). Compatible InnoDB row formats are retained. This component preserves
 logical data, the original engine and table comment, not a guarantee of identical physical

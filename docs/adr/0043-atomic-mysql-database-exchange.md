@@ -983,6 +983,46 @@ and comment survive a rebuild; `TRUNCATE` also removes the rows.
 - An apply still binds to the live identities confirmed at its review: a live table rebuilt
   during the import makes the apply refuse, and the administrator reviews it again.
 
+### Plans saved before a change of the reading
+
+The plan of an exchange holds two digests of each table's definition (decision 3):
+`before_schema`, of the definition and comment of the table that it replaces, and
+`after_schema`, of the definition of the table that it brings live. The finalization of the
+shadows, the exchange, its undo and the review of the undo compare them with the tables as the
+server gives them then. A digest is the parser's reading of the definition (`CreateStatement`),
+and that reading changes with what the parser keeps: until 2026-12-07 it read MyISAM's
+`CHECKSUM` and `DELAY_KEY_WRITE` and kept neither, in the shadow's `CREATE` or in the digest;
+since then it keeps both (ADR 0035). Read in the newer reading, the prior table of a plan saved
+before that change, where it has one of the two options, "changed its schema": the undo of an
+exchange applied before the update would be refused for the 24 hours of its window, and so would
+an exchange that an earlier version prepared and this one continues, although nothing in the
+database changed.
+
+Since 2026-12-07 the plan's document says which reading its digests hold, as its `version`:
+version 1 is the reading until 2026-12-07, version 2 the reading since, which every new plan has
+(`ExchangePlan::VERSION`). One parse gives both readings (`CreateStatement::READINGS`; the first
+is exactly the digest that the parser before the change gave, which a unit test pins), and every
+digest of a plan is compared in the reading of its version (`ExchangePlan::schema()` and
+`prior_schema()`), by this version and every later one. A rewrite of a plan, after a rebuild gave
+a table or the witness a new identity, keeps its version. A version other than 1 or 2, or one
+that is not an integer, is refused as before (`database_binding_unreadable`). A plan of version 1
+does not see a later change of the two options either, as the version that saved it did not.
+
+The review's digests are of the current reading: they are bound by the review's own digest, and
+an apply saves them at its confirmation (`schemas`) and compares them when it saves its plan. A
+review made before the update therefore no longer matches a table with one of the two options,
+and an apply that had not saved its plan before the update stops before it changes anything ("A
+table definition or identity changed after the database review."); the administrator rehearses
+and reviews again. Whatever else a job saves and a later version compares was checked for the
+changes of 2026-12-07: the import's ledger, the file identities and the transcript digests hash
+the bytes of the staged files, not a reading (`TableFile`); the manifest's fingerprint hashes its
+bytes; the ledger's original comment and engine come from the parser, whose reading of them did
+not change; the rehearsal's report is saved once and bound by its digest; the binding's record
+holds no definition; the undo review's digest binds the plan's document, version included, which
+a rewrite keeps; and the reading of a live definition joins the lines of SHOW CREATE TABLE with
+the same pattern as before the dump began to keep a name's line break (`SwapCatalog::definition()`).
+A later change of what the parser keeps adds a reading and a version.
+
 ### Preflight settings and packet size
 
 The preflight reports `innodb_table_locks` when LOCK TABLES takes no InnoDB table locks,
@@ -1765,5 +1805,14 @@ and of the entry's request replayed after WordPress's lock moved on, which count
 an entry whose request is on its way, while nothing else is sent, and which comes late and begins
 nothing while another key arrives after it, counted and tried again; and a tick of a job that waits
 at its exchange with the site up, whose chain brings the request that takes it into maintenance.
+
+Since 2026-12-07 the MySQL tests cover plans of both versions (see "Plans saved before a change
+of the reading"): with a prior table that has `CHECKSUM=1` or `DELAY_KEY_WRITE=1`, an exchange
+applied under a plan of version 1, as the earlier version saved it, is reviewed for its undo and
+undone, and one begun under such a plan goes on, both of which stopped before with "The prior
+database generation changed its schema."; a plan of version 2 refuses a prior table whose
+`CHECKSUM` changed after the review, either way, and applies once it is as reviewed. Unit tests
+pin the first reading against the digest that the parser gave before the change, for a statement
+with either option, both and neither, and cover the plan's versions through a rewrite.
 
 The server behavior is described in the MySQL manual. [RENAME TABLE](https://dev.mysql.com/doc/refman/8.4/en/rename-table.html), [LOCK TABLES](https://dev.mysql.com/doc/refman/8.4/en/lock-tables.html), [atomic DDL](https://dev.mysql.com/doc/refman/8.4/en/atomic-ddl.html).
