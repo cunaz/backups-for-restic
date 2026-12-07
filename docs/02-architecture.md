@@ -1359,7 +1359,9 @@ job's workers, with only this plugin and without the theme.
 Live database apply and undo require the configured backup capability plus
 `manage_options`, `edit_users`, `promote_users` and `update_core`. The worker checks the
 confirming user again before exchanging the tables, in a request that WordPress started in the
-job's maintenance, where only filters of `wp-config.php` and must-use plugins apply: a
+job's maintenance, after its wait for the requests from before maintenance and as the database
+holds the account and the roles then, not as a process that ran many ticks had cached them (ADR
+0043), where only filters of `wp-config.php` and must-use plugins apply: a
 capability that only a regular plugin or the theme grants stops the job there with
 `database_exchange_changed`, as for a file change. The confirmation returns a `control_token`
 and sets the cookie of a file change, so that the page's polls are admitted while the job

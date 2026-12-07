@@ -1547,6 +1547,23 @@ its fingerprint or its absence: a plugin activated between the review and the ex
 the job with `database_exchange_changed`, and so does a job confirmed before this change, which
 has no checked capabilities stored. Whether a plugin's file exists is read at the review only.
 
+The request that runs the exchange checks the confirming administrator after its wait for the
+requests from before maintenance, right before the exchange (GitHub issue #94), and reads the
+account and the role map as the database holds them then: the check drops WordPress's cached
+copies of the account and the loaded options that hold the role map, as a worker that ran the
+import, such as `tick --until-idle`, kept them, and builds the role map again
+(`RestRoutes::user_still_can()`). Between that check and the RENAME lie only the exchange's own
+statements: the table locks, the comparison of the authority, which reads the account's row and
+capabilities, the role map and the active plugins in SQL, the copy of the site's state into the
+incoming tables and a look at the marker, milliseconds where nothing holds the locks. A change
+that another request makes before the locks is caught by that comparison; after it, the write
+barrier keeps every other writer of the live tables waiting until the RENAME. What only code
+grants, as a must-use plugin's filter, is read at the check. Until 2026-12-07 the check came
+before the wait, up to a minute before the RENAME, and read through WordPress's object cache,
+so that a worker that had read the account before could take the site into maintenance for an
+administrator whom another request had demoted or deleted; the comparison of the authority
+stopped the RENAME all the same.
+
 An undo uses the same protocol in the other direction. The earlier generation comes back
 with its own roles, active plugins and scheduled events, as they were when the apply took it
 out of service; this plugin's path is appended to its list if it lacks it, for example after
