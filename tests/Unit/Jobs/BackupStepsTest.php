@@ -19,6 +19,7 @@ use BackupsForRestic\Engine\Identity;
 use BackupsForRestic\Engine\Locking;
 use BackupsForRestic\Engine\Repository;
 use BackupsForRestic\Exception\IndexTooLarge;
+use BackupsForRestic\Exception\InvalidArgument;
 use BackupsForRestic\Exception\SecretsUndecryptable;
 use BackupsForRestic\Exception\StorageFailed;
 use BackupsForRestic\Exception\UnsupportedRepository;
@@ -82,23 +83,27 @@ final class BackupStepsTest extends TestCase {
 		TempDir::remove( $this->directory );
 	}
 
-	private function access(): RepositoryAccess {
-		return new RepositoryAccess( ( new SettingsStore( $this->options ) )->load(), $this->secrets, $this->server, new SystemRandom(), 'backups-for-restic-tests' );
+	/** @param array<string, mixed> $constants Constants of wp-config.php, by name. */
+	private function access( array $constants = [] ): RepositoryAccess {
+		return new RepositoryAccess( ( new SettingsStore( $this->options, $constants ) )->load(), $this->secrets, $this->server, new SystemRandom(), 'backups-for-restic-tests' );
 	}
 
 	private function repository(): Repository {
 		return Repository::initialize( $this->access()->backend(), self::PASSWORD, new Identity( 'example.com', 'www-data' ), new SystemRandom(), new ScryptParameters( 1024, 8, 1 ) );
 	}
 
-	/** @param (\Closure(Job): BackupPlan)|null $plan */
-	private function steps( ?\Closure $plan = null ): BackupSteps {
+	/**
+	 * @param (\Closure(Job): BackupPlan)|null $plan
+	 * @param array<string, mixed>             $constants Constants of wp-config.php, by name.
+	 */
+	private function steps( ?\Closure $plan = null, array $constants = [] ): BackupSteps {
 		$private = new PrivateDirectory( $this->directory . '/private' );
 		$private->ensure();
 		$record = new RepositoryRecord( new SettingsStore( $this->options ), new SiteState( $this->options ), new FrozenClock() );
 		return new BackupSteps(
 			new BackupServices(
-				( new SettingsStore( $this->options ) )->load(),
-				$this->access(),
+				( new SettingsStore( $this->options, $constants ) )->load(),
+				$this->access( $constants ),
 				$private,
 				$this->jobs,
 				new SiteState( $this->options ),
@@ -144,6 +149,23 @@ final class BackupStepsTest extends TestCase {
 	private function upgrade( Repository $repository ): void {
 		$config                                = new Config( Config::VERSION_2, $repository->config()->id, $repository->config()->chunker_polynomial );
 		$this->server->objects['/site/config'] = ( new Cipher( $repository->master_key(), new SystemRandom() ) )->seal( $config->to_json() );
+	}
+
+	public function test_the_preflight_names_a_constant_that_fails_its_checks_and_not_a_missing_address(): void {
+		// A line break in the address: the constant wins, and the setting stays empty (Settings).
+		// Nothing refuses a job that the schedule creates before its first step, which has to name
+		// the constant, not a repository that is not configured.
+		$constants = [ 'BACKUPS_FOR_RESTIC_REPOSITORY_URL' => "https://backup.example.net:8000/site/\n" ];
+		self::assertSame( '', ( new SettingsStore( $this->options, $constants ) )->load()->string( 'repository.url' ) );
+		$job = new Job( '20270115T030000Z-abcdef', JobType::Backup, 'schedule', 1_800_000_000 );
+
+		try {
+			$this->steps( null, $constants )->preflight( $job, $this->jobs->log( $job ), microtime( true ) + 5 );
+			self::fail( 'The preflight must refuse while a constant fails its checks.' );
+		} catch ( InvalidArgument $refused ) {
+			self::assertSame( [ 'constant_invalid', 'BACKUPS_FOR_RESTIC_REPOSITORY_URL' ], [ $refused->context()['code'] ?? null, $refused->context()['constants'] ?? null ] );
+			self::assertSame( 'constant_invalid', JobError::from_throwable( $refused, JobType::Backup )->code );
+		}
 	}
 
 	public function test_connecting_to_an_existing_repository_records_it(): void {
