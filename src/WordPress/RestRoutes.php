@@ -1360,7 +1360,9 @@ final class RestRoutes {
 	 * `repository_damaged` for a staged manifest that could not be read and `environment` for the
 	 * private directory, which named a repository check or a backup. A staged dump that names a
 	 * table which the plugin does not restore (`database_restore_name`) is answered with texts of
-	 * a review (refused_name()).
+	 * a review (refused_name()). A server older than the oldest releases that the exchange runs on
+	 * (`database_server_unsupported`) is a refusal, 409, whose texts name the version that the
+	 * server reports.
 	 *
 	 * @param PluginException $failure Failure of the review or of the service under it.
 	 * @return \WP_Error Error.
@@ -1370,6 +1372,17 @@ final class RestRoutes {
 		$own  = $code === ( $failure->context()['code'] ?? null ) && 'database_restore_busy' !== $code;
 		if ( 'database_restore_name' === $code ) {
 			return $this->refused_name( $failure->context()['table'] ?? null );
+		}
+		if ( 'database_server_unsupported' === $code ) {
+			$texts = Messages::unsupported_server( Decoded::string( $failure->context()['server'] ?? null ) );
+			return new \WP_Error(
+				'backups_for_restic_' . $code,
+				$texts['message'],
+				[
+					'status' => 409,
+					'hint'   => $texts['hint'],
+				]
+			);
 		}
 		return $this->error( $own ? $code : 'database_review_failed', 500 );
 	}
