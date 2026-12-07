@@ -3,6 +3,7 @@ declare( strict_types=1 );
 
 namespace BackupsForRestic\Tests\Unit\Jobs\Apply;
 
+use BackupsForRestic\Jobs\Job;
 use BackupsForRestic\Support\GoQuote;
 use BackupsForRestic\Tests\Support\ApplySite;
 use PHPUnit\Framework\TestCase;
@@ -12,9 +13,9 @@ use PHPUnit\Framework\TestCase;
  * and f2fs with casefold do, whose private files lie in a folder that keeps spellings apart, as
  * a site's private directory can while its uploads are casefolded. What the folder cannot tell
  * apart the review refuses, with a reason of its own and the other spelling, so that no apply
- * starts that would change a live file the plan did not name with its bytes.
- * EquatingFolderApplyTest runs these tests on a real file system, EquatingHostApplyTest on any
- * with the rule in PHP (EquatingHost).
+ * starts that would change a live file the plan did not name with its bytes, or stop in
+ * maintenance when its second new entry finds the first. EquatingFolderApplyTest runs these
+ * tests on a real file system, EquatingHostApplyTest on any with the rule in PHP (EquatingHost).
  */
 abstract class EquatingApplyTestCase extends TestCase {
 
@@ -57,6 +58,41 @@ abstract class EquatingApplyTestCase extends TestCase {
 		self::assertSame( 'live', file_get_contents( $this->site->live . '/strasse.jpg' ) );
 	}
 
+	public function test_two_new_names_that_the_folder_may_take_for_one_are_refused_by_the_review(): void {
+		$composed   = "caf\u{e9}.jpg";
+		$decomposed = "cafe\u{301}.jpg";
+		file_put_contents( $this->site->files . $this->site->live . '/' . $composed, 'composed' );
+		file_put_contents( $this->site->files . $this->site->live . '/' . $decomposed, 'decomposed' );
+		$this->site->write_report( null );
+		$plan = $this->site->changes->preview( $this->site->restore );
+		foreach ( [ [ $composed, $decomposed ], [ $decomposed, $composed ] ] as [ $name, $other ] ) {
+			$row = $this->row( $plan['entries'], '/' . $name );
+			self::assertSame( [ 'refuse', 'equatable_destinations' ], [ $row['action'], $row['reason'] ], 'The review planned to create both ' . json_encode( $composed ) . ' and ' . json_encode( $decomposed ) . '.' );
+			self::assertSame( [ $this->spelled( '/' . $other ), $this->spelled( '/' . $name ) ], [ $row['spelling'] ?? null, $row['spelled'] ?? null ] );
+		}
+		self::assertFalse( $plan['applicable'] );
+		self::assertSame( [ '.', '..', 'a-existing' ], scandir( $this->site->live ) );
+	}
+
+	public function test_a_background_review_refuses_the_second_of_two_new_names_that_the_folder_may_take_for_one(): void {
+		$composed   = "caf\u{e9}.jpg";
+		$decomposed = "cafe\u{301}.jpg";
+		file_put_contents( $this->site->files . $this->site->live . '/' . $composed, 'composed' );
+		file_put_contents( $this->site->files . $this->site->live . '/' . $decomposed, 'decomposed' );
+		$review = $this->site->run_job( $this->site->queue_large_preview() );
+		$rows   = $this->rows( $review );
+		$first  = $this->row( $rows, '/' . $composed );
+		$second = $this->row( $rows, '/' . $decomposed );
+		// The report lists the names in the order of the staging folder; the later one is refused.
+		if ( 'create' === $second['action'] ) {
+			[ $first, $second, $composed, $decomposed ] = [ $second, $first, $decomposed, $composed ];
+		}
+		self::assertSame( [ 'create', 'missing_destination' ], [ $first['action'], $first['reason'] ] );
+		self::assertSame( [ 'refuse', 'equatable_destinations' ], [ $second['action'], $second['reason'] ], 'The review planned to create both names.' );
+		self::assertSame( [ $this->spelled( '/' . $composed ), $this->spelled( '/' . $decomposed ) ], [ $second['spelling'] ?? null, $second['spelled'] ?? null ] );
+		self::assertSame( 1, $review->result['refused'] ?? null );
+	}
+
 	/**
 	 * A live path below the site's live folder as the review shows a spelling: quoted, and every
 	 * character outside ASCII escaped, so that two spellings that look alike differ on screen.
@@ -78,5 +114,22 @@ abstract class EquatingApplyTestCase extends TestCase {
 			}
 		}
 		self::fail( 'The preview has no entry for ' . json_encode( $path ) . '.' );
+	}
+
+	/**
+	 * Every entry of a background review, page by page.
+	 *
+	 * @return list<array<string, mixed>>
+	 */
+	private function rows( Job $review ): array {
+		$rows   = [];
+		$offset = 0;
+		do {
+			$page = $this->site->changes->request_preview( $this->site->restore, false, false, $review->id, $offset );
+			self::assertIsArray( $page );
+			$rows   = array_merge( $rows, $page['entries'] );
+			$offset = $page['next_offset'];
+		} while ( null !== $offset );
+		return $rows;
 	}
 }

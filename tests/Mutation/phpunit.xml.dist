@@ -33,6 +33,7 @@
             <file>../Unit/Restore/EquatingFolderPlanTest.php</file>
             <file>../Unit/Restore/EquatingHostPlanTest.php</file>
             <file>../Unit/Restore/PlannerAdmissionTest.php</file>
+            <file>../Unit/Restore/PlannerCreationKeyTest.php</file>
             <file>../Unit/Restore/PlannerEquatingHostTest.php</file>
             <file>../Unit/Restore/PlannerFreshReadingTest.php</file>
             <file>../Unit/Restore/PlannerHostTest.php</file>

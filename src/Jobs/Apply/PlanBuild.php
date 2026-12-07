@@ -454,6 +454,15 @@ final class PlanBuild {
 			if ( $this->disk->claim( 'target', ApplyPlan::fold( $target ), $index ) !== $index ) {
 				return ApplyManifest::row( $key, $target, 'refuse', 'overlapping_destinations' );
 			}
+			// A second new destination that a file system may take for an earlier one, which no
+			// folder can be asked about before the apply creates the first.
+			if ( in_array( $row['action'], [ 'create', 'mkdir' ], true ) ) {
+				$first = $this->disk->claim( 'created', $this->plan->creation_key( $target ), $index );
+				if ( $first !== $index ) {
+					$earlier = $this->disk->built( $first )['destination'] ?? null;
+					return ApplyManifest::row( $key, $target, 'refuse', 'equatable_destinations', is_string( $earlier ) ? Bytes::base64url_decode( $earlier ) : null );
+				}
+			}
 		}
 		if ( ! ApplyManifest::mutates( $row ) || null === $target ) {
 			return $row;

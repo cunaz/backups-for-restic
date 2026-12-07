@@ -131,6 +131,24 @@ final class ApplyManifest {
 				$destinations[ $key ] = $index;
 			}
 		}
+		// Two new destinations that a file system may take for one: no folder can be asked about
+		// them before the apply creates the first (ApplyPlan::creation_key()).
+		$created = [];
+		foreach ( $rows as $index => $row ) {
+			if ( ! in_array( $row['action'], [ 'create', 'mkdir' ], true ) || null === $row['destination'] ) {
+				continue;
+			}
+			$target = Bytes::base64url_decode( $row['destination'] );
+			$key    = $plan->creation_key( $target );
+			if ( isset( $created[ $key ] ) ) {
+				$previous          = $created[ $key ];
+				$prior_target      = Bytes::base64url_decode( (string) $rows[ $previous ]['destination'] );
+				$rows[ $previous ] = self::row( $rows[ $previous ]['path'], $prior_target, 'refuse', 'equatable_destinations', $target );
+				$rows[ $index ]    = self::row( $row['path'], $target, 'refuse', 'equatable_destinations', $prior_target );
+			} else {
+				$created[ $key ] = $index;
+			}
+		}
 		usort(
 			$rows,
 			static function ( array $a, array $b ): int {

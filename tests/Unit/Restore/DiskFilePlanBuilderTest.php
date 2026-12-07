@@ -286,4 +286,54 @@ final class DiskFilePlanBuilderTest extends TestCase {
 		$this->expectExceptionMessage( $refusal );
 		( new DiskFilePlan( $this->directory ) )->put( 'rows', 1, self::row( 1 ) );
 	}
+
+	public function test_a_row_that_the_build_put_is_read_back_before_the_plan_is_sealed(): void {
+		$plan = new DiskFilePlan( $this->directory );
+		for ( $number = 0; $number < 150; ++$number ) {
+			$plan->put( 'rows', $number, self::row( $number ) );
+		}
+		// From the pages that it holds in memory, and from their files once it wrote them.
+		self::assertSame( self::row( 7 ), $plan->built( 7 ) );
+		self::assertSame( self::row( 120 ), $plan->built( 120 ) );
+		$plan->flush();
+		self::assertSame( self::row( 0 ), $plan->built( 0 ) );
+		self::assertSame( self::row( 149 ), $plan->built( 149 ) );
+		// The builder of the next tick reads them from the files.
+		self::assertSame( self::row( 99 ), ( new DiskFilePlan( $this->directory ) )->built( 99 ) );
+		self::assertSame( self::row( 100 ), ( new DiskFilePlan( $this->directory ) )->built( 100 ) );
+	}
+
+	public function test_a_built_row_that_is_missing_or_whose_page_changed_stops_the_review(): void {
+		$plan = new DiskFilePlan( $this->directory );
+		for ( $number = 0; $number < 3; ++$number ) {
+			$plan->put( 'rows', $number, self::row( $number ) );
+		}
+		$refusals = [];
+		foreach ( [ 3, -1 ] as $index ) {
+			try {
+				$plan->built( $index );
+			} catch ( StorageFailed $refused ) {
+				$refusals[] = $refused->getMessage();
+			}
+		}
+		$plan->flush();
+		// A page that the build has not written, and one that changed since it wrote it.
+		file_put_contents( $this->directory . '/rows-0', (string) json_encode( [ self::row( 9 ), self::row( 1 ), self::row( 2 ) ], JSON_UNESCAPED_SLASHES ) );
+		foreach ( [ 100, 1 ] as $index ) {
+			try {
+				( new DiskFilePlan( $this->directory ) )->built( $index );
+			} catch ( StorageFailed $refused ) {
+				$refusals[] = $refused->getMessage();
+			}
+		}
+		self::assertSame(
+			[
+				'A row of a file plan that is being built is missing.',
+				'A file plan cursor is outside its supported range.',
+				'A bounded private file plan component is unreadable.',
+				'A page of a file plan changed while the plan was built.',
+			],
+			$refusals
+		);
+	}
 }

@@ -962,6 +962,32 @@ final class ApplyPlan {
 	}
 
 	/**
+	 * Key under which a file system that takes several spellings for one name could take two
+	 * destinations that an apply creates for one. No folder can be asked about two names before
+	 * the first exists, so the key is the stricter one that compares names with protected paths
+	 * (key()), below the deepest folder of the destination that exists, which the review asked
+	 * the file system for and which stays with its bytes. Without the intl extension a key that
+	 * keeps characters outside ASCII cannot decide a comparison: such a name counts by what
+	 * canonical equivalence cannot change in it (skeleton()). Two new names in one folder that
+	 * only differ so are refused although a file system that keeps spellings apart could hold
+	 * both (ADR 0041).
+	 *
+	 * @param string $target Live destination that the apply creates.
+	 * @return string Key.
+	 */
+	public function creation_key( string $target ): string {
+		clearstatcache( true );
+		$names = [];
+		$base  = $target;
+		while ( '/' !== $base && ! file_exists( $base ) && ! is_link( $base ) ) {
+			[ $key, $decided ] = $this->key( basename( $base ) );
+			array_unshift( $names, $decided ? 'D' . $key : 'U' . self::skeleton( $key ) );
+			$base = dirname( $base );
+		}
+		return $base . "\0" . implode( "\0", $names );
+	}
+
+	/**
 	 * Folds a filename for collision detection, preserving arbitrary bytes on Unix.
 	 *
 	 * @param string $name File name.

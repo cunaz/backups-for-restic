@@ -120,6 +120,29 @@ final class DiskFilePlan {
 	}
 
 	/**
+	 * Reads a row that the build put earlier, before the plan is sealed: from a page that it has
+	 * not written yet, or from one that it wrote, checked against the page's slot in the index
+	 * as flush_pages() left it.
+	 *
+	 * @param int $index Row ordinal.
+	 * @return array<string,mixed> Row as it was put.
+	 * @throws StorageFailed If the row is missing or its page changed since it was written.
+	 */
+	public function built( int $index ): array {
+		self::require_stream( 'rows', $index );
+		$page = intdiv( $index, self::PAGE );
+		$rows = $this->dirty[ 'rows-' . $page ] ?? null;
+		if ( null === $rows ) {
+			$body = self::read( $this->directory . '/rows-' . $page, self::PAGE_BYTES );
+			if ( ! hash_equals( substr( self::read( $this->directory . '/rows.idx', self::INDEX_BYTES ), $page * 64, 64 ), hash( 'sha256', $body ) ) ) {
+				throw new StorageFailed( 'A page of a file plan changed while the plan was built.' );
+			}
+			$rows = self::decode_page( $body );
+		}
+		return $rows[ $index % self::PAGE ] ?? throw new StorageFailed( 'A row of a file plan that is being built is missing.' );
+	}
+
+	/**
 	 * Reserves a source or destination identity. A replay at the same ordinal is harmless.
 	 *
 	 * @param string $kind Registry namespace.

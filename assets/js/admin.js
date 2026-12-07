@@ -1596,6 +1596,7 @@
 			ambiguous_destination: __( 'Conflicting names at the destination', 'backups-for-restic' ),
 			destination_changing: __( 'The folder kept changing while the review read its names', 'backups-for-restic' ),
 			equated_destination: __( 'The file system takes this path for one that the live site holds in another spelling', 'backups-for-restic' ),
+			equatable_destinations: __( 'Another new path of this restore differs only in a way that some file systems ignore', 'backups-for-restic' ),
 			linked_destination: __( 'Destination contains a symbolic link', 'backups-for-restic' ),
 			unwritable_destination: __( 'Destination is read-only', 'backups-for-restic' ),
 			foreign_owner: __( 'The live file belongs to another user than PHP, so its owner could not be kept', 'backups-for-restic' ),
@@ -1636,9 +1637,10 @@
 			if ( ! entry.spelling ) {
 				return [];
 			}
+			const other = 'equated_destination' === entry.reason ? __( 'The live site holds:', 'backups-for-restic' ) : __( 'The other new path:', 'backups-for-restic' );
 			return [
 				el( 'br' ), __( 'This path:', 'backups-for-restic' ), ' ', el( 'code', {}, [ el( 'bdi', {}, [ entry.spelled ] ) ] ),
-				el( 'br' ), __( 'The live site holds:', 'backups-for-restic' ), ' ', el( 'code', {}, [ el( 'bdi', {}, [ entry.spelling ] ) ] ),
+				el( 'br' ), other, ' ', el( 'code', {}, [ el( 'bdi', {}, [ entry.spelling ] ) ] ),
 			];
 		}
 		function render( page ) {
