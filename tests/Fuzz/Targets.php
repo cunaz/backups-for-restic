@@ -18,6 +18,7 @@ use BackupsForRestic\Backend\RestBackend;
 use BackupsForRestic\Backend\ListingFile;
 use BackupsForRestic\Crypto\Cipher;
 use BackupsForRestic\Crypto\MasterKey;
+use BackupsForRestic\Database\Dump\SqlScanner;
 use BackupsForRestic\Database\Restore\CreateStatement;
 use BackupsForRestic\Database\Restore\InsertStatement;
 use BackupsForRestic\Database\Restore\Manifest as DumpManifest;
@@ -118,6 +119,18 @@ final class Targets {
 				false,
 				static function ( string $input ): void {
 					InsertStatement::parse( $input, 'wp_rows', 'shadow' );
+				}
+			),
+			// A line that the parser refused: whether a name with a line break cut its statement (TableFile).
+			'dump-line'          => static fn (): Target => new Target(
+				[
+					"INSERT INTO `wp_rows` (`a`,`b\r\nc`) VALUES (1,'x\\n'),(2,\"y\"\"\");",
+					"CREATE TABLE `wp_rows` (`a` int /*!80023 COMMENT 'x' */, `b``c` text -- d",
+					'INSERT INTO `wp_rows` (`a`,`b',
+				],
+				false,
+				static function ( string $input ): void {
+					SqlScanner::broken_name( $input );
 				}
 			),
 			'dump-manifest'      => static fn (): Target => new Target(
