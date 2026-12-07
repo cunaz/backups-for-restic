@@ -172,29 +172,39 @@ final class CreateStatementTest extends TestCase {
 	/**
 	 * Only the expression of a column's default is refused as a default: what comes after it, the
 	 * update of a column, a generated column, a check and a key keep the parser's refusal, and the
-	 * functions that only a default may call stay refused there.
+	 * functions that only a default may call stay refused there. So does a definition that is no
+	 * column with a type before its DEFAULT: a key, a quoted name where the type would be, or no
+	 * type at all.
 	 *
-	 * @return iterable<string, array{string}>
+	 * @return iterable<string, array{string, string}> Definitions and the parser's text.
 	 */
 	public static function refused_outside_defaults(): iterable {
-		yield 'a comment after a literal default' => [ '`a` int DEFAULT 1 /* x */' ];
-		yield 'a comment after a default call' => [ '`a` datetime DEFAULT now() /* x */' ];
-		yield 'the update of a column' => [ '`a` timestamp NULL DEFAULT NULL ON UPDATE user()' ];
-		yield 'a generated column' => [ '`a` double AS (rand()) VIRTUAL' ];
-		yield 'a check' => [ '`a` int, CHECK ((`a` > unix_timestamp()))' ];
-		yield 'a key' => [ '`a` int, KEY `k` ((rand()))' ];
-		yield 'the default of a column in a check' => [ '`a` int, CHECK ((`a` <> DEFAULT(`a`)))' ];
-		yield 'a default in a key' => [ '`a` int, KEY `k` (`a`) DEFAULT (now())' ];
+		$tokens   = 'A database dump statement contains unsupported SQL tokens.';
+		$word     = 'The database table uses an unsupported keyword or function.';
+		$function = 'The database table calls an unsupported function.';
+		yield 'a comment after a literal default' => [ '`a` int DEFAULT 1 /* x */', $tokens ];
+		yield 'a comment after a default call' => [ '`a` datetime DEFAULT now() /* x */', $tokens ];
+		yield 'a word after a literal default' => [ "`a` int DEFAULT '1' BOGUS", $word ];
+		yield 'a word that the parser does not know' => [ '`a` int BOGUS', $word ];
+		yield 'the update of a column' => [ '`a` timestamp NULL DEFAULT NULL ON UPDATE user()', $word ];
+		yield 'a generated column' => [ '`a` double AS (rand()) VIRTUAL', $word ];
+		yield 'a check' => [ '`a` int, CHECK ((`a` > unix_timestamp()))', $word ];
+		yield 'a key' => [ '`a` int, KEY `k` ((rand()))', $word ];
+		yield 'the default of a column in a check' => [ '`a` int, CHECK ((`a` <> DEFAULT(`a`)))', $function ];
+		yield 'a default in a key' => [ '`a` int, KEY `k` (`a`) DEFAULT (now())', $function ];
+		yield 'a default of a key with a type' => [ 'KEY INT DEFAULT @x', $tokens ];
+		yield 'a default after a quoted name of a type' => [ '`a` `INT` DEFAULT @x', $tokens ];
+		yield 'a default right after the name' => [ '`a` DEFAULT @x', $tokens ];
 	}
 
 	#[DataProvider( 'refused_outside_defaults' )]
-	public function test_a_refusal_outside_a_default_keeps_the_parsers_text( string $definitions ): void {
+	public function test_a_refusal_outside_a_default_keeps_the_parsers_text( string $definitions, string $message ): void {
 		try {
 			CreateStatement::parse( 'CREATE TABLE `wp_posts` (`id` int NOT NULL, ' . $definitions . ', PRIMARY KEY (`id`)) ENGINE=InnoDB;', 'wp_posts', 'shadow', 'owner' );
 			self::fail( 'The definition was accepted.' );
 		} catch ( FormatException $refused ) {
 			self::assertSame( [], $refused->context(), $refused->getMessage() );
-			self::assertStringStartsNotWith( 'The default of column', $refused->getMessage() );
+			self::assertSame( $message, $refused->getMessage() );
 		}
 	}
 
