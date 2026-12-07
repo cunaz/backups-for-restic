@@ -24,6 +24,7 @@ use BackupsForRestic\Engine\Repository;
 use BackupsForRestic\Engine\Restore\RestoreRun;
 use BackupsForRestic\Exception\AlreadyExists;
 use BackupsForRestic\Exception\AppendOnlyRefused;
+use BackupsForRestic\Exception\BackendException;
 use BackupsForRestic\Exception\NotFound;
 use BackupsForRestic\Exception\QuotaExceeded;
 use BackupsForRestic\Exception\Unauthorized;
@@ -548,6 +549,31 @@ final class ResticConformanceTest extends TestCase {
 		$backend->save( ObjectType::Snapshots, $name, 'object' );
 		$backend->save( ObjectType::Snapshots, $name, 'object' );
 		self::assertSame( 'bj', $backend->load( ObjectType::Snapshots, $name, 1, 2 ), 'Ranged reads return 206.' );
+		// What rest-server answers to a range (#95): 206 with the part that it holds named in
+		// Content-Range, its end clipped to the object, and 416 where the range starts past it.
+		$client  = new CurlHttpClient( $this->server()->certificate );
+		$answers = [];
+		foreach ( [ 'bytes=1-2', 'bytes=4-9', 'bytes=6-9' ] as $range ) {
+			$headers   = [
+				'Authorization' => 'Basic ' . base64_encode( RestServer::USER . ':' . RestServer::PASSWORD ),
+				'Range'         => $range,
+			];
+			$answer    = $client->request( 'GET', $this->server()->url( 'statuses' ) . 'snapshots/' . $name, $headers, '', 1024 );
+			$answers[] = [ $answer->status, $answer->header( 'Content-Range' ), 206 === $answer->status ? $answer->body : null ];
+		}
+		self::assertSame( [ [ 206, 'bytes 1-2/6', 'bj' ], [ 206, 'bytes 4-5/6', 'ct' ], [ 416, 'bytes */6', null ] ], $answers );
+		$refusals = [
+			4 => 'The server returned another part of the object than was requested.',
+			6 => 'The server answered with an unexpected status.',
+		];
+		foreach ( $refusals as $offset => $refusal ) {
+			try {
+				$backend->load( ObjectType::Snapshots, $name, $offset, 6 );
+				self::fail( 'A range that the object does not hold was read from ' . $offset . '.' );
+			} catch ( BackendException $refused ) {
+				self::assertSame( $refusal, $refused->getMessage() );
+			}
+		}
 		self::assertSame( [ $name => 6 ], $backend->list( ObjectType::Snapshots ) );
 		$backend->delete( ObjectType::Snapshots, $name );
 		$backend->delete( ObjectType::Snapshots, $name );
