@@ -7,13 +7,13 @@
 
 declare( strict_types=1 );
 
-namespace BackupsForRestic\Support;
+namespace BackupsForRestic\Format;
 
 defined( 'ABSPATH' ) || exit;
 
 /**
  * Finds where the values of a JSON text begin and end without decoding them, so that a large
- * repository file can be decoded part by part (Format\Index\IndexFile, Format\Tree\TreeCodec).
+ * repository file can be decoded part by part (Index\IndexFile, Tree\TreeCodec).
  * Only quotes, backslashes and brackets are looked at, as far as that is enough to tell where a
  * string, a list or an object ends; nothing is decided here about whether the text is valid.
  */

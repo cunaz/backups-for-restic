@@ -1,9 +1,9 @@
 <?php
 declare( strict_types=1 );
 
-namespace BackupsForRestic\Tests\Unit\Support;
+namespace BackupsForRestic\Tests\Unit\Format;
 
-use BackupsForRestic\Support\JsonText;
+use BackupsForRestic\Format\JsonText;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -66,5 +66,19 @@ final class JsonTextTest extends TestCase {
 		$extra  = memory_get_peak_usage() - $before;
 		self::assertSame( [ strlen( $json ) - 1, null ], $found );
 		self::assertLessThan( 1048576, $extra, 'The name was copied or decoded.' );
+	}
+
+	/**
+	 * Text that ends inside a value has no end there: a string, a list or an object that never
+	 * closes, also where a bracket or a quote that would close it is inside a string, and an
+	 * object whose members run to the end of the text, whose value with the name is still found.
+	 * The callers take null as the end of their walk, and the decoder then refuses the text.
+	 */
+	public function test_text_that_never_closes_has_no_end(): void {
+		self::assertNull( JsonText::string_end( '"ab' . chr( 92 ) . '"', 0 ) );
+		self::assertNull( JsonText::container_end( '[[1]', 0 ) );
+		self::assertNull( JsonText::container_end( '{"a":"]}', 0 ) );
+		self::assertSame( [ null, 5 ], JsonText::last_member( '{"a":1', 0, 'a' ) );
+		self::assertSame( [ null, null ], JsonText::last_member( '{"a":[1', 0, 'b' ) );
 	}
 }

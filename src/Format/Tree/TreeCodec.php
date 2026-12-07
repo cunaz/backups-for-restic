@@ -11,8 +11,8 @@ namespace BackupsForRestic\Format\Tree;
 
 use BackupsForRestic\Exception\FormatException;
 use BackupsForRestic\Exception\InvalidArgument;
+use BackupsForRestic\Format\JsonText;
 use BackupsForRestic\Support\GoJson;
-use BackupsForRestic\Support\JsonText;
 
 defined( 'ABSPATH' ) || exit;
 

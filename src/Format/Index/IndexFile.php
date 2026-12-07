@@ -12,9 +12,9 @@ namespace BackupsForRestic\Format\Index;
 use BackupsForRestic\Exception\FormatException;
 use BackupsForRestic\Format\BlobType;
 use BackupsForRestic\Format\Id;
+use BackupsForRestic\Format\JsonText;
 use BackupsForRestic\Format\Pack\PackEntry;
 use BackupsForRestic\Support\GoJson;
-use BackupsForRestic\Support\JsonText;
 
 defined( 'ABSPATH' ) || exit;
 
