@@ -24,6 +24,12 @@ defined( 'ABSPATH' ) || exit;
  */
 final class GoQuote {
 
+	/**
+	 * Every character outside ASCII, as the body of a PCRE character class for quote()'s $also:
+	 * quoted so, two spellings of a name that look alike differ on screen.
+	 */
+	public const string OUTSIDE_ASCII = '\x{80}-\x{10FFFF}';
+
 	private const string HEX = '0123456789abcdef';
 
 	/**

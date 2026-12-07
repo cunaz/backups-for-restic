@@ -24,7 +24,7 @@ defined( 'ABSPATH' ) || exit;
  * site's explicitly allowed directories authorize a destination. A plan describes what
  * exists during inspection; a writer must check again immediately before changing it.
  *
- * @phpstan-type Action array{path: string, destination: string|null, action: string, reason: string}
+ * @phpstan-type Action array{path: string, destination: string|null, action: string, reason: string, spelling?: string}
  * @phpstan-type Writer array{uid: int, groups: list<int>|null}
  * @phpstan-type Guard array{reason: string, keys: list<string>, decided: list<bool>}
  */
@@ -381,7 +381,7 @@ final class ApplyPlan {
 		}
 		$prefix = '';
 		foreach ( $parts as $name ) {
-			if ( ! self::unambiguous( $files . $prefix, $name, $cache, $review, $inline ) ) {
+			if ( Spelling::Other === self::spelling( $files . $prefix, $name, $cache, $review, $inline ) ) {
 				return self::decision( $path, $target, 'refuse', 'ambiguous_source' );
 			}
 			$prefix .= '/' . $name;
@@ -397,12 +397,18 @@ final class ApplyPlan {
 		}
 		$parent = $root;
 		foreach ( explode( '/', substr( $target, strlen( $root ) + 1 ) ) as $name ) {
-			if ( ! self::unambiguous( $parent, $name, $cache, $review, $inline ) ) {
+			$spelling = self::spelling( $parent, $name, $cache, $review, $inline );
+			if ( Spelling::Other === $spelling ) {
 				// An undo review that gave up reading a folder because it kept changing found no
 				// other spelling: the folder never held still, which has a reason of its own.
 				return self::decision( $path, $target, 'refuse', null !== $review && $review->changing( $parent ) ? 'destination_changing' : 'ambiguous_destination' );
 			}
 			$next = $parent . '/' . $name;
+			// The folder lists no entry with these bytes, and yet the file system finds one under
+			// them: it takes the name for another entry of the folder (ADR 0041).
+			if ( Spelling::Absent === $spelling && ( file_exists( $next ) || is_link( $next ) ) ) {
+				return $this->equated( $path, $target, $parent, $name, $review );
+			}
 			if ( is_link( $next ) ) {
 				return self::decision( $path, $target, 'refuse', 'linked_destination' );
 			}
@@ -502,11 +508,12 @@ final class ApplyPlan {
 	 * @param array<string, array<string, string|false>> $cache Case indexes for this walk.
 	 * @param DirectorySpellings|null                    $review Private index for wide directories during read-only review.
 	 * @param bool                                       $inline Whether a wide folder must defer this synchronous request.
-	 * @return bool Whether no other spelling of this name exists.
+	 * @return Spelling What the folder lists of the name; another spelling also for a folder that
+	 *                  cannot be read.
 	 */
-	private function unambiguous( string $directory, string $name, array &$cache, ?DirectorySpellings $review = null, bool $inline = false ): bool {
+	private function spelling( string $directory, string $name, array &$cache, ?DirectorySpellings $review, bool $inline ): Spelling {
 		if ( $this->rechecking && null !== $this->writer ) {
-			return $this->writer->unique( $directory, $name );
+			return $this->writer->spelling( $directory, $name );
 		}
 		$key       = self::fold( $name );
 		$cache_key = $directory;
@@ -514,26 +521,30 @@ final class ApplyPlan {
 			clearstatcache( true, $directory );
 			$stat = lstat( $directory );
 			if ( false === $stat ) {
-				return false;
+				return Spelling::Other;
 			}
 			// A rename can preserve whole-second stat values during the directory's
 			// change second. A later change invalidates the key of a stable directory.
 			$cache_key = time() > $stat['ctime'] ? $directory . "\0" . implode( ':', [ $stat['dev'], $stat['ino'], $stat['mode'], $stat['size'], $stat['mtime'], $stat['ctime'] ] ) : null;
 		}
 		if ( null !== $cache_key && isset( $cache[ $cache_key ] ) ) {
-			return ( $cache[ $cache_key ][ $key ] ?? $name ) === $name;
+			$listed = $cache[ $cache_key ][ $key ] ?? null;
+			if ( null === $listed ) {
+				return Spelling::Absent;
+			}
+			return $listed === $name ? Spelling::Exact : Spelling::Other;
 		}
 		if ( null !== $review && $review->known( $directory ) ) {
-			return $review->unique( $directory, $name );
+			return $review->spelling( $directory, $name );
 		}
 		$handle = @opendir( $directory ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- A folder that cannot be read is answered by the return value.
 		if ( false === $handle ) {
-			return false;
+			return Spelling::Other;
 		}
-		$names = [];
-		$count = 0;
-		$small = true;
-		$valid = true;
+		$names  = [];
+		$count  = 0;
+		$small  = true;
+		$answer = Spelling::Absent;
 		try {
 			for ( $entry = readdir( $handle ); false !== $entry; $entry = readdir( $handle ) ) {
 				++$count;
@@ -541,11 +552,12 @@ final class ApplyPlan {
 					InvalidArgument::raise( 'This directory needs a background file preview.', [ 'code' => 'file_plan_large' ] );
 				}
 				if ( null !== $review && $count > self::DISK_THRESHOLD ) {
-					return $review->unique( $directory, $name );
+					return $review->spelling( $directory, $name );
 				}
 				$folded = self::fold( $entry );
-				if ( $folded === $key && $entry !== $name ) {
-					$valid = false;
+				// Another spelling stays the answer, whichever comes first.
+				if ( $folded === $key && Spelling::Other !== $answer ) {
+					$answer = $entry === $name ? Spelling::Exact : Spelling::Other;
 				}
 				if ( $small ) {
 					$names[ $folded ] = array_key_exists( $folded, $names ) ? false : $entry;
@@ -573,7 +585,89 @@ final class ApplyPlan {
 			}
 			$cache[ $cache_key ] = $names;
 		}
-		return $valid;
+		return $answer;
+	}
+
+	/**
+	 * Refuses a destination whose name the folder does not list with its bytes although the
+	 * file system finds an entry under them: the file system takes the name for an entry that
+	 * the folder lists under another spelling, as casefolding, Unicode normalization or a short
+	 * name of NTFS can. The refusal names that spelling where a reading of the folder finds
+	 * the entry by its device and inode (spelled()). A folder whose names a background review
+	 * indexes on disk, one of more than DISK_THRESHOLD names, is read for this only until the
+	 * deadline of the review's tick, which the reading keeps as the index's own reading does.
+	 *
+	 * @param string                  $path   Snapshot path.
+	 * @param string                  $target Live destination.
+	 * @param string                  $folder Folder that the file system answered for.
+	 * @param string                  $name   The name as the destination spells it.
+	 * @param DirectorySpellings|null $review Index of a background review, if one decides.
+	 * @return Action Refusal.
+	 */
+	private function equated( string $path, string $target, string $folder, string $name, ?DirectorySpellings $review ): array {
+		$refusal = self::decision( $path, $target, 'refuse', 'equated_destination' );
+		$held    = $this->spelled( $folder, $name, null !== $review && $review->known( $folder ) ? $review->deadline() : null );
+		return null === $held ? $refusal : $refusal + [ 'spelling' => $folder . '/' . $held ];
+	}
+
+	/**
+	 * Finds the spelling under which a folder lists the entry that the file system takes a name
+	 * for. The names whose comparison key (key()) is the name's are compared first, by device and
+	 * inode; in a folder of up to DISK_THRESHOLD other names every one of them is compared too,
+	 * for a file system that equates still more than the key does. The folder is read once more
+	 * for this, only when an entry is refused; where it changed since its names were read, the
+	 * name itself can be found. A reading with a deadline stops there and names nothing.
+	 *
+	 * @param string     $folder Folder.
+	 * @param string     $name   A name that the folder did not list.
+	 * @param float|null $until  Deadline of the reading, null for none.
+	 * @return string|null The spelling that the folder lists, or null where none is found.
+	 */
+	private function spelled( string $folder, string $name, ?float $until ): ?string {
+		clearstatcache( true );
+		$wanted = @lstat( $folder . '/' . $name ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- An entry that went is answered by the return value.
+		$handle = false === $wanted ? false : @opendir( $folder ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- A folder that cannot be read is answered by the return value.
+		if ( false === $handle ) {
+			return null;
+		}
+		[ $key, $decided ] = $this->key( $name );
+		$others            = [];
+		try {
+			for ( $entry = readdir( $handle ); false !== $entry; $entry = readdir( $handle ) ) {
+				if ( null !== $until && microtime( true ) >= $until ) {
+					return null;
+				}
+				[ $other, $sure ] = $this->key( $entry );
+				if ( $other === $key || ( ! $decided && ! $sure && self::skeleton( $other ) === self::skeleton( $key ) ) ) {
+					if ( self::same( $folder . '/' . $entry, $wanted ) ) {
+						return $entry;
+					}
+				} elseif ( null !== $others ) {
+					$others[] = $entry;
+					$others   = count( $others ) > self::DISK_THRESHOLD ? null : $others;
+				}
+			}
+		} finally {
+			closedir( $handle );
+		}
+		foreach ( $others ?? [] as $entry ) {
+			if ( self::same( $folder . '/' . $entry, $wanted ) ) {
+				return $entry;
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Whether an entry has the device and inode that another entry's reading showed.
+	 *
+	 * @param string                 $path   Entry, not followed if a link.
+	 * @param array<int|string, int> $wanted lstat() of the other entry.
+	 * @return bool Whether both are one entry.
+	 */
+	private static function same( string $path, array $wanted ): bool {
+		$stat = @lstat( $path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- An entry that went is answered by the return value.
+		return false !== $stat && $stat['dev'] === $wanted['dev'] && $stat['ino'] === $wanted['ino'];
 	}
 
 	/**

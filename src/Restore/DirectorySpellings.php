@@ -111,6 +111,16 @@ final class DirectorySpellings {
 	}
 
 	/**
+	 * The deadline of this worker's tick, which another reading of a folder that it indexes
+	 * keeps as well (ApplyPlan's search for the spelling of a refused name).
+	 *
+	 * @return float Deadline, in the seconds of microtime( true ).
+	 */
+	public function deadline(): float {
+		return $this->deadline;
+	}
+
+	/**
 	 * Checks one spelling, resuming enumeration across requests when necessary.
 	 *
 	 * @param string $directory Existing canonical directory.

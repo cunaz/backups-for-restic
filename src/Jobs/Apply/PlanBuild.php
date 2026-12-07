@@ -448,7 +448,7 @@ final class PlanBuild {
 		}
 		$action = $this->plan->inspect( $this->files, $path, $spellings );
 		$target = $action['destination'];
-		$row    = ApplyManifest::row( $key, $target, $action['action'], $action['reason'] );
+		$row    = ApplyManifest::row( $key, $target, $action['action'], $action['reason'], $action['spelling'] ?? null );
 		if ( null !== $target && 'skip' !== $row['action'] ) {
 			$index = $this->counts['rows'] ?? 0;
 			if ( $this->disk->claim( 'target', ApplyPlan::fold( $target ), $index ) !== $index ) {

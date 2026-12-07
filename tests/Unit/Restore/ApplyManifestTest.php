@@ -374,6 +374,7 @@ final class ApplyManifestTest extends TestCase {
 		yield 'permissions as text' => [ array_merge( $row, [ 'mode' => '420' ] ), $metadata ];
 		yield 'a source that is a number' => [ array_merge( $row, [ 'source' => 5 ] ), $metadata ];
 		yield 'an original that is a number' => [ array_merge( $row, [ 'original' => 5 ] ), $metadata ];
+		yield 'a spelling that is a number' => [ array_merge( $row, [ 'spelling' => 5 ] ), $metadata ];
 	}
 
 	/**
@@ -394,6 +395,31 @@ final class ApplyManifestTest extends TestCase {
 		self::assertNull( ApplyManifest::checked( ApplyManifest::row( 'cGF0aA', null, 'skip', 'outside_roots' ) )['destination'] );
 		$this->expectException( StorageFailed::class );
 		ApplyManifest::checked( 'row' );
+	}
+
+	public function test_a_row_that_names_another_spelling_keeps_it_and_shows_both_with_everything_outside_ascii_escaped(): void {
+		$row = ApplyManifest::row( 'cGF0aA', "/site/Stra\u{df}e/cafe\u{301}.jpg", 'refuse', 'equated_destination', '/site/strasse' );
+		self::assertSame( Bytes::base64url_encode( '/site/strasse' ), $row['spelling'] );
+		self::assertSame( $row, ApplyManifest::checked( $row ) );
+		self::assertSame(
+			[
+				'action'      => 'refuse',
+				'path'        => "/site/Stra\u{df}e/cafe\u{301}.jpg",
+				'source'      => 'path',
+				'destination' => "/site/Stra\u{df}e/cafe\u{301}.jpg",
+				'reason'      => 'equated_destination',
+				// The other spelling, and the destination's own as far as that spelling goes.
+				'spelling'    => '/site/strasse',
+				'spelled'     => '/site/Stra\\u00dfe',
+			],
+			ApplyManifest::display( $row )
+		);
+		// A row without another spelling shows none, nor one without a destination.
+		$plain = ApplyManifest::row( 'cGF0aA', '/site/path', 'create', 'missing_destination' );
+		self::assertArrayNotHasKey( 'spelling', $plain );
+		self::assertArrayNotHasKey( 'spelling', ApplyManifest::checked( $plain ) );
+		self::assertArrayNotHasKey( 'spelling', ApplyManifest::display( $plain ) );
+		self::assertSame( [ 'action', 'path', 'source', 'destination', 'reason' ], array_keys( ApplyManifest::display( [ 'destination' => null ] + $row ) ) );
 	}
 
 	public function test_an_identity_is_read_again_after_another_process_wrote_the_file_in_place(): void {

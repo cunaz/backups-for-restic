@@ -21,7 +21,10 @@ defined( 'ABSPATH' ) || exit;
  * Builds a deterministic, byte-preserving manifest. Hashes and filesystem identities belong
  * to the digest. The UI receives the exact proposed operations in printable form.
  *
- * @phpstan-type Row array{path:string, destination:string|null, action:string, reason:string, mode:int|null, source:string|null, original:string|null, parent:string, identity:string}
+ * A row refused because the file system takes its name for another (ApplyPlan::check()) keeps
+ * the other spelling, encoded as its destination is.
+ *
+ * @phpstan-type Row array{path:string, destination:string|null, action:string, reason:string, mode:int|null, source:string|null, original:string|null, parent:string, identity:string, spelling?:string}
  */
 final class ApplyManifest {
 
@@ -65,7 +68,7 @@ final class ApplyManifest {
 			if ( count( $rows ) >= self::MAX_ENTRIES || ! isset( $inventory[ $key ] ) || isset( $seen[ $key ] ) ) {
 				throw new InvalidArgument( 'The staged files do not match the restore report or exceed the 1000-entry apply limit.' );
 			}
-			$row          = self::row( $key, $action['destination'], $action['action'], $action['reason'] );
+			$row          = self::row( $key, $action['destination'], $action['action'], $action['reason'], $action['spelling'] ?? null );
 			$seen[ $key ] = true;
 			if ( in_array( $row['action'], [ 'skip', 'refuse' ], true ) ) {
 				$blocked[ $path ] = $row['action'];
@@ -189,10 +192,12 @@ final class ApplyManifest {
 	 * @param string|null $target Live destination, null for unprojected entries.
 	 * @param string      $action Operation.
 	 * @param string      $reason Decision.
+	 * @param string|null $spelling The live path that the file system takes for the destination, or for
+	 *                              a part of it, if the decision names one.
 	 * @return Row Entry.
 	 */
-	public static function row( string $key, ?string $target, string $action, string $reason ): array {
-		return [
+	public static function row( string $key, ?string $target, string $action, string $reason, ?string $spelling = null ): array {
+		$row = [
 			'path'        => $key,
 			'destination' => null === $target ? null : Bytes::base64url_encode( $target ),
 			'action'      => $action,
@@ -203,6 +208,7 @@ final class ApplyManifest {
 			'parent'      => '',
 			'identity'    => '',
 		];
+		return null === $spelling ? $row : $row + [ 'spelling' => Bytes::base64url_encode( $spelling ) ];
 	}
 
 	/**
@@ -221,10 +227,11 @@ final class ApplyManifest {
 		$mode     = $row['mode'] ?? null;
 		$source   = $row['source'] ?? null;
 		$original = $row['original'] ?? null;
-		if ( ( null !== $target && ! is_string( $target ) ) || ( null !== $mode && ! is_int( $mode ) ) || ( null !== $source && ! is_string( $source ) ) || ( null !== $original && ! is_string( $original ) ) ) {
+		$spelling = $row['spelling'] ?? null;
+		if ( ( null !== $target && ! is_string( $target ) ) || ( null !== $mode && ! is_int( $mode ) ) || ( null !== $source && ! is_string( $source ) ) || ( null !== $original && ! is_string( $original ) ) || ( null !== $spelling && ! is_string( $spelling ) ) ) {
 			throw new StorageFailed( 'The confirmed file plan has invalid metadata.' );
 		}
-		return [
+		$checked = [
 			'path'        => $row['path'],
 			'destination' => $target,
 			'action'      => $row['action'],
@@ -235,23 +242,36 @@ final class ApplyManifest {
 			'parent'      => $row['parent'],
 			'identity'    => $row['identity'],
 		];
+		return null === $spelling ? $checked : $checked + [ 'spelling' => $spelling ];
 	}
 
 	/**
-	 * Returns the printable source and destination without exposing private file hashes.
+	 * Returns the printable source and destination without exposing private file hashes. A row
+	 * that names the spelling that the file system takes its destination for shows that spelling
+	 * and the destination's own as far as that spelling goes, both with every character outside
+	 * ASCII escaped, so that two spellings that look alike differ on screen.
 	 *
 	 * @param Row $row Reviewed entry.
-	 * @return array{action:string,path:string,source:string,destination:string|null,reason:string} Public entry.
+	 * @return array{action:string,path:string,source:string,destination:string|null,reason:string,spelling?:string,spelled?:string} Public entry.
 	 */
 	public static function display( array $row ): array {
 		$source = GoQuote::quote( Bytes::base64url_decode( $row['path'] ) );
 		$target = null === $row['destination'] ? null : GoQuote::quote( Bytes::base64url_decode( $row['destination'] ) );
-		return [
+		$shown  = [
 			'action'      => $row['action'],
 			'path'        => $target ?? $source,
 			'source'      => $source,
 			'destination' => $target,
 			'reason'      => $row['reason'],
+		];
+		if ( ! isset( $row['spelling'] ) || null === $row['destination'] ) {
+			return $shown;
+		}
+		$spelling = Bytes::base64url_decode( $row['spelling'] );
+		$parts    = explode( '/', Bytes::base64url_decode( $row['destination'] ) );
+		return $shown + [
+			'spelling' => GoQuote::quote( $spelling, GoQuote::OUTSIDE_ASCII ),
+			'spelled'  => GoQuote::quote( implode( '/', array_slice( $parts, 0, substr_count( $spelling, '/' ) + 1 ) ), GoQuote::OUTSIDE_ASCII ),
 		];
 	}
 

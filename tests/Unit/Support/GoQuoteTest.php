@@ -50,6 +50,12 @@ final class GoQuoteTest extends TestCase {
 		self::assertSame( 'plain', GoQuote::quote( 'plain', '\x{034F}' ) );
 	}
 
+	public function test_every_character_outside_ascii_is_escaped_so_that_spellings_that_look_alike_differ(): void {
+		self::assertSame( 'caf\\u00e9 cafe\\u0301 stra\\u00dfe \\U0001f600 a\\tb', GoQuote::quote( "caf\u{e9} cafe\u{301} stra\u{df}e \u{1F600} a\tb", GoQuote::OUTSIDE_ASCII ) );
+		// A byte that is no UTF-8 stays a byte, as Go quotes it.
+		self::assertSame( 'a\\xffb', GoQuote::quote( "a\xffb", GoQuote::OUTSIDE_ASCII ) );
+	}
+
 	public function test_quote_escapes_a_line_break_at_the_end_of_a_name(): void {
 		self::assertSame( 'abc\n', GoQuote::quote( "abc\n" ) );
 		self::assertSame( "abc\n", GoQuote::unquote( 'abc\n' ) );
