@@ -1122,6 +1122,18 @@ final class RestoreRunTest extends TestCase {
 		$run->advance( INF );
 	}
 
+	public function test_an_unexpected_entry_that_also_has_a_hard_link_is_no_other_spelling_of_it(): void {
+		$run = $this->start( $this->repeated_file() );
+		$this->plan( $run );
+		file_put_contents( $this->target . '/repeated.txt', 'abcabcabc' );
+		// The folder lists the entry under its own name and a link to it under another, which
+		// tmpfs lists first: the file system took no name for another.
+		link( $this->target . '/repeated.txt', $this->target . '/copy.txt' );
+		$this->expectException( FormatException::class );
+		$this->expectExceptionMessage( 'unexpected entry' );
+		$run->advance( INF );
+	}
+
 	public function test_restoring_through_a_replaced_parent_directory_is_refused(): void {
 		$snapshot = $this->snapshot( [ $this->directory( 'folder', [ $this->file( 'child', 'abc' ) ] ) ] );
 		$run      = $this->start( $snapshot );

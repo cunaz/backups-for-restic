@@ -295,6 +295,10 @@ final class Messages {
 				'message' => __( 'The restore could not write its files to the working directory.', 'backups-for-restic' ),
 				'hint'    => __( 'The disk may be full or the account over its quota, or PHP may not write there. Check the free disk space and the quota with your host and the working directory on the Environment tab, then start the restore again.', 'backups-for-restic' ),
 			],
+			'staging_names_equated'          => [
+				'message' => __( 'The restore stopped because the file system of the working directory takes two paths of the snapshot for one.', 'backups-for-restic' ),
+				'hint'    => __( 'Some file systems hold names to be the same that differ only in case, in an accent written as one character or as two, or in a character that does not print: on Windows and macOS, and in folders with case folding on Linux. The job\'s log names both paths. Nothing was written over the first of them. Restore each of the two in a restore of its own, or configure BACKUPS_FOR_RESTIC_PRIVATE_DIR on a file system that keeps such names apart.', 'backups-for-restic' ),
+			],
 			'download_write'                 => [
 				'message' => __( 'The data downloaded from the repository could not be written to the plugin\'s private working directory, read back from it, or removed from it.', 'backups-for-restic' ),
 				'hint'    => __( 'A restore and a check download each part of a pack into a private file in the working directory before they read it: up to 16 MiB at a time for a restore, about 8 MiB for a check, or one blob of up to 64 MiB where a blob is larger. Before each download the plugin asks for a little more than twice that of free space there, because an answer that the server sends in chunks is decoded into a second copy for a moment. The disk may be full or the account over its quota, or PHP may not write, read or delete there. Check the free disk space and the quota with your host and the working directory on the Environment tab, then start the job again.', 'backups-for-restic' ),

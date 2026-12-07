@@ -62,6 +62,12 @@ final class RestoreRun {
 	public const string RANGE_FILE = 'pack-range';
 
 	/**
+	 * Code of a restore that stopped because the file system of the staging directory takes two
+	 * names of one snapshot folder for one.
+	 */
+	public const string NAMES_EQUATED = 'staging_names_equated';
+
+	/**
 	 * Index loaded under the current lease.
 	 *
 	 * @var IndexSet|null
@@ -727,6 +733,7 @@ final class RestoreRun {
 		$path = Files::destination( $this->state, $relative );
 		if ( null === $this->state->creating ) {
 			if ( Files::exists( $path ) ) {
+				$this->equated( $path, $relative );
 				throw new FormatException( 'An unexpected entry exists at a restore destination.' );
 			}
 			$this->state->creating = $relative;
@@ -756,6 +763,7 @@ final class RestoreRun {
 		$cursor = $this->state->file;
 		if ( null === $cursor ) {
 			if ( Files::exists( $path ) ) {
+				$this->equated( $path, $relative );
 				throw new FormatException( 'An unexpected entry exists at a restore file destination.' );
 			}
 			$cursor            = [
@@ -825,6 +833,30 @@ final class RestoreRun {
 			++$this->state->files;
 			++$this->state->stack[ $depth ]['next'];
 		}
+	}
+
+	/**
+	 * Stops the restore when the entry that a destination finds before the run created it is
+	 * another entry of its folder, one that the run restored under a name that the file system
+	 * takes for this one, as casefolding and Unicode normalization do. Names that the snapshot
+	 * keeps apart are never compared in PHP: only the file system knows its rule, and its
+	 * folder lists that entry under its own name (Files::alias()).
+	 *
+	 * @param string $path     Destination that exists.
+	 * @param string $relative Raw relative destination.
+	 * @throws StorageFailed With the code NAMES_EQUATED if the file system takes the name for another.
+	 */
+	private function equated( string $path, string $relative ): void {
+		$other = Files::alias( $path );
+		if ( null === $other ) {
+			return;
+		}
+		$slash = strrpos( $relative, '/' );
+		$other = '/' . ( false === $slash ? '' : substr( $relative, 0, $slash + 1 ) ) . $other;
+		StorageFailed::raise(
+			'The file system of the staging directory takes the snapshot paths "' . GoQuote::quote( $other, GoQuote::OUTSIDE_ASCII ) . '" and "' . GoQuote::quote( '/' . $relative, GoQuote::OUTSIDE_ASCII ) . '" for one name.',
+			[ 'code' => self::NAMES_EQUATED ]
+		);
 	}
 
 	/**

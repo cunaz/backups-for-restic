@@ -324,6 +324,42 @@ final class Files {
 	}
 
 	/**
+	 * Finds the name under which a folder lists the entry that the file system finds at a path
+	 * whose own name the folder does not list: a file system that takes several spellings for
+	 * one name answers there for another entry, which has the same device and inode. A folder
+	 * that lists the name itself has no such entry, also where a hard link of it has another
+	 * name, so the folder is read to its end.
+	 *
+	 * @param string $path Existing path whose parents the caller verified.
+	 * @return string|null The other entry's name, or null where the folder lists the name itself,
+	 *                     or no entry is the one found.
+	 */
+	public static function alias( string $path ): ?string {
+		clearstatcache( true );
+		$slash  = (int) strrpos( $path, '/' );
+		$folder = substr( $path, 0, $slash );
+		$name   = substr( $path, $slash + 1 );
+		$wanted = @lstat( $path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- An entry that went is answered by the return value.
+		$handle = false === $wanted ? false : @opendir( $folder ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- A folder that cannot be read is answered by the return value.
+		if ( false === $handle ) {
+			return null;
+		}
+		$found = null;
+		try {
+			for ( $entry = readdir( $handle ); false !== $entry; $entry = readdir( $handle ) ) {
+				if ( $entry === $name ) {
+					return null;
+				}
+				$stat  = null === $found ? @lstat( $folder . '/' . $entry ) : false; // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- An entry that went is not the one found.
+				$found = false !== $stat && $stat['dev'] === $wanted['dev'] && $stat['ino'] === $wanted['ino'] ? $entry : $found;
+			}
+		} finally {
+			closedir( $handle );
+		}
+		return $found;
+	}
+
+	/**
 	 * Reads the entry itself; symbolic links are never dereferenced.
 	 *
 	 * @param string $path Path.
