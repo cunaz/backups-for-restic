@@ -63,6 +63,8 @@ final class ExcludePatternTest extends TestCase {
 		yield 'closing bracket first after the exclamation mark' => [ '[!]a]', '/]', false ];
 		yield 'closing bracket first after the exclamation mark, another byte' => [ '[!]a]', '/b', true ];
 		yield 'hyphen last' => [ '[a-]', '/-', true ];
+		yield 'hyphen first' => [ '[-a]', '/-', true ];
+		yield 'hyphen first, another byte' => [ '[-a]', '/b', false ];
 		yield 'range backwards holds nothing' => [ '[z-a]', '/m', false ];
 		yield 'range backwards, negated, holds everything' => [ '[!z-a]', '/m', true ];
 		yield 'escaped closing bracket' => [ '[\\]]', '/]', true ];

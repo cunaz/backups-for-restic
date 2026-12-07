@@ -665,14 +665,16 @@ text of the settings page says it in short.
   `uploads/tmp` and `uploads/2024/05/tmp`.
 - Each other name is compared with one name of the path, character by character: `*` stands
   for any characters, `?` for one, `[abc]` or `[a-z]` for one of these, and `[!abc]` or
-  `[^abc]` for one that is none of them. `\` takes the next character as it is, so `\*`
-  matches a `*`; a `[` that no `]` closes stands for itself. There are no classes such as
-  `[[:digit:]]`: write `[0-9]`. No character of a name is a `/`, so `*` and `?` never cross
-  one, and a `/` between brackets ends the name as anywhere else. A leading dot is a
-  character like any other. Names are read as UTF-8, and a byte that is no part of a UTF-8
-  character counts as one character, so that `*` matches every name. The comparison is the
-  plugin's own and the same on every server; `fnmatch()`, which compared whole paths before
-  2026-12-07, answers differently with the C library and the locale.
+  `[^abc]` for one that is none of them. Between brackets, a `]` right after `[`, `[!` or
+  `[^` and a `-` first or last stand for themselves, and a range backwards, such as `z-a`,
+  holds nothing. `\` takes the next character as it is, so `\*` matches a `*`; a `[` that no
+  `]` closes stands for itself. There are no classes such as `[[:digit:]]`: write `[0-9]`.
+  No character of a name is a `/`, so `*` and `?` never cross one, and a `/` between
+  brackets ends the name as anywhere else. A leading dot is a character like any other.
+  Names are read as UTF-8, and a byte that is no part of a UTF-8 character counts as one
+  character, so that `*` matches every name. The comparison is the plugin's own and the same
+  on every server; `fnmatch()`, which compared whole paths before 2026-12-07, answers
+  differently with the C library and the locale.
 - The empty pattern matches nothing.
 - The walk compares the patterns with the files and folders that it finds in the roots, never
   with a root that lies inside no other root, nor with a folder above one: `html` leaves out
@@ -716,7 +718,8 @@ differences are deliberate:
   the pattern.
 - `[!abc]` is one character that is none of `a`, `b`, `c`, as in shell patterns. restic takes
   only `[^abc]` so; `[!abc]` is one of `!`, `a`, `b`, `c` there.
-- A `[` that no `]` closes, and a `\` at the end of a name, stand for themselves; restic
+- A `[` that no `]` closes and a `\` at the end of a name stand for themselves, and so do a
+  `]` right after the opening `[` or `[^` and a `-` first or last between brackets; restic
   refuses such a pattern.
 - A byte that is no part of a UTF-8 character is a character of its own everywhere; restic
   takes it for the replacement character U+FFFD between brackets.
