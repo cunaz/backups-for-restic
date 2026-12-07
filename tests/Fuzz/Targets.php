@@ -29,6 +29,7 @@ use BackupsForRestic\Engine\Restore\Selection;
 use BackupsForRestic\Engine\Snapshot\Manifest;
 use BackupsForRestic\Engine\Snapshot\Path;
 use BackupsForRestic\Format\BlobType;
+use BackupsForRestic\Format\Compression;
 use BackupsForRestic\Format\Config;
 use BackupsForRestic\Format\Id;
 use BackupsForRestic\Format\KeyFile;
@@ -38,9 +39,11 @@ use BackupsForRestic\Format\Pack\PackWriter;
 use BackupsForRestic\Format\Snapshot;
 use BackupsForRestic\Format\Tree\TreeCodec;
 use BackupsForRestic\Format\Unpacked;
+use BackupsForRestic\Format\ZstdFrame;
 use BackupsForRestic\Support\GoJson;
 use BackupsForRestic\Support\GoQuote;
 use BackupsForRestic\Support\Rfc3339;
+use BackupsForRestic\Tests\Support\BuiltFrame;
 use BackupsForRestic\Tests\Support\Vectors;
 use BackupsForRestic\Tests\Support\WholeIndexDecoder;
 use BackupsForRestic\Tests\Support\WordPressRoles;
@@ -206,6 +209,28 @@ final class Targets {
 				static function ( string $input ): void {
 					Unpacked::decode( $input, 1 );
 					Unpacked::decode( $input, 2 );
+				}
+			),
+			'zstd-frame'         => static fn (): Target => new Target(
+				self::zstd_frames(),
+				false,
+				static function ( string $input ): void {
+					// As Compression::decompress() walks the frames of an object, without decoding them.
+					$length = strlen( $input );
+					$start  = 0;
+					$output = 0;
+					do {
+						$capacity = Compression::MAX_DECOMPRESSED_SIZE - $output;
+						$frame    = ZstdFrame::read( $input, $start, $capacity );
+						if ( $frame->end <= $start || $frame->end > $length ) {
+							throw new \LogicException( 'A frame must end after its start and inside the input.' );
+						}
+						if ( $frame->bound > $capacity || $frame->window > Compression::MAX_DECOMPRESSED_SIZE || ( null !== $frame->size && $frame->bound > $frame->size ) ) {
+							throw new \LogicException( 'A frame must be bounded by the capacity left, by the size it declares and by a window of 128 MiB.' );
+						}
+						$output += $frame->bound;
+						$start   = $frame->end;
+					} while ( $start < $length );
 				}
 			),
 			'pack-header'        => static fn (): Target => new Target(
@@ -390,6 +415,32 @@ final class Targets {
 			}
 		}
 		return $seeds;
+	}
+
+	/**
+	 * zstd streams: the frames that restic 0.20.0 wrote at --compression max, and frames built for
+	 * the edges of RFC 8878 that restic does not write (BuiltFrame): many small compressed blocks
+	 * with and without a declared size, in a single segment, a last frame whose window is larger
+	 * than what the first leaves of 128 MiB, a window of 128 MiB and of the next size beyond, and
+	 * a skippable frame before a frame.
+	 *
+	 * @return list<string> Seeds.
+	 */
+	private static function zstd_frames(): array {
+		$files = glob( Vectors::fixtures() . '/restic-0.20.0-zstd-max/*.zst' );
+		$seeds = array_map( static fn ( string $file ): string => (string) file_get_contents( $file ), false === $files ? [] : $files );
+		$first = BuiltFrame::header( 1048576, BuiltFrame::WINDOW_512_KIB ) . str_repeat( BuiltFrame::rle( 'x', 131072, false ), 7 ) . BuiltFrame::rle( 'x', 131072, true );
+		$books = BuiltFrame::raw( 'books', true );
+		return [
+			...$seeds,
+			BuiltFrame::small_blocks( 4400000, 4000, true, BuiltFrame::WINDOW_512_KIB ),
+			BuiltFrame::small_blocks( 4400000, 4000, true, null ),
+			BuiltFrame::small_blocks( 1024 * 4000, 4000, false, BuiltFrame::WINDOW_512_KIB ),
+			$first . BuiltFrame::header( 5, BuiltFrame::WINDOW_128_MIB ) . $books,
+			$first . BuiltFrame::header( null, BuiltFrame::WINDOW_128_MIB ) . $books,
+			BuiltFrame::header( 5, BuiltFrame::WINDOW_128_MIB + 1 ) . $books,
+			"\x50\x2a\x4d\x18" . pack( 'V', 3 ) . 'pad' . BuiltFrame::header( 5, null ) . $books,
+		];
 	}
 
 	/**
