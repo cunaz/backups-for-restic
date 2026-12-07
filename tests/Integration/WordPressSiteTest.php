@@ -488,7 +488,8 @@ final class WordPressSiteTest extends TestCase {
 		self::assertSame( 'good', self::check_health()[0], 'The check that ran before is back.' );
 
 		// The command line: a check that found no errors ends with the warning, one with damage
-		// warns before its error.
+		// warns before its error. The lines are the command's own: on PHP 8.5 and later, WP-CLI's
+		// code prints deprecations around them (TestSite::answer_lines()).
 		$report              = static fn ( array $result ): array => TestSite::wp(
 			[
 				'eval',
@@ -505,17 +506,17 @@ final class WordPressSiteTest extends TestCase {
 		];
 		[ $status, $output ] = $report( [ 'errors' => 0 ] + $read );
 		self::assertSame( 0, $status, $output );
-		self::assertSame( 'Warning: The check found no errors in the data it could verify. 2 of the packs that the check downloaded could not be verified in the memory that PHP had left. 3002 blobs were not opened and may still be damaged. ' . $ways . ' 10 packs read, 500 blobs verified, 2 warnings.', trim( $output ) );
+		self::assertSame( [ 'Warning: The check found no errors in the data it could verify. 2 of the packs that the check downloaded could not be verified in the memory that PHP had left. 3002 blobs were not opened and may still be damaged. ' . $ways . ' 10 packs read, 500 blobs verified, 2 warnings.' ], TestSite::answer_lines( $output ) );
 		[ $status, $output ] = $report( [ 'errors' => 1 ] + $read );
 		self::assertSame( 1, $status, $output );
-		self::assertSame( [ 'Warning: 2 of the packs that the check downloaded could not be verified in the memory that PHP had left. 3002 blobs were not opened and may still be damaged. ' . $ways, 'Error: The check found 1 errors. 10 packs read, 500 blobs verified, 2 warnings.' ], explode( "\n", trim( $output ) ) );
+		self::assertSame( [ 'Warning: 2 of the packs that the check downloaded could not be verified in the memory that PHP had left. 3002 blobs were not opened and may still be damaged. ' . $ways, 'Error: The check found 1 errors. 10 packs read, 500 blobs verified, 2 warnings.' ], TestSite::answer_lines( $output ) );
 		[ $status, $output ] = $report(
 			[
 				'errors'                  => 0,
 				'packs_unverified_memory' => 0,
 			] + $read
 		);
-		self::assertSame( [ 0, 'Success: The check found no errors. 10 packs read, 500 blobs verified, 2 warnings.' ], [ $status, trim( $output ) ] );
+		self::assertSame( [ 0, [ 'Success: The check found no errors. 10 packs read, 500 blobs verified, 2 warnings.' ] ], [ $status, TestSite::answer_lines( $output ) ] );
 
 		$mail = TestSite::php(
 			'
