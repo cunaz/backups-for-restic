@@ -14,11 +14,13 @@ use BackupsForRestic\Engine\Forget\ForgetRun;
 use BackupsForRestic\Engine\Forget\RetentionPolicy;
 use BackupsForRestic\Engine\Identity;
 use BackupsForRestic\Engine\Locking;
+use BackupsForRestic\Engine\MemoryBudget;
 use BackupsForRestic\Engine\Repository;
 use BackupsForRestic\Engine\Snapshot\Manifest;
 use BackupsForRestic\Engine\Snapshot\Reader;
 use BackupsForRestic\Exception\BackendException;
 use BackupsForRestic\Exception\FormatException;
+use BackupsForRestic\Exception\IndexTooLarge;
 use BackupsForRestic\Exception\InvalidArgument;
 use BackupsForRestic\Exception\LockConflict;
 use BackupsForRestic\Exception\NotFound;
@@ -560,6 +562,40 @@ final class SnapshotBrowserTest extends TestCase {
 		} finally {
 			$locking->release( $held );
 		}
+	}
+
+	/**
+	 * A folder whose listing has entries that do not fit into the memory PHP has left is refused
+	 * before they are decoded, as a job's are (threat T-19), and the refusal names the listing,
+	 * which the request's answer shows: here the index and the listing fit, and the listing's
+	 * entry with a list of a million numbers would have taken about 90 MB once decoded.
+	 */
+	public function test_a_folder_whose_listing_does_not_fit_is_refused_with_the_listing(): void {
+		$wide = $this->store->save( BlobType::Tree, '{"nodes":[{"name":"a","type":"file","x":[' . implode( ',', array_fill( 0, 1000000, '0' ) ) . ']}]}' );
+		$id   = $this->snapshot( $this->tree( [ new Node( 'wide', NodeType::Dir, FileMode::DIR | 0755, subtree: $wide ) ] ) );
+		// The room that an index needs beside a backup with the smallest packs, and the listing's download and opening.
+		$entry = $this->repository->load_index()->find( $wide, BlobType::Tree )?->entry;
+		self::assertNotNull( $entry );
+		$room = MemoryBudget::WORKING_BYTES + MemoryBudget::PACK_COPIES * MemoryBudget::SMALLEST_PACK + MemoryBudget::loaded_blob( $entry );
+		$this->repository->limit_memory( new MemoryBudget( memory_get_usage( true ) + MemoryBudget::MARGIN + $room ) );
+		try {
+			$this->browser()->directory( $id, '/wide' );
+			self::fail( 'The listing does not fit.' );
+		} catch ( PluginException $refused ) {
+			self::assertSame( [ 'tree_memory', 502 ], SnapshotBrowser::failure( $refused ) );
+			self::assertSame( $wide->hex(), SnapshotBrowser::listing( $refused ) );
+			self::assertSame( 'parsing', $refused->context()['moment'] ?? null, 'The listing was downloaded and opened.' );
+		} finally {
+			$this->repository->limit_memory( null );
+		}
+	}
+
+	public function test_only_a_listing_that_did_not_fit_is_named(): void {
+		$tree = [ 'tree' => Id::of( 'a tree' )->hex() ];
+		self::assertSame( $tree['tree'], SnapshotBrowser::listing( new IndexTooLarge( 'no room', [ 'code' => 'tree_memory' ] + $tree ) ) );
+		self::assertSame( '', SnapshotBrowser::listing( new IndexTooLarge( 'no room', [ 'code' => 'tree_memory' ] ) ) );
+		self::assertSame( '', SnapshotBrowser::listing( new IndexTooLarge( 'no room', [ 'code' => 'restore_blob_memory' ] + $tree ) ) );
+		self::assertSame( '', SnapshotBrowser::listing( new FormatException( 'broken', $tree ) ) );
 	}
 
 	public function test_other_errors_keep_their_code_and_are_answers_of_the_repository(): void {

@@ -104,6 +104,25 @@ final class JobMessagesTest extends TestCase {
 	}
 
 	/**
+	 * A request has no log: one that a folder listing did not fit into PHP's memory for names the
+	 * listing in its message, and its text points to no log, as a job's does.
+	 */
+	#[RunInSeparateProcess]
+	public function test_a_request_names_the_folder_listing_that_did_not_fit(): void {
+		self::assertStringContainsString( 'The log names the listing by its ID.', self::text( 'tree_memory' ) );
+		$tree  = str_repeat( '0a', 32 );
+		$named = Messages::snapshot_error( 'tree_memory', $tree );
+		self::assertStringContainsString( 'the listing ' . $tree . '.', $named['message'] );
+		$unnamed = Messages::snapshot_error( 'tree_memory' );
+		self::assertStringNotContainsString( $tree, $unnamed['message'] );
+		foreach ( [ $named, $unnamed ] as $texts ) {
+			self::assertStringNotContainsStringIgnoringCase( 'log', $texts['message'] . ' ' . $texts['hint'] );
+			self::assertStringContainsString( 'WP_MAX_MEMORY_LIMIT', $texts['hint'] );
+		}
+		self::assertSame( Messages::snapshot_error( 'repository_damaged' ), Messages::snapshot_error( 'repository_damaged', $tree ), 'Other codes name no listing.' );
+	}
+
+	/**
 	 * The codes that each kind of job can end with, by what its steps can raise: the table of
 	 * the codes against the kinds of jobs. A file preview, apply and undo end with codes of
 	 * their context or their own (JobError::FILE_JOB_CODES), never with a code of a class; a

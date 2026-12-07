@@ -17,6 +17,7 @@ use BackupsForRestic\Engine\Locking;
 use BackupsForRestic\Engine\Repository;
 use BackupsForRestic\Engine\TreeCache;
 use BackupsForRestic\Exception\FormatException;
+use BackupsForRestic\Exception\IndexTooLarge;
 use BackupsForRestic\Exception\InvalidArgument;
 use BackupsForRestic\Exception\LockConflict;
 use BackupsForRestic\Exception\ManifestNotLocated;
@@ -328,10 +329,13 @@ final class Reader {
 
 	/**
 	 * Loads a verified tree and validates path components before exposing them to a browser.
+	 * With the repository's budget, its nodes are decoded only where they fit, as a job's are
+	 * (Repository::tree_guard()).
 	 *
 	 * @param Id $id Tree ID.
 	 * @return list<Node> Entries.
 	 * @throws FormatException If a name cannot be used as a snapshot path component.
+	 * @throws IndexTooLarge With the code tree_memory, if the tree or one of its nodes does not fit into the memory left.
 	 */
 	private function tree( Id $id ): array {
 		$this->keep_lock?->__invoke();
@@ -339,7 +343,7 @@ final class Reader {
 		$cached  = null !== $plain;
 		$plain ??= $this->repository->load_blob( $this->index(), BlobType::Tree, $id );
 		$this->keep_lock?->__invoke();
-		$nodes = TreeCodec::decode( $plain );
+		$nodes = TreeCodec::decode( $plain, $this->repository->tree_guard( $id ) );
 		foreach ( $nodes as $node ) {
 			if ( '' === $node->name || '.' === $node->name || '..' === $node->name || str_contains( $node->name, '/' ) || str_contains( $node->name, "\0" ) ) {
 				throw new FormatException( 'A snapshot tree contains an invalid path component.' );

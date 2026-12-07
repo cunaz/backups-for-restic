@@ -732,13 +732,15 @@ final class Messages {
 	/**
 	 * Message and hint for a code of a request: of a read of snapshots (Restore\SnapshotBrowser),
 	 * and of every other REST answer that has no text of its own. A locked or unreachable
-	 * repository says what to do about the request, which nothing tries again; every other
-	 * code is a job error.
+	 * repository says what to do about the request, which nothing tries again; a folder listing
+	 * that does not fit into PHP's memory is named in the message, as a request has no log;
+	 * every other code is a job error.
 	 *
 	 * @param string $code Error code.
+	 * @param string $tree ID of the folder listing that did not fit (tree_memory), or ''.
 	 * @return array{message: string, hint: string} Texts.
 	 */
-	public static function snapshot_error( string $code ): array {
+	public static function snapshot_error( string $code, string $tree = '' ): array {
 		return match ( $code ) {
 			'invalid_snapshot_id'     => [
 				'message' => __( 'This is not a snapshot ID.', 'backups-for-restic' ),
@@ -768,6 +770,13 @@ final class Messages {
 			'repository_unreachable'  => [
 				'message' => __( 'The repository server could not be reached.', 'backups-for-restic' ),
 				'hint'    => __( 'Check the URL and whether your host allows outgoing HTTPS connections to the server and its port, then try again.', 'backups-for-restic' ),
+			],
+			'tree_memory'             => [
+				'message' => '' === $tree
+					? __( 'PHP has too little memory left to read the listing of a folder on this path.', 'backups-for-restic' )
+					/* translators: %s: ID of a folder listing in the repository, 64 hexadecimal digits. */
+					: sprintf( __( 'PHP has too little memory left to read the listing of a folder on this path, the listing %s.', 'backups-for-restic' ), $tree ),
+				'hint'    => __( 'A folder\'s listing is read whole. Its entries take about 1.5 KiB of PHP\'s memory each, and downloading and decrypting the listing takes about three times its size for a moment, so a folder of 50,000 files needs about 80 MiB. WordPress, the other plugins and the repository index share PHP\'s memory limit. Raise the memory limit for WordPress (WP_MAX_MEMORY_LIMIT) or ask your host to increase memory_limit, then try again. You can also use restic on another computer.', 'backups-for-restic' ),
 			],
 			default                   => self::job_error( $code ),
 		};
