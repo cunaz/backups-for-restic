@@ -509,6 +509,64 @@ final class FileMaintenanceTest extends TestCase {
 		}
 	}
 
+	/**
+	 * What happens to the public marker between a renewal's look at it and its renewal of the
+	 * private name, at the first reading of the renewal's clock, and what the renewal answers:
+	 * true, false, or a refusal.
+	 *
+	 * @return array<string, array{string, bool|null}>
+	 */
+	public static function after_the_look(): array {
+		return [
+			'nothing'             => [ 'nothing', true ],
+			'removed'             => [ 'removed', false ],
+			'replaced by another' => [ 'replaced', null ],
+			'changed in place'    => [ 'edited', null ],
+		];
+	}
+
+	#[DataProvider( 'after_the_look' )]
+	public function test_a_renewal_looks_again_after_it_and_holds_only_where_the_marker_is_still_the_jobs( string $change, ?bool $holds ): void {
+		$root = TempDir::create( 'maintenance' );
+		try {
+			$dir    = $this->enter( $root, '', 60 );
+			$marker = $root . '/.maintenance';
+			self::assertTrue( touch( $marker, time() - 30 ) );
+			$changes = new \ArrayObject( [ 'readings' => 0 ] );
+			// The clock reads first right after the look at the marker, before the renewal.
+			$clock   = static function () use ( $changes, $change, $marker ): int {
+				$changes['readings'] = $changes['readings'] + 1;
+				if ( 1 === $changes['readings'] ) {
+					match ( $change ) {
+						'nothing'  => true,
+						'removed'  => unlink( $marker ),
+						'replaced' => unlink( $marker ) && false !== file_put_contents( $marker, '<?php $upgrading = time();' ),
+						'edited'   => false !== file_put_contents( $marker, '<?php $upgrading = 0;' ),
+					};
+				}
+				return time();
+			};
+			$service = new FileMaintenance( $root, clock: $clock );
+			try {
+				$renewed = $service->renews( self::ID, $dir, 60 );
+				self::assertNotNull( $holds, 'A marker in place of the job\'s was renewed for it.' );
+				self::assertSame( $holds, $renewed );
+			} catch ( StorageFailed $refused ) {
+				self::assertNull( $holds, $refused->getMessage() );
+				self::assertSame( 'maintenance_failed', $refused->context()['code'] ?? null );
+				self::assertSame( 'The active WordPress maintenance marker has changed.', $refused->getMessage() );
+			}
+			clearstatcache( true );
+			self::assertGreaterThanOrEqual( time() - 1, filemtime( $dir . '/maintenance.php' ), 'The private name was renewed.' );
+			if ( 'removed' === $change ) {
+				self::assertFileDoesNotExist( $marker );
+				self::assertFalse( $service->holds( self::ID, $dir, 60 ) );
+			}
+		} finally {
+			TempDir::remove( $root );
+		}
+	}
+
 	public function test_marker_remains_the_same_inode_between_ticks_and_expires_after_interruption(): void {
 		$root = TempDir::create( 'maintenance' );
 		try {

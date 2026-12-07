@@ -135,9 +135,17 @@ final readonly class FileMaintenance {
 	 * read first. Where the process was held up between the look and the renewal for longer than
 	 * the expiry, the marker lapsed meanwhile and requests may have booted with every plugin: the
 	 * renewal that came too late shows in the same call, and no later look can mistake the renewed
-	 * marker for one that held. A marker that has lapsed already is not renewed. Where the call
-	 * answers true, the marker held the site from its last renewal until this one, and from the
-	 * entry on where each renewal since was made by this call.
+	 * marker for one that held. A marker that has lapsed already is not renewed. The renewal
+	 * touches the private name, which renews the public marker only while that is the same file:
+	 * where the marker went between the look and the renewal, the call looks again after it and
+	 * answers false, and where another marker took its place or it was changed in place, it
+	 * raises, as the first look does. Until 2026-12-07 it answered true there. No look closes
+	 * what follows the last one: a marker removed right after it leaves the site up while the
+	 * caller goes on as in maintenance, until its next renewal looks; under the write barrier
+	 * right before the RENAME of a database exchange, a request that boots then waits for the
+	 * barrier and reads the generation that the RENAME brings live (TableExchange::run()). Where
+	 * the call answers true, the marker held the site from its last renewal until this one, and
+	 * from the entry on where each renewal since was made by this call.
 	 *
 	 * @param string $id Job ID.
 	 * @param string $directory Private job directory.
@@ -154,7 +162,7 @@ final readonly class FileMaintenance {
 		if ( ! touch( $directory . '/maintenance.php' ) ) {
 			StorageFailed::raise( 'The maintenance marker could not be renewed.', [ 'code' => 'maintenance_failed' ] );
 		}
-		return ( $this->clock )() - $renewed < $window;
+		return null !== $this->renewed( $id, $directory ) && ( $this->clock )() - $renewed < $window;
 	}
 
 	/**
