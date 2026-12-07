@@ -103,8 +103,10 @@ enum JobType: string {
 	 * kit is acknowledged (docs/03-security-and-threat-model.md §13): a backup that nobody can
 	 * restore once the site is lost protects nothing. Unlocking is a step of the setup itself.
 	 * A restore reads a repository that the setup connected, so it waits for the setup too.
-	 * No job starts, unlocking included, while a wp-config.php constant fails the checks of its
-	 * setting (Settings::$invalid_constants).
+	 * None of them starts, unlocking included, while a wp-config.php constant fails the checks of
+	 * its setting (Settings::$invalid_constants). The jobs of a live change (file preview, apply,
+	 * undo, database apply and undo) are created by their reviews, which do not ask: they work on
+	 * what a restore staged on this site and need neither setting (docs/02-architecture.md §11).
 	 *
 	 * @param Settings $settings Settings.
 	 * @return string|null Error code constant_invalid, setup_incomplete, configuration or retention_external; null if the job may start.

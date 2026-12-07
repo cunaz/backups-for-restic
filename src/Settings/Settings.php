@@ -21,10 +21,10 @@ defined( 'ABSPATH' ) || exit;
  * A wp-config.php constant of Schema::CONSTANTS sets its field and wins over the stored value.
  * It passes the field's own checks, as a value saved on the settings page does. One that fails
  * them still wins: the field keeps its default, which is empty, never the stored value, and the
- * constant is listed in $invalid_constants. Jobs, the repository's access and the recovery kit
- * then refuse with the code constant_invalid, and the Environment tab shows it (Doctor), so
- * that the plugin never runs with part of its connection taken from the constant and part from
- * somewhere else.
+ * constant is listed in $invalid_constants. The jobs that need the repository, its access and
+ * the recovery kit then refuse with the code constant_invalid, and the Environment tab shows it
+ * (Doctor), so that the plugin never runs with part of its connection taken from the constant
+ * and part from somewhere else.
  */
 final readonly class Settings {
 

@@ -1113,8 +1113,16 @@ constant's value wins. Read-only fields in the UI are planned for Milestone 3.
   not trimmed, on the settings page neither. A scalar value is taken as its text; an empty
   text and null count as not defined.
 - Such a constant that fails a check still wins over the stored value. The setting stays
-  empty, the constant is listed in `Settings::$invalid_constants`, and every job, the access
-  to the repository and the recovery kit refuse with `constant_invalid` (§14). The
+  empty, the constant is listed in `Settings::$invalid_constants`, and every job that needs
+  the repository, the access to the repository and the recovery kit refuse with
+  `constant_invalid` (§14): a backup, forget, prune, check, restore to staging or unlock that
+  an administrator or the command line starts (`JobType::refusal()`), the connect of the
+  setup, before it stores the entered password or creates its unlock job
+  (`Setup::connect()`), and a scheduled job at the repository's access. The preview, the
+  apply and the undo of live file and database changes are not refused. Their reviews create
+  them, they work on what a restore staged on this site and read neither setting, and an
+  undo has to stay possible where the applied files brought a `wp-config.php` with such a
+  constant. The
   Environment tab shows the critical check `constants`, which names the constant and what is
   wrong with it, never its value; as every critical check, it also keeps the setup from being
   completed. Before 2026-12-07 the constant's value was taken as it was, and a value that is
@@ -1695,7 +1703,7 @@ translated message and a hint. The codes:
 | `database_restore_notes` | an import cannot make notes count as warnings: the server reports neither `sql_notes` nor `note_verbosity`, or an unexpected value, or `sql_notes` does not read back as on once the restore has switched it on; found before a rehearsal records its binding, and by each `Session` that has the dump's manifest: an import tick, the rehearsal's report and the plan of an exchange. A `Session` without one, for a cleanup, a review, an exchange, an undo or an expiry, does not refuse for notes; a failure of the server or of the connection while the notes are set keeps its own code ([ADR 0043](adr/0043-atomic-mysql-database-exchange.md), "Session settings") |
 | `configuration` | something a job or a request needs is not configured: no repository address, no repository password, no cached key for a request, or a stored retention policy without `keep-within` or below the floor (`Schema::retention_floor()`): a forget job that finds one fails with this code and deletes nothing. It is also the code of an `InvalidArgument` without a code of its own, such as a restore whose stored request is not valid or whose snapshot lacks the site manifest that a restore for a new installation needs |
 | `key_missing` | the repository key that the job's unlocking step stored is gone when a later step of a backup, forget, prune, check or restore needs it: the plugin discards it when the stored secrets do not decrypt, when it no longer opens the repository, and when another repository address is saved. Before 2026-11-26 such a job ended with `configuration`, "The backup is not configured completely" |
-| `constant_invalid` | a constant in `wp-config.php` that sets a setting fails the checks of that setting (§11). `JobType::refusal()` gives it for every kind of job, unlocking included, before `setup_incomplete`; the access to the repository and the recovery kit raise it as well, so a job that runs when the constant changes ends with it |
+| `constant_invalid` | a constant in `wp-config.php` that sets a setting fails the checks of that setting (§11). `JobType::refusal()`, which the job routes and the command line ask before they create a backup, forget, prune, check, restore or unlock job, gives it before `setup_incomplete`, and `Setup::connect()` raises it before it stores anything; the access to the repository and the recovery kit raise it as well, so a job that reaches the repository when the constant changes ends with it. The jobs of a live change (file preview, apply, undo, database apply and undo), which their reviews create and which need neither setting, are not refused |
 | `setup_incomplete` | a backup, forget, prune, check or restore was asked for before the setup is completed, that is, before the recovery kit is acknowledged. It comes from `JobType::refusal()`, not from an exception: the job is not created. A restore whose preflight finds the setup incomplete ends with it as well (before 2026-11-26 with `configuration`) |
 | `job_conflict` | another job is active |
 | `no_snapshots`, `retention_external` | prune found no snapshots; forget or prune asked for in retention mode `external` |

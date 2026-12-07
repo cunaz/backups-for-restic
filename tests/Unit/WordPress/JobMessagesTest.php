@@ -389,7 +389,7 @@ final class JobMessagesTest extends TestCase {
 		$job = self::text( 'constant_invalid' );
 		self::assertStringContainsString( 'A constant in wp-config.php is not valid.', $job );
 		self::assertStringContainsString( 'The Environment tab names it and says what is wrong with it.', $job );
-		self::assertStringContainsString( 'Until then no job starts and the recovery kit is not shown', $job );
+		self::assertStringContainsString( 'Until then no job that needs the repository starts and the recovery kit is not shown', $job );
 
 		$invalid = Messages::check(
 			new Check(
@@ -403,7 +403,7 @@ final class JobMessagesTest extends TestCase {
 			)
 		);
 		self::assertSame( 'A constant in wp-config.php is not valid', $invalid['label'] );
-		self::assertSame( 'BACKUPS_FOR_RESTIC_REPOSITORY_URL holds a line break, another control character or bytes that are not UTF-8. BACKUPS_FOR_RESTIC_REST_USERNAME is longer than the setting allows. Correct or remove it in wp-config.php. Until then no job starts and the recovery kit is not shown, as the plugin takes the setting neither from the constant nor from the settings page.', $invalid['description'] );
+		self::assertSame( 'BACKUPS_FOR_RESTIC_REPOSITORY_URL holds a line break, another control character or bytes that are not UTF-8. BACKUPS_FOR_RESTIC_REST_USERNAME is longer than the setting allows. Correct or remove it in wp-config.php. Until then no job that needs the repository starts and the recovery kit is not shown, as the plugin takes the setting neither from the constant nor from the settings page.', $invalid['description'] );
 
 		$sentences = [
 			'not_text'  => 'BACKUPS_FOR_RESTIC_REST_USERNAME is not a text.',

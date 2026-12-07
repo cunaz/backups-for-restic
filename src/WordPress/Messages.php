@@ -547,7 +547,7 @@ final class Messages {
 			],
 			'constant_invalid'               => [
 				'message' => __( 'A constant in wp-config.php is not valid.', 'backups-for-restic' ),
-				'hint'    => __( 'The Environment tab names it and says what is wrong with it. Correct or remove it in wp-config.php. Until then no job starts and the recovery kit is not shown, as the plugin takes the setting neither from the constant nor from the settings page.', 'backups-for-restic' ),
+				'hint'    => __( 'The Environment tab names it and says what is wrong with it. Correct or remove it in wp-config.php. Until then no job that needs the repository starts and the recovery kit is not shown, as the plugin takes the setting neither from the constant nor from the settings page.', 'backups-for-restic' ),
 			],
 			'setup_incomplete'               => [
 				'message' => __( 'The setup is not finished yet.', 'backups-for-restic' ),
@@ -840,7 +840,7 @@ final class Messages {
 			'constants/invalid'                          => self::pair(
 				__( 'A constant in wp-config.php is not valid', 'backups-for-restic' ),
 				/* translators: %s: one or more sentences such as "BACKUPS_FOR_RESTIC_REPOSITORY_URL is too long." */
-				sprintf( __( '%s Correct or remove it in wp-config.php. Until then no job starts and the recovery kit is not shown, as the plugin takes the setting neither from the constant nor from the settings page.', 'backups-for-restic' ), self::invalid_constants( $check->values ) )
+				sprintf( __( '%s Correct or remove it in wp-config.php. Until then no job that needs the repository starts and the recovery kit is not shown, as the plugin takes the setting neither from the constant nor from the settings page.', 'backups-for-restic' ), self::invalid_constants( $check->values ) )
 			),
 			'constants/valid'                            => self::pair( __( 'The constants in wp-config.php are valid', 'backups-for-restic' ), '' ),
 			'cron/loopback_blocked'                      => self::pair(
