@@ -16,8 +16,10 @@
  * the host: 'disabled' lists the functions that it leaves undefined, 'opcache' says whether it has
  * an opcode cache, 'free' is what its free-space probe reports, 'time' is the second that its
  * clock shows, 'microtime' the time to the microsecond that microtime( true ) shows, and 'random'
- * the bytes that random_bytes() gives for a request of their length. Each path that opcache_invalidate() is asked to forget is appended to its 'steps',
- * where a test's observer of the worker appends the worker's steps.
+ * the bytes that random_bytes() gives for a request of their length. Each path that
+ * opcache_invalidate() is asked to forget is appended to its 'steps', where a test's observer of
+ * the worker appends the worker's steps, and each time that usleep() is asked to sleep to its
+ * 'sleeps'.
  *
  * @package BackupsForRestic\Tests
  */
@@ -93,4 +95,29 @@ function microtime( bool $as_float = false ): string|float {
 function random_bytes( int $length ): string {
 	$chosen = $GLOBALS['backups_for_restic_file_host']['random'] ?? null;
 	return is_string( $chosen ) && strlen( $chosen ) === $length ? $chosen : \random_bytes( $length );
+}
+
+/**
+ * Sleeps as the host's usleep() does, and appends the microseconds asked for to the host's
+ * 'sleeps'. Where the test set the worker's clock to the microsecond, that clock moves on by the
+ * time asked for instead and no time passes; the second that time() shows, where the test set it,
+ * moves on by the seconds that the sleep crossed. A test may set a second that lags behind the
+ * microsecond, as two readings of a clock at the turn of a second can: a sleep of nothing then
+ * leaves both as they were.
+ *
+ * @param int $microseconds Time to sleep.
+ */
+function usleep( int $microseconds ): void {
+	$GLOBALS['backups_for_restic_file_host']['sleeps'][] = $microseconds;
+	$host = $GLOBALS['backups_for_restic_file_host'];
+	if ( ! array_key_exists( 'microtime', $host ) ) {
+		\usleep( $microseconds );
+		return;
+	}
+	$then = (float) $host['microtime'];
+	$now  = $then + $microseconds / 1000000;
+	$GLOBALS['backups_for_restic_file_host']['microtime'] = $now;
+	if ( array_key_exists( 'time', $host ) ) {
+		$GLOBALS['backups_for_restic_file_host']['time'] = (int) $host['time'] + (int) ( floor( $now ) - floor( $then ) );
+	}
 }
