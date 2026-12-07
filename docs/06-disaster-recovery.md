@@ -251,19 +251,42 @@ plugin that stops WordPress from starting stops them as well; skip it with
    import `900-views.sql` again.
 
    Such a dump also ends the comment on the first line of a table's file at a line break in
-   the table's own name, and the client runs the rest of the name as SQL. Before you import
-   a dump written before 2026-12-07, list the table files whose second line is not the first
-   of their session settings:
+   the table's own name, and the client runs the rest of the name as SQL, with your rights
+   on the new server. A name is whatever the one who created the table wrote, so the lines of
+   the file cannot tell where the name ends: a name can hold a line that reads like the
+   file's next one. `manifest.json` in the directory of the files writes every name as a JSON
+   string, which shows each line break. Before you import a dump written before 2026-12-07,
+   let it list the tables whose names hold one, in that directory:
 
    ```bash
-   for file in 010-*.sql; do
-       [ "$(sed -n 2p "$file")" = 'SET NAMES utf8mb4;' ] || echo "$file"
-   done
+   php -r '
+   $manifest = json_decode( (string) file_get_contents( "manifest.json" ), true );
+   if ( ! is_array( $manifest["tables"] ?? null ) ) {
+       fwrite( STDERR, "manifest.json has no list of tables\n" );
+       exit( 1 );
+   }
+   foreach ( $manifest["tables"] as $table ) {
+       $lines = 1 + substr_count( $table["name"], "\n" );
+       if ( $lines > 1 ) {
+           echo $lines, " ", $table["file"], "\n";
+       }
+   }
+   echo count( $manifest["tables"] ), " tables read\n";'
    ```
 
-   In a file that it lists, the lines between the first one and `SET NAMES utf8mb4;` are the
-   rest of the table's name: start each of them with `-- `. Then write the table's name in
-   the `CREATE TABLE` statement as the `DROP TABLE` statement before it writes it.
+   Its last line counts the tables that it read, which is the number of the table files
+   (`ls 010-*.sql | wc -l`): do not import the dump if the two differ or the command fails.
+   Each line before it gives a number and a file. The comment and the rest of the table's
+   name are that many lines at the top of that file, whatever they say. No table of WordPress
+   has such a name: leave the file out if you do not know the table. Otherwise delete these
+   lines, three of them in this example:
+
+   ```bash
+   sed '1,3d' '010-<table>.sql' > table.tmp && mv table.tmp '010-<table>.sql'
+   ```
+
+   Then write the table's name in the `CREATE TABLE` statement as the `DROP TABLE` statement
+   before it writes it.
 
    Every table's file (`010-<table>.sql`) ends with a trailer line
    `-- end table rows=… bytes=…`; a file without it was truncated and that snapshot should
