@@ -240,9 +240,10 @@ Final-head CI remains the merge gate.
     blocks stay counted while the blob is opened: PHP keeps a block that it emptied in a cache
     of its own, counted in its reserved memory, which it does not give back when asked
     (`gc_mem_caches()`) and from which it takes before its limit is checked;
-  - decoding takes the larger of what the decoder requires free (`Format\Compression::requires()`:
-    the copies of the content that the loaded zstd extension holds at once, and the 2 MiB that
-    it keeps free) and what the buffers of the zstd extension that PHP has loaded take
+  - decoding takes the larger of what the decoder requires free (the copies of the content that
+    the loaded zstd extension holds at once, which `Format\Compression::requires()` returns,
+    and the 2 MiB that the decoder keeps free beside them, which `Engine\MemoryBudget` adds to
+    that figure) and what the buffers of the zstd extension that PHP has loaded take
     (`Format\Compression::buffers()`, for the version that `phpversion( 'zstd' )` reports, the one
     place that knows the versions since 2026-12): ext-zstd 0.16 to 0.18 grow a first output buffer
     of 128 KiB to the content and append it to a `smart_str` of whole pages, about twice the
