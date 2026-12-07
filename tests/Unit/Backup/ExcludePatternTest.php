@@ -134,4 +134,15 @@ final class ExcludePatternTest extends TestCase {
 		self::assertTrue( $pattern->matches( '/' . str_repeat( 'a', 200 ) . 'b' ) );
 		self::assertLessThan( 1e9, hrtime( true ) - $started );
 	}
+
+	public function test_a_literal_path_matches_itself_whatever_it_holds(): void {
+		$path    = '/srv/a*b/[x]/c?d\\e/[!y]';
+		$pattern = new ExcludePattern( ExcludePattern::literal( $path ) );
+		self::assertTrue( $pattern->matches( $path ) );
+		self::assertTrue( $pattern->matches( $path . '/below' ) );
+		self::assertFalse( $pattern->matches( '/srv/aXb/[x]/c?d\\e/[!y]' ) );
+		self::assertFalse( $pattern->matches( '/srv/a*b/x/c?d\\e/[!y]' ) );
+		self::assertFalse( $pattern->matches( '/srv/a*b/[x]/cXd\\e/[!y]' ) );
+		self::assertFalse( $pattern->matches( '/srv/a*b/[x]/c?d\\e/z' ) );
+	}
 }

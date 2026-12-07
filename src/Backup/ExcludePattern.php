@@ -107,6 +107,17 @@ final readonly class ExcludePattern {
 	}
 
 	/**
+	 * The pattern that matches one path, and everything below it, whatever characters its
+	 * names hold.
+	 *
+	 * @param string $path Absolute path.
+	 * @return string Pattern.
+	 */
+	public static function literal( string $path ): string {
+		return addcslashes( $path, '\\*?[]' );
+	}
+
+	/**
 	 * Whether the pattern matches a path.
 	 *
 	 * @param string $path Absolute path without empty, "." or ".." names.

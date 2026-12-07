@@ -678,6 +678,10 @@ text of the settings page says it in short.
   with a root that lies inside no other root, nor with a folder above one: `html` leaves out
   nothing of the root `/var/www/html`, and neither does `www`. A pattern of several names may
   still name the folders of a root: `html/index.php` leaves out `/var/www/html/index.php`.
+- The folders left out by default are compared as paths, not as patterns, so that a `[`, `*`,
+  `?` or `\` in the path of `WP_CONTENT_DIR` means itself. One that is a root, or holds one,
+  is backed up. The site manifest lists them among its excludes as patterns that match each
+  folder alone, with such characters escaped.
 
 **Compared with restic's `--exclude`.** restic also cuts a pattern into names at `/` and
 compares each name by itself, with Go's `filepath.Match`: `*` and `?` stay within a name, `?`

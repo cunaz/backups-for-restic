@@ -87,18 +87,28 @@ final class PlanFactory {
 			$this->ensure( $database );
 		}
 
-		$roots    = array_merge( [ $this->site->abspath, $this->site->content_dir, $this->site->uploads_dir ], $this->roots );
-		$roots    = array_values( array_filter( $roots, static fn ( string $root ): bool => '' !== $root && is_dir( $root ) ) );
-		$patterns = array_map( static fn ( string $pattern ): ExcludePattern => new ExcludePattern( $pattern ), $this->exclude_patterns() );
-		$caches   = $this->settings->bool( 'backup.exclude_caches' );
-		$excluded = static function ( string $path, bool $is_dir ) use ( $patterns, $caches ): bool {
+		$roots = array_merge( [ $this->site->abspath, $this->site->content_dir, $this->site->uploads_dir ], $this->roots );
+		$roots = array_values( array_filter( $roots, static fn ( string $root ): bool => '' !== $root && is_dir( $root ) ) );
+		// The walk compares clean paths: a root spelled with "//" or "/./" is walked without them.
+		$clean       = array_map( static fn ( string $root ): string => BackupPlan::normalize( [ $root ] )[0], $roots );
+		$patterns    = array_map( static fn ( string $pattern ): ExcludePattern => new ExcludePattern( $pattern ), $this->exclude_patterns() );
+		$directories = $this->default_exclusions( $clean );
+		$caches      = $this->settings->bool( 'backup.exclude_caches' );
+		$excluded    = static function ( string $path, bool $is_dir ) use ( $directories, $patterns, $caches ): bool {
 			if ( $is_dir && $caches && self::is_cache( $path ) ) {
 				return true;
 			}
-			$names = explode( '/', substr( $path, 1 ) );
-			foreach ( $patterns as $pattern ) {
-				if ( $pattern->matches_names( $names ) ) {
+			foreach ( $directories as $directory ) {
+				if ( $path === $directory || str_starts_with( $path, $directory . '/' ) ) {
 					return true;
+				}
+			}
+			if ( [] !== $patterns ) {
+				$names = explode( '/', substr( $path, 1 ) );
+				foreach ( $patterns as $pattern ) {
+					if ( $pattern->matches_names( $names ) ) {
+						return true;
+					}
 				}
 			}
 			return false;
@@ -136,7 +146,8 @@ final class PlanFactory {
 			return ( null !== $excluded_parent && str_starts_with( $path, $excluded_parent . '/' ) ) || $excluded( $path, $is_dir );
 		};
 
-		$manifest = $this->manifest( $roots, array_map( static fn ( ExcludePattern $pattern ): string => $pattern->pattern, $patterns ) );
+		// The manifest lists the folders left out by default as patterns that match them alone.
+		$manifest = $this->manifest( $roots, array_values( array_unique( [ ...array_map( ExcludePattern::literal( ... ), $directories ), ...array_map( static fn ( ExcludePattern $pattern ): string => $pattern->pattern, $patterns ) ] ) ) );
 		$files    = $this->database;
 		$time     = $this->time;
 		$virtual  = static function ( string $directory ) use ( $spool, $database, $manifest, $files, $time ): array {
@@ -158,13 +169,41 @@ final class PlanFactory {
 	}
 
 	/**
-	 * All exclude patterns: defaults below WP_CONTENT_DIR, settings and filters.
+	 * The exclude patterns of the settings and the filter.
 	 *
 	 * @return list<string> Patterns.
 	 */
 	private function exclude_patterns(): array {
-		$patterns = array_map( fn ( string $name ): string => rtrim( $this->site->content_dir, '/' ) . '/' . $name, self::DEFAULT_EXCLUDES );
-		return array_values( array_unique( array_merge( $patterns, $this->settings->list( 'backup.excludes' ), $this->excludes ) ) );
+		return array_values( array_unique( array_merge( $this->settings->list( 'backup.excludes' ), $this->excludes ) ) );
+	}
+
+	/**
+	 * The folders below WP_CONTENT_DIR that are left out by default, compared as paths and not
+	 * as patterns, so that "[", "*", "?" or "\" in the path of the content directory mean
+	 * themselves. A folder that is a root of the backup, or that holds one, is backed up after
+	 * all.
+	 *
+	 * @param list<string> $roots Clean roots.
+	 * @return list<string> Clean absolute paths.
+	 */
+	private function default_exclusions( array $roots ): array {
+		try {
+			$content = BackupPlan::normalize( [ $this->site->content_dir ] )[0];
+		} catch ( InvalidArgument ) {
+			// Without an absolute content directory no path of the walk lies below it.
+			return [];
+		}
+		$directories = [];
+		foreach ( self::DEFAULT_EXCLUDES as $name ) {
+			$directory = $content . '/' . $name;
+			foreach ( $roots as $root ) {
+				if ( $root === $directory || str_starts_with( $root, $directory . '/' ) ) {
+					continue 2;
+				}
+			}
+			$directories[] = $directory;
+		}
+		return $directories;
 	}
 
 	/**

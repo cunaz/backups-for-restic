@@ -3,6 +3,7 @@ declare( strict_types=1 );
 
 namespace BackupsForRestic\Tests\Unit\Backup;
 
+use BackupsForRestic\Backup\ExcludePattern;
 use BackupsForRestic\Backup\PlanFactory;
 use BackupsForRestic\Backup\SitePaths;
 use BackupsForRestic\Engine\Backup\BackupPlan;
@@ -52,6 +53,20 @@ final class PlanFactoryTest extends TestCase {
 	private function plan( SitePaths $site, array $settings = [], array $roots = [], array $excludes = [] ): BackupPlan {
 		$private = new PrivateDirectory( $this->root . '/private' );
 		return ( new PlanFactory( $site, Settings::from_stored( $settings ), $private, $roots, $excludes, null, 'test-job', 1767225600 ) )->plan();
+	}
+
+	/**
+	 * The site manifest that the plan puts into the spool.
+	 *
+	 * @param BackupPlan $plan Plan.
+	 * @return array<string, mixed> Manifest.
+	 */
+	private function manifest( BackupPlan $plan ): array {
+		$file = $plan->virtual_entries( (string) realpath( $this->root . '/private' ) . '/spool' )['manifest.json'] ?? null;
+		self::assertNotNull( $file );
+		$data = json_decode( ( $file->source )( null )->read( 1048576 ), true );
+		self::assertIsArray( $data );
+		return $data;
 	}
 
 	/**
@@ -137,5 +152,60 @@ final class PlanFactoryTest extends TestCase {
 		}
 		self::assertFalse( $plan->excluded( $site->abspath . '/wp-content/uploads/2024/tmp2', true ) );
 		self::assertFalse( $plan->excluded( $site->abspath . '/wp-content/tmp', true ) );
+	}
+
+	/** @return iterable<string, array{string, string}> */
+	public static function content_paths(): iterable {
+		yield 'plain' => [ 'site', '/wp-content' ];
+		yield 'brackets' => [ 'si[t]e', '/wp-content' ];
+		yield 'star' => [ 'a*b', '/wp-content' ];
+		yield 'question mark' => [ 'q?x', '/wp-content' ];
+		yield 'backslash' => [ 'back\\slash', '/wp-content' ];
+		yield 'unbalanced bracket' => [ 'x[y', '/wp-content' ];
+		yield 'double slash in WP_CONTENT_DIR' => [ 'site', '//wp-content' ];
+	}
+
+	/**
+	 * Issue #92: the folders left out by default were patterns of WP_CONTENT_DIR's path, so a
+	 * "[", "\" or "//" in it lost them, and a "*" or "?" left out other folders too. They are
+	 * paths now, compared with the start of each path.
+	 *
+	 * @param string $name    Name of the site's directory.
+	 * @param string $content Content directory below it, as WP_CONTENT_DIR spells it.
+	 */
+	#[DataProvider( 'content_paths' )]
+	public function test_the_default_exclusions_hold_whatever_the_path_of_the_content_directory_holds( string $name, string $content ): void {
+		$site      = $this->site( $name, $content );
+		$plan      = $this->plan( $site );
+		$directory = $this->root . '/' . $name . '/wp-content';
+		foreach ( PlanFactory::DEFAULT_EXCLUDES as $default ) {
+			self::assertTrue( $plan->excluded( $directory . '/' . $default, true ), $default );
+			self::assertTrue( $plan->excluded( $directory . '/' . $default . '/page.html', false ), $default . ' and what lies in it' );
+		}
+		self::assertFalse( $plan->excluded( $directory . '/uploads/cache', true ), 'Only the folder directly in the content directory.' );
+		self::assertFalse( $plan->excluded( $directory . '/cache-old', true ) );
+		$manifest = $this->manifest( $plan );
+		$recorded = ExcludePattern::literal( $directory . '/cache' );
+		self::assertContains( $recorded, $manifest['excludes'] ?? null, 'The manifest records the folder as a pattern that matches it alone.' );
+		self::assertTrue( ( new ExcludePattern( $recorded ) )->matches( $directory . '/cache' ) );
+	}
+
+	public function test_a_wildcard_in_the_path_of_the_content_directory_leaves_out_nothing_else(): void {
+		$site = $this->site( 'a*b' );
+		mkdir( $this->root . '/aXb/wp-content/cache', 0700, true );
+		$plan = $this->plan( $site, [], [ $this->root . '/aXb' ] );
+		self::assertTrue( $plan->excluded( $this->root . '/a*b/wp-content/cache', true ) );
+		self::assertFalse( $plan->excluded( $this->root . '/aXb/wp-content/cache', true ), 'Another root whose name the star would match.' );
+		self::assertFalse( $plan->excluded( $this->root . '/a*b/wp-content/plugins/p/b/wp-content/cache', true ), 'A folder deep inside whose path the star would match.' );
+	}
+
+	public function test_a_default_exclusion_that_is_a_root_or_holds_one_is_backed_up(): void {
+		$site = $this->site();
+		mkdir( $site->content_dir . '/cache/keep', 0700, true );
+		mkdir( $site->content_dir . '/upgrade', 0700, true );
+		$plan = $this->plan( $site, [], [ $site->content_dir . '/cache/keep', $site->content_dir . '/upgrade' ] );
+		self::assertFalse( $plan->excluded( $site->content_dir . '/cache', true ), 'The folder holds an additional root.' );
+		self::assertFalse( $plan->excluded( $site->content_dir . '/upgrade', true ), 'The folder is an additional root.' );
+		self::assertTrue( $plan->excluded( $site->content_dir . '/updraft', true ), 'The other default exclusions stay.' );
 	}
 }

@@ -527,6 +527,16 @@ All notable changes are documented here. The format follows
   said that the repository contained data that the plugin could not read.
 
 ### Fixed
+- The folders that a backup leaves out by default, `cache`, `upgrade`, `upgrade-temp-backup`
+  and the folders of other backup plugins (`updraft`, `ai1wm-backups`, `backups-dup-lite`,
+  `backups-dup-pro`) directly in the content folder, are compared as paths. Before, the path of
+  the content folder (`WP_CONTENT_DIR`) went into patterns as it is: spelled with a double
+  slash, as `ABSPATH . '/wp-content'` gives it, or with `[`, `]` or `\` in it, it made the
+  backup keep these folders, so that snapshots may hold caches and other plugins' backup
+  archives; nothing is missing from them. A `*` or `?` in that path also left out folders
+  elsewhere whose paths the pattern happened to match, such as the `cache` folder of an
+  additional directory; they are backed up now. Each snapshot's manifest lists under "Exclude
+  patterns" the default folders as the backup compared them (issue #92).
 - A database restore and its undo no longer leave active another copy of Backups for restic that
   they can recognise. A list of active plugins that named a copy in another folder started it
   next to the running one, and the copy first in the list gave every class to both. Every such
