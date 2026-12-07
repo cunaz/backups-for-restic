@@ -436,6 +436,11 @@ final class CliCommand {
 	/**
 	 * Previews file changes for an unexpired staged restore, one JSON object per entry.
 	 *
+	 * Of two new entries of one folder that a file system may take for one, it refuses the later
+	 * with `equatable_destinations` and names the earlier, as the review does. It holds up to
+	 * 16,384 new names at a time, of a folder and the folders above it, and refuses a further one
+	 * with `uncompared_destination`. It ends with an error where it refuses an entry.
+	 *
 	 * ## OPTIONS
 	 *
 	 * <job>

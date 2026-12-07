@@ -163,19 +163,22 @@ final class ApplyPlan {
 	 * Walks the actual staged tree, ancestors first. A refused directory is never entered.
 	 *
 	 * @param string $files Canonical private staging files/ directory.
-	 * @param bool   $compare_content Compare existing regular files for the streaming CLI preview.
+	 * @param bool   $streaming Whether the walk is the whole of a preview, as the command line's
+	 *                          streaming listing is: it compares existing regular files by their
+	 *                          contents, and the new entries of each folder with one another
+	 *                          (compared()), which a manifest does itself.
 	 * @param bool   $inline Whether a wide folder must defer this synchronous request.
 	 * @return \Generator<int, Action> Actions for staged entries.
 	 * @throws StorageFailed If the staging directory is missing or unreadable.
 	 */
-	public function actions( string $files, bool $compare_content = false, bool $inline = false ): \Generator {
+	public function actions( string $files, bool $streaming = false, bool $inline = false ): \Generator {
 		clearstatcache( true );
 		if ( ! is_dir( $files ) || realpath( $files ) !== $files || '/' === $files ) {
 			throw new StorageFailed( 'The staged tree is unavailable.' );
 		}
 		$cache = [];
-		foreach ( $this->walk( $files, '', $cache, $inline ) as $entry ) {
-			if ( $compare_content && 'replace' === $entry['action'] && null !== $entry['destination'] ) {
+		foreach ( $this->walk( $files, '', $cache, $inline, $streaming, 0 ) as $entry ) {
+			if ( $streaming && 'replace' === $entry['action'] && null !== $entry['destination'] ) {
 				$original = hash_file( 'sha256', $entry['destination'] );
 				$source   = hash_file( 'sha256', $files . $entry['path'] );
 				if ( false === $source || false === $original ) {
@@ -277,10 +280,13 @@ final class ApplyPlan {
 	 * @param string                                     $path  Snapshot path of this directory, empty at its root.
 	 * @param array<string, array<string, string|false>> $cache Case indexes for this walk.
 	 * @param bool                                       $inline Whether a wide folder must defer this synchronous request.
+	 * @param bool                                       $streaming Whether the walk compares the new entries of each folder.
+	 * @param int                                        $held Number of new names that the walk holds to compare
+	 *                                                         them, of the folders above this one.
 	 * @return \Generator<int, Action> Planned entries.
 	 * @throws StorageFailed If a staged directory cannot be listed.
 	 */
-	private function walk( string $files, string $path, array &$cache, bool $inline = false ): \Generator {
+	private function walk( string $files, string $path, array &$cache, bool $inline, bool $streaming, int $held ): \Generator {
 		$dir = $files . $path;
 		clearstatcache( true );
 		if ( realpath( $dir ) !== $dir || ! is_dir( $dir ) ) {
@@ -290,6 +296,7 @@ final class ApplyPlan {
 		if ( false === $handle ) {
 			throw new StorageFailed( 'A staged directory could not be read.' );
 		}
+		$created = [];
 		try {
 			for ( $name = readdir( $handle ); false !== $name; $name = readdir( $handle ) ) {
 				if ( '.' === $name || '..' === $name ) {
@@ -297,14 +304,50 @@ final class ApplyPlan {
 				}
 				$child  = $path . '/' . $name;
 				$action = $this->check( $files, $child, $cache, null, $inline );
+				if ( $streaming && null !== $action['destination'] && in_array( $action['action'], [ 'create', 'mkdir' ], true ) ) {
+					$action = $this->compared( $action, $action['destination'], $name, $created, $held );
+				}
 				yield $action;
 				if ( in_array( $action['action'], [ 'keep', 'mkdir' ], true ) ) {
-					yield from $this->walk( $files, $child, $cache, $inline );
+					yield from $this->walk( $files, $child, $cache, $inline, $streaming, $held + count( $created ) );
 				}
 			}
 		} finally {
 			closedir( $handle );
 		}
+	}
+
+	/**
+	 * Refuses the later of two new entries of one staged folder that a file system may take
+	 * for one, as a background review does (ADR 0041): their destinations share a creation key.
+	 * Two new destinations that share one have as many new names below the same folder, and
+	 * the first two of those names that differ are siblings in one staged folder, as a site's
+	 * layout maps the entries of a staged folder that it creates into one live folder; a
+	 * refused folder is never entered. So the walk compares only the new entries of each
+	 * folder, and holds the names of a folder until its listing ends: at most CACHED_NAMES
+	 * of them at a time, of a folder and the folders above it. A new entry beyond that is
+	 * refused, as one that it could not compare with those that follow.
+	 *
+	 * @param Action                $action  Decision on a new entry of the folder: create or mkdir.
+	 * @param string                $target  Its destination.
+	 * @param string                $name    Its name in the staged folder, which is the name of
+	 *                                       its destination.
+	 * @param array<string, string> $created Names of the folder's new entries that the walk
+	 *                                       holds, by the hash of their creation key.
+	 * @param int                   $held    Number of new names that the walk holds of the
+	 *                                       folders above this one.
+	 * @return Action Decision.
+	 */
+	private function compared( array $action, string $target, string $name, array &$created, int $held ): array {
+		$key = hash( 'sha256', $this->creation_key( $target ) );
+		if ( isset( $created[ $key ] ) ) {
+			return self::decision( $action['path'], $target, 'refuse', 'equatable_destinations' ) + [ 'spelling' => dirname( $target ) . '/' . $created[ $key ] ];
+		}
+		if ( $held + count( $created ) >= self::CACHED_NAMES ) {
+			return self::decision( $action['path'], $target, 'refuse', 'uncompared_destination' );
+		}
+		$created[ $key ] = $name;
+		return $action;
 	}
 
 	/**

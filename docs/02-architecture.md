@@ -1521,10 +1521,14 @@ message of `database_not_in_snapshot`, and one refused for a table name with tha
 escaped. `apply-plan <job> [--include-wp-config]` prints file actions as JSON
 records: the decision on each entry, also `equated_destination` with `spelling`, the live
 path that the file system takes the entry's for, where the record's paths escape every
-character outside ASCII. Refusals that compare entries with one another
-(`overlapping_destinations`, `equatable_destinations`) are the review's, which the Restores
-tab and `POST /restores/{id}/apply-plan` show. Configuration and startup files require
-offline recovery. `undo <apply-job>
+character outside ASCII. It compares the new entries of each folder with one another as it
+lists them: of two that a file system may take for one, it refuses the later with
+`equatable_destinations` and the earlier as `spelling`, as a background review does, and does
+not enter a refused folder (ADR 0041). It holds up to 16,384 new names at a time, of a folder
+and the folders above it, and refuses a further one with `uncompared_destination`, which no
+review gives. `overlapping_destinations`, which compares the destinations of all entries, is
+the review's, which the Restores tab and `POST /restores/{id}/apply-plan` show. Configuration
+and startup files require offline recovery. `undo <apply-job>
 [--digest=<digest>]` reviews the reversal of live file changes, entry by entry, prints the
 review with its totals and its digest, and lists the entries it kept. Where its input and its
 output are both a terminal it asks, and any answer but `y` ends it with exit status 0 and

@@ -1597,6 +1597,7 @@
 			destination_changing: __( 'The folder kept changing while the review read its names', 'backups-for-restic' ),
 			equated_destination: __( 'The file system takes this path for one that the live site holds in another spelling', 'backups-for-restic' ),
 			equatable_destinations: __( 'Another new path of this restore differs only in a way that some file systems ignore', 'backups-for-restic' ),
+			uncompared_destination: __( 'Its folder and those above it hold too many new paths to compare this one with those that follow it', 'backups-for-restic' ),
 			linked_destination: __( 'Destination contains a symbolic link', 'backups-for-restic' ),
 			unwritable_destination: __( 'Destination is read-only', 'backups-for-restic' ),
 			foreign_owner: __( 'The live file belongs to another user than PHP, so its owner could not be kept', 'backups-for-restic' ),

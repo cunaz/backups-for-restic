@@ -541,8 +541,18 @@ A native tmpfs capacity test used a 1,292,345,344-byte sparse live file occupyin
   which keeps its bytes, and below it each name under the key with which names compare with
   protected paths, which is at least as loose as these file systems. Two that share it are
   refused with `equatable_destinations` ("Another new path of this restore differs only in a
-  way that some file systems ignore"), each naming the other: both in a synchronous preview,
-  the later one in a background review, whose earlier row is already written. There a claim
+  way that some file systems ignore"): in a synchronous preview both, each naming the other;
+  in a background review, whose earlier row is already written, and in the listing of
+  `wp backups-for-restic apply-plan`, which it prints as it walks, the later one, naming the
+  earlier. The listing needs no table of every new destination: two that share a key have as
+  many new names below the same folder, the first two of those names that differ are siblings
+  in one staged folder, as a site's layout maps the entries of a staged folder that it creates
+  into one live folder, and a refused folder is never entered. So it compares the new entries
+  of each folder as it lists them and holds their names until the folder ends, up to 16,384 at
+  a time, of a folder and the folders above it, as many as the walk's index of one folder's
+  names; a further new entry is refused with `uncompared_destination` ("Its folder and those
+  above it hold too many new paths to compare this one with those that follow it"), which no
+  review gives. In a background review a claim
   counts only while the row that made it creates that destination under that key: a tick that
   wrote rows and claims and died before its checkpoint was saved left claims that the replay
   of its rows takes over, as within one review ordinals only grow, or that no longer count

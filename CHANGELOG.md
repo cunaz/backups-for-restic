@@ -233,8 +233,11 @@ All notable changes are documented here. The format follows
   spelling is refused (`equated_destination`) and the preview shows both paths with every
   character outside ASCII escaped. Two new paths of one restore that differ only in a way
   that some file systems ignore are refused (`equatable_destinations`), on every file system:
-  a preview refuses both, each naming the other, a background preview the later, naming the
-  earlier, and neither preview can be applied. A restore whose working directory takes two
+  a preview refuses both, each naming the other, a background preview and the listing of
+  `wp backups-for-restic apply-plan` the later, naming the earlier, and neither preview can be
+  applied. The listing compares the new entries of each folder as it prints them, up to 16,384
+  of a folder and the folders above it at a time, and refuses a further one
+  (`uncompared_destination`). A restore whose working directory takes two
   paths of the snapshot for one stops with `staging_names_equated`, names both paths in the
   job's log, and writes over neither (issue #90); where it cannot read the folder to its end
   within one run of the worker, it stops with `staging_folder_unread` and names the one path.
