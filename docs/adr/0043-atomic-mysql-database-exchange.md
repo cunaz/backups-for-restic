@@ -1550,8 +1550,10 @@ has no checked capabilities stored. Whether a plugin's file exists is read at th
 The request that runs the exchange checks the confirming administrator after its wait for the
 requests from before maintenance, right before the exchange (GitHub issue #94), and reads the
 account and the role map as the database holds them then: the check drops WordPress's cached
-copies of the account and the loaded options that hold the role map, as a worker that ran the
-import, such as `tick --until-idle`, kept them, and builds the role map again
+copies of the account and of the role map, as a worker that ran the import, such as
+`tick --until-idle`, kept them, in either place where WordPress keeps the map (among the loaded
+options while it is autoloaded, under its own name in the options group where autoload was
+switched off for it), and builds the role map again from the stored option
 (`RestRoutes::user_still_can()`). Between that check and the RENAME lie only the exchange's own
 statements: the table locks, the comparison of the authority, which reads the account's row and
 capabilities, the role map and the active plugins in SQL, the copy of the site's state into the

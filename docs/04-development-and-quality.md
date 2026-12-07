@@ -362,7 +362,8 @@ warning or deprecation reaches neither a response nor a test, only these logs. T
 - **`StoredUserCheckTest`**: in one process that read an administrator's account and roles,
   as a worker that runs many ticks does at its first, the checks of a database exchange and of a
   live file change see what another connection took away since: the role of the account, the
-  account itself, and a capability of its role (GitHub issue #94).
+  account itself, and a capability of its role, also where the role map is not autoloaded
+  (GitHub issue #94).
 - **`RestoreJobTest`**: after a backup of its own, a restore job started with `POST /jobs`
   stages one directory with bytes identical to the source, leaves no lock in the repository
   and nothing that the web server hands out; invalid snapshot IDs and paths are refused
