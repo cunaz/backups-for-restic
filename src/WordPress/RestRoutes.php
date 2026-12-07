@@ -760,11 +760,16 @@ final class RestRoutes {
 	 * took from a role would count until the process ends. The check drops what WordPress caches
 	 * of the account, as clean_user_cache() does (its row in the group users, its metadata, the
 	 * roles and capabilities among it, in user_meta, and the lookups by login, nicename and e-mail
-	 * address in userlogins, userslugs and useremail), and the options that WordPress keeps
-	 * loaded (alloptions in the group options), which hold the role map ({prefix}user_roles); then
-	 * it builds the role map again and asks user_can(). A persistent object cache loses these
-	 * copies too, and the next reader stores them again from the database. A single site is all
-	 * there is: the plugin refuses multisite.
+	 * address in userlogins, userslugs and useremail), and both places where WordPress caches the
+	 * role map ({prefix}user_roles): the options that it keeps loaded (alloptions in the group
+	 * options), which hold the map while it is autoloaded, and the map's own entry in the group
+	 * options, which holds it where a tool or an administrator switched autoload off for it (of
+	 * WP_Roles, only add_role() switches it on again). Then it builds the role map again from the
+	 * stored option and asks user_can(). A role or capability that code put into the WP_Roles
+	 * object in memory only is gone from then on, for this check and for the rest of the request:
+	 * a capability that code grants counts through the user_has_cap filter or the wp_roles_init
+	 * action. A persistent object cache loses these copies too, and the next reader stores them
+	 * again from the database. A single site is all there is: the plugin refuses multisite.
 	 *
 	 * @param int    $user_id         The account.
 	 * @param string ...$capabilities Each capability that it needs.
@@ -776,6 +781,7 @@ final class RestRoutes {
 		}
 		clean_user_cache( $user_id );
 		wp_cache_delete( 'alloptions', 'options' );
+		wp_cache_delete( wp_roles()->role_key, 'options' );
 		wp_roles()->for_site();
 		foreach ( $capabilities as $capability ) {
 			if ( ! user_can( $user_id, $capability ) ) {
