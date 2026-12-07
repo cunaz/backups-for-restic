@@ -36,6 +36,28 @@ final class CliCommand {
 	private const int UNREADABLE_SHOWN = 5;
 
 	/**
+	 * Whether this process ticks for "tick" or a command that waits for its job, which say what
+	 * to run when their tick puts the site into maintenance for a database exchange
+	 * (exchange_elsewhere()).
+	 *
+	 * @var bool
+	 */
+	private static bool $ticking = false;
+
+	/**
+	 * Whether a tick of this process may put the site into maintenance for a database exchange
+	 * (ExchangeSite::$driver): it ticks for this plugin's command at a terminal, whose operator it
+	 * then tells to run the command again, which WordPress starts in that maintenance. The plugin
+	 * starts no process itself (docs/03, principle 3), and a command that a cron job runs has no
+	 * operator to follow it: such a tick leaves the site up.
+	 *
+	 * @return bool Whether this process drives an exchange.
+	 */
+	public static function drives_exchange(): bool {
+		return self::$ticking && defined( 'STDIN' ) && defined( 'STDOUT' ) && stream_isatty( STDIN ) && stream_isatty( STDOUT );
+	}
+
+	/**
 	 * Registers the command.
 	 *
 	 * @param Container $container Services.
@@ -237,7 +259,9 @@ final class CliCommand {
 			// The data is part of the new job document: a later save could meet the job's first tick.
 			$job = $this->container->jobs()->create( $type, 'cli', time(), $data );
 		} catch ( JobConflict $conflict ) {
-			\WP_CLI::error( self::refusal( $conflict, Messages::job_error( JobError::from_throwable( $conflict )->code )['message'] ) );
+			$code   = JobError::from_throwable( $conflict )->code;
+			$active = $conflict->context()['job'] ?? null;
+			\WP_CLI::error( self::refusal( $conflict, 'job_conflict' === $code && is_string( $active ) ? implode( ' ', Messages::job_conflict( $this->container->jobs()->get( $active ) ) ) : Messages::job_error( $code )['message'] ) );
 		} catch ( StorageFailed ) {
 			\WP_CLI::error( __( 'The job could not be started. Check free space and write permissions in the private working directory.', 'backups-for-restic' ) );
 		}
@@ -280,8 +304,56 @@ final class CliCommand {
 			$this->run_until_idle( $this->container->tick_budget() );
 			return;
 		}
-		$report = Cron::tick( $this->container, null, false );
+		self::$ticking = true;
+		try {
+			$report = Cron::tick( $this->container, null, false, self::waiting( ... ) );
+		} finally {
+			self::$ticking = false;
+		}
 		\WP_CLI::line( $report->status . ( null === $report->job ? '' : ' ' . $report->job->id . ' ' . $report->job->state->value . ' ' . $report->job->step ) );
+		if ( null !== $report->job && $this->container->database_changes()->awaits_admission( $report->job ) ) {
+			$this->exchange_elsewhere( $report->job );
+		}
+	}
+
+	/**
+	 * Says that this run, which WordPress started in the maintenance of a database exchange,
+	 * waits for another tick that holds the runner (Cron::run()).
+	 */
+	private static function waiting(): void {
+		\WP_CLI::line( __( 'Another tick holds the runner. This run, which WordPress started in the maintenance for the database exchange, waits for it while the maintenance lasts, and then runs the exchange.', 'backups-for-restic' ) );
+	}
+
+	/**
+	 * Says what runs the database exchange of the active job, for which the site is in
+	 * maintenance: a process that WordPress starts in it, which loads only this plugin
+	 * (FileMaintenanceGate::own_command()). This process loaded the site's plugins before
+	 * maintenance and ends, so that neither its open session holds up the exchange nor its own
+	 * end, whose hooks can save options, comes after it. The plugin starts no process itself; the
+	 * operator runs the command again, and where the site requests itself, the entry into
+	 * maintenance has sent the request that the site sends to itself (DatabaseChanges::swap()):
+	 * this process sends no second one.
+	 *
+	 * @param Job $job The job, as its tick left it.
+	 */
+	private function exchange_elsewhere( Job $job ): void {
+		if ( is_string( $job->data['database_chain'] ?? null ) ) {
+			\WP_CLI::line(
+				sprintf(
+					/* translators: %d: seconds after which the site leaves maintenance without the exchange. */
+					__( 'The site is in maintenance for the database exchange. It runs only in a process that WordPress starts in maintenance and that loads only Backups for restic, which this one is not, since it loaded the other plugins before: the request that the site has sent to itself, or "wp backups-for-restic tick" run now. Without either the site leaves maintenance %d seconds after it entered it, and the job ends before it changes a table.', 'backups-for-restic' ),
+					DatabaseChanges::WINDOW
+				)
+			);
+			return;
+		}
+		\WP_CLI::line(
+			sprintf(
+				/* translators: %d: seconds after which the site leaves maintenance without the exchange. */
+				__( 'The site is in maintenance for the database exchange. Run "wp backups-for-restic tick" now: the exchange runs only in a process that WordPress starts in maintenance and that loads only Backups for restic, which this one is not, since it loaded the other plugins before. Without such a process the site leaves maintenance %d seconds after it entered it, and the job ends before it changes a table.', 'backups-for-restic' ),
+				DatabaseChanges::WINDOW
+			)
+		);
 	}
 
 	/**
@@ -295,7 +367,7 @@ final class CliCommand {
 		$overview = $jobs->overview();
 		$active   = $overview['active'];
 		\WP_CLI::line( sprintf( '%s: %s', __( 'Last backup', 'backups-for-restic' ), is_int( $last['finished'] ?? null ) ? gmdate( 'Y-m-d H:i:s', $last['finished'] ) . ' UTC' : '-' ) );
-		\WP_CLI::line( sprintf( '%s: %s', __( 'Active job', 'backups-for-restic' ), null === $active ? '-' : $active->id . ' (' . Messages::step( $active->step ) . ')' ) );
+		\WP_CLI::line( sprintf( '%s: %s', __( 'Active job', 'backups-for-restic' ), null === $active ? '-' : $active->id . ' (' . Messages::job_step( $active ) . ')' ) );
 		$unreadable = $overview['unreadable'];
 		foreach ( array_slice( $unreadable, 0, self::UNREADABLE_SHOWN ) as $id ) {
 			$texts = Messages::stored_job( $jobs->unreadable_code( $id ), $id );
@@ -1141,15 +1213,41 @@ final class CliCommand {
 	/**
 	 * Ticks until no job is left. While another tick is at work, for example one that a
 	 * request to wp-cron.php started, this waits for it: that tick's report names no job, and
-	 * the job is not done because somebody else is working on it.
+	 * the job is not done because somebody else is working on it. A database exchange that
+	 * waits for a request that WordPress starts in maintenance, which this process is not, ends
+	 * the run with what to run instead (DatabaseChanges::awaits_admission(),
+	 * exchange_elsewhere()), and so does one that waits, with the site up, for the Restores tab
+	 * or the command at a terminal (DatabaseChanges::exchange()). Where WordPress started this
+	 * process in that maintenance, it runs the exchange; it ends when another such request has
+	 * begun it, since its open session would keep that attempt's wait for earlier requests
+	 * going.
 	 *
 	 * @param float $budget Seconds per tick.
 	 */
 	private function run_until_idle( float $budget ): void {
 		do {
-			$report = $this->container->runner()->tick( $budget );
+			self::$ticking = true;
+			try {
+				$report = Cron::run( $this->container, $budget, self::waiting( ... ) );
+			} finally {
+				self::$ticking = false;
+			}
 			if ( null !== $report->job ) {
-				\WP_CLI::line( $report->job->state->value . ' ' . Messages::step( $report->job->step ) );
+				\WP_CLI::line( $report->job->state->value . ' ' . Messages::job_step( $report->job ) );
+				if ( $this->container->database_changes()->awaits_admission( $report->job ) ) {
+					// Its session would keep the exchange waiting: the process says what runs it and ends.
+					$this->exchange_elsewhere( $report->job );
+					return;
+				}
+				if ( 'waiting' === DatabaseChanges::exchange( $report->job ) ) {
+					// Nothing that this run would do brings the request that can run the exchange.
+					return;
+				}
+			}
+			$active = 'busy' === $report->status ? $report->job ?? $this->container->jobs()->active() : null;
+			if ( null !== $active && 'exchanging' === DatabaseChanges::exchange( $active ) ) {
+				\WP_CLI::line( __( 'The database exchange runs in another request that WordPress started in maintenance. This process ends, so that its connection to the database does not hold the exchange up; "wp backups-for-restic status" shows how the job goes on.', 'backups-for-restic' ) );
+				return;
 			}
 			if ( 'waiting' === $report->status || 'busy' === $report->status ) {
 				sleep( 5 );

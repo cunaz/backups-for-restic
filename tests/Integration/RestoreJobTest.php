@@ -297,6 +297,129 @@ final class RestoreJobTest extends TestCase {
 	}
 
 	/**
+	 * The check of the confirming account fails closed in both directions. A capability that only
+	 * a filter grants, here one of a must-use plugin, lets WordPress admit the account, but under
+	 * the backup's roles as stored it counts as missing; a plugin that the backup starts is not
+	 * loaded at the review at all, so its filters cannot count either. A capability that a filter
+	 * of the running site takes away makes WordPress's own answer refuse the account, although the
+	 * roles as stored still give it.
+	 *
+	 * @param string $restore Restore job with the rehearsal.
+	 */
+	#[Depends( 'test_a_database_preview_verifies_the_dump_and_removes_its_private_tables' )]
+	public function test_the_review_counts_no_capability_that_only_a_filter_grants_and_refuses_one_that_a_filter_takes_away( string $restore ): void {
+		$plugins = TestSite::root() . '/wp-content/mu-plugins';
+		$filter  = $plugins . '/bfr-capability-filter.php';
+		$away    = $plugins . '/bfr-capability-taken-away';
+		$editor  = TestSite::user( 'bfr-filtered-editor', 'editor' );
+		file_put_contents(
+			$filter,
+			'<?php
+			add_filter(
+				"user_has_cap",
+				static function ( array $allcaps, array $caps, array $args, WP_User $user ): array {
+					if ( "bfr-filtered-editor" === $user->user_login ) {
+						foreach ( [ "manage_options", "edit_users", "promote_users", "update_core" ] as $capability ) {
+							$allcaps[ $capability ] = true;
+						}
+					}
+					if ( "admin" === $user->user_login && is_file( ' . var_export( $away, true ) . ' ) ) {
+						$allcaps["promote_users"] = false;
+					}
+					return $allcaps;
+				},
+				10,
+				4
+			);'
+		);
+		try {
+			[ $status, $granted, $raw ] = TestSite::api( 'POST', '/restores/' . $restore . '/database/plan', null, $editor );
+			self::assertSame( 200, $status, $raw );
+			self::assertNotContains( 'database_account', $granted['blockers'], 'WordPress gives the editor every capability through the filter.' );
+			self::assertContains( 'database_admin_capabilities', $granted['blockers'], $raw );
+			self::assertSame( [ 'manage_options', 'edit_users', 'promote_users', 'update_core' ], $granted['missing_capabilities'] );
+			self::assertFalse( $granted['applicable'] );
+			touch( $away );
+			[ $status, $taken, $raw ] = TestSite::api( 'POST', '/restores/' . $restore . '/database/plan' );
+			self::assertSame( 200, $status, $raw );
+			self::assertContains( 'database_account', $taken['blockers'], $raw );
+			self::assertSame( [], $taken['missing_capabilities'], 'Under the roles as stored, the administrator keeps every capability.' );
+			self::assertFalse( $taken['applicable'] );
+		} finally {
+			unlink( $filter );
+			if ( is_file( $away ) ) {
+				unlink( $away );
+			}
+			TestSite::php( 'require_once ABSPATH . "wp-admin/includes/user.php"; wp_delete_user( get_user_by( "login", "bfr-filtered-editor" )->ID );' );
+		}
+	}
+
+	/**
+	 * The confirmation of a live database apply for the rehearsal of a snapshot that holds no
+	 * database dump, which no review could give a token: the route answers what the review route
+	 * answers for that restore. Before, it refused the missing token first, with
+	 * database_exchange_changed, as if a review had changed.
+	 *
+	 * @param string $snapshot A snapshot with the database; the test makes one without.
+	 */
+	#[Depends( 'test_a_backup_for_the_restore' )]
+	public function test_the_apply_route_answers_what_the_review_answers_for_a_snapshot_without_a_database( string $snapshot ): void {
+		TestSite::idle( 600 );
+		[ $status, , $raw ] = TestSite::api( 'PUT', '/settings', [ 'values' => [ 'backup.database.enabled' => false ] ] );
+		self::assertSame( 200, $status, $raw );
+		try {
+			$backup = TestSite::wait_for( TestSite::start(), 1800 );
+		} finally {
+			[ $status, , $raw ] = TestSite::api( 'PUT', '/settings', [ 'values' => [ 'backup.database.enabled' => true ] ] );
+			self::assertSame( 200, $status, $raw );
+		}
+		self::assertSame( 'succeeded', $backup['state'], (string) json_encode( $backup['error'] ) );
+		self::assertNotSame( $snapshot, $backup['result']['snapshot'] );
+		TestSite::idle( 600 );
+		[ $status, $started, $raw ] = TestSite::api(
+			'POST',
+			'/jobs',
+			[
+				'type'             => 'restore',
+				'snapshot'         => (string) $backup['result']['snapshot'],
+				'paths'            => [ self::fixture() . '/' . self::FILE ],
+				'database_preview' => true,
+			]
+		);
+		self::assertSame( 201, $status, $raw );
+		$restore = (string) $started['job']['id'];
+		self::assertSame( 'failed', TestSite::wait_for( $restore, 1800 )['state'] );
+		[ $reviewed, $review, $raw ] = TestSite::api( 'POST', '/restores/' . $restore . '/database/plan' );
+		self::assertSame( 409, $reviewed, $raw );
+		self::assertNotSame( 'backups_for_restic_database_exchange_changed', $review['code'] ?? null, $raw );
+		foreach ( [
+			[],
+			[ 'digest' => str_repeat( 'a', 64 ) ],
+			[
+				'digest'       => str_repeat( 'a', 64 ),
+				'review_token' => 'not-a-token',
+			],
+		] as $partial ) {
+			[ $status, $refused, $raw ] = TestSite::api(
+				'POST',
+				'/restores/' . $restore . '/database/apply',
+				[
+					'reviewed'      => true,
+					'site_url'      => TestSite::url(),
+					'user_password' => TestSite::ADMIN_PASSWORD,
+				] + $partial
+			);
+			self::assertSame( $reviewed, $status, $raw );
+			self::assertSame( $review['code'] ?? null, $refused['code'] ?? null, $raw );
+			self::assertSame( $review['message'] ?? null, $refused['message'] ?? null, $raw );
+		}
+		// The shape of the confirmation is still checked first.
+		[ $status, $refused, $raw ] = TestSite::api( 'POST', '/restores/' . $restore . '/database/apply', [ 'reviewed' => true ] );
+		self::assertSame( 400, $status, $raw );
+		self::assertSame( 'backups_for_restic_live_confirmation', $refused['code'] ?? null, $raw );
+	}
+
+	/**
 	 * After an exchange the generation that is live keeps its own scheduled events. WordPress
 	 * reads them from the database again, and the heartbeat is scheduled if they lack it, as the
 	 * events of a backup made before this plugin was installed do. The same holds for roles.
@@ -451,6 +574,121 @@ final class RestoreJobTest extends TestCase {
 		}
 		[ $status, , $raw ] = TestSite::api( 'POST', '/restores/' . $restore . '/database/plan' );
 		self::assertSame( 200, $status, $raw );
+	}
+
+	/**
+	 * A confirmation without the digest and token of a review is answered with what the review
+	 * says of its restore (RestRoutes::unreviewable()); where that review fails, as for a staged
+	 * manifest that cannot be read, with the answer of a failed review. Before, only a refusal was
+	 * answered there, and that failure got the code of its class, `repository_damaged`, whose texts
+	 * advise a check of the repository, as the review route did before main's discard follow-up.
+	 *
+	 * @param string $restore Restore job ID.
+	 */
+	#[Depends( 'test_a_database_preview_verifies_the_dump_and_removes_its_private_tables' )]
+	public function test_a_confirmation_without_a_review_whose_review_fails_answers_as_the_failed_review( string $restore ): void {
+		$report = json_decode( (string) file_get_contents( TestSite::private_dir() . '/restores/' . $restore . '/database-preview.json' ), true, flags: JSON_THROW_ON_ERROR );
+		$staged = TestSite::private_dir() . '/restores/' . $restore . '/files' . $report['source_directory'] . '/manifest.json';
+		$saved  = (string) file_get_contents( $staged );
+		try {
+			self::assertNotFalse( file_put_contents( $staged, '{' ) );
+			$answer = self::uncaught_or_answered(
+				'$confirm = new WP_REST_Request( "POST", "/backups-for-restic/v1/restores/" . $arguments[0] . "/database/apply" );
+				$confirm->set_header( "content-type", "application/json" );
+				$confirm->set_body( wp_json_encode( [ "reviewed" => true, "site_url" => home_url() ] ) );',
+				'$confirm',
+				[ $restore ]
+			);
+			self::assertSame( [ 500, 'backups_for_restic_database_review_failed' ], [ $answer[0], $answer[1] ], $answer[2] );
+			self::assertStringContainsString( 'Nothing recorded what failed: a review has no job and no log.', $answer[2] );
+		} finally {
+			file_put_contents( $staged, $saved );
+		}
+		[ $status, , $raw ] = TestSite::api( 'POST', '/restores/' . $restore . '/database/plan' );
+		self::assertSame( 200, $status, $raw );
+	}
+
+	/**
+	 * A review whose jobs cannot be listed, here for a jobs directory that is a link, which the
+	 * store refuses to list, where nothing is known of the site's requests to itself: the review's
+	 * own preview lists the jobs that may hold the database first and fails there, and the review
+	 * answers as a failed review. The probe that such a review sends comes after the preview, and
+	 * sends nothing where the jobs cannot be read (Cron::ask()). Before, the review asked the site
+	 * first, outside its own handling of failures, and the failure got the code of its class,
+	 * `environment`.
+	 *
+	 * @param string $restore Restore job ID.
+	 */
+	#[Depends( 'test_a_database_preview_verifies_the_dump_and_removes_its_private_tables' )]
+	public function test_a_review_whose_jobs_cannot_be_listed_answers_as_a_failed_review( string $restore ): void {
+		[ , $settings ] = TestSite::api( 'GET', '/settings' );
+		$chaining       = (string) ( $settings['values']['advanced.loopback_chaining'] ?? 'auto' );
+		$jobs           = TestSite::private_dir() . '/jobs';
+		$moved          = $jobs . '.moved';
+		// The review asks only where chaining is on and nothing is known.
+		[ $status, , $raw ] = TestSite::api( 'PUT', '/settings', [ 'values' => [ 'advanced.loopback_chaining' => 'auto' ] ] );
+		self::assertSame( 200, $status, $raw );
+		try {
+			$answer = self::uncaught_or_answered(
+				'delete_transient( "backups_for_restic_chained" );
+				delete_transient( "backups_for_restic_unchained" );
+				$review = new WP_REST_Request( "POST", "/backups-for-restic/v1/restores/" . $arguments[0] . "/database/plan" );
+				$jobs   = $arguments[1];
+				$moved  = $arguments[2];
+				$put_back = static function () use ( $jobs, $moved ): void {
+					if ( is_link( $jobs ) && unlink( $jobs ) ) {
+						rename( $moved, $jobs );
+					}
+				};
+				rename( $jobs, $moved );
+				symlink( $moved, $jobs );',
+				'$review',
+				[ $restore, $jobs, $moved ],
+				'$put_back();'
+			);
+		} finally {
+			// Should the request have died before it put the directory back.
+			if ( is_link( $jobs ) && unlink( $jobs ) ) {
+				rename( $moved, $jobs );
+			}
+			TestSite::api( 'PUT', '/settings', [ 'values' => [ 'advanced.loopback_chaining' => $chaining ] ] );
+		}
+		self::assertFalse( is_link( $jobs ) );
+		self::assertDirectoryExists( $jobs );
+		self::assertSame( [ 500, 'backups_for_restic_database_review_failed' ], [ $answer[0], $answer[1] ], $answer[2] );
+		[ $status, , $raw ] = TestSite::api( 'POST', '/restores/' . $restore . '/database/plan' );
+		self::assertSame( 200, $status, $raw );
+	}
+
+	/**
+	 * Runs one REST request in a request of the test site, after the given set-up, and answers
+	 * its status, code and texts, or what escaped the route uncaught.
+	 *
+	 * @param string       $setup PHP that defines the request in the variable named next.
+	 * @param string       $variable That variable, with its dollar sign.
+	 * @param list<string> $arguments Arguments of the script.
+	 * @param string       $after PHP that runs after the request, whatever its outcome.
+	 * @return array{0:int,1:string|null,2:string} Status (0 for an uncaught failure), code and texts.
+	 */
+	private static function uncaught_or_answered( string $setup, string $variable, array $arguments, string $after = '' ): array {
+		$output = TestSite::php(
+			'wp_set_current_user( 1 );
+			' . $setup . '
+			try {
+				$response = rest_do_request( ' . $variable . ' );
+				$data     = $response->get_data();
+				$answer   = [ $response->get_status(), $data["code"] ?? null, ( $data["message"] ?? "" ) . " " . ( $data["data"]["hint"] ?? "" ) ];
+			} catch ( Throwable $uncaught ) {
+				$answer = [ 0, null, "uncaught " . get_class( $uncaught ) . ": " . $uncaught->getMessage() ];
+			} finally {
+				' . $after . '
+			}
+			echo "\n", wp_json_encode( $answer );',
+			$arguments
+		);
+		$answer = json_decode( TestSite::last_line( $output ), true, flags: JSON_THROW_ON_ERROR );
+		self::assertIsArray( $answer, $output );
+		return [ (int) $answer[0], is_string( $answer[1] ) ? $answer[1] : null, (string) $answer[2] ];
 	}
 
 	#[Depends( 'test_a_backup_for_the_restore' )]

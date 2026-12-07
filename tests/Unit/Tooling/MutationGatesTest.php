@@ -96,6 +96,49 @@ final class MutationGatesTest extends TestCase {
 	}
 
 	/**
+	 * The files and folders that a gate's script names select what Infection mutates from the
+	 * source of its configuration. A path that is gone, or that lies outside that source or in
+	 * what it excludes, takes code out of the gate without a failure: the ZIP gate selects
+	 * Storage\Files beside the ZIP writer from src/Storage, which holds other classes too.
+	 */
+	public function test_the_paths_that_a_gate_script_selects_lie_in_the_source_of_its_configuration(): void {
+		$root     = dirname( __DIR__, 3 );
+		$composer = json_decode( (string) file_get_contents( $root . '/composer.json' ), true, 512, JSON_THROW_ON_ERROR );
+		self::assertIsArray( $composer );
+		self::assertIsArray( $composer['scripts'] ?? null );
+		$selected = [];
+		foreach ( $composer['scripts'] as $name => $commands ) {
+			foreach ( (array) $commands as $command ) {
+				if ( 1 !== preg_match( '#^(?:bin/database-servers\.sh )?bin/mutation-gate\.sh (.*)$#', (string) $command, $match ) ) {
+					continue;
+				}
+				$gate      = 1 === preg_match( '/--configuration=(\S+)/', $match[1], $configuration ) ? $configuration[1] : 'infection.json5.dist';
+				$config    = self::json5( $root . '/' . $gate );
+				$source    = array_values( array_map( static fn( $directory ): string => rtrim( (string) preg_replace( '#^\./#', '', (string) $directory ), '/' ), (array) ( $config['source']['directories'] ?? [] ) ) );
+				$excludes  = array_values( array_map( static fn( $exclude ): string => rtrim( (string) $exclude, '/' ), (array) ( $config['source']['excludes'] ?? [] ) ) );
+				$arguments = preg_split( '/\s+/', trim( $match[1] ) );
+				self::assertIsArray( $arguments );
+				foreach ( $arguments as $argument ) {
+					if ( str_starts_with( $argument, '-' ) ) {
+						continue;
+					}
+					$selected[ $name ][] = $argument;
+					self::assertFileExists( $root . '/' . $argument, 'composer ' . $name . ' selects ' . $argument . ', which does not exist.' );
+					self::assertSame( [], self::uncovered( [ $argument ], $source ), 'composer ' . $name . ' selects ' . $argument . ' outside the source directories of ' . $gate . '.' );
+					foreach ( $source as $directory ) {
+						foreach ( $excludes as $exclude ) {
+							$excluded = $directory . '/' . $exclude;
+							self::assertFalse( $argument === $excluded || str_starts_with( $argument, $excluded . '/' ), 'composer ' . $name . ' selects ' . $argument . ', which ' . $gate . ' excludes.' );
+						}
+					}
+				}
+			}
+		}
+		self::assertSame( [ 'src/Restore/ApplyPlan.php', 'src/Restore/SiteLayout.php' ], $selected['mutation:planner'] ?? [] );
+		self::assertSame( [ 'src/Storage/Zip', 'src/Storage/Files.php' ], $selected['mutation:zip'] ?? [] );
+	}
+
+	/**
 	 * A mutant whose copy compiles, and one whose copy does not.
 	 *
 	 * @return array<string, array{string, bool}>

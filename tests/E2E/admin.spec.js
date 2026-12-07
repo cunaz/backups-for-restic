@@ -1654,13 +1654,26 @@ test( 'a fresh installation can import a source snapshot and keep its own config
 			await expect( applyDatabase ).toBeVisible();
 			expect( await publicPost( request, target.url, 'bfr-migration-source' ) ).toEqual( [] );
 			expect( await publicPost( request, target.url, 'bfr-migration-destination' ) ).toEqual( [ 'bfr-migration-destination' ] );
-			async function exchange( area, submit, outcome ) {
+			async function exchange( area, submit, outcome, advice = null, during = null ) {
 				await area.getByLabel( 'I have reviewed these changes to the live site.' ).check();
 				await area.getByLabel( 'Type the site address to confirm' ).fill( target.url );
 				await area.getByLabel( 'Your WordPress password' ).fill( DESTINATION_ADMIN.password );
 				const previous = destination.url();
-				await submit.click();
-				await expect( destination, 'the page follows the job that the confirmation started' ).toHaveURL( ( url ) => url.href !== previous && url.searchParams.has( 'job' ), { timeout: 120 * 1000 } );
+				// While another tab looks at the job, no tick moves it on: the runner is busy.
+				const holder = during ? await holdRunnerLock( target.root ) : null;
+				try {
+					await submit.click();
+					await expect( destination, 'the page follows the job that the confirmation started' ).toHaveURL( ( url ) => url.href !== previous && url.searchParams.has( 'job' ), { timeout: 120 * 1000 } );
+					if ( during ) {
+						await during( destination.url() );
+					}
+				} finally {
+					await holder?.release();
+				}
+				if ( advice ) {
+					// Only this tab's ticks drive the job, so the advice shows before it ends.
+					await expect( destination.getByText( advice ) ).toBeVisible( { timeout: 120 * 1000 } );
+				}
 				await expect( notice( destination, 'success', outcome ) ).toBeVisible( { timeout: 6 * 60 * 1000 } );
 				await settings.reload();
 				await expect( settings.getByLabel( 'Keep one snapshot per day, for this many days' ) ).toHaveValue( '13' );
@@ -1675,11 +1688,36 @@ test( 'a fresh installation can import a source snapshot and keep its own config
 			await exchange( db, applyDatabase, 'Database restore applied.' );
 			expect( await publicPost( request, target.url, 'bfr-migration-source' ) ).toEqual( [ 'bfr-migration-source' ] );
 			expect( await publicPost( request, target.url, 'bfr-migration-destination' ) ).toEqual( [] );
+			// The undo on a site whose requests to itself are switched off: only the tab that confirms it
+			// runs its exchange, and the review and the tab say so.
+			wordpress( target.root, '( new BackupsForRestic\\WordPress\\Container( WP_PLUGIN_DIR . "/backups-for-restic/backups-for-restic.php" ) )->settings_store()->update( [ "advanced.loopback_chaining" => "off" ] );' );
 			const undo = destination.locator( 'section.bfr-card' ).filter( { has: destination.getByRole( 'button', { name: 'Preview database undo' } ) } );
 			await undo.getByRole( 'button', { name: 'Preview database undo' } ).click();
 			await expect( undo ).toContainText( 'Everything else comes back with the earlier database, among it:' );
 			await expect( undo.locator( 'table.bfr-database-roles tr' ).filter( { hasText: 'editor' } ) ).toContainText( 'Denied afterwards, not now:' );
-			await exchange( undo, undo.getByRole( 'button', { name: 'Undo database restore', exact: true } ), 'Database restore undone.' );
+			await expect( undo ).toContainText( 'This site does not request itself, so nothing in the background starts the request that runs the exchange.' );
+			// A single tick may not bring the job to its exchange: the command at a terminal runs it up to there first.
+			await expect( undo ).toContainText( 'Or run "wp backups-for-restic tick --until-idle" at a terminal, which runs the job up to its exchange and puts the site into maintenance, and then "wp backups-for-restic tick" when it says so' );
+			// Another browser of the same administrator follows the job without its control token:
+			// its ticks cannot run the exchange, and it does not say to keep it open for that.
+			const other = await browser.newContext( { baseURL: target.url } );
+			try {
+				const elsewhere = await other.newPage();
+				await signIn( elsewhere, DESTINATION_ADMIN );
+				await exchange(
+					undo,
+					undo.getByRole( 'button', { name: 'Undo database restore', exact: true } ),
+					'Database restore undone.',
+					'Keep this tab open until the database exchange has run: this site does not request itself',
+					async ( url ) => {
+						await elsewhere.goto( url );
+						await expect( elsewhere.getByText( 'Keep this tab open to speed up the job on slow hosts.' ) ).toBeVisible( { timeout: 60 * 1000 } );
+						await expect( elsewhere.getByText( 'Keep this tab open until the database exchange has run' ) ).toHaveCount( 0 );
+					},
+				);
+			} finally {
+				await other.close();
+			}
 			expect( await publicPost( request, target.url, 'bfr-migration-destination' ) ).toEqual( [ 'bfr-migration-destination' ] );
 			expect( await publicPost( request, target.url, 'bfr-migration-source' ) ).toEqual( [] );
 		} else if ( 'mariadb' === process.env.BFR_E2E_EXPECT_DATABASE_SWAP ) {
@@ -1717,6 +1755,90 @@ test( 'a running backup is cancelled from the dashboard', async ( { page } ) => 
 		await expect( page.locator( 'table tbody tr' ) ).toHaveCount( 1 );
 	} finally {
 		removeUpload( 'cancelled.bin' );
+	}
+} );
+
+test( 'the advice of the tab that confirmed a database change goes back once the site is known to request itself', async ( { page } ) => {
+	// The tab follows a job whose answers say first that nothing is known of the site's requests to
+	// itself, and then that one arrived, as for a database change in the tab that confirmed it
+	// whose first answer came before the confirmation's request did. A backup stands in for it, and
+	// another request holds the runner lock while the tab looks, so that no tick ends the backup
+	// meanwhile. The answers say that one arrived only once the test has seen the first advice.
+	// Before, the advice stayed on the tab and on the command. The backup that the test started, by
+	// the ID that its start answered, is cancelled where the test did not see it end, so that the
+	// next test finds no job at work; none is where the test started none. A cleanup that leaves it
+	// at work is reported with the test's own failure.
+	let arrived = false;
+	let ended = false;
+	let failure = null;
+	let started = null;
+	page.on( 'response', ( response ) => {
+		if ( null === started && 'POST' === response.request().method() && /backups-for-restic\/v1\/jobs(?:[?&]|$)/.test( decodeURIComponent( response.url() ) ) ) {
+			started = 201 === response.status() ? response.json().then( ( answer ) => answer.job?.id ?? null, () => null ) : Promise.resolve( null );
+		}
+	} );
+	const isFollowed = ( requestURL ) => /backups-for-restic\/v1\/jobs\/[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}(?:[?&]|$)/.test( decodeURIComponent( requestURL.href ) );
+	const holder = await holdRunnerLock();
+	let held = true;
+	try {
+		await page.route( isFollowed, async ( route ) => {
+			const response = await route.fetch();
+			const answer = await response.json();
+			await route.fulfill( { response, json: answer.job ? { ...answer, job: { ...answer.job, control: true, requests_itself: arrived ? true : null } } : answer } );
+		} );
+		await openBackups( page );
+		await page.getByRole( 'button', { name: 'Back up now' } ).click();
+		const running = page.locator( '.bfr-running' );
+		await expect( running.getByText( 'Keep this tab open until the database exchange has run: no request that this site sent to itself has arrived during the job' ) ).toBeVisible( { timeout: 60 * 1000 } );
+		// The whole sequence at a terminal: one tick returns before the site is in maintenance
+		// while the import still runs. Before, the advice named a single tick.
+		await expect( running.getByText( 'run "wp backups-for-restic tick --until-idle", then "wp backups-for-restic tick" when it says so.' ) ).toBeVisible();
+		arrived = true;
+		await expect( running.getByText( 'Keep this tab open to speed up the job on slow hosts.' ) ).toBeVisible( { timeout: 60 * 1000 } );
+		await expect( running.getByText( 'Keep this tab open until the database exchange has run' ) ).toHaveCount( 0 );
+		await page.unroute( isFollowed );
+		held = false;
+		await holder.release();
+		await running.getByRole( 'button', { name: 'Cancel' } ).click();
+		// The test's own backup, by the ID that its start answered: the first row of the list can
+		// be the backup that the test before it cancelled. Before, the test took that row for its
+		// own, and a cancellation still pending or failed skipped the cleanup.
+		const id = null === started ? null : await started;
+		expect( id, 'The start of the backup answered its ID.' ).not.toBeNull();
+		await expect.poll( () => {
+			try {
+				return jobState( id );
+			} catch ( error ) {
+				return 'unreadable: ' + error.message;
+			}
+		}, { message: 'The backup that the test started is cancelled.', timeout: 3 * 60 * 1000, intervals: [ 1000 ] } ).toBe( 'cancelled' );
+		const jobs = page.locator( 'table' ).filter( { has: page.getByRole( 'columnheader', { name: 'Result' } ) } );
+		await expect( jobs.locator( 'tbody tr' ).first() ).toContainText( 'Cancelled', { timeout: 60 * 1000 } );
+		ended = true;
+	} catch ( error ) {
+		failure = error;
+		throw error;
+	} finally {
+		if ( held ) {
+			await holder.release();
+		}
+		const id = ended || null === started ? null : await started;
+		if ( null !== id ) {
+			let left;
+			try {
+				const state = cancelBackup( id );
+				left = [ 'cancelled', 'succeeded', 'failed' ].includes( state ) ? null : 'was ' + state + ' after its cleanup';
+			} catch ( error ) {
+				left = 'could not be cancelled: ' + error.message;
+			}
+			if ( null !== left ) {
+				const report = 'The backup ' + id + ' that this test started ' + left + '; the next test finds it at work.';
+				if ( null === failure ) {
+					throw new Error( report );
+				}
+				failure.message += '\n' + report;
+			}
+		}
 	}
 } );
 
@@ -1890,10 +2012,11 @@ async function confirmDiscard( page, id, address, password ) {
  * Before, the process said that it held the lock whether fopen() and flock() succeeded or not,
  * and a process that died first left the test waiting until its timeout.
  *
+ * @param {string} [root] Installation directory of the site, the test site by default.
  * @return {Promise<{release: () => Promise<void>}>} The holder.
  */
-async function holdRunnerLock() {
-	const lock = path.join( siteRoot(), 'wp-content/backups-for-restic/runner.lock' );
+async function holdRunnerLock( root = siteRoot() ) {
+	const lock = path.join( root, 'wp-content/backups-for-restic/runner.lock' );
 	const holder = spawn( 'php', [ '-r', '$lock = fopen( $argv[1], "c" ); if ( false === $lock || ! flock( $lock, LOCK_EX ) ) { exit( 1 ); } echo "held\n"; fgets( STDIN );', lock ], { stdio: [ 'pipe', 'pipe', 'inherit' ] } );
 	const ended = new Promise( ( resolve ) => holder.once( 'close', ( code, signal ) => resolve( signal || code ) ) );
 	let bound;
@@ -1925,6 +2048,30 @@ async function holdRunnerLock() {
 			await ended;
 		},
 	};
+}
+
+/**
+ * The state of the job with the given ID on the test site, as its document stores it.
+ *
+ * @param {string} id Job ID.
+ * @return {string} The state, or "gone" where the job is no longer stored.
+ */
+function jobState( id ) {
+	return wordpress( siteRoot(), '$job = ( new BackupsForRestic\\WordPress\\Container( WP_PLUGIN_DIR . "/backups-for-restic/backups-for-restic.php" ) )->jobs()->get( $argv[2] ); echo null === $job ? "gone" : $job->state->value;', [ id ] );
+}
+
+/**
+ * Cancels the job with the given ID on the test site, as `wp backups-for-restic cancel` does, and
+ * runs ticks until it has ended, at most ten of five seconds each. A test calls it in its cleanup
+ * for the backup that it started, by the ID that the start answered, where it did not see that
+ * backup end, so that the next test finds no job at work. Before, it cancelled whatever backup was
+ * at work since the test began, also one that a schedule started.
+ *
+ * @param {string} id Job ID.
+ * @return {string} The job's state at the end, or "gone" where it is no longer stored.
+ */
+function cancelBackup( id ) {
+	return wordpress( siteRoot(), '$container = new BackupsForRestic\\WordPress\\Container( WP_PLUGIN_DIR . "/backups-for-restic/backups-for-restic.php" ); $id = $argv[2]; $job = $container->runner()->cancel( $id, [ "user" => "e2e" ] ); for ( $i = 0; $i < 10 && null !== $job && ! $job->state->is_terminal(); ++$i ) { BackupsForRestic\\WordPress\\Cron::tick( $container, 5.0, false ); $job = $container->jobs()->get( $id ); } echo null === $job ? "gone" : $job->state->value;', [ id ] );
 }
 
 const isDiscard = ( requestURL ) => /\/database-changes\/[^/?&]+\/discard(?:[?&]|$)/.test( decodeURIComponent( requestURL.href ) );

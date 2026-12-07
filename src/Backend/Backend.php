@@ -12,6 +12,7 @@ namespace BackupsForRestic\Backend;
 use BackupsForRestic\Exception\AlreadyExists;
 use BackupsForRestic\Exception\AppendOnlyRefused;
 use BackupsForRestic\Exception\BackendException;
+use BackupsForRestic\Exception\InvalidArgument;
 use BackupsForRestic\Exception\NotFound;
 use BackupsForRestic\Exception\StorageFailed;
 
@@ -41,13 +42,16 @@ interface Backend {
 	public function size( ObjectType $type, string $name ): ?int;
 
 	/**
-	 * Loads an object or a byte range of it.
+	 * Loads an object or a byte range of it. A range that does not start at the first byte gives
+	 * its length: for the rest of an object from an offset no length would tell whether an answer
+	 * holds all of it, and an implementation refuses such a call before any request.
 	 *
 	 * @param ObjectType $type   Object type.
 	 * @param string     $name   Object name.
-	 * @param int        $offset First byte.
-	 * @param int|null   $length Number of bytes, or null for the rest.
+	 * @param int        $offset First byte; other than 0 only with a length.
+	 * @param int|null   $length Number of bytes, or null for the whole object.
 	 * @return string Bytes.
+	 * @throws InvalidArgument If an offset other than 0 comes without a length.
 	 * @throws NotFound If the object does not exist.
 	 * @throws BackendException If the request fails.
 	 */

@@ -10,6 +10,7 @@ declare( strict_types=1 );
 namespace BackupsForRestic\WordPress;
 
 use BackupsForRestic\Doctor\Check;
+use BackupsForRestic\Jobs\Apply\DatabaseChanges;
 use BackupsForRestic\Jobs\Job;
 use BackupsForRestic\Jobs\JobStore;
 use BackupsForRestic\Jobs\JobType;
@@ -411,8 +412,16 @@ final class Messages {
 				'hint'    => __( 'Keep the private job directory, reconnect the original database with its restore permissions, and allow the next heartbeat to retry.', 'backups-for-restic' ),
 			],
 			'database_exchange_sessions' => [
-				'message' => __( 'Other connections to the site database did not end during maintenance in several attempts, so the table exchange did not start and the job stopped.', 'backups-for-restic' ),
+				'message' => __( 'Other connections to the site database did not end during maintenance in the last of the job\'s attempts, so the table exchange did not start, and the job stopped.', 'backups-for-restic' ),
 				'hint'    => __( 'Persistent database connections, long-running WP-CLI processes or another application using the same database account keep connections open. Stop them, then review and confirm the database change again.', 'backups-for-restic' ),
+			],
+			'database_exchange_lapsed' => [
+				'message' => __( 'The request that was to run the table exchange came, and stopped or was held up before the exchange, in the last of the job\'s attempts, so the site left maintenance without it, and the job stopped: no table was exchanged.', 'backups-for-restic' ),
+				'hint'    => __( 'See the job\'s log for the cause: the request stopped, or was held up for longer than the maintenance lasts, also before it began the exchange, as on a host that holds up or ends PHP requests (a watchdog, PHP workers that are recycled or too few), or the job\'s record could not be read while the site was in maintenance. Remove the cause, then review and confirm the database change again.', 'backups-for-restic' ),
+			],
+			'database_exchange_unadmitted' => [
+				'message' => __( 'No request that could run the table exchange came in time, so the job stopped: no live table was changed, and the site is up.', 'backups-for-restic' ),
+				'hint'    => __( 'Review and confirm the database change again, and keep the Restores tab open in the browser that confirms it until the exchange has run: the exchange runs only in a request that loads Backups for restic alone, and the next tick of that tab is one. Or run "wp backups-for-restic tick --until-idle" at a terminal, and "wp backups-for-restic tick" again when it says so. The WP-Cron request that the plugin sends to the site itself runs it too where it arrives; where the one that the plugin sent for the exchange did not, the plugin counts on none until one of its own arrives again.', 'backups-for-restic' ),
 			],
 			'performance_schema' => [
 				'message' => __( 'The database server does not list every connection, so the table exchange cannot tell whether earlier requests have ended.', 'backups-for-restic' ),
@@ -879,6 +888,55 @@ final class Messages {
 			'retention_floor'      => __( 'Keep every snapshot of at least one day (1d or more), or always keep at least one newest snapshot.', 'backups-for-restic' ),
 			'invalid_email'        => __( 'Enter one valid e-mail address per line.', 'backups-for-restic' ),
 			default                => __( 'This value is not valid.', 'backups-for-restic' ),
+		};
+	}
+
+	/**
+	 * The texts of the refusal of a new job while another one is active: those of job_conflict,
+	 * or, where the active one is a database apply or undo at its exchange, which may wait for
+	 * minutes, what it is and what it waits for.
+	 *
+	 * @param Job|null $active The active job, as stored now, or null where it is not known.
+	 * @return array{message: string, hint: string} Texts.
+	 */
+	public static function job_conflict( ?Job $active ): array {
+		$state = null === $active ? null : DatabaseChanges::exchange( $active );
+		if ( null === $active || null === $state ) {
+			return self::job_error( 'job_conflict' );
+		}
+		if ( 'waiting' === $state ) {
+			return [
+				/* translators: %s: kind of job, such as "Restore database tables". */
+				'message' => sprintf( __( 'Another job is still running: "%s", which waits for the request that runs its exchange of the live database tables.', 'backups-for-restic' ), self::job_type( $active->type->value ) ),
+				'hint'    => __( 'It waits, with the site up, for the Restores tab open in the browser that confirmed it, or for "wp backups-for-restic tick" at a terminal; once it has waited for 15 minutes, its next run stops it without changing a table. Open that tab, or cancel the job, then start this one.', 'backups-for-restic' ),
+			];
+		}
+		if ( 'maintenance' === $state ) {
+			return [
+				/* translators: %s: kind of job, such as "Restore database tables". */
+				'message' => sprintf( __( 'Another job is still running: "%s", which waits for the request that WordPress starts in maintenance to run its exchange of the live database tables.', 'backups-for-restic' ), self::job_type( $active->type->value ) ),
+				'hint'    => __( 'The exchange usually takes seconds once that request has come, and longer where database sessions from before the maintenance stay open, after which the job may try again; without that request the maintenance for it ends after a minute. Start this job again once the database job has ended.', 'backups-for-restic' ),
+			];
+		}
+		return [
+			/* translators: %s: kind of job, such as "Restore database tables". */
+			'message' => sprintf( __( 'Another job is still running: "%s", whose exchange of the live database tables has begun in a request that WordPress started in maintenance. An exchange waits for earlier requests to end before it switches the tables.', 'backups-for-restic' ), self::job_type( $active->type->value ) ),
+			'hint'    => __( 'The exchange usually takes seconds, and longer where database sessions from before the maintenance stay open, after which the job may try again. Start this job again once the database job has ended.', 'backups-for-restic' ),
+		];
+	}
+
+	/**
+	 * Name of the step that a job is at, which for a database exchange says what it waits for.
+	 *
+	 * @param Job $job Job.
+	 * @return string Name.
+	 */
+	public static function job_step( Job $job ): string {
+		return match ( DatabaseChanges::exchange( $job ) ) {
+			'waiting'     => __( 'Waiting for the Restores tab, open in the browser that confirmed the database change, or for "wp backups-for-restic tick" at a terminal to run the database exchange; the site stays up meanwhile', 'backups-for-restic' ),
+			'maintenance' => __( 'Waiting for the request that WordPress starts in maintenance to switch the live database tables', 'backups-for-restic' ),
+			'exchanging'  => __( 'Exchange of the live database tables begun by a request that WordPress started in maintenance; an exchange waits for earlier requests to end before it switches the tables', 'backups-for-restic' ),
+			default       => self::step( $job->step, $job->type->value ),
 		};
 	}
 

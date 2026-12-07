@@ -564,7 +564,9 @@
 
 	/**
 	 * Follows a job until it ends. Each request also advances the job a little, so an open tab
-	 * speeds up slow hosts.
+	 * speeds up slow hosts. Where the tick of this tab put the site into maintenance for a
+	 * database exchange, the next one, which runs it, follows at once: not through a timer, which
+	 * a browser may stretch for a tab in the background.
 	 *
 	 * @param {string}                  id            Job ID.
 	 * @param {Element}                 target        Where to show progress.
@@ -587,8 +589,11 @@
 				replace( feedback, [ notice( 'error', errorText( error ) ) ] );
 			} );
 		} );
+		const slow = __( 'Keep this tab open to speed up the job on slow hosts.', 'backups-for-restic' );
+		const advice = el( 'p', { className: 'description' }, [ slow ] );
+		let maintenance = false;
 		pending.hidden = true;
-		pending.append( el( 'p', { className: 'description' }, [ __( 'Keep this tab open to speed up the job on slow hosts.', 'backups-for-restic' ) ] ), cancel );
+		pending.append( advice, cancel );
 		replace( target, [ activity, pending, feedback ] );
 		function poll() {
 			api( '/jobs/' + id )
@@ -600,7 +605,23 @@
 						if ( job.cancel_requested ) {
 							cancel.setAttribute( 'aria-disabled', 'true' );
 						}
-						window.setTimeout( poll, POLL_MS );
+						// Only a tab with the job's control token can run its exchange; once a request that
+						// the site sent to itself has arrived, it needs neither the tab nor the command.
+						if ( true === job.control && false === job.requests_itself ) {
+							advice.textContent = __( 'Keep this tab open until the database exchange has run: this site does not request itself, so the exchange runs in a tick of this tab, or at a terminal: run "wp backups-for-restic tick --until-idle", then "wp backups-for-restic tick" when it says so.', 'backups-for-restic' );
+						} else if ( true === job.control && null === job.requests_itself ) {
+							advice.textContent = __( 'Keep this tab open until the database exchange has run: no request that this site sent to itself has arrived during the job, so the exchange may run only in a tick of this tab, or at a terminal: run "wp backups-for-restic tick --until-idle", then "wp backups-for-restic tick" when it says so.', 'backups-for-restic' );
+						} else {
+							advice.textContent = slow;
+						}
+						const entered = 'maintenance' === job.exchange;
+						if ( entered && ! maintenance ) {
+							maintenance = true;
+							poll();
+							return;
+						}
+						maintenance = entered;
+						window.setTimeout( poll, entered ? POLL_MS / 6 : POLL_MS );
 					} else {
 						const hadFocus = cancel.ownerDocument.activeElement === cancel;
 						replace( target, [ jobOutcome( job ) ] );
@@ -2322,8 +2343,8 @@
 			].filter( ( [ listing ] ) => listing.entries.length );
 			return lists.length ? el( 'div', {}, lists.flatMap( ( [ listing, label ] ) => [ el( 'p', {}, [ label ] ), names( listing ) ] ) ) : '–';
 		}
-		function plugins( listing, text ) {
-			if ( ! listing.entries.length ) {
+		function plugins( listing, text, missing ) {
+			if ( ! listing || ! listing.entries.length ) {
 				return null;
 			}
 			return el( 'div', {}, [
@@ -2332,7 +2353,7 @@
 					el( 'thead', {}, [ el( 'tr', {}, [ el( 'th', { scope: 'col' }, [ __( 'Plugin', 'backups-for-restic' ) ] ), el( 'th', { scope: 'col' }, [ __( 'File on this site', 'backups-for-restic' ) ] ) ] ) ] ),
 					el( 'tbody', {}, listing.entries.map( ( entry ) => el( 'tr', {}, [
 						el( 'td', {}, [ el( 'code', {}, [ untrusted( entry.plugin ) ] ) ] ),
-						el( 'td', {}, [ entry.file ? __( 'Yes', 'backups-for-restic' ) : __( 'No: WordPress skips this plugin', 'backups-for-restic' ) ] ),
+						el( 'td', {}, [ entry.file ? __( 'Yes', 'backups-for-restic' ) : missing || __( 'No: WordPress skips this plugin', 'backups-for-restic' ) ] ),
 					] ) ) ),
 				] ),
 				more( listing ),
@@ -2376,7 +2397,14 @@
 			added,
 			...unreadable.map( ( text ) => notice( 'warning', text ) ),
 			plugins( plan.plugins.deactivated, __( 'Active now and inactive afterwards. WordPress does not run their deactivation routines.', 'backups-for-restic' ) ),
-			plugins( plan.plugins.activated, __( 'Inactive now and active afterwards. WordPress does not run their activation routines and skips a plugin whose file is missing. Such a plugin can change what accounts may do, also on the pages of Backups for restic, for example by filtering capabilities or the capability that Backups for restic requires. If your account then lacks access, deactivate that plugin on the Plugins screen.', 'backups-for-restic' ) ),
+			plugins( plan.plugins.activated, __( 'Inactive now and active afterwards. WordPress does not run their activation routines and skips a plugin whose file is missing. Such a plugin can change what accounts may do, also on the pages of Backups for restic, for example by filtering capabilities, the capability that Backups for restic requires or whether files may be changed, which takes the capability update_core away. This review checks your account under the roles as they are stored, without the filters of any plugin, and does not count a capability that only a filter grants. If your account then lacks access, deactivate that plugin on the Plugins screen; where your account can no longer open that screen, rename the plugin’s folder on the server, which deactivates it.', 'backups-for-restic' ) ),
+			plugins(
+				plan.plugins.copies,
+				undo
+					? __( 'Other copies of Backups for restic that the earlier database lists as active, for example in a folder from which the plugin was moved. They stay inactive: WordPress would load both copies, and the one that comes first would give its code to both.', 'backups-for-restic' )
+					: __( 'Other copies of Backups for restic that the backup lists as active, for example in a folder of an earlier installation. They stay inactive: WordPress would load both copies, and the one that comes first would give its code to both.', 'backups-for-restic' ),
+				__( 'No: kept out all the same, since a copy can be put there later', 'backups-for-restic' ),
+			),
 			roles,
 			plan.missing_capabilities.length ? detailTable( 'bfr-database-capabilities', [ [ __( 'Capabilities your account would lack afterwards', 'backups-for-restic' ), textList( plan.missing_capabilities ) ] ] ) : null,
 		];
@@ -2432,6 +2460,8 @@
 					plan.missing_privileges.length ? detailTable( 'bfr-database-privileges', [ [ __( 'Missing database privileges', 'backups-for-restic' ), plan.missing_privileges.join( ', ' ) ] ] ) : null,
 					! plan.write_allowed ? notice( 'info', __( 'This account cannot apply or undo live database changes.', 'backups-for-restic' ) ) : null,
 					! canApply && plan.write_allowed && ! plan.blockers.length ? notice( 'info', __( 'No database changes can be applied from this review.', 'backups-for-restic' ) ) : null,
+					canApply && false === plan.requests_itself ? notice( 'warning', __( 'This site does not request itself, so nothing in the background starts the request that runs the exchange. Keep this tab open until the exchange has run: its ticks put the site into maintenance only then and run the exchange at once. Or run "wp backups-for-restic tick --until-idle" at a terminal, which runs the job up to its exchange and puts the site into maintenance, and then "wp backups-for-restic tick" when it says so, which WordPress starts in that maintenance and which runs the exchange. Without either the job waits with the site up, and once it has waited for 15 minutes its next run stops it without changing a table.', 'backups-for-restic' ) ) : null,
+					canApply && null === plan.requests_itself ? notice( 'warning', __( 'No request that this site sent to itself has arrived in the last day, so it is not known whether one starts the request that runs the exchange. Keep this tab open until the exchange has run: its ticks put the site into maintenance only then and run the exchange at once. Or run "wp backups-for-restic tick --until-idle" at a terminal, which runs the job up to its exchange and puts the site into maintenance, and then "wp backups-for-restic tick" when it says so, which WordPress starts in that maintenance and which runs the exchange. Without either the job waits with the site up, unless such a request arrives, and once it has waited for 15 minutes its next run stops it without changing a table.', 'backups-for-restic' ) ) : null,
 					confirmation,
 				] );
 				status.textContent = __( 'Database preview ready.', 'backups-for-restic' );

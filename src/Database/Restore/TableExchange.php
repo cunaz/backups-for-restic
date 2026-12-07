@@ -12,6 +12,7 @@ namespace BackupsForRestic\Database\Restore;
 use BackupsForRestic\Database\Dump\SqlFormatter;
 use BackupsForRestic\Exception\DatabaseFailed;
 use BackupsForRestic\Exception\FormatException;
+use BackupsForRestic\Exception\PluginException;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -113,20 +114,30 @@ final readonly class TableExchange {
 
 	/**
 	 * Exchanges live and private tables, or returns the already-committed outcome. The
-	 * caller keeps WordPress in maintenance mode through this call and the cache flush.
-	 * Before undo, every current live table is kept intact under its own private name.
+	 * caller keeps WordPress in maintenance mode through this call and the cache flush, and
+	 * the last thing that it is asked, under the write barrier right before the RENAME, is to
+	 * renew the maintenance where it still holds the site, which ends the exchange where it does
+	 * not. A request that boots after that, even in a lapse, reads the options of the site first,
+	 * so it waits for the barrier and reads the generation that the RENAME brings live: on a site
+	 * without a persistent object cache, which is the only kind on which the plugin exchanges, it
+	 * has nothing of the earlier generation to read from instead. Before undo, every current live
+	 * table is kept intact under its own private name.
 	 *
-	 * @param ExchangePlan $plan Persisted plan.
-	 * @param int          $admin Confirming current WordPress user.
-	 * @param bool         $undo Reverse an applied exchange.
-	 * @param Continuity   $continuity What the generation that becomes live must leave the administrator and this plugin.
-	 * @param string|null  $authority Reviewed administrative credential and role binding.
+	 * @param ExchangePlan                        $plan Persisted plan.
+	 * @param int                                 $admin Confirming current WordPress user.
+	 * @param bool                                $undo Reverse an applied exchange.
+	 * @param Continuity                          $continuity What the generation that becomes live must leave the administrator and this plugin.
+	 * @param \Closure(list<string>):list<string> $copies The entries of a list that name another copy of this plugin now.
+	 * @param string|null                         $authority Reviewed administrative credential and role binding.
+	 * @param (\Closure():void)|null              $held Renews the maintenance that keeps other requests from booting with every plugin where it has held the site without a gap, and throws where it has not; none where no maintenance is kept.
 	 * @throws DatabaseFailed If any occupied source, schema, dependency or witness changed.
+	 * @throws PluginException What $held throws.
 	 */
-	public function run( ExchangePlan $plan, int $admin, bool $undo, Continuity $continuity, ?string $authority = null ): void {
+	public function run( ExchangePlan $plan, int $admin, bool $undo, Continuity $continuity, \Closure $copies, ?string $authority = null, ?\Closure $held = null ): void {
+		$received = WordPressState::charset( $this->connection );
 		$plan->owned->locked(
 			null,
-			function () use ( $plan, $admin, $undo, $continuity, $authority ): void {
+			function () use ( $plan, $admin, $undo, $continuity, $copies, $authority, $received, $held ): void {
 				$facts  = $this->destination( $plan );
 				$from   = $undo ? 'applied' : 'prepared';
 				$to     = $undo ? 'undone' : 'applied';
@@ -140,14 +151,17 @@ final readonly class TableExchange {
 				$expected = $plan->positions( $from );
 				$this->barrier->hold(
 					array_keys( $expected ),
-					function () use ( $plan, $admin, $undo, $continuity, $facts, $from, $to, $authority ): void {
+					function () use ( $plan, $admin, $undo, $continuity, $copies, $facts, $from, $to, $authority, $received, $held ): void {
 						[ $targets, $rename ] = $this->moves( $plan, $facts, $from, $undo );
-						$state                = new WordPressState( $this->connection );
+						$state                = new WordPressState( $this->connection, $received );
 						if ( null !== $authority && ! hash_equals( $authority, $state->authority( $plan->document['prefix'], $admin ) ) ) {
 							DatabaseFailed::raise( 'The confirming administrator, their permissions or the live roles or active plugins changed after the database review.', [ 'code' => 'database_exchange_changed' ] );
 						}
-						$state->copy( $plan->document['prefix'], $targets, $admin, $continuity );
+						$state->copy( $plan->document['prefix'], $targets, $admin, $continuity, $copies );
 						$this->connection->execute( 'COMMIT' );
+						if ( null !== $held ) {
+							$held();
+						}
 						$rename[] = self::move( $plan->owned->marker( $from ), $plan->owned->marker( $to ) );
 						$this->connection->execute( 'RENAME TABLE ' . implode( ',', $rename ) );
 						if ( $this->catalog->identities( $facts, $plan->all_names() ) !== $plan->positions( $to ) ) {
@@ -161,21 +175,24 @@ final readonly class TableExchange {
 
 	/**
 	 * Adds this plugin to the list of active plugins of the generation that the exchange will
-	 * bring live, in that generation's private options table: the imported table for an apply,
-	 * the retained one for an undo. It runs before the exchange takes its write barrier over
-	 * the live tables. A write lock on the private table alone keeps a replacement out between
-	 * its identity check and the write. Once the exchange has moved, nothing is written.
+	 * bring live, and leaves the other copies of this plugin out of it, in that generation's
+	 * private options table: the imported table for an apply, the retained one for an undo. It
+	 * runs before the exchange takes its write barrier over the live tables. A write lock on the
+	 * private table alone keeps a replacement out between its identity check and the write.
+	 * Once the exchange has moved, nothing is written.
 	 *
-	 * @param ExchangePlan $plan Persisted plan, for an undo with its confirmed identities.
-	 * @param bool         $undo Whether the retained generation comes back.
-	 * @param string       $plugin This plugin's path in active_plugins.
-	 * @return bool Whether the entry was added.
-	 * @throws DatabaseFailed If the private options table was replaced, or with the code database_plugins_invalid if its list is not one that WordPress writes.
+	 * @param ExchangePlan                        $plan Persisted plan, for an undo with its confirmed identities.
+	 * @param bool                                $undo Whether the retained generation comes back.
+	 * @param Continuity                          $continuity This plugin's path and the copies of it that the review found.
+	 * @param \Closure(list<string>):list<string> $copies The entries of a list that name another copy of this plugin now.
+	 * @return bool Whether the list was written.
+	 * @throws DatabaseFailed If the private options table was replaced, or with the code database_plugins_invalid if its list is not one that WordPress writes, or database_exchange_changed if it names other copies than the review found.
 	 */
-	public function activate( ExchangePlan $plan, bool $undo, string $plugin ): bool {
+	public function activate( ExchangePlan $plan, bool $undo, Continuity $continuity, \Closure $copies ): bool {
+		$received = WordPressState::charset( $this->connection );
 		return $plan->owned->locked(
 			null,
-			function () use ( $plan, $undo, $plugin ): bool {
+			function () use ( $plan, $undo, $continuity, $copies, $received ): bool {
 				$facts = $this->destination( $plan );
 				if ( $this->witness( $plan, $facts ) !== ( $undo ? 'applied' : 'prepared' ) ) {
 					return false;
@@ -188,11 +205,11 @@ final readonly class TableExchange {
 				$id    = $undo ? $plan->document['pairs'][ $number ]['before'] : $plan->document['pairs'][ $number ]['after'];
 				return $this->barrier->hold(
 					[ $table ],
-					function () use ( $facts, $table, $id, $plugin ): bool {
+					function () use ( $facts, $table, $id, $continuity, $copies, $received ): bool {
 						if ( null === $id || ( $this->catalog->identities( $facts, [ $table ] )[ $table ] ?? null ) !== $id ) {
 							throw new DatabaseFailed( 'The private options table of the database exchange was replaced.' );
 						}
-						return ( new WordPressState( $this->connection ) )->activate( $table, $plugin );
+						return ( new WordPressState( $this->connection, $received ) )->activate( $table, $continuity, $copies );
 					}
 				);
 			}
@@ -213,14 +230,15 @@ final readonly class TableExchange {
 	 * @throws DatabaseFailed With the code database_exchange_rebuilt if a retained table was rebuilt.
 	 */
 	public function review_undo( ExchangePlan $plan, int $admin ): array {
+		$received = WordPressState::charset( $this->connection );
 		return $plan->owned->locked(
 			null,
-			function () use ( $plan, $admin ): array {
+			function () use ( $plan, $admin, $received ): array {
 				$facts       = $this->destination( $plan );
 				$current     = $this->observed( $this->rebuilt_witness( $plan, $facts ) ?? $plan, $facts );
 				[ $targets ] = $this->moves( $current, $facts, 'applied', true );
 				$prefix      = $plan->document['prefix'];
-				$state       = new WordPressState( $this->connection );
+				$state       = new WordPressState( $this->connection, $received );
 				$state->check( $prefix, $targets, $admin );
 				return [
 					$current,

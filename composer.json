@@ -103,7 +103,7 @@
         ],
         "mutation:zip": [
             "Composer\\Config::disableProcessTimeout",
-            "bin/mutation-gate.sh --configuration=infection-zip.json5.dist --threads=max --with-uncovered"
+            "bin/mutation-gate.sh --configuration=infection-zip.json5.dist --threads=max --with-uncovered src/Storage/Zip src/Storage/Files.php"
         ],
         "mutation:database": [
             "Composer\\Config::disableProcessTimeout",

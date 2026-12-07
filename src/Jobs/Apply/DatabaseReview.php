@@ -43,7 +43,7 @@ defined( 'ABSPATH' ) || exit;
  * @phpstan-type Plugins array{entries:list<array{plugin:string,file:bool}>,more:int}
  * @phpstan-type Role array{role:string,change:string,added:Listing,removed:Listing,denials_added:Listing,denials_removed:Listing}
  * @phpstan-type Roles array{entries:list<Role>,more:int,readable:bool}
- * @phpstan-type PluginChanges array{deactivated:Plugins,activated:Plugins,readable:bool}
+ * @phpstan-type PluginChanges array{deactivated:Plugins,activated:Plugins,copies:Plugins,readable:bool}
  * @phpstan-type State array{kept:list<string>,restored:list<string>,plugin:array{entry:string|null,added:bool},plugins:PluginChanges,roles:Roles,missing_capabilities:list<string>,invisible_primary_key?:bool,implicit_timestamp_defaults?:bool}
  * @phpstan-type Preview array{restore:string,digest:string,applicable:bool,entries:list<Entry>,blockers:list<string>,missing_privileges:list<string>,kept:list<string>,restored:list<string>,plugin:array{entry:string|null,added:bool},plugins:PluginChanges,roles:Roles,missing_capabilities:list<string>,invisible_primary_key?:bool,implicit_timestamp_defaults?:bool}
  * @phpstan-type Target array{database:string,uuid:string,ids:array<string,string>,schemas:array<string,string>}
@@ -90,7 +90,7 @@ final readonly class DatabaseReview {
 	 * @param int          $user Confirming WordPress user ID.
 	 * @param list<string> $policy Site-specific blockers.
 	 * @param bool         $retained Whether a queued change pins the source.
-	 * @return array{preview:Preview,source:StagedDatabase,path:string,content:string,authority:string,target:Target,capabilities:list<string>}
+	 * @return array{preview:Preview,source:StagedDatabase,path:string,content:string,authority:string,target:Target,capabilities:list<string>,copies:list<string>}
 	 * @throws JobConflict If the report or staging lacks its original verified binding, or the rehearsal predates the comparison of roles and plugins.
 	 */
 	public function read( Connection $connection, string $restore, int $user, array $policy, bool $retained ): array {
@@ -172,6 +172,7 @@ final readonly class DatabaseReview {
 			'state'        => self::blank( $this->site->plugin ),
 			'blockers'     => [],
 			'capabilities' => [],
+			'copies'       => [],
 		];
 		$blockers  = [ ...$blockers, ...$facts['blockers'] ];
 		$authority = '';
@@ -190,17 +191,19 @@ final readonly class DatabaseReview {
 			'schemas'  => $review['schemas'],
 		];
 		return [
-			// Whether the tables of the backup without a primary key come live with an invisible one,
-			// which the server adds and the site's account cannot switch off, and whether the apply's
-			// import creates TIMESTAMP columns with the server's implicit defaults, which MySQL 8.0.18
-			// and later let every account switch off for its session; neither is a blocker.
+			// Every copy, also beyond those that the review shows: which entries are copies follows
+			// from the files on the site, not from the backup. Whether the tables of the backup
+			// without a primary key come live with an invisible one, which the server adds and the
+			// site's account cannot switch off, and whether the apply's import creates TIMESTAMP
+			// columns with the server's implicit defaults, which MySQL 8.0.18 and later let every
+			// account switch off for its session; neither is a blocker.
 			'preview'      => self::summary(
 				$restore,
 				$user,
 				$entries,
 				$blockers,
 				$inspection['missing_privileges'],
-				[ 'apply', $sha, $target, $authority, $facts['capabilities'] ],
+				[ 'apply', $sha, $target, $authority, $facts['capabilities'], $facts['copies'] ],
 				$facts['state'] + [
 					'invisible_primary_key'       => $review['invisible_keys'],
 					'implicit_timestamp_defaults' => $review['implicit_timestamps'],
@@ -212,6 +215,7 @@ final readonly class DatabaseReview {
 			'content'      => $report['content_digest'],
 			'target'       => $target,
 			'capabilities' => $facts['capabilities'],
+			'copies'       => $facts['copies'],
 		];
 	}
 
@@ -230,11 +234,16 @@ final readonly class DatabaseReview {
 	 * exchange discards them: if one cannot be read, the review says so (readable: false) and
 	 * lists everything of the other generation instead.
 	 *
+	 * An entry of that generation's list that names another copy of this plugin
+	 * (ExchangeSite::copies()) stays out of the active plugins: two copies would load each
+	 * other's code, the first one in the list for every class. The review lists such copies
+	 * apart, each with whether its file is on the site, and not among the plugins that start.
+	 *
 	 * @param Connection      $connection Current session.
 	 * @param int             $user Approving administrator.
 	 * @param string|int|null $roles Stored role map of the generation that becomes live, its length if too long, or null.
 	 * @param string|int|null $plugins Stored list of active plugins of that generation, its length if too long, or null.
-	 * @return array{state:State,blockers:list<string>,capabilities:list<string>} Facts for the review, refusal codes and the capabilities checked.
+	 * @return array{state:State,blockers:list<string>,capabilities:list<string>,copies:list<string>} Facts for the review, refusal codes, the capabilities checked and the copies that the exchange leaves out.
 	 */
 	public function state( Connection $connection, int $user, string|int|null $roles, string|int|null $plugins ): array {
 		$live    = new WordPressState( $connection );
@@ -253,6 +262,7 @@ final readonly class DatabaseReview {
 				'state'        => $state,
 				'blockers'     => [ 'database_account' ],
 				'capabilities' => [],
+				'copies'       => [],
 			];
 		}
 		$blockers = [];
@@ -260,6 +270,10 @@ final readonly class DatabaseReview {
 		$own      = self::required( static fn (): array => RoleMap::own( $current['own'] ), $blockers );
 		$after    = self::required( static fn (): PluginList => PluginList::parse( $plugins ), $blockers );
 		$plugin   = $continuity->plugin;
+		$copies   = null === $after ? [] : $this->site->copies( $after->entries );
+		if ( null !== $after ) {
+			$after = $after->except( $copies );
+		}
 		if ( null !== $after && null !== $plugin ) {
 			$state['plugin']['added'] = ! $after->has( $plugin );
 			// The exchange adds this plugin's entry, and the list has to stay one that it reads.
@@ -290,6 +304,7 @@ final readonly class DatabaseReview {
 			$state['plugins'] = [
 				'deactivated' => self::bounded( $now->without( $after ), $file ),
 				'activated'   => self::bounded( $after->without( $now ), $file ),
+				'copies'      => self::bounded( $copies, $file ),
 				'readable'    => null !== $now_plugins,
 			];
 		}
@@ -297,6 +312,7 @@ final readonly class DatabaseReview {
 			'state'        => $state,
 			'blockers'     => $blockers,
 			'capabilities' => $continuity->capabilities,
+			'copies'       => $copies,
 		];
 	}
 
@@ -354,6 +370,7 @@ final readonly class DatabaseReview {
 			'plugins'              => [
 				'deactivated' => $none,
 				'activated'   => $none,
+				'copies'      => $none,
 				'readable'    => true,
 			],
 			'roles'                => $none + [ 'readable' => true ],
@@ -366,7 +383,7 @@ final readonly class DatabaseReview {
 	 * and binds, the confirming user among them. A confirmation names it, so that a review with
 	 * other facts cannot be confirmed, nor one that an earlier version of the plugin built when
 	 * that kind of review showed other facts. The reviews of an exchange and its undo
-	 * (summary(), version 2) and of the discard of a binding (DatabaseChanges::discard_review(),
+	 * (summary(), version 3) and of the discard of a binding (DatabaseChanges::discard_review(),
 	 * version 2 since 2026-11-28, which binds the binding's saved prefix and fingerprint as well)
 	 * are bound with it, and so is the mark of an entry of the list of tables that cleanups left
 	 * (DatabaseChanges::left_entry(), version 1, DatabaseChanges::LEFT_VERSION), which covers the
@@ -426,8 +443,10 @@ final readonly class DatabaseReview {
 
 	/**
 	 * Binds one visible plan and its private physical inputs to its confirming user. Version 2
-	 * of the digest covers what the exchange keeps and how the generations differ, so no review
-	 * from before it can be confirmed.
+	 * of the digest covered what the exchange keeps and how the generations differ; version 3
+	 * covers the other copies of this plugin that the review shows, and every one of them in the
+	 * private inputs, beside whether the tables come live with an invisible primary key and keep
+	 * the server's implicit TIMESTAMP defaults, so no review from before either can be confirmed.
 	 *
 	 * @param string       $restore Restore identifier.
 	 * @param int          $user Current user ID.
@@ -444,7 +463,7 @@ final readonly class DatabaseReview {
 		sort( $missing, SORT_STRING );
 		return [
 			'restore'            => $restore,
-			'digest'             => self::digest( 2, [ $restore, $user, $entries, $blockers, $missing, $binding, $state ] ),
+			'digest'             => self::digest( 3, [ $restore, $user, $entries, $blockers, $missing, $binding, $state ] ),
 			'applicable'         => $user > 0 && [] === $blockers && [] !== $entries,
 			'entries'            => $entries,
 			'blockers'           => $blockers,
