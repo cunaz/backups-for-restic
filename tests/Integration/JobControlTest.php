@@ -237,6 +237,45 @@ final class JobControlTest extends TestCase {
 		self::assertSame( 64, strlen( (string) ( $settings['values']['repository.id'] ?? '' ) ), 'The unlock recorded which repository it opened.' );
 	}
 
+	/**
+	 * While a wp-config.php constant of the connection fails the checks of its setting, entering
+	 * the repository password is refused before anything is stored: no unlock job, which would
+	 * stop at the repository's access, and no entered password kept beside the stored one.
+	 */
+	#[DependsExternal( WordPressSiteTest::class, self::SETUP )]
+	public function test_a_connect_is_refused_before_it_stores_anything_while_a_constant_fails_its_checks(): void {
+		TestSite::idle( 600 );
+		$constant = TestSite::root() . '/wp-content/mu-plugins/bfr-invalid-constant.php';
+		self::assertFileDoesNotExist( $constant );
+		$jobs      = glob( TestSite::private_dir() . '/jobs/*', GLOB_ONLYDIR );
+		$candidate = 'echo "\n", null === ( new BackupsForRestic\WordPress\Container( WP_PLUGIN_DIR . "/backups-for-restic/backups-for-restic.php" ) )->secrets()->get( BackupsForRestic\Secrets\SecretName::RepositoryPasswordCandidate ) ? "none" : "kept";';
+		self::assertSame( 'none', TestSite::last_line( TestSite::php( $candidate ) ), 'No entered password waits for an unlock.' );
+		try {
+			// A value that is no text: the setting of the user stays empty (CliTest).
+			file_put_contents( $constant, '<?php define( "BACKUPS_FOR_RESTIC_REST_USERNAME", [ "backup" ] );' );
+			[ $status, $refused, $raw ] = TestSite::api(
+				'POST',
+				'/repository/connect',
+				[
+					'user_password' => TestSite::ADMIN_PASSWORD,
+					'password'      => 'entered while a constant is not valid',
+				]
+			);
+			self::assertSame( 409, $status, $raw );
+			self::assertSame( 'backups_for_restic_constant_invalid', $refused['code'] ?? null, $raw );
+			self::assertArrayNotHasKey( 'job', $refused, $raw );
+			self::assertSame( $jobs, glob( TestSite::private_dir() . '/jobs/*', GLOB_ONLYDIR ), 'No unlock job was created.' );
+			self::assertSame( 'none', TestSite::last_line( TestSite::php( $candidate ) ), 'The entered password was not stored.' );
+		} finally {
+			unlink( $constant );
+			// A job that a failing run created ends before the next test.
+			TestSite::idle( 600 );
+		}
+
+		[ $status, , $raw ] = TestSite::api( 'GET', '/status' );
+		self::assertSame( 200, $status, 'Without the constant the site is as it was: ' . $raw );
+	}
+
 	#[DependsExternal( WordPressSiteTest::class, self::SETUP )]
 	public function test_a_refused_certificate_setting_restores_the_original_file(): void {
 		TestSite::idle( 600 );

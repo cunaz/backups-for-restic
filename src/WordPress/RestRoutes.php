@@ -1722,8 +1722,10 @@ final class RestRoutes {
 			$job = $this->setup()->connect( $this->secret_param( $request, 'password' ), time() );
 		} catch ( JobConflict $conflict ) {
 			return $this->conflict( $conflict );
-		} catch ( InvalidArgument ) {
-			return $this->error( 'configuration', 400 );
+		} catch ( InvalidArgument $refused ) {
+			// A wp-config.php constant that fails its checks is answered as the job routes answer
+			// it (JobType::refusal()): nothing was stored and no job was created.
+			return 'constant_invalid' === ( $refused->context()['code'] ?? null ) ? $this->error( 'constant_invalid', 409 ) : $this->error( 'configuration', 400 );
 		} catch ( PluginException $e ) {
 			// The CA certificate is missing, or the repository password did not survive being stored.
 			return $this->kit_error( $e, 500 );
