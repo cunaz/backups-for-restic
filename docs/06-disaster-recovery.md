@@ -236,6 +236,35 @@ plugin that stops WordPress from starting stops them as well; skip it with
    name. Without the option the client turns a carriage return before a line break into a
    plain line break, also inside a name.
 
+   A dump written before 2026-12-07 has a space in place of each such line break in its
+   `CREATE TABLE` and `CREATE VIEW` statements, while its `INSERT` statements name the
+   columns as they are. The client then stops at that table's first `INSERT` with
+   `ERROR 1054 … Unknown column`, and the name in the message spans two lines. Copy the
+   table's file, write each such column's name in the copy's `CREATE TABLE` statement as the
+   `INSERT` statements write it, with its line break, in an editor that keeps line breaks as
+   they are, and import all files again into an empty database, with the copy in place of the
+   original file. The name of a key, a constraint, a view or a view's column, and a column of
+   a table without rows, comes back with the space, without an error; so does a partition's
+   comment with a line break on MySQL. A view whose definer has a space in its user or host
+   name, or is a role on MariaDB, stops the import of `900-views.sql` with `ERROR 1064`:
+   delete what is left of the definer in that view's statement, up to `SQL SECURITY`, and
+   import `900-views.sql` again.
+
+   Such a dump also ends the comment on the first line of a table's file at a line break in
+   the table's own name, and the client runs the rest of the name as SQL. Before you import
+   a dump written before 2026-12-07, list the table files whose second line is not the first
+   of their session settings:
+
+   ```bash
+   for file in 010-*.sql; do
+       [ "$(sed -n 2p "$file")" = 'SET NAMES utf8mb4;' ] || echo "$file"
+   done
+   ```
+
+   In a file that it lists, the lines between the first one and `SET NAMES utf8mb4;` are the
+   rest of the table's name: start each of them with `-- `. Then write the table's name in
+   the `CREATE TABLE` statement as the `DROP TABLE` statement before it writes it.
+
    Every table's file (`010-<table>.sql`) ends with a trailer line
    `-- end table rows=… bytes=…`; a file without it was truncated and that snapshot should
    not be used for the database.
@@ -502,6 +531,15 @@ log has the details; the rehearsal's cleanup removes what it imported. Each case
   Replace the beginning, the hex value from the first query and the new name with your own.
   A plugin that created the table under that name expects it there: rename it only when you
   know what uses it.
+- **A line break in a name** (`database_restore_line_break`): a table has a column, a key or a
+  constraint whose name holds a line break, which SQL can only write as it is. The table's
+  statements then span lines, and the plugin's import reads one statement per line, so it
+  stops at that table; a backup since 2026-12-07 warned about it. The job's log names the
+  table. Import the database by hand: open the snapshot again, stage its database directory
+  with the rehearsal switched off, download the SQL files or request a ZIP, and import them as
+  step 5 of Scenario B describes, which also says how to import a dump written before
+  2026-12-07. Then rename the column, key or constraint on the site, so that later backups
+  can be rehearsed and applied.
 - **A statement too large for the import** (`database_restore_too_large`): the backup holds
   a row whose statement is larger than the 16 MiB that the plugin's import reads. The log
   names the table and the size. No setting of the server changes that limit: import the
