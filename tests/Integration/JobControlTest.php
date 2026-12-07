@@ -259,6 +259,57 @@ final class JobControlTest extends TestCase {
 	}
 
 	#[DependsExternal( WordPressSiteTest::class, self::SETUP )]
+	public function test_a_certificate_with_its_private_key_is_refused_and_a_stored_one_is_not_printed(): void {
+		TestSite::idle( 600 );
+		$file        = TestSite::private_dir() . '/ca.pem';
+		$stored      = (string) file_get_contents( $file );
+		$certificate = (string) file_get_contents( TestSite::server()->certificate );
+		// The server's own key, which openssl wrote next to its self-signed certificate.
+		$key  = (string) file_get_contents( dirname( TestSite::server()->certificate ) . '/key.pem' );
+		$line = explode( "\n", trim( $key ) )[1];
+		try {
+			// Before, both took the text, as OpenSSL read its first certificate and skipped the rest.
+			$requests = [
+				[ '/repository/ca-certificate', [ 'pem' => $certificate . $key ] ],
+				[ '/repository/test', [ 'ca_certificate' => $certificate . $key ] + TestSite::connection() ],
+			];
+			foreach ( $requests as [ $route, $data ] ) {
+				[ $status, $refused, $raw ] = TestSite::api( 'POST', $route, $data );
+				self::assertSame( 400, $status, $route . ': ' . $raw );
+				self::assertSame( 'backups_for_restic_certificate_private_key', $refused['code'] ?? null, $raw );
+				self::assertStringNotContainsString( $line, $raw );
+			}
+			self::assertSame( $stored, file_get_contents( $file ), 'Nothing was stored.' );
+			[ $status, $refused, $raw ] = TestSite::api( 'POST', '/repository/ca-certificate', [ 'pem' => "Bag Attributes\n    friendlyName: Backup CA\n" . $certificate ] );
+			self::assertSame( 400, $status, $raw );
+			self::assertSame( 'backups_for_restic_certificate_not_only', $refused['code'] ?? null, $raw );
+
+			// A file stored before, when the upload took the key with the certificate: the kit
+			// printed both.
+			file_put_contents( $file, $certificate . $key );
+			[ $status, $refused, $raw ] = TestSite::api( 'POST', '/recovery-kit', [ 'user_password' => TestSite::ADMIN_PASSWORD ] );
+			self::assertSame( 409, $status, $raw );
+			self::assertSame( 'backups_for_restic_ca_certificate_not_only', $refused['code'] ?? null, $raw );
+			self::assertStringNotContainsString( $line, $raw );
+			self::assertStringNotContainsString( TestSite::$repository_password, $raw );
+			[ $status, $output ] = TestSite::wp( [ 'backups-for-restic', 'recovery-kit', '--force' ] );
+			self::assertSame( 1, $status, $output );
+			self::assertSame( 'Error: The stored CA certificate of the repository server holds more than certificates, so the recovery kit is not shown.', TestSite::last_line( $output ) );
+			self::assertStringNotContainsString( $line, $output );
+		} finally {
+			file_put_contents( $file, $stored );
+		}
+
+		// The certificate alone is taken and printed, as before.
+		[ $status, , $raw ] = TestSite::api( 'POST', '/repository/ca-certificate', [ 'pem' => "\n" . $certificate . "\n\n" ] );
+		self::assertSame( 200, $status, $raw );
+		self::assertSame( trim( $certificate ) . "\n", file_get_contents( $file ), 'The blocks alone are stored.' );
+		[ $status, $answer, $raw ] = TestSite::api( 'POST', '/recovery-kit', [ 'user_password' => TestSite::ADMIN_PASSWORD ] );
+		self::assertSame( 200, $status, $raw );
+		self::assertStringContainsString( trim( $certificate ), (string) ( $answer['recovery_kit'] ?? '' ) );
+	}
+
+	#[DependsExternal( WordPressSiteTest::class, self::SETUP )]
 	public function test_repository_requests_verify_certificates_whatever_the_sites_filters_say(): void {
 		TestSite::idle( 600 );
 		$certificate = (string) file_get_contents( TestSite::server()->certificate );

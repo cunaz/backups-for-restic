@@ -522,6 +522,16 @@ All notable changes are documented here. The format follows
   name with a dot, a slash or a backslash, which MySQL accepts as well, is refused with the
   same code and named the same way; earlier versions refused it without a code, and the job
   said that the repository contained data that the plugin could not read.
+- The CA certificate of an own server takes certificate blocks alone: at most 64 KiB and 64
+  blocks from `-----BEGIN CERTIFICATE-----` to `-----END CERTIFICATE-----`, with nothing but
+  blank lines between them, each read on its own. A text with a private key, a block of
+  another kind, such as a certificate request, or text outside the blocks, such as the
+  attributes that `openssl pkcs12` prints, is refused with a message that says which, and
+  nothing is stored. Before, the plugin read only the first certificate of the text, so a
+  certificate pasted with its private key was stored with it and printed in the recovery
+  kit. A file stored that way no longer reaches the kit: the kit is refused until the
+  certificate is uploaded again, and a private key in the file was also in the kits shown
+  before (issue #96).
 
 ### Fixed
 - A database restore and its undo no longer leave active another copy of Backups for restic that
