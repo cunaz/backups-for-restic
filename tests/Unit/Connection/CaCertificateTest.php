@@ -106,6 +106,8 @@ final class CaCertificateTest extends TestCase {
 		yield 'a note after the certificate' => [ static fn (): string => self::certificate() . "Valid until next year\n", 'certificate_not_only' ];
 		yield 'a path that OpenSSL would open' => [ static fn (): string => "file:///etc/ssl/certs/ca-certificates.crt\n" . self::certificate(), 'certificate_not_only' ];
 		yield 'a block that does not end' => [ static fn (): string => substr( self::certificate(), 0, -strlen( "-----END CERTIFICATE-----\n" ) ), 'invalid_certificate' ];
+		// Not only the one block a text holds: the certificate before it would otherwise be taken alone.
+		yield 'a certificate and a block that does not end' => [ static fn (): string => self::certificate() . "-----BEGIN CERTIFICATE-----\nMIIB\n", 'invalid_certificate' ];
 		yield 'a block that begins inside another' => [ static fn (): string => "-----BEGIN CERTIFICATE-----\n" . self::certificate(), 'invalid_certificate' ];
 		yield 'a block that does not begin' => [ static fn (): string => "-----END CERTIFICATE-----\n" . self::certificate(), 'invalid_certificate' ];
 		yield 'a public key alone' => [ static fn (): string => $block( 'PUBLIC KEY' ), 'invalid_certificate' ];
@@ -152,6 +154,11 @@ final class CaCertificateTest extends TestCase {
 		self::assertFalse( CaCertificate::only_certificates( "Bag Attributes\n" . self::certificate() ) );
 		self::assertFalse( CaCertificate::only_certificates( self::certificate() . 'x' ) );
 		self::assertFalse( CaCertificate::only_certificates( "-----BEGIN CERTIFICATE-----\nMIIB\n" ) );
+		self::assertFalse( CaCertificate::only_certificates( self::certificate() . "-----BEGIN CERTIFICATE-----\nMIIB\n" ), 'A last block that does not end.' );
+		// Here OpenSSL does not stand behind the structure: a block that begins inside another
+		// is no certificate block, whatever lines it holds.
+		self::assertFalse( CaCertificate::only_certificates( "-----BEGIN CERTIFICATE-----\n" . self::certificate() ), 'A block that begins inside another.' );
+		self::assertFalse( CaCertificate::only_certificates( "-----BEGIN CERTIFICATE-----\nMIIB\n-----BEGIN PUBLIC KEY-----\nMIIB\n-----END CERTIFICATE-----\n" ), 'A line of another block inside a certificate block.' );
 		self::assertFalse( CaCertificate::only_certificates( '' ) );
 	}
 }
