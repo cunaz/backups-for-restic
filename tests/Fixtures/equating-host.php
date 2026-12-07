@@ -8,8 +8,9 @@
  * names of a folder with readdir(), which lists each entry by its own name, as such a file
  * system does; opendir() counts how often each folder is opened (EquatingHost::$readings), and
  * lstat() finds nothing at a path that a test names in EquatingHost::$gone, as if the entry went
- * between two looks of the class under test. Renaming, removing and creating folders are not
- * emulated: no test lets the classes change an entry through another spelling.
+ * between two looks of the class under test. The staging also reads the worker's clock here
+ * (EquatingHost::$microtime). Renaming, removing and creating folders are not emulated: no
+ * test lets the classes change an entry through another spelling.
  *
  * Namespaced code that calls a function without a leading backslash gets the function of its own
  * namespace when one exists, and PHP keeps the function that it found for each call once the call
@@ -173,5 +174,17 @@ namespace BackupsForRestic\Engine\Restore {
 	 */
 	function realpath( string $path ): string|false {
 		return EquatingHost::realpath( $path );
+	}
+
+	/**
+	 * The time as the worker's clock shows it to the staging, which reads a folder for another
+	 * spelling only until the deadline of its tick: the time that a test set in
+	 * EquatingHost::$microtime, or the system's.
+	 *
+	 * @param bool $as_float Whether to answer the seconds as a float.
+	 * @return string|float Time.
+	 */
+	function microtime( bool $as_float = false ): string|float {
+		return $as_float && null !== EquatingHost::$microtime ? EquatingHost::$microtime : \microtime( $as_float );
 	}
 }

@@ -1134,6 +1134,18 @@ final class RestoreRunTest extends TestCase {
 		$run->advance( INF );
 	}
 
+	public function test_an_unexpected_entry_that_a_reading_finds_under_its_own_name_before_the_deadline_is_no_other_spelling(): void {
+		$run = $this->start( $this->repeated_file() );
+		$this->plan( $run );
+		file_put_contents( $this->target . '/repeated.txt', 'abcabcabc' );
+		link( $this->target . '/repeated.txt', $this->target . '/copy.txt' );
+		// A tick with a deadline, which the reading of the folder keeps, reads it to its end in
+		// time and finds the name itself.
+		$this->expectException( FormatException::class );
+		$this->expectExceptionMessage( 'unexpected entry' );
+		$run->advance( microtime( true ) + 60.0 );
+	}
+
 	public function test_restoring_through_a_replaced_parent_directory_is_refused(): void {
 		$snapshot = $this->snapshot( [ $this->directory( 'folder', [ $this->file( 'child', 'abc' ) ] ) ] );
 		$run      = $this->start( $snapshot );

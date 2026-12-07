@@ -236,7 +236,9 @@ All notable changes are documented here. The format follows
   a preview refuses both, each naming the other, a background preview the later, naming the
   earlier, and neither preview can be applied. A restore whose working directory takes two
   paths of the snapshot for one stops with `staging_names_equated`, names both paths in the
-  job's log, and writes over neither (issue #90). Before, a preview of `straße.jpg` into a casefolded folder that
+  job's log, and writes over neither (issue #90); where it cannot read the folder to its end
+  within one run of the worker, it stops with `staging_folder_unread` and names the one path.
+  Before, a preview of `straße.jpg` into a casefolded folder that
   held `strasse.jpg` planned a replacement, and the apply wrote the snapshot's file over
   `strasse.jpg`; two new names such as `café.jpg` composed and decomposed were both planned,
   and the apply stopped under maintenance at the second with `file_changed_after_review`;

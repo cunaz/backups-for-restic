@@ -160,7 +160,13 @@ Final-head CI remains the merge gate.
   character outside ASCII escaped. Names that the snapshot keeps apart are not compared in PHP
   for this: only the file system knows its rule. Before, such a restore stopped with a format
   error, which the job layer reported as damage in the repository (`repository_damaged`)
-  without either path (2026-12-07, issue #90). A folder that lists the name itself keeps the
+  without either path (2026-12-07, issue #90). The folder is read only until the deadline of
+  the tick: a reading that the deadline ends names no entry, also one that it found, and the
+  run stops with `StorageFailed` and the code `staging_folder_unread`
+  (`RestoreRun::FOLDER_UNREAD`), whose message names the path; it neither reads on nor writes
+  over the entry. Before, the reading had no bound: a tick that PHP or the host ended in it
+  recorded nothing, not even a failure, and each tick after its lease ran out read the folder
+  again, without end (2026-12-07). A folder that lists the name itself keeps the
   format error, also where the file system stored an earlier entry's name in these bytes, as
   HFS+, which decomposes names, does: finding that would take a reading of the folder after
   each entry it creates. On Windows, which is not tested (docs/01), the `Names` key still

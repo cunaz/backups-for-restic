@@ -456,7 +456,8 @@ Every route that asks for the WordPress password asks through one check
   refuses existing symbolic/hard links and unexpected entries, and an entry that the
   filesystem finds under a name its folder does not list is another snapshot entry, which
   that filesystem takes for the same name: the restore stops with `staging_names_equated`
-  and its log names both paths; snapshot links and special
+  and its log names both paths, or, where it cannot read the folder to its end before the
+  deadline of its tick, with `staging_folder_unread`; snapshot links and special
   nodes are recorded outside the payload, never created. Local flock, creation intents and
   committed file/report offsets make interrupted ticks repeatable (ADR 0036). These checks
   rely on the caller keeping staging private; portable PHP cannot eliminate races with a

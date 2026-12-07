@@ -950,6 +950,16 @@ own, or set `BACKUPS_FOR_RESTIC_PRIVATE_DIR` to a directory on a file system tha
 such names apart. Until 2026-12 such a restore stopped as damage in the repository
 (`repository_damaged`).
 
+A restore that stops with "The restore stopped at an entry in its working directory that it
+had not written, in a folder that it could not read to its end in time"
+(`staging_folder_unread`) found an entry at a path of the snapshot before it wrote that path,
+in a folder with too many entries to read to its end within one run of the worker on this
+host. The job's log names the path. The usual cause is the one above, whose second path the
+restore could not name: look in the snapshot for another path in that folder that differs
+only in case, in an accent written as one character or as two, or in a character that does
+not print, and restore each of the two in a restore of its own. Nothing was written over the
+entry, and the repository is not damaged and needs no check.
+
 ### Local backup working-file failures
 
 An environment error naming a backup working file means that PHP could not create, read,

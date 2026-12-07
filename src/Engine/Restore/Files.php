@@ -328,13 +328,16 @@ final class Files {
 	 * whose own name the folder does not list: a file system that takes several spellings for
 	 * one name answers there for another entry, which has the same device and inode. A folder
 	 * that lists the name itself has no such entry, also where a hard link of it has another
-	 * name, so the folder is read to its end.
+	 * name, so the folder is read to its end, and only until the deadline: a reading that the
+	 * deadline ends names no entry, also one that it found.
 	 *
-	 * @param string $path Existing path whose parents the caller verified.
-	 * @return string|null The other entry's name, or null where the folder lists the name itself,
-	 *                     or no entry is the one found.
+	 * @param string $path  Existing path whose parents the caller verified.
+	 * @param float  $until Deadline of the reading, in the seconds of microtime( true ).
+	 * @return string|false|null The other entry's name; null where the folder lists the name
+	 *                           itself, or no entry is the one found; false where the deadline
+	 *                           came before the end of the folder.
 	 */
-	public static function alias( string $path ): ?string {
+	public static function alias( string $path, float $until ): string|false|null {
 		clearstatcache( true );
 		$slash  = (int) strrpos( $path, '/' );
 		$folder = substr( $path, 0, $slash );
@@ -349,6 +352,9 @@ final class Files {
 			for ( $entry = readdir( $handle ); false !== $entry; $entry = readdir( $handle ) ) {
 				if ( $entry === $name ) {
 					return null;
+				}
+				if ( microtime( true ) >= $until ) {
+					return false;
 				}
 				$stat  = null === $found ? @lstat( $folder . '/' . $entry ) : false; // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- An entry that went is not the one found.
 				$found = false !== $stat && $stat['dev'] === $wanted['dev'] && $stat['ino'] === $wanted['ino'] ? $entry : $found;

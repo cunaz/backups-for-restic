@@ -56,6 +56,12 @@ final class EquatingHost {
 	public static array $readings = [];
 
 	/**
+	 * The time that the worker's clock shows to the staging of a restore, in the seconds of
+	 * microtime( true ), or null for the system's clock.
+	 */
+	public static ?float $microtime = null;
+
+	/**
 	 * Makes a temporary folder whose names compare by a rule, and one beside it that keeps every
 	 * spelling apart, and loads the functions that answer for them.
 	 *
