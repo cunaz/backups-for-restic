@@ -6,11 +6,13 @@ namespace BackupsForRestic\Tests\Integration;
 use PHPUnit\Framework\Attributes\DependsExternal;
 use PHPUnit\Framework\TestCase;
 use BackupsForRestic\Tests\Support\TestSite;
+use BackupsForRestic\Tests\Support\TempDir;
 
 /**
  * What an administrator does to a site that is set up, around running jobs: asking for the
  * recovery kit, changing the repository, cancelling, deactivating the plugin, entering the
- * repository password again. Runs on the site and repository that WordPressSiteTest set up.
+ * repository password again, finding the job of a confirmation whose answer was lost. Runs on
+ * the site and repository that WordPressSiteTest set up.
  */
 final class JobControlTest extends TestCase {
 
@@ -526,5 +528,33 @@ final class JobControlTest extends TestCase {
 
 		[ $status, , $raw ] = TestSite::api( 'POST', '/setup/complete', [ 'recovery_kit_acknowledged' => true ] );
 		self::assertSame( 200, $status, $raw );
+	}
+
+	#[DependsExternal( WordPressSiteTest::class, self::SETUP )]
+	public function test_the_summary_of_a_live_change_gives_the_digest_that_its_confirmation_carried(): void {
+		// A page whose answer to a confirmation was lost tells the job of that confirmation by the
+		// digest that it confirmed: the summary gives that digest, and nothing else of the job's
+		// data. A job that records none, as the restore that the apply came from, gives null.
+		// IDs of now: the list gives the latest thirty jobs by ID.
+		$apply   = gmdate( 'Ymd\THis\Z' ) . '-0e1f20';
+		$restore = substr( $apply, 0, -1 ) . '1';
+		TestSite::undoable_apply( $apply, [ [ TestSite::root() . '/bfr-digest.txt', TestSite::root() . '/bfr-digest.txt', 'create' ] ] );
+		try {
+			[ $status, $answer, $raw ] = TestSite::api( 'GET', '/jobs/' . $apply );
+			self::assertSame( 200, $status, $raw );
+			self::assertSame( str_repeat( '0', 64 ), $answer['job']['digest'] ?? null, $raw );
+			self::assertArrayNotHasKey( 'data', $answer['job'], $raw );
+			[ $status, $listed, $raw ] = TestSite::api( 'GET', '/jobs' );
+			self::assertSame( 200, $status, $raw );
+			$jobs = array_column( $listed['jobs'] ?? [], null, 'id' );
+			self::assertSame( str_repeat( '0', 64 ), $jobs[ $apply ]['digest'] ?? null, $raw );
+			self::assertArrayHasKey( 'digest', $jobs[ $restore ] ?? [], $raw );
+			self::assertNull( $jobs[ $restore ]['digest'], $raw );
+		} finally {
+			foreach ( [ $apply, $restore ] as $id ) {
+				TempDir::remove( TestSite::private_dir() . '/jobs/' . $id );
+			}
+			TempDir::remove( TestSite::private_dir() . '/restores/' . $restore );
+		}
 	}
 }

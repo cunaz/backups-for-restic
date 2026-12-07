@@ -491,14 +491,42 @@ on one site, without retries:
 - the readings of the Restores tab after a lost answer to a discard, on the page's clock: a
   reading that never answers holds the next one for thirty seconds; a refusal of access ends the
   readings; ten failed readings in a row end them with what to do; and a list of bindings that
-  answers after a newer reading failed is shown, with the outcome of the discard.
+  answers after a newer reading failed is shown, with the outcome of the discard. These tests,
+  the one of an older answer of the list of database changes and those of the lookup for the
+  job of a lost confirmation (below), install Playwright's clock before the page opens and pause
+  it where it stands before they confirm (`pauseClock()`).
+  Until the pause arrives, the clock runs on in real time and catches up whenever the page
+  reads it or one of its timers comes due, so a pause one millisecond after the test's reading
+  can come too late; Playwright refuses it, but has stopped the clock by then. The test then
+  reads the clock again, which now stands still, and pauses one millisecond after that, and it
+  notes on the test that it did ("clock" in the annotations of a report); a third refusal in a
+  row fails the test.
 
 The restore tests download the selected file, ZIP and report, and a restore of a snapshot
 that another client forgot after the page listed it says so in the restore's own words. On a
 disposable site they
 exercise rejected and accepted live-file confirmations, a stale preview, undo and staged
-deletion. The two-installation test uses a second real WordPress, database, URL and content
-directory, created for that test from the same package. Where the database exchange is
+deletion. After a confirmation whose answer is lost, the page looks for the job again while
+its lookups get no list of jobs: once while the apply keeps the site in maintenance, which a
+process of the test holds there with the runner lock from the moment the marker appears, until
+the page follows the job when the maintenance has ended; and on the page's clock, where every
+lookup gets WordPress's maintenance page, until the page says after eleven minutes that it
+could not read the list of jobs and asks no more, also where the last lookup before that fails
+only a second before it. On the page's clock too: where no lookup ever answers, each is given
+up after thirty seconds and the next one sent, up to the same end, and so is one whose renewal
+of the REST nonce never answers; an answer that comes after the page said that it could not
+read the list changes nothing, even where the page cannot abort its request; a list without a
+job of the confirmation ends the search at once; where the system time jumps past the end while
+the timers stand still, as while the computer sleeps, the page looks again and follows the job;
+it follows the job with the review's digest, not one of the same type and time with another;
+and once "Inspect again" of a stored preview has replaced the review, the search ends without a
+word. Where the server accepted the apply and the test does not reach its end, its clean-up
+leaves the site without an apply to undo, as the server has it, before it puts the file back:
+it takes the test's own undo to its end with that undo's control token where the server
+accepted one, and otherwise takes the apply to its end and, once no job is at work, reviews and
+confirms the undo through the REST API unless the apply's summary says that it is undone. The
+two-installation test uses a second real WordPress, database, URL and content directory,
+created for that test from the same package. Where the database exchange is
 expected, its review must say what the exchange keeps from the site and that roles, plugins
 and scheduled events come from the backup, or with the undo from the earlier database.
 

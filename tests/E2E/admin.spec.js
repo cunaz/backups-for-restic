@@ -442,6 +442,775 @@ test( 'a selected snapshot file can be staged and downloaded', async ( { page } 
 	expect( downloads[ 'Download restore report' ].toString() ).toContain( 'license.txt' );
 } );
 
+// As in assets/js/admin.js: the page looks for the job of a confirmation whose answer was lost
+// again POLL_MS after each lookup that got no list of jobs, for at most LOOKUP_MS, and gives up a
+// lookup that has not answered READING_MS after it began.
+const POLL_MS = 3000;
+const LOOKUP_MS = 11 * 60 * 1000;
+const READING_MS = 10 * POLL_MS;
+const isLiveApply = ( requestURL ) => /\/restores\/[^/?&]+\/apply(?:[?&]|$)/.test( decodeURIComponent( requestURL.href ) );
+const isUndoConfirmation = ( requestURL ) => /\/undo\/[^/?&]+(?:[?&]|$)/.test( decodeURIComponent( requestURL.href ) );
+const isJobLookup = ( requestURL ) => /\/backups-for-restic\/v1\/(?:status|jobs)(?:[?&]|$)/.test( decodeURIComponent( requestURL.href ) );
+// What WordPress answers while a job keeps the site in maintenance (wp_maintenance()).
+const MAINTENANCE_PAGE = '<!DOCTYPE html><html><head><title>Maintenance</title></head><body><p>Briefly unavailable for scheduled maintenance. Check back in a minute.</p></body></html>';
+
+/**
+ * Fills in the confirmation of a reviewed live change and sends it.
+ *
+ * @param {import('@playwright/test').Locator} form     Card with the review.
+ * @param {string}                             label    Label of the button that confirms.
+ * @param {string}                             address  The site address as typed.
+ * @param {string}                             password The WordPress password as typed.
+ */
+async function confirmLiveChange( form, label, address, password ) {
+	await form.getByLabel( 'I have reviewed these changes to the live site.' ).check();
+	await form.getByLabel( 'Type the site address to confirm' ).fill( address );
+	await form.getByLabel( 'Your WordPress password' ).fill( password );
+	await form.getByRole( 'button', { name: label, exact: true } ).click();
+}
+
+/**
+ * Holds a live file job in its maintenance: a process of its own takes the runner lock as soon
+ * as the job's marker appears, which the test looks for every millisecond. The tick that entered
+ * maintenance ends and gives the lock to that process, and the tick after it finds the lock
+ * taken, which is no reason to chain another: the job stays in maintenance until release().
+ * `held` gives true once the process holds the lock, and otherwise why it does not: it could not
+ * be started, it ended, or it did not hold the lock within 30 seconds.
+ *
+ * @return {{held: Promise<true|string>, release: () => Promise<void>}} The holder.
+ */
+function holdMaintenance() {
+	const lock = path.join( siteRoot(), 'wp-content/backups-for-restic/runner.lock' );
+	const marker = path.join( siteRoot(), '.maintenance' );
+	const holder = spawn( 'php', [ '-r', '$lock = fopen( $argv[1], "c" ); if ( false === $lock || false === fgets( STDIN ) || ! flock( $lock, LOCK_EX ) ) { exit( 1 ); } echo "held\n"; fgets( STDIN );', lock ], { stdio: [ 'pipe', 'pipe', 'inherit' ] } );
+	const ended = new Promise( ( resolve ) => holder.once( 'close', resolve ) );
+	// A process that cannot be started emits an error, which unheard would end the test's worker
+	// before its clean-up. It holds nothing, and its input never opened: nothing is written to it.
+	let failure = null;
+	const failed = new Promise( ( resolve ) => {
+		holder.on( 'error', ( error ) => {
+			if ( null === failure ) {
+				failure = error;
+				resolve( 'the lock holder could not be started: ' + error.message );
+			}
+		} );
+	} );
+	// A word to a process that ended meanwhile goes nowhere, and says so here, not to the worker.
+	holder.stdin.on( 'error', () => {} );
+	let bound;
+	const held = Promise.race( [
+		new Promise( ( resolve ) => {
+			holder.stdout.setEncoding( 'utf8' );
+			holder.stdout.on( 'data', ( data ) => data.includes( 'held' ) && resolve( true ) );
+		} ),
+		failed,
+		ended.then( () => 'the lock holder ended without holding the lock' ),
+		new Promise( ( resolve ) => {
+			bound = setTimeout( () => resolve( 'the lock holder did not hold the lock within 30 seconds' ), 30 * 1000 );
+		} ),
+	] );
+	let watch = null;
+	const look = () => {
+		if ( null !== failure ) {
+			watch = null;
+		} else if ( fs.existsSync( marker ) ) {
+			watch = null;
+			holder.stdin.write( 'take\n' );
+		} else {
+			watch = setTimeout( look, 1 );
+		}
+	};
+	look();
+	// Whether the process has ended within the given seconds.
+	const gone = ( seconds ) => {
+		let timer;
+		return Promise.race( [
+			ended.then( () => true ),
+			new Promise( ( resolve ) => {
+				timer = setTimeout( () => resolve( false ), seconds * 1000 );
+			} ),
+		] ).finally( () => clearTimeout( timer ) );
+	};
+	return {
+		held,
+		// A process that holds the lock, or still waits for the word to take it, ends when its input
+		// closes. One that waits in flock() for a lock that a tick keeps does not: it is terminated
+		// after five seconds, and killed if it is still there five seconds later, so that the test's
+		// clean-up always runs. One that could not be started has nothing to release.
+		async release() {
+			clearTimeout( watch );
+			clearTimeout( bound );
+			if ( undefined === holder.pid ) {
+				return;
+			}
+			holder.stdin.end();
+			if ( ! await gone( 5 ) ) {
+				holder.kill( 'SIGTERM' );
+				if ( ! await gone( 5 ) ) {
+					holder.kill( 'SIGKILL' );
+					await ended;
+				}
+			}
+		},
+	};
+}
+
+/**
+ * Lets a live file job go on to its end through its own control requests, as the page that
+ * confirmed it does with the control token of the answer: each one is admitted in maintenance
+ * and advances the job.
+ *
+ * @param {import('@playwright/test').Page} page Page.
+ * @param {string}                          url  Site address.
+ * @param {Object}                          job  The job's `id`, its control `token` and the REST `nonce`.
+ */
+async function finishLiveJob( page, url, job ) {
+	await expect.poll( async () => {
+		const answered = await page.request.get( url + '/index.php?rest_route=' + encodeURIComponent( '/backups-for-restic/v1/jobs/' + job.id ), {
+			headers: { 'x-wp-nonce': job.nonce, 'x-backups-for-restic-control': job.token },
+		} );
+		return 200 === answered.status() ? ( await answered.json() ).job.state : answered.status();
+	}, { message: 'the job ends', timeout: 60 * 1000, intervals: [ 1000 ] } ).toBe( 'succeeded' );
+}
+
+/**
+ * Undoes a live apply through the REST API, as the page does after the review of the undo, and
+ * lets the undo go on to its end through its own control requests.
+ *
+ * @param {import('@playwright/test').Page} page Page.
+ * @param {string}                          url  Site address.
+ * @param {Object}                          job  The apply's `id`, and the REST `nonce`.
+ */
+async function undoLiveApply( page, url, job ) {
+	const route = ( rest ) => url + '/index.php?rest_route=' + encodeURIComponent( '/backups-for-restic/v1/undo/' + job.id + rest );
+	const headers = { 'x-wp-nonce': job.nonce };
+	const reviewed = await page.request.post( route( '/plan' ), { headers, data: { plan_job: null, offset: 0 } } );
+	if ( 200 !== reviewed.status() ) {
+		throw new Error( 'The review of the undo was answered with ' + reviewed.status() + ': ' + await reviewed.text() );
+	}
+	const plan = await reviewed.json();
+	const confirmed = await page.request.post( route( '' ), { headers, data: { reviewed: true, site_url: plan.site_url, digest: plan.digest, review_token: plan.review_token, plan_job: plan.plan_job || null, user_password: ADMIN.password } } );
+	if ( 201 !== confirmed.status() ) {
+		throw new Error( 'The confirmation of the undo was answered with ' + confirmed.status() + ': ' + await confirmed.text() );
+	}
+	const undo = await confirmed.json();
+	await finishLiveJob( page, url, { id: undo.job.id, token: undo.control_token, nonce: job.nonce } );
+}
+
+/**
+ * Waits until no job is at work on the site, for at most a minute: the status names no active
+ * job. A maintenance page counts as a job at work, and so does any other answer than the status.
+ *
+ * @param {import('@playwright/test').Page} page  Page.
+ * @param {string}                          url   Site address.
+ * @param {string}                          nonce REST nonce.
+ */
+async function idleSite( page, url, nonce ) {
+	await expect.poll( async () => {
+		const answered = await page.request.get( url + '/index.php?rest_route=' + encodeURIComponent( '/backups-for-restic/v1/status' ), { headers: { 'x-wp-nonce': nonce } } );
+		if ( 200 !== answered.status() ) {
+			return answered.status();
+		}
+		const active = ( await answered.json() ).active_job;
+		return active ? active.id : null;
+	}, { message: 'no job is at work', timeout: 60 * 1000, intervals: [ 1000 ] } ).toBeNull();
+}
+
+/**
+ * Leaves the site without an apply that a test confirmed and did not get to undo to its end, as
+ * after an assertion that failed, and decides by what the server has. An undo of it that the
+ * server accepted from the test is taken to its end with its own control token, and no second one
+ * is started; the apply is not asked about then: the server accepts an undo only of an apply that
+ * has ended, and while the undo holds the site in its maintenance, the gate admits only that
+ * undo's own requests. Otherwise the apply is taken to its end, and once no job is at work, its
+ * summary says whether it is undone; where it is not, the undo is reviewed and confirmed through
+ * the REST API.
+ *
+ * @param {import('@playwright/test').Page} page Page.
+ * @param {string}                          url  Site address.
+ * @param {Object}                          job  The apply's `id`, its control `token` and the REST `nonce`.
+ * @param {Object|null}                     undo The test's own undo that the server accepted, with the same fields, or null.
+ */
+async function cleanUpLiveApply( page, url, job, undo ) {
+	if ( undo ) {
+		await finishLiveJob( page, url, undo );
+		return;
+	}
+	await finishLiveJob( page, url, job );
+	await idleSite( page, url, job.nonce );
+	const answered = await page.request.get( url + '/index.php?rest_route=' + encodeURIComponent( '/backups-for-restic/v1/jobs/' + job.id ), { headers: { 'x-wp-nonce': job.nonce } } );
+	if ( 200 !== answered.status() ) {
+		throw new Error( 'The apply was answered with ' + answered.status() + ' once no job was at work: ' + await answered.text() );
+	}
+	if ( 'undone' !== ( ( await answered.json() ).job.result || {} ).undo_state ) {
+		await undoLiveApply( page, url, job );
+	}
+}
+
+/**
+ * Opens the review of a live apply on the page's clock, with the live file changed, and confirms it
+ * with a request that never reaches the server, so that the page looks for the job that the
+ * confirmation may have started. `answer` gets each of the page's requests for the status or the
+ * jobs, with its name, and settles it, or not; `lookups` lists their names as they came, and
+ * `settled()` waits until every REST call of the page has settled, which counts them without a
+ * timer (listCalls()): then the page has handled the answers, and the lookup after them is due on
+ * its clock. `confirmation` gives the body that the confirmation sent, with the review's digest.
+ * The page's clock is paused before the confirmation. The caller puts the live file back.
+ *
+ * @param {import('@playwright/test').Page}                                   page   Page.
+ * @param {function(import('@playwright/test').Route, string): Promise<void>} answer Settles one request, given its name: 'status' or 'jobs'.
+ * @return {Promise<Object>} `staged`, the card of the staged restore, `lookups`, `settled` and `confirmation`.
+ */
+async function loseConfirmationOnClock( page, answer ) {
+	await page.clock.install();
+	await page.route( '**/*', ( route ) => route.fallback() );
+	await openBackups( page, 'restores' );
+	const staged = page.locator( 'section.bfr-card' ).filter( { hasText: 'Download ZIP' } );
+	const lookups = [];
+	fs.writeFileSync( siteRoot() + '/license.txt', 'Changed before a confirmation whose request is lost.\n' );
+	await staged.getByText( 'Restore files to the live site', { exact: true } ).click();
+	await staged.getByRole( 'button', { name: 'Preview live file changes' } ).click();
+	await expect( staged.getByRole( 'cell', { name: 'Replace file', exact: true } ) ).toBeVisible();
+	let sent;
+	const confirmation = new Promise( ( resolve ) => {
+		sent = resolve;
+	} );
+	await page.route( isLiveApply, ( route ) => {
+		sent( route.request().postDataJSON() );
+		return route.abort( 'connectionreset' );
+	}, { times: 1 } );
+	await page.route( isJobLookup, ( route ) => {
+		const name = decodeURIComponent( route.request().url() ).includes( '/v1/jobs' ) ? 'jobs' : 'status';
+		lookups.push( name );
+		return answer( route, name );
+	} );
+	const calls = await listCalls( page );
+	await pauseClock( page );
+	await confirmLiveChange( staged, 'Apply to live site', new URL( page.url() ).origin, ADMIN.password );
+	const settled = () => expect.poll( async () => ( await calls() ).open, { intervals: [ 10 ] } ).toBe( 0 );
+	return { staged, lookups, settled, confirmation };
+}
+
+/**
+ * Answers a request as WordPress does while a job keeps the site in maintenance.
+ *
+ * @param {import('@playwright/test').Route} route Route.
+ * @return {Promise<void>} Settled.
+ */
+function answerInMaintenance( route ) {
+	return route.fulfill( { status: 503, contentType: 'text/html; charset=UTF-8', body: MAINTENANCE_PAGE } );
+}
+
+/**
+ * Expects what the page says once it stopped looking for the job: that it could not read the list
+ * of jobs, not that none of the confirmation is listed, with the page offered again and the form.
+ *
+ * @param {import('@playwright/test').Page}    page   Page.
+ * @param {import('@playwright/test').Locator} staged Card of the staged restore.
+ */
+async function expectListUnread( page, staged ) {
+	await expect( staged ).toContainText( 'this page could not read the list of jobs since then, so it cannot tell whether the confirmation started a job' );
+	await expect( staged ).not.toContainText( 'no job of this confirmation is listed' );
+	await expect( staged.getByRole( 'link', { name: 'Load this page again' } ) ).toHaveAttribute( 'href', page.url() );
+	await expect( staged.getByRole( 'button', { name: 'Apply to live site', exact: true } ) ).toBeEnabled();
+}
+
+test( 'a confirmation whose answer was lost and whose lookups get no list of jobs stops looking after LOOKUP_MS and says so', async ( { page } ) => {
+	// Every request for the status or the jobs gets WordPress's maintenance page. On the page's
+	// clock, the page looks again POLL_MS after each lookup and offers nothing meanwhile. The last
+	// lookup begins POLL_MS before LOOKUP_MS, and its list answers a second before the bound: no
+	// lookup follows it, and at the bound, which is a timer of its own, the page says that it could
+	// not read the list of jobs, offers the page again and sends nothing more. Before, it said after
+	// its first lookup that no job of the confirmation was listed.
+	const file = siteRoot() + '/license.txt';
+	const original = fs.readFileSync( file );
+	let hold = false;
+	let release = null;
+	try {
+		const { staged, lookups, settled } = await loseConfirmationOnClock( page, async ( route, name ) => {
+			if ( 'jobs' === name && hold ) {
+				hold = false;
+				await new Promise( ( resolve ) => {
+					release = resolve;
+				} );
+			}
+			await answerInMaintenance( route );
+		} );
+		const jobLists = () => lookups.filter( ( name ) => 'jobs' === name ).length;
+		await expect.poll( jobLists ).toBe( 1 );
+		await settled();
+		await expect( staged ).toContainText( 'This page asks again every few seconds and offers nothing meanwhile.' );
+		await expect( staged.getByRole( 'button', { name: 'Apply to live site', exact: true } ) ).toBeDisabled();
+		// Not before POLL_MS, and then once every POLL_MS.
+		await page.clock.runFor( POLL_MS - 1 );
+		expect( jobLists() ).toBe( 1 );
+		await page.clock.runFor( 1 );
+		await settled();
+		expect( jobLists() ).toBe( 2 );
+		const last = LOOKUP_MS / POLL_MS;
+		for ( let lookup = 3; lookup < last; lookup++ ) {
+			await page.clock.runFor( POLL_MS );
+			await settled();
+			expect( jobLists() ).toBe( lookup );
+		}
+		// The last lookup begins POLL_MS before the bound, and its list fails a second before it.
+		hold = true;
+		await page.clock.runFor( POLL_MS );
+		await expect.poll( () => release ).not.toBeNull();
+		await page.clock.runFor( POLL_MS - 1000 );
+		release();
+		await settled();
+		await expect( staged ).toContainText( 'This page asks again every few seconds and offers nothing meanwhile.' );
+		await page.clock.runFor( 1000 );
+		await expectListUnread( page, staged );
+		// Each lookup asked for the status and then for the jobs; none began after the last.
+		expect( lookups ).toHaveLength( 2 * last );
+		await page.clock.runFor( LOOKUP_MS );
+		await page.evaluate( () => 0 );
+		expect( lookups ).toHaveLength( 2 * last );
+	} finally {
+		if ( release ) {
+			release();
+		}
+		fs.writeFileSync( file, original );
+	}
+} );
+
+test( 'a lookup for the job of a lost confirmation that never answers is given up after READING_MS, and the search ends at LOOKUP_MS', async ( { page } ) => {
+	// No request for the status or the jobs ever answers. Each lookup is given up READING_MS after
+	// it began, as a reading of the lists is, and the next begins POLL_MS later: a lookup given up
+	// while it waits for the status asks for no list. The last one that begins before LOOKUP_MS is
+	// given up POLL_MS before it; at the bound the page says that it could not read the list of
+	// jobs, offers the page again and sends nothing more. Before, the first request that never
+	// answered kept the form busy for good.
+	const file = siteRoot() + '/license.txt';
+	const original = fs.readFileSync( file );
+	try {
+		const { staged, lookups, settled } = await loseConfirmationOnClock( page, () => new Promise( () => {} ) );
+		const begun = Math.ceil( LOOKUP_MS / ( READING_MS + POLL_MS ) );
+		await expect.poll( () => lookups.length ).toBe( 1 );
+		await page.clock.runFor( READING_MS - 1 );
+		await page.evaluate( () => 0 );
+		await expect( staged ).toContainText( 'Looking for the job that it may have started…' );
+		await page.clock.runFor( 1 );
+		await settled();
+		await expect( staged ).toContainText( 'This page asks again every few seconds and offers nothing meanwhile.' );
+		for ( let lookup = 2; lookup <= begun; lookup++ ) {
+			await page.clock.runFor( POLL_MS - 1 );
+			await page.evaluate( () => 0 );
+			expect( lookups ).toHaveLength( lookup - 1 );
+			await page.clock.runFor( 1 );
+			await expect.poll( () => lookups.length, { intervals: [ 10 ] } ).toBe( lookup );
+			await page.clock.runFor( READING_MS );
+			await settled();
+		}
+		// The last lookup was given up POLL_MS before the bound: none begins before it, and at the
+		// bound the page stops.
+		await page.clock.runFor( POLL_MS - 1 );
+		await page.evaluate( () => 0 );
+		expect( lookups ).toHaveLength( begun );
+		await expect( staged ).toContainText( 'This page asks again every few seconds and offers nothing meanwhile.' );
+		await page.clock.runFor( 1 );
+		await expectListUnread( page, staged );
+		expect( lookups ).toEqual( Array( begun ).fill( 'status' ) );
+		await page.clock.runFor( LOOKUP_MS );
+		await page.evaluate( () => 0 );
+		expect( lookups ).toHaveLength( begun );
+	} finally {
+		fs.writeFileSync( file, original );
+	}
+} );
+
+test( 'a lookup for the job of a lost confirmation whose nonce renewal never answers is given up after READING_MS, and the next follows POLL_MS later', async ( { page } ) => {
+	// The status answers that the REST nonce is no longer valid, as after a long absence, and
+	// apiFetch asks for a new one with a request of its own, which no signal of the page reaches:
+	// here it never answers. The lookup is given up READING_MS after it began all the same, and the
+	// next one begins POLL_MS later. Before, the lookup waited for that request, and none followed
+	// until the bound.
+	const file = siteRoot() + '/license.txt';
+	const original = fs.readFileSync( file );
+	const renewals = [];
+	try {
+		await page.route( ( url ) => url.pathname.endsWith( '/admin-ajax.php' ) && 'rest-nonce' === url.searchParams.get( 'action' ), ( route ) => {
+			renewals.push( route.request().url() );
+			return new Promise( () => {} );
+		} );
+		const { staged, lookups } = await loseConfirmationOnClock( page, ( route, name ) => 'status' === name ? route.fulfill( { status: 403, json: { code: 'rest_cookie_invalid_nonce', message: 'Cookie check failed', data: { status: 403 } } } ) : answerInMaintenance( route ) );
+		await expect.poll( () => renewals ).toHaveLength( 1 );
+		await page.clock.runFor( READING_MS - 1 );
+		await page.evaluate( () => 0 );
+		await expect( staged ).toContainText( 'Looking for the job that it may have started…' );
+		await page.clock.runFor( 1 );
+		await expect( staged ).toContainText( 'This page asks again every few seconds and offers nothing meanwhile.' );
+		await page.clock.runFor( POLL_MS - 1 );
+		await page.evaluate( () => 0 );
+		expect( lookups ).toEqual( [ 'status' ] );
+		await page.clock.runFor( 1 );
+		await expect.poll( () => lookups ).toEqual( [ 'status', 'status' ] );
+		await expect.poll( () => renewals ).toHaveLength( 2 );
+	} finally {
+		fs.writeFileSync( file, original );
+	}
+} );
+
+test( 'an answer to a lookup for the job of a lost confirmation that comes after LOOKUP_MS changes nothing', async ( { page } ) => {
+	// Every request for the status or the jobs gets WordPress's maintenance page, except the list of
+	// the last lookup that begins before LOOKUP_MS: it answers after the bound, and with a job of
+	// the confirmation, with the digest of its review. The page aborts a lookup that is still under
+	// way at the bound; here the test takes the signal from its requests, so that the answer does
+	// arrive. It changes nothing: the page stays where it is and says that it could not read the list.
+	const file = siteRoot() + '/license.txt';
+	const original = fs.readFileSync( file );
+	let hold = false;
+	let release = null;
+	let late = false;
+	let digest = null;
+	try {
+		const { staged, lookups, settled, confirmation } = await loseConfirmationOnClock( page, async ( route, name ) => {
+			if ( 'jobs' === name && hold ) {
+				hold = false;
+				await new Promise( ( resolve ) => {
+					release = resolve;
+				} );
+				await route.fulfill( { json: { jobs: [ { id: '20991231T235959Z-0c0c0c', type: 'apply', created_at: 4102444800, digest } ] } } );
+				late = true;
+				return;
+			}
+			await answerInMaintenance( route );
+		} );
+		( { digest } = await confirmation );
+		await page.evaluate( () => {
+			const send = globalThis.wp.apiFetch;
+			globalThis.wp.apiFetch = Object.assign( function ( options ) {
+				return send.call( this, Object.assign( {}, options, { signal: undefined } ) );
+			}, send );
+		} );
+		const jobLists = () => lookups.filter( ( name ) => 'jobs' === name ).length;
+		await expect.poll( jobLists ).toBe( 1 );
+		await settled();
+		const last = LOOKUP_MS / POLL_MS;
+		for ( let lookup = 2; lookup < last; lookup++ ) {
+			await page.clock.runFor( POLL_MS );
+			await settled();
+			expect( jobLists() ).toBe( lookup );
+		}
+		hold = true;
+		await page.clock.runFor( POLL_MS );
+		await expect.poll( () => release ).not.toBeNull();
+		await page.clock.runFor( POLL_MS );
+		await expectListUnread( page, staged );
+		// The answer arrives after the bound.
+		const navigations = [];
+		page.on( 'request', ( request ) => request.isNavigationRequest() && navigations.push( request.url() ) );
+		const where = page.url();
+		release();
+		await expect.poll( () => late ).toBe( true );
+		await settled();
+		expect( navigations ).toEqual( [] );
+		expect( page.url() ).toBe( where );
+		await expectListUnread( page, staged );
+		await page.clock.runFor( LOOKUP_MS );
+		await page.evaluate( () => 0 );
+		expect( lookups ).toHaveLength( 2 * last );
+	} finally {
+		if ( release ) {
+			release();
+		}
+		fs.writeFileSync( file, original );
+	}
+} );
+
+test( 'a lookup for the job of a lost confirmation that gets a list without the job ends the search at once', async ( { page } ) => {
+	// The first lookup gets a list of jobs without a job of the confirmation: the page says at once
+	// that no job of this confirmation is listed, as before, and neither looks again nor says at
+	// LOOKUP_MS that it could not read the list.
+	const file = siteRoot() + '/license.txt';
+	const original = fs.readFileSync( file );
+	try {
+		const { staged, lookups } = await loseConfirmationOnClock( page, ( route, name ) => 'jobs' === name ? route.fulfill( { json: { jobs: [] } } ) : answerInMaintenance( route ) );
+		await expect( staged ).toContainText( 'no job of this confirmation is listed' );
+		await page.clock.runFor( LOOKUP_MS );
+		await page.evaluate( () => 0 );
+		await expect( staged ).toContainText( 'no job of this confirmation is listed' );
+		await expect( staged ).not.toContainText( 'could not read the list of jobs' );
+		expect( lookups ).toEqual( [ 'status', 'jobs' ] );
+	} finally {
+		fs.writeFileSync( file, original );
+	}
+} );
+
+test( 'a lookup for the job of a lost confirmation goes on where the system time jumped past LOOKUP_MS while timers stood still', async ( { page } ) => {
+	// As after the computer slept: the page's system time moves past the bound and its timers do
+	// not run. The lookup under way fails, the next one begins POLL_MS later on the timers' clock and
+	// finds the job of the confirmation, which the page follows. Before, the page compared the system
+	// time with the bound and began no next lookup, while the bound's timer had minutes to run: for
+	// that time it said that it asked again every few seconds, and asked nothing.
+	const file = siteRoot() + '/license.txt';
+	const original = fs.readFileSync( file );
+	let hold = true;
+	let release = null;
+	let found = null;
+	try {
+		const { staged, lookups, settled, confirmation } = await loseConfirmationOnClock( page, async ( route, name ) => {
+			if ( 'jobs' === name && hold ) {
+				hold = false;
+				await new Promise( ( resolve ) => {
+					release = resolve;
+				} );
+			}
+			if ( 'jobs' === name && found ) {
+				return route.fulfill( { json: { jobs: [ found ] } } );
+			}
+			return answerInMaintenance( route );
+		} );
+		const { digest } = await confirmation;
+		await expect.poll( () => release ).not.toBeNull();
+		await page.clock.setSystemTime( await page.evaluate( () => Date.now() ) + LOOKUP_MS + ( 60 * 1000 ) );
+		release();
+		await settled();
+		await expect( staged ).toContainText( 'This page asks again every few seconds and offers nothing meanwhile.' );
+		expect( lookups ).toEqual( [ 'status', 'jobs' ] );
+		found = { id: '20991231T235959Z-0c0c0c', type: 'apply', created_at: 4102444800, digest };
+		await page.clock.runFor( POLL_MS );
+		await expect( page, 'the page follows the job that the next lookup finds' ).toHaveURL( ( current ) => found.id === current.searchParams.get( 'job' ) );
+		expect( lookups ).toEqual( [ 'status', 'jobs', 'status', 'jobs' ] );
+	} finally {
+		if ( release ) {
+			release();
+		}
+		fs.writeFileSync( file, original );
+	}
+} );
+
+test( 'a lookup for the job of a lost confirmation follows the job with the digest of its review, not another one of its type and time', async ( { page } ) => {
+	// The first lookup gets WordPress's maintenance page. In the second, the status names an active
+	// job of the confirmation's type, created after the review, with another digest, as one that
+	// another session started from another review; the list has that job first and then one with
+	// the review's digest. The page follows the second. Before, it took any job of the type created
+	// no earlier than the review, and followed the active one.
+	const file = siteRoot() + '/license.txt';
+	const original = fs.readFileSync( file );
+	let answers = null;
+	try {
+		const { lookups, settled, confirmation } = await loseConfirmationOnClock( page, ( route, name ) => answers ? route.fulfill( { json: answers[ name ] } ) : answerInMaintenance( route ) );
+		const { digest } = await confirmation;
+		await expect.poll( () => lookups ).toEqual( [ 'status', 'jobs' ] );
+		await settled();
+		const other = { id: '20991231T235959Z-0c0c0d', type: 'apply', created_at: 4102444800, digest: ( 'f' === digest[ 0 ] ? 'e' : 'f' ) + digest.slice( 1 ) };
+		const own = { id: '20991231T235958Z-0c0c0c', type: 'apply', created_at: 4102444799, digest };
+		answers = { status: { active_job: other }, jobs: { jobs: [ other, own ] } };
+		await page.clock.runFor( POLL_MS );
+		await expect( page, 'the page follows the job with the review\'s digest' ).toHaveURL( ( current ) => own.id === current.searchParams.get( 'job' ) );
+		expect( lookups ).toEqual( [ 'status', 'jobs', 'status', 'jobs' ] );
+	} finally {
+		fs.writeFileSync( file, original );
+	}
+} );
+
+test( 'a search for the job of a lost confirmation ends without a word once "Inspect again" has replaced its review', async ( { page } ) => {
+	// A stored preview, as one that a background job of this tab finished, is confirmed, and the
+	// answer to the confirmation is lost. While the page looks for the job, "Inspect again" replaces
+	// the review with a new inspection, which the test holds. Then the list of the lookup under way
+	// names the job of the confirmation: the page stays on the new inspection, which keeps the busy
+	// marker, looks no more and says nothing at LOOKUP_MS. Before, the search went on: it followed
+	// the job away from the new review, and where it ended without one, it cleared the busy marker.
+	const file = siteRoot() + '/license.txt';
+	const original = fs.readFileSync( file );
+	const plan = '20991231T235957Z-0c0c0a';
+	const isApplyPlan = ( requestURL ) => /\/restores\/[^/?&]+\/apply-plan(?:[?&]|$)/.test( decodeURIComponent( requestURL.href ) );
+	const lookups = [];
+	let holdInspection = false;
+	let inspection = null;
+	let list = null;
+	let own = null;
+	try {
+		await page.clock.install();
+		await page.route( '**/*', ( route ) => route.fallback() );
+		await openBackups( page, 'restores' );
+		const staged = page.locator( 'section.bfr-card' ).filter( { hasText: 'Download ZIP' } );
+		const preview = staged.getByRole( 'button', { name: 'Preview live file changes' } );
+		fs.writeFileSync( file, 'Changed before the confirmation of a stored preview whose answer is lost.\n' );
+		// The tab keeps the ID of the background preview that it began, which finished a minute ago.
+		const restore = ( await staged.textContent() ).match( /\d{8}T\d{6}Z-[0-9a-f]{6}/ )[ 0 ];
+		await page.evaluate( ( [ id, job ] ) => globalThis.sessionStorage.setItem( 'backups-for-restic-plan:' + globalThis.backupsForRestic.pageUrl + ':/restores/' + encodeURIComponent( id ), job ), [ restore, plan ] );
+		const finished = Math.floor( Date.now() / 1000 ) - 60;
+		await page.route( ( url ) => decodeURIComponent( url.href ).includes( '/backups-for-restic/v1/jobs/' + plan ), ( route ) => route.fulfill( { json: { job: { id: plan, type: 'file_plan', state: 'succeeded', created_at: finished - 60, finished_at: finished } } } ) );
+		await page.route( isApplyPlan, async ( route ) => {
+			const body = route.request().postDataJSON();
+			if ( plan === body.plan_job ) {
+				// The pages of the stored preview: the live site as it is now.
+				return route.fulfill( { response: await route.fetch( { postData: JSON.stringify( { ...body, plan_job: null } ) } ) } );
+			}
+			if ( holdInspection ) {
+				holdInspection = false;
+				await new Promise( ( resolve ) => {
+					inspection = resolve;
+				} );
+			}
+			return route.fallback();
+		} );
+		await staged.getByText( 'Restore files to the live site', { exact: true } ).click();
+		await preview.click();
+		await expect( staged ).toContainText( 'This preview was finished on' );
+		await expect( staged.getByRole( 'cell', { name: 'Replace file', exact: true } ) ).toBeVisible();
+		let sent;
+		const confirmation = new Promise( ( resolve ) => {
+			sent = resolve;
+		} );
+		await page.route( isLiveApply, ( route ) => {
+			sent( route.request().postDataJSON() );
+			return route.abort( 'connectionreset' );
+		}, { times: 1 } );
+		await page.route( isJobLookup, async ( route ) => {
+			const name = decodeURIComponent( route.request().url() ).includes( '/v1/jobs' ) ? 'jobs' : 'status';
+			lookups.push( name );
+			if ( 'jobs' === name && null === list ) {
+				await new Promise( ( resolve ) => {
+					list = resolve;
+				} );
+				return route.fulfill( { json: { jobs: [ own ] } } );
+			}
+			return answerInMaintenance( route );
+		} );
+		const calls = await listCalls( page );
+		await pauseClock( page );
+		await confirmLiveChange( staged, 'Apply to live site', new URL( page.url() ).origin, ADMIN.password );
+		const { digest } = await confirmation;
+		own = { id: '20991231T235959Z-0c0c0c', type: 'apply', created_at: 4102444800, digest };
+		await expect.poll( () => list ).not.toBeNull();
+		await expect( preview ).toHaveAttribute( 'aria-disabled', 'true' );
+		// "Inspect again" replaces the review while the page looks for the job.
+		holdInspection = true;
+		await staged.getByRole( 'button', { name: 'Inspect again' } ).click();
+		await expect.poll( () => inspection ).not.toBeNull();
+		await expect( staged ).toContainText( 'Inspecting files…' );
+		const navigations = [];
+		page.on( 'request', ( request ) => request.isNavigationRequest() && navigations.push( request.url() ) );
+		const where = page.url();
+		list();
+		// The list has been answered and handled: only the new inspection is under way.
+		const open = () => calls().then( ( counted ) => counted.open, ( error ) => {
+			if ( page.url() !== where || String( error.message ).includes( 'navigation' ) ) {
+				return 'navigated away';
+			}
+			throw error;
+		} );
+		await expect.poll( open, { message: 'the page stays on the new inspection', intervals: [ 10 ] } ).toBe( 1 );
+		expect( navigations ).toEqual( [] );
+		expect( page.url() ).toBe( where );
+		await expect( staged ).toContainText( 'Inspecting files…' );
+		await expect( preview ).toHaveAttribute( 'aria-disabled', 'true' );
+		await page.clock.runFor( LOOKUP_MS );
+		await page.evaluate( () => 0 );
+		expect( lookups ).toEqual( [ 'status', 'jobs' ] );
+		await expect( staged ).not.toContainText( 'could not read the list of jobs' );
+		await expect( preview ).toHaveAttribute( 'aria-disabled', 'true' );
+		// The new inspection goes on and shows its review, which is not a stored one.
+		inspection();
+		await expect( staged.getByRole( 'cell', { name: 'Replace file', exact: true } ) ).toBeVisible();
+		await expect( staged ).not.toContainText( 'This preview was finished on' );
+		await expect( preview ).toHaveAttribute( 'aria-disabled', 'false' );
+		await expect( staged.getByRole( 'button', { name: 'Apply to live site', exact: true } ) ).toBeEnabled();
+		expect( navigations ).toEqual( [] );
+	} finally {
+		if ( list ) {
+			list();
+		}
+		if ( inspection ) {
+			inspection();
+		}
+		fs.writeFileSync( file, original );
+	}
+} );
+
+test( 'a confirmation whose answer was lost looks again while its job keeps the site in maintenance and follows the job once that has ended', async ( { page } ) => {
+	// The server accepts the confirmation, and a proxy answers with an error page of its own, as
+	// in the test of live apply and undo below. Here the job is held in its maintenance, in which
+	// WordPress answers each request of the page with its maintenance page: the page has no control
+	// token, which came with the lost answer. The page looks again POLL_MS after each lookup and
+	// follows the job once the maintenance has ended. Before, it said after its first lookup that
+	// no job of the confirmation was listed and asked no more, as in CI on 2026-11-30.
+	await page.route( '**/*', ( route ) => route.fallback() );
+	await openBackups( page, 'restores' );
+	const staged = page.locator( 'section.bfr-card' ).filter( { hasText: 'Download ZIP' } );
+	const file = siteRoot() + '/license.txt';
+	const original = fs.readFileSync( file );
+	const url = new URL( page.url() ).origin;
+	const answers = [];
+	page.on( 'response', ( response ) => {
+		if ( isJobLookup( new URL( response.url() ) ) ) {
+			answers.push( response.status() );
+		}
+	} );
+	let maintenance = null;
+	let job = null;
+	let undoJob = null;
+	let ended = false;
+	try {
+		fs.writeFileSync( file, 'Changed before an apply whose answer is lost.\n' );
+		await staged.getByText( 'Restore files to the live site', { exact: true } ).click();
+		await staged.getByRole( 'button', { name: 'Preview live file changes' } ).click();
+		await expect( staged.getByRole( 'cell', { name: 'Replace file', exact: true } ) ).toBeVisible();
+		maintenance = holdMaintenance();
+		let held = false;
+		await page.route( isLiveApply, async ( route ) => {
+			const nonce = route.request().headers()[ 'x-wp-nonce' ];
+			const response = await route.fetch();
+			const answer = await response.json();
+			// route.fetch() keeps the cookies of the answer in the browser, the control cookie among
+			// them, which a lost answer does not bring.
+			await page.context().clearCookies( { name: 'bfr_file_control' } );
+			held = await maintenance.held;
+			job = { id: answer.job.id, token: answer.control_token, nonce };
+			await route.fulfill( { status: 504, contentType: 'text/html', body: '<html><body>Gateway Timeout</body></html>' } );
+		}, { times: 1 } );
+		await confirmLiveChange( staged, 'Apply to live site', url, ADMIN.password );
+		await expect.poll( () => job, { message: 'the server accepts the confirmation and starts a job', timeout: 60 * 1000 } ).not.toBeNull();
+		expect( held, 'the job is held in its maintenance' ).toBe( true );
+		// Two lookups, each of the status and of the jobs, get WordPress's maintenance page.
+		await expect.poll( () => answers.filter( ( status ) => 503 === status ).length, { message: 'the page looks again', timeout: 30 * 1000 } ).toBeGreaterThanOrEqual( 4 );
+		await expect( staged ).toContainText( 'This page asks again every few seconds and offers nothing meanwhile.' );
+		expect( new URL( page.url() ).searchParams.get( 'job' ) ).toBeNull();
+		// The maintenance ends: the lock goes, and the job's own control requests take it to its end.
+		await maintenance.release();
+		await finishLiveJob( page, url, job );
+		await expect( page, 'the page follows the job once the site answers' ).toHaveURL( ( current ) => job.id === current.searchParams.get( 'job' ), { timeout: 30 * 1000 } );
+		await expect( notice( page, 'success', 'Finished successfully.' ) ).toBeVisible( { timeout: 120 * 1000 } );
+		// The apply is undone, so that the tests after this one find no apply of it to undo. The
+		// answer to the undo's confirmation is kept for the clean-up, as the apply's is.
+		const undo = page.locator( 'section.bfr-card' ).filter( { hasText: 'Preview undo' } );
+		await page.route( isUndoConfirmation, async ( route ) => {
+			const nonce = route.request().headers()[ 'x-wp-nonce' ];
+			const response = await route.fetch();
+			if ( 201 === response.status() ) {
+				const answer = await response.json();
+				undoJob = { id: answer.job.id, token: answer.control_token, nonce };
+			}
+			await route.fulfill( { response } );
+		}, { times: 1 } );
+		await undo.getByRole( 'button', { name: 'Preview undo' } ).click();
+		await confirmLiveChange( undo, 'Undo live file changes', url, ADMIN.password );
+		await expect( notice( page, 'success', 'The apply is fully undone' ) ).toBeVisible( { timeout: 120 * 1000 } );
+		ended = true;
+	} finally {
+		if ( maintenance ) {
+			await maintenance.release();
+		}
+		// Where the test did not reach its end, as after an assertion that failed, the clean-up
+		// leaves the site without an apply of it to undo, as the server has it (cleanUpLiveApply()),
+		// before the file is put back: the tests after this one find none. A clean-up that fails is
+		// attached to the test, so that the failure that came first stands.
+		if ( job && ! ended ) {
+			try {
+				await cleanUpLiveApply( page, url, job, undoJob );
+			} catch ( error ) {
+				await test.info().attach( 'clean-up after the failure', { body: String( error.stack || error ), contentType: 'text/plain' } );
+			}
+		}
+		fs.writeFileSync( file, original );
+	}
+} );
+
 test( 'live apply and undo require a current preview and confirmation', async ( { page } ) => {
 	// Request interception stays on for the whole test. When the last route of a page ends,
 	// used up or removed, Playwright switches interception off, and a request that the page
@@ -2303,12 +3072,31 @@ async function listCalls( page ) {
 }
 
 /**
- * Pauses the page's clock, which page.clock.install() made controllable, where it stands.
+ * Pauses the page's clock, which page.clock.install() made controllable, where it stands. Until
+ * the pause reaches the page, the clock runs on in real time: it catches up whenever the page
+ * reads it or one of the page's timers comes due, at the latest every 100 milliseconds. Where it
+ * did so between the reading here and the pause one millisecond after it, pauseAt() refuses the
+ * pause ("Cannot fast-forward to the past"), but only after it has stopped the clock. The clock
+ * stands still from then on, so a second reading is where it stands, and the pause one
+ * millisecond after that moves it by that millisecond only, as a pause in time does. The test
+ * notes each second reading. Before, one reading and one pause: a pause that came too late
+ * failed the test, and the serial suite left the tests after it unrun.
  *
  * @param {import('@playwright/test').Page} page Page.
  */
 async function pauseClock( page ) {
-	await page.clock.pauseAt( await page.evaluate( () => Date.now() ) + 1 );
+	for ( let attempt = 1; ; attempt++ ) {
+		const now = await page.evaluate( () => Date.now() );
+		try {
+			await page.clock.pauseAt( now + 1 );
+			return;
+		} catch ( error ) {
+			if ( attempt >= 3 || ! String( error.message ).includes( 'Cannot fast-forward to the past' ) ) {
+				throw error;
+			}
+			test.info().annotations.push( { type: 'clock', description: 'The page\'s clock had passed the reading when the pause arrived; it was read again and paused.' } );
+		}
+	}
 }
 
 test( 'a reading of the lists that never answers holds the next one for ten times POLL_MS exactly', async ( { page } ) => {
