@@ -14,6 +14,7 @@ use BackupsForRestic\Engine\Repository;
 use BackupsForRestic\Support\SystemClock;
 use BackupsForRestic\Support\Throttle;
 use BackupsForRestic\Tests\Support\FixedRandom;
+use BackupsForRestic\Tests\Support\FrozenClock;
 use BackupsForRestic\Tests\Support\InMemoryBackend;
 use BackupsForRestic\Tests\Support\TempDir;
 
@@ -75,12 +76,17 @@ final class ThrottledRunsTest extends TestCase {
 		$this->cleanup[] = $work = TempDir::create( 'work' );
 		$identity        = new Identity( 'example.com', 'www-data' );
 		$repository      = Repository::initialize( new InMemoryBackend(), 'throttle password', $identity, new FixedRandom( 'repository' ), new ScryptParameters( 1024, 8, 1 ) );
-		$backup          = BackupRun::start( $repository, new BackupPlan( [ $site ], [ 'backups-for-restic' ] ), $work . '/backup', $identity, new SystemClock() );
+		// A clock that stands still, for the backup as for the check. On the host's clock a lock
+		// that falls due while the file is read, five minutes after it was taken, as after a
+		// suspended host, makes the backup upload the pack it has begun and start another, and
+		// each pack more adds rests: 20 instead of 17 with one such step.
+		$clock  = new FrozenClock();
+		$backup = BackupRun::start( $repository, new BackupPlan( [ $site ], [ 'backups-for-restic' ] ), $work . '/backup', $identity, $clock );
 		while ( ! $backup->advance( INF ) ) {
 			continue;
 		}
 
-		$check = CheckRun::start( $repository, $work . '/check', $identity, new SystemClock(), new FixedRandom( 'check' ), 100, null, 1048576 );
+		$check = CheckRun::start( $repository, $work . '/check', $identity, $clock, new FixedRandom( 'check' ), 100, null, 1048576 );
 		while ( 'read' !== $check->progress()['phase'] ) {
 			$check->advance( 0.0 );
 		}
