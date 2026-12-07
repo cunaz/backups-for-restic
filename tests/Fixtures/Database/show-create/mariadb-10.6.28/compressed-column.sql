@@ -1,0 +1,6 @@
+CREATE TABLE `t_ccol` (
+  `id` int(11) NOT NULL,
+  `a` text /*M!100301 COMPRESSED*/ DEFAULT NULL,
+  `b` varchar(100) /*M!100301 COMPRESSED*/ DEFAULT NULL,
+  PRIMARY KEY (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci

@@ -4,7 +4,11 @@
  * under the settings that the dump's Catalog::show_create() sets (sql_quote_show_create = 1,
  * sql_mode = 'NO_AUTO_VALUE_ON_ZERO', utf8mb4), for the cases of issue #88: line breaks and tabs
  * inside strings, names and comments, a definer that holds a space or a backtick or is a role, and
- * an option that MySQL writes before ENGINE=. Each answer goes to <directory>/<case>.sql, the
+ * an option that MySQL writes before ENGINE=; and for those of issue #89: every type of column
+ * that a server has, the table options of each engine, the executable comments of MySQL's
+ * invisible key, unenforced check, SRID and AUTOEXTEND_SIZE and of MariaDB's compressed column,
+ * MariaDB's ignored key, its types and engine options, and defaults that are expressions, those
+ * that the plugin's restore refuses among them. Each answer goes to <directory>/<case>.sql, the
  * server's version to <directory>/VERSION; a case that the server refuses goes to
  * <directory>/<case>.refused with the server's error.
  *
@@ -76,13 +80,49 @@ $cases = [
 	'introducers'        => [ 'TABLE', 't_intro', [ "CREATE TABLE t_intro (id INT NOT NULL PRIMARY KEY, c VARCHAR(64) CHARACTER SET latin1, b VARBINARY(64), g VARBINARY(128) AS (CONCAT(b, _binary'$text')) VIRTUAL, CONSTRAINT i_chk CHECK (c <> _latin1'$text\xe9')) ENGINE=InnoDB" ] ],
 	'view-introducers'   => [ 'VIEW', 'v_intro', [ "CREATE VIEW v_intro AS SELECT _binary'$text' AS b, _latin1'$text\xe9' AS l, X'0A0D09' AS h, 'é\n' AS u" ] ],
 ];
+// Issue #89: what the restore reads of the dump's tables. Every type a server has, the table
+// options of each engine, and the columns' defaults that are expressions, in the server's syntax.
+$types = 'id INT NOT NULL PRIMARY KEY, c_tinyint TINYINT, c_smallint SMALLINT, c_mediumint MEDIUMINT, c_int INT, c_bigint BIGINT UNSIGNED, c_decimal DECIMAL(10,2), c_float FLOAT, c_double DOUBLE, c_real REAL, c_bit BIT(3), c_bool BOOL, c_date DATE, c_datetime DATETIME(3), c_timestamp TIMESTAMP(6) NULL DEFAULT NULL, c_time TIME(2), c_year YEAR, c_char CHAR(3), c_national NATIONAL CHAR(2), c_varchar VARCHAR(10), c_binary BINARY(2), c_varbinary VARBINARY(4), c_tinyblob TINYBLOB, c_blob BLOB, c_mediumblob MEDIUMBLOB, c_longblob LONGBLOB, c_tinytext TINYTEXT, c_text TEXT, c_mediumtext MEDIUMTEXT, c_longtext LONGTEXT, c_long LONG VARCHAR, c_enum ENUM(\'a\',\'b\'), c_set SET(\'a\',\'b\'), c_json JSON, c_geometry GEOMETRY, c_point POINT, c_linestring LINESTRING, c_polygon POLYGON, c_multipoint MULTIPOINT, c_multilinestring MULTILINESTRING, c_multipolygon MULTIPOLYGON, c_geometrycollection GEOMETRYCOLLECTION';
+$cases['types']          = [ 'TABLE', 't_types', [ "CREATE TABLE t_types ($types) ENGINE=InnoDB" ] ];
+$cases['options-innodb'] = [ 'TABLE', 't_innodb', [ 'CREATE TABLE t_innodb (id INT NOT NULL PRIMARY KEY) ENGINE=InnoDB PACK_KEYS=0 MIN_ROWS=1 MAX_ROWS=5000 AVG_ROW_LENGTH=200 CHECKSUM=1 DELAY_KEY_WRITE=1 STATS_PERSISTENT=0 STATS_AUTO_RECALC=1 STATS_SAMPLE_PAGES=25' . ( $mariadb ? ' PAGE_CHECKSUM=1 TRANSACTIONAL=1' : '' ) ] ];
+$cases['options-myisam'] = [ 'TABLE', 't_myisam', [ 'CREATE TABLE t_myisam (id INT NOT NULL PRIMARY KEY) ENGINE=MyISAM PACK_KEYS=1 MIN_ROWS=10 MAX_ROWS=1000 AVG_ROW_LENGTH=100 CHECKSUM=1 DELAY_KEY_WRITE=1 ROW_FORMAT=FIXED' ] ];
+$cases['options-memory'] = [ 'TABLE', 't_memory', [ 'CREATE TABLE t_memory (id INT NOT NULL PRIMARY KEY) ENGINE=MEMORY MAX_ROWS=100' ] ];
 if ( $mariadb ) {
 	// A role as the definer, which MariaDB writes without a host.
 	$cases['view-definer-role'] = [ 'VIEW', 'v_role', [ "CREATE ROLE IF NOT EXISTS 'app role'", "CREATE DEFINER='app role' SQL SECURITY DEFINER VIEW v_role AS SELECT 1 AS one" ] ];
+	$cases                     += [
+		'invisible-index'   => [ 'TABLE', 't_ignored', [ 'CREATE TABLE t_ignored (id INT NOT NULL PRIMARY KEY, a INT, KEY k (a) IGNORED) ENGINE=InnoDB' ] ],
+		'type-uuid'         => [ 'TABLE', 't_uuid', [ 'CREATE TABLE t_uuid (id UUID NOT NULL PRIMARY KEY, u UUID DEFAULT uuid()) ENGINE=InnoDB' ] ],
+		'type-inet4'        => [ 'TABLE', 't_inet4', [ "CREATE TABLE t_inet4 (id INET4 NOT NULL PRIMARY KEY, a INET4 DEFAULT '192.0.2.1') ENGINE=InnoDB" ] ],
+		'type-inet6'        => [ 'TABLE', 't_inet6', [ "CREATE TABLE t_inet6 (id INET6 NOT NULL PRIMARY KEY, a INET6 DEFAULT '::1') ENGINE=InnoDB" ] ],
+		'default-uuid'      => [ 'TABLE', 't_duuid', [ 'CREATE TABLE t_duuid (id INT NOT NULL PRIMARY KEY, u CHAR(36) DEFAULT uuid(), s BIGINT UNSIGNED DEFAULT uuid_short(), b BINARY(16) DEFAULT unhex(replace(uuid(), \'-\', \'\'))) ENGINE=InnoDB' ] ],
+		'default-json'      => [ 'TABLE', 't_djson', [ "CREATE TABLE t_djson (id INT NOT NULL PRIMARY KEY, ja JSON DEFAULT json_array(), jo JSON DEFAULT json_object(), jk JSON DEFAULT json_object('k', 1, 'a', json_array(1, 'x', NULL)), jq VARCHAR(20) DEFAULT json_quote('x')) ENGINE=InnoDB" ] ],
+		'default-time'      => [ 'TABLE', 't_dtime', [ "CREATE TABLE t_dtime (id INT NOT NULL PRIMARY KEY, d DATE DEFAULT curdate(), t TIME DEFAULT curtime(), n DATETIME(6) DEFAULT now(6), s DATETIME DEFAULT sysdate(), ud DATE DEFAULT utc_date(), ut TIME DEFAULT utc_time(), us DATETIME DEFAULT utc_timestamp(), ux BIGINT DEFAULT unix_timestamp(), later DATETIME DEFAULT date_add(now(), INTERVAL '1:30' HOUR_MINUTE)) ENGINE=InnoDB" ] ],
+		'default-other'     => [ 'TABLE', 't_dother', [ "CREATE TABLE t_dother (id INT NOT NULL PRIMARY KEY, r DOUBLE DEFAULT rand(), f BIGINT DEFAULT floor(rand() * 1000), n INT DEFAULT (1 + 2), m INT DEFAULT -1, t TEXT DEFAULT 'x', c VARCHAR(10) DEFAULT concat('a', 'b'), i VARCHAR(5) DEFAULT if(rand() > 0.5, 'a', 'b'), b BIT(4) DEFAULT b'101') ENGINE=InnoDB" ] ],
+		'default-session'   => [ 'TABLE', 't_dsession', [ 'CREATE TABLE t_dsession (id INT NOT NULL PRIMARY KEY, u VARCHAR(300) DEFAULT current_user()) ENGINE=InnoDB' ] ],
+		'default-variable'  => [ 'TABLE', 't_dvariable', [ 'CREATE TABLE t_dvariable (id INT NOT NULL PRIMARY KEY, v VARCHAR(300) DEFAULT @x) ENGINE=InnoDB' ] ],
+		'default-sequence'  => [ 'TABLE', 't_dsequence', [ 'CREATE SEQUENCE s_next', 'CREATE TABLE t_dsequence (id INT NOT NULL PRIMARY KEY, n BIGINT DEFAULT nextval(s_next)) ENGINE=InnoDB' ] ],
+		'options-aria'      => [ 'TABLE', 't_aria', [ 'CREATE TABLE t_aria (id INT NOT NULL PRIMARY KEY) ENGINE=Aria' ] ],
+		'options-aria-all'  => [ 'TABLE', 't_aria_all', [ 'CREATE TABLE t_aria_all (id INT NOT NULL PRIMARY KEY) ENGINE=Aria TRANSACTIONAL=0 PAGE_CHECKSUM=0 ROW_FORMAT=FIXED' ] ],
+		'page-compressed'   => [ 'TABLE', 't_pagec', [ 'CREATE TABLE t_pagec (id INT NOT NULL PRIMARY KEY) ENGINE=InnoDB PAGE_COMPRESSED=1' ] ],
+		'compressed-column' => [ 'TABLE', 't_ccol', [ 'CREATE TABLE t_ccol (id INT NOT NULL PRIMARY KEY, a TEXT COMPRESSED, b VARCHAR(100) COMPRESSED) ENGINE=InnoDB' ] ],
+		'system-versioning' => [ 'TABLE', 't_versioned', [ 'CREATE TABLE t_versioned (id INT NOT NULL PRIMARY KEY) ENGINE=InnoDB WITH SYSTEM VERSIONING' ] ],
+	];
 } else {
 	$cases['view-hint'] = [ 'VIEW', 'v_hint', [ 'CREATE VIEW v_hint AS SELECT /*+ NO_INDEX_MERGE(t_default) */ id FROM t_default' ] ];
 	// MySQL writes AUTOEXTEND_SIZE in an executable comment before ENGINE=.
 	$cases['options-compression'] = [ 'TABLE', 't_compression', [ "CREATE TABLE t_compression (id INT NOT NULL PRIMARY KEY) ENGINE=InnoDB COMPRESSION='zlib' ENCRYPTION='N' AUTOEXTEND_SIZE=4M" ] ];
+	$cases                       += [
+		'invisible-index'   => [ 'TABLE', 't_invisible_index', [ 'CREATE TABLE t_invisible_index (id INT NOT NULL PRIMARY KEY, a INT, KEY k (a) INVISIBLE) ENGINE=InnoDB' ] ],
+		'not-enforced'      => [ 'TABLE', 't_not_enforced', [ 'CREATE TABLE t_not_enforced (id INT NOT NULL PRIMARY KEY, a INT, CONSTRAINT c_not_enforced CHECK (a > 0) NOT ENFORCED) ENGINE=InnoDB' ] ],
+		'srid'              => [ 'TABLE', 't_srid', [ 'CREATE TABLE t_srid (id INT NOT NULL PRIMARY KEY, g POINT NOT NULL SRID 4326, SPATIAL KEY s (g)) ENGINE=InnoDB' ] ],
+		'default-uuid'      => [ 'TABLE', 't_duuid', [ 'CREATE TABLE t_duuid (id INT NOT NULL PRIMARY KEY, u CHAR(36) DEFAULT (uuid()), s BIGINT UNSIGNED DEFAULT (uuid_short()), b BINARY(16) DEFAULT (uuid_to_bin(uuid())), t CHAR(36) DEFAULT (bin_to_uuid(uuid_to_bin(uuid(), 1), 1))) ENGINE=InnoDB' ] ],
+		'default-json'      => [ 'TABLE', 't_djson', [ "CREATE TABLE t_djson (id INT NOT NULL PRIMARY KEY, ja JSON DEFAULT (json_array()), jo JSON DEFAULT (json_object()), jk JSON DEFAULT (json_object('k', 1, 'a', json_array(1, 'x', NULL))), jq VARCHAR(20) DEFAULT (json_quote('x'))) ENGINE=InnoDB" ] ],
+		'default-time'      => [ 'TABLE', 't_dtime', [ "CREATE TABLE t_dtime (id INT NOT NULL PRIMARY KEY, d DATE DEFAULT (curdate()), t TIME DEFAULT (curtime()), n DATETIME(6) DEFAULT (now(6)), s DATETIME DEFAULT (sysdate()), ud DATE DEFAULT (utc_date()), ut TIME DEFAULT (utc_time()), us DATETIME DEFAULT (utc_timestamp()), ux BIGINT DEFAULT (unix_timestamp()), later DATETIME DEFAULT (now() + INTERVAL 90 MINUTE), hm DATETIME DEFAULT (date_add(now(), INTERVAL '1:30' HOUR_MINUTE))) ENGINE=InnoDB" ] ],
+		'default-other'     => [ 'TABLE', 't_dother', [ "CREATE TABLE t_dother (id INT NOT NULL PRIMARY KEY, r DOUBLE DEFAULT (rand()), f BIGINT DEFAULT (floor(rand() * 1000)), n INT DEFAULT (1 + 2), m INT DEFAULT (-1), p INT DEFAULT (id + 1), t TEXT DEFAULT ('x'), c VARCHAR(10) DEFAULT (concat('a', 'b')), i VARCHAR(5) DEFAULT (if(rand() > 0.5, 'a', 'b')), k VARCHAR(5) DEFAULT ('a' COLLATE utf8mb4_bin), h VARBINARY(4) DEFAULT (x'00ff'), b BIT(4) DEFAULT (b'101')) ENGINE=InnoDB" ] ],
+		'default-session'   => [ 'TABLE', 't_dsession', [ 'CREATE TABLE t_dsession (id INT NOT NULL PRIMARY KEY, u VARCHAR(300) DEFAULT (current_user())) ENGINE=InnoDB' ] ],
+		'secondary-engine'  => [ 'TABLE', 't_secondary', [ "CREATE TABLE t_secondary (id INT NOT NULL PRIMARY KEY) ENGINE=InnoDB SECONDARY_ENGINE_ATTRIBUTE='{}'" ] ],
+	];
 }
 
 @mkdir( $out, 0777, true );
