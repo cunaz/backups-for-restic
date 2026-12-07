@@ -3877,6 +3877,51 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertContains( 'what?', array_column( $review['roles']['entries'], 'role' ), 'The role map, which the connection carries, reads as before.' );
 	}
 
+	public function test_an_own_record_that_the_sites_connection_cannot_carry_is_refused_at_the_review_on_either_server(): void {
+		// Tables in latin1 with the UTF-8 bytes that WordPress wrote through a connection in
+		// latin1, and a site whose connection uses cp1251 now, as in the test of the list above.
+		// The approving administrator's own record names a capability with an ü: the server sends
+		// its two bytes as question marks, and the record keeps its lengths as pr??fen.
+		$this->build( 'latin1' );
+		$own = serialize(
+			[
+				'administrator' => true,
+				'prüfen'        => true,
+			]
+		);
+		$this->db->execute( 'UPDATE wp_usermeta SET meta_value=' . self::text( $own ) . " WHERE user_id=1 AND meta_key='wp_capabilities'" );
+		self::assertSame( 1, $this->db->mysqli->affected_rows );
+		self::assertTrue( $this->db->mysqli->set_charset( 'cp1251' ) );
+		$services = $this->services();
+		$review   = $services['changes']->preview( $services['source']->id, 1 );
+		// Before, the review read the record as the connection gave it, found the administrator's
+		// role in it and was applicable; the exchange, which reads the record converted, stopped
+		// at it in its maintenance, after the confirmation.
+		self::assertFalse( $review['applicable'] );
+		self::assertContains( 'database_charset_lossy', $review['blockers'] );
+		self::assertSame( [], array_intersect( [ 'database_admin_capabilities', 'database_admin_capabilities_unreadable', 'database_roles_invalid', 'database_plugins_invalid' ], $review['blockers'] ), implode( ',', $review['blockers'] ) );
+		// The same record through the connection that wrote it is carried.
+		self::assertTrue( $this->db->mysqli->set_charset( 'latin1' ) );
+		$carried = $services['changes']->preview( $services['source']->id, 1 );
+		self::assertNotContains( 'database_charset_lossy', $carried['blockers'] );
+	}
+
+	public function test_a_list_of_the_running_site_that_its_connection_cannot_carry_is_not_compared_on_either_server(): void {
+		// The running site's own list, which the exchange discards, with a path that the site's
+		// connection in cp1251 gives as pl??gin/pl??gin.php: it is read for the comparison only.
+		$this->build( 'latin1' );
+		$this->option( 'active_plugins', serialize( [ self::OWN, 'plügin/plügin.php' ] ) );
+		self::assertTrue( $this->db->mysqli->set_charset( 'cp1251' ) );
+		$services = $this->services();
+		$review   = $services['changes']->preview( $services['source']->id, 1 );
+		// Before, the review compared the path with its question marks and listed it as a plugin
+		// that the restore deactivates.
+		self::assertFalse( $review['plugins']['readable'] );
+		self::assertSame( [], $review['plugins']['deactivated']['entries'] );
+		self::assertTrue( $review['roles']['readable'], 'The role map, which the connection carries, is compared as before.' );
+		self::assertNotContains( 'database_charset_lossy', $review['blockers'] );
+	}
+
 	public function test_an_exchange_whose_site_cannot_carry_the_list_any_more_stops_before_it_writes_it(): void {
 		$this->mysql_only();
 		// The review in latin1, then the site's connection in cp1251, which lacks the letters that

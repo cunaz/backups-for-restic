@@ -234,19 +234,27 @@ final readonly class DatabaseReview {
 	 * exchange discards them: if one cannot be read, the review says so (readable: false) and
 	 * lists everything of the other generation instead.
 	 *
+	 * The running site's values are read as the exchange reads them, converted into the site's
+	 * character set in the statement itself (WordPressState::charset()), which tells a
+	 * character that the set lacks: the administrator's own record, which the exchange checks
+	 * again under the write barrier, is then refused here with database_charset_lossy, before
+	 * the confirmation, and the role map or the list is one that cannot be compared. Read as
+	 * the connection gives it, with MySQL's question marks, such a record would pass the review
+	 * and stop the exchange in its maintenance.
+	 *
 	 * An entry of that generation's list that names another copy of this plugin
 	 * (ExchangeSite::copies()) stays out of the active plugins: two copies would load each
 	 * other's code, the first one in the list for every class. The review lists such copies
 	 * apart, each with whether its file is on the site, and not among the plugins that start.
 	 *
-	 * @param Connection            $connection Current session.
+	 * @param Connection            $connection The site's connection, outside a Session.
 	 * @param int                   $user Approving administrator.
 	 * @param string|int|false|null $roles Stored role map of the generation that becomes live, its length if too long, false if the site's connection cannot carry it, or null.
 	 * @param string|int|false|null $plugins Stored list of active plugins of that generation, its length if too long, false if the site's connection cannot carry it, or null.
 	 * @return array{state:State,blockers:list<string>,capabilities:list<string>,copies:list<string>} Facts for the review, refusal codes, the capabilities checked and the copies that the exchange leaves out.
 	 */
 	public function state( Connection $connection, int $user, string|int|false|null $roles, string|int|false|null $plugins ): array {
-		$live    = new WordPressState( $connection );
+		$live    = new WordPressState( $connection, WordPressState::charset( $connection ) );
 		$options = $this->prefix . 'options';
 		$current = [
 			'roles'   => $live->option( $options, $this->prefix . 'user_roles', RoleMap::MAX_BYTES ),
