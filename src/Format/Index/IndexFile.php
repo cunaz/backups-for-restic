@@ -14,6 +14,7 @@ use BackupsForRestic\Format\BlobType;
 use BackupsForRestic\Format\Id;
 use BackupsForRestic\Format\Pack\PackEntry;
 use BackupsForRestic\Support\GoJson;
+use BackupsForRestic\Support\JsonText;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -28,9 +29,6 @@ final class IndexFile {
 
 	/** Blob count after which restic starts a new index file. */
 	public const int MAX_BLOBS = 50000;
-
-	/** The characters JSON allows between its tokens. */
-	private const string SPACE = " \t\r\n";
 
 	/**
 	 * Encodes packs into an index file.
@@ -164,7 +162,7 @@ final class IndexFile {
 	 * @return int|null Position of the list's opening bracket; null if there is no such member or its value is not a list.
 	 */
 	private static function list_of_member( string $json, string $key ): ?int {
-		$position = strspn( $json, self::SPACE );
+		$position = strspn( $json, JsonText::SPACE );
 		if ( '{' !== ( $json[ $position ] ?? '' ) ) {
 			return null;
 		}
@@ -187,31 +185,8 @@ final class IndexFile {
 	 * @return array{int|null, int|null} Position of the bracket that closes the object, or null if there is none; and position of the list's opening bracket, or null if there is no such member or its value is not a list.
 	 */
 	private static function list_in_object( string $json, int $start, string $key ): array {
-		$list = null;
-		// The members of the object: a key, or a value that is skipped as a whole.
-		for ( $position = $start + 1; ; ) {
-			$position += strcspn( $json, '"{}[]', $position );
-			$char      = $json[ $position ] ?? '';
-			$end       = match ( $char ) {
-				'"'      => self::string_end( $json, $position ),
-				'{', '[' => self::container_end( $json, $position ),
-				default  => null,
-			};
-			if ( null === $end ) {
-				// The object ends here, or something never closes: the decoder says which.
-				return [ '}' === $char || ']' === $char ? $position : null, $list ];
-			}
-			$colon = $end + 1 + strspn( $json, self::SPACE, $end + 1 );
-			if ( '"' === $char && ':' === ( $json[ $colon ] ?? '' ) ) {
-				$value = $colon + 1 + strspn( $json, self::SPACE, $colon + 1 );
-				if ( $key === json_decode( substr( $json, $position, $end + 1 - $position ) ) ) {
-					$list = '[' === ( $json[ $value ] ?? '' ) ? $value : null;
-				}
-				$position = $value;
-				continue;
-			}
-			$position = $end + 1;
-		}
+		[ $end, $value ] = JsonText::last_member( $json, $start, $key );
+		return [ $end, null !== $value && '[' === ( $json[ $value ] ?? '' ) ? $value : null ];
 	}
 
 	/**
@@ -229,9 +204,9 @@ final class IndexFile {
 			$position       += strcspn( $json, '"{}[]', $position );
 			$char            = $json[ $position ] ?? '';
 			[ $end, $blobs ] = match ( $char ) {
-				'"'     => [ self::string_end( $json, $position ), null ],
+				'"'     => [ JsonText::string_end( $json, $position ), null ],
 				'{'     => self::list_in_object( $json, $position, 'blobs' ),
-				'['     => [ self::container_end( $json, $position ), null ],
+				'['     => [ JsonText::container_end( $json, $position ), null ],
 				default => [ null, null ],
 			};
 			if ( null === $end ) {
@@ -241,56 +216,6 @@ final class IndexFile {
 				$objects[] = [ $position, $end + 1 - $position, null !== $blobs ];
 			}
 		}
-	}
-
-	/**
-	 * Finds the bracket that closes an object or a list, by counting brackets outside strings.
-	 *
-	 * @param string $json  JSON.
-	 * @param int    $start Position of the opening bracket.
-	 * @return int|null Position of the closing bracket, or null if there is none.
-	 */
-	private static function container_end( string $json, int $start ): ?int {
-		$depth = 0;
-		for ( $position = $start; ; ++$position ) {
-			$position += strcspn( $json, '"{}[]', $position );
-			$char      = $json[ $position ] ?? '';
-			if ( '' === $char ) {
-				return null;
-			}
-			if ( '"' === $char ) {
-				$position = self::string_end( $json, $position );
-				if ( null === $position ) {
-					return null;
-				}
-				continue;
-			}
-			$depth += '{' === $char || '[' === $char ? 1 : -1;
-			if ( 0 === $depth ) {
-				return $position;
-			}
-		}
-	}
-
-	/**
-	 * Finds the quote that closes a string.
-	 *
-	 * @param string $json  JSON.
-	 * @param int    $start Position of the opening quote.
-	 * @return int|null Position of the closing quote, or null if the string never ends.
-	 */
-	private static function string_end( string $json, int $start ): ?int {
-		for ( $quote = strpos( $json, '"', $start + 1 ); false !== $quote; $quote = strpos( $json, '"', $quote + 1 ) ) {
-			// A quote after an odd number of backslashes is part of the string.
-			$slashes = 0;
-			while ( $quote - 1 - $slashes > $start && '\\' === $json[ $quote - 1 - $slashes ] ) {
-				++$slashes;
-			}
-			if ( 0 === $slashes % 2 ) {
-				return $quote;
-			}
-		}
-		return null;
 	}
 
 	/**
