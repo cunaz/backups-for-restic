@@ -575,7 +575,11 @@ it waits, and once more before it accepts a quiet interval and under the write b
 the RENAME, each time in one step with a look at it: the step reads the time of the last renewal,
 renews the marker, reads the clock again, and answers that the marker held only where that reading
 is still within the window of the time read first, and only while the job's maintenance is still
-the entry that the attempt began in. Where each step answers that it held, the marker held the
+the entry that the attempt began in. The look takes the marker for the job's only where it is the
+job's file with the job's bytes (`maintenance.sha256`), so that a marker changed in place, which
+keeps its file and gets a fresh time, stops the attempt as another marker does
+(`maintenance_failed`), and the step looks again after its renewal, so that a marker removed in
+between counts as one that did not hold. Where each step answers that it held, the marker held the
 site without a gap from the entry to the last step, so no ordinary request boots between the entry
 and the last step; a hold-up of the admitted request for longer than the minute, between two steps
 or within one, ends its attempt without the exchange at its next step, and the job tries again

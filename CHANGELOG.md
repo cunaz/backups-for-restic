@@ -541,6 +541,11 @@ All notable changes are documented here. The format follows
   maintenance again after the pause before its retry. Before, the site stayed in maintenance
   through that pause, and with loopback chaining off a second such failure in a row ended the
   job as if no request had come (`database_exchange_unadmitted`).
+- A database exchange takes WordPress's maintenance marker changed in place, which keeps its
+  file and gets a fresh time while WordPress runs what was written into it, for a marker of
+  another, and stops with `maintenance_failed`; and each renewal of the marker looks at it again
+  afterwards, so that a marker removed in that moment no longer counts as one that held the
+  site. Before, both counted as the job's maintenance.
 - The review of a database undo that the site's policy blocks answers with its blockers, as the
   review of the restore does. Before, it compared the two generations first, and another request
   working on the private tables ended it with an error that hid the blockers.

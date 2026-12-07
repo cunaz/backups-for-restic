@@ -508,7 +508,19 @@ after a hold-up of the admitted request for longer than the window, between two 
 one (a host that suspends a process, a statement that stalls), or that another attempt's
 maintenance holds the site, the attempt ends without the exchange, also at its first renewal, and
 counts as a failed attempt (`database_exchange_lapsed`), which the runner retries as any counted
-failure: a new entry with a new wait. Another marker in the job's place stays `maintenance_failed`.
+failure: a new entry with a new wait. Another marker in the job's place stays `maintenance_failed`,
+and since 2026-12-07 so does the job's marker changed in place, as `echo > .maintenance` changes
+it: that keeps the file and gets a fresh time while WordPress runs what was written into it, so the
+look compares the marker's bytes with the job's proof (`maintenance.sha256`, at most `MAX_BYTES`),
+as the entry and the release do, which reads and hashes about half a kilobyte about once a second
+while the attempt waits. The renewal touches the job's private name, which renews the public marker
+only while that is the same file, and looks again after it: where the marker went in between, the
+step answers that it did not hold, and where another took its place, it raises. Until 2026-12-07
+a look took a marker for the job's by its file alone, and a renewal whose marker went between its
+look and its touch answered that it held. No look closes what follows the last one: a marker
+removed right after it leaves the site up while the attempt goes on as in maintenance until its
+next renewal looks; under the write barrier right before the RENAME, a request that boots then waits
+for the barrier and reads the generation that the RENAME brings live.
 The next tick of the job, in any request, that finds a marker that no longer holds leaves
 maintenance: where an admitted request had begun the attempt and stopped, killed or held up beyond
 its lease, or where the request that the entry sent had arrived and begun none, that is a failed
