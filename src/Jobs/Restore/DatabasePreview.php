@@ -117,9 +117,8 @@ final readonly class DatabasePreview {
 			$failure = self::classified( $error );
 			throw $failure;
 		} catch ( FormatException $error ) {
-			// A name with a line break keeps its code and the table it is in (TableFile).
-			$context = $error->context();
-			DatabaseFailed::raise( $error->getMessage(), 'database_restore_line_break' === ( $context['code'] ?? null ) ? $context : [ 'code' => 'database_restore_format' ] );
+			$failure = self::unread( $error );
+			throw $failure;
 		}
 		$job->progress['database_tables'] = $progress['tables'];
 		$job->progress['database_total']  = $progress['total_tables'];
@@ -164,6 +163,19 @@ final readonly class DatabasePreview {
 			in_array( $code, [ 1044, 1142, 1143, 1227 ], true ) => new DatabaseFailed( 'The database account lacks a permission needed to rehearse the snapshot.', [ 'code' => 'database_restore_privilege' ] ),
 			default => new DatabaseFailed( $error->getMessage(), [ 'code' => 'database_restore_failed' ] ),
 		};
+	}
+
+	/**
+	 * Gives a statement of the dump that the import does not read the code the administrator
+	 * can act on. A name with a line break keeps its code and the table it is in (TableFile),
+	 * which the job's log names; any other refusal of the reader is database_restore_format.
+	 *
+	 * @param FormatException $error Refusal of the import's reader.
+	 * @return DatabaseFailed Failure with a job error code.
+	 */
+	public static function unread( FormatException $error ): DatabaseFailed {
+		$context = $error->context();
+		return new DatabaseFailed( $error->getMessage(), 'database_restore_line_break' === ( $context['code'] ?? null ) ? $context : [ 'code' => 'database_restore_format' ] );
 	}
 
 	/**
