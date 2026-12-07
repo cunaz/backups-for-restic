@@ -681,6 +681,23 @@ Rows and definitions are read in utf8mb4 and with the session time zone `+00:00`
 reads bounded lines and validates a constrained CREATE/INSERT grammar; it never executes an
 arbitrary SQL script ([ADR 0035](adr/0035-transactional-shadow-import.md)).
 
+That grammar is a list of what MySQL 8.0 and 8.4 and MariaDB 10.6, 10.11 and 11.4 write in SHOW
+CREATE TABLE, each construct in the exact form that a server writes it: their column types,
+the executable comments that they write (an invisible column or key, a CHECK that is not
+enforced, a column's SRID, the growth of a table's tablespace, MariaDB's compressed column),
+MariaDB's ignored key, and the table options that InnoDB stores. A column's default is a
+value, or an expression of the table's columns, of the clock, of chance or of functions of
+their arguments. A default that reads the session that inserts a row, or takes a sequence's
+next value, would give another value in the restore's session; it is refused with
+`database_restore_default`, which names the column. When the backup has read a table, it
+passes the table's CREATE through the importer's parser and names a table that the parser
+refuses in its warnings, with the parser's reason. Besides such a default, the parser refuses
+partitions, MySQL's attributes of a secondary engine, and MariaDB's system versioning and
+options of an engine that the server's plugins provide. Such a table is restored with a
+database client (docs/06). `DumpRestoreListsTest` holds the dump's and the importer's lists
+against each other and against what the five servers wrote
+([ADR 0035](adr/0035-transactional-shadow-import.md), "What the five servers write").
+
 The importer reads statements up to 16 MiB, including the semicolon and excluding LF. The
 writer does not refuse a larger one: a row too large to share a statement is written as one
 of its own, whatever its size, as long as PHP can hold it, and the manifest records each
@@ -1658,6 +1675,7 @@ translated message and a hint. The codes:
 | `database_restore_duplicate` | the server refused a batch of the import with a duplicate key (1062); the log names the table and whether the dump read it at more than one moment |
 | `database_restore_name` | a table or view name of the staged dump has a character that does not print as itself, or a dot, a slash or a backslash; the texts of the rehearsal name it escaped |
 | `database_restore_line_break` | a column, key or constraint name of a table of the staged dump holds a line break, so that the table's statements span lines, which the importer does not read; the log names the table, and the texts say how to import such a dump by hand, also one of an earlier version whose CREATE TABLE has a space for the line break ([ADR 0035](adr/0035-transactional-shadow-import.md)) |
+| `database_restore_default` | a column of a table of the staged dump has a default that reads the session that inserts a row (the account, the database, the connection or a variable), takes a sequence's next value, or calls a function that the importer's list does not name; the job's log names the table and the column, and the backup named the table in its warnings when it was taken ([ADR 0035](adr/0035-transactional-shadow-import.md)) |
 | `database_not_in_snapshot` | a rehearsal of a snapshot without a site manifest, or whose manifest says that its backup left the database out; found before the first file is staged |
 | `database_restore_notes` | an import cannot make notes count as warnings: the server reports neither `sql_notes` nor `note_verbosity`, or an unexpected value, or `sql_notes` does not read back as on once the restore has switched it on; found before a rehearsal records its binding, and by each `Session` that has the dump's manifest: an import tick, the rehearsal's report and the plan of an exchange. A `Session` without one, for a cleanup, a review, an exchange, an undo or an expiry, does not refuse for notes; a failure of the server or of the connection while the notes are set keeps its own code ([ADR 0043](adr/0043-atomic-mysql-database-exchange.md), "Session settings") |
 | `configuration` | something a job or a request needs is not configured: no repository address, no repository password, no cached key for a request, or a stored retention policy without `keep-within` or below the floor (`Schema::retention_floor()`): a forget job that finds one fails with this code and deletes nothing. It is also the code of an `InvalidArgument` without a code of its own, such as a restore whose stored request is not valid or whose snapshot lacks the site manifest that a restore for a new installation needs |

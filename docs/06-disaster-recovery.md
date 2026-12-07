@@ -540,6 +540,22 @@ log has the details; the rehearsal's cleanup removes what it imported. Each case
   step 5 of Scenario B describes, which also says how to import a dump written before
   2026-12-07. Then rename the column, key or constraint on the site, so that later backups
   can be rehearsed and applied.
+- **A default that the import does not read** (`database_restore_default`): a column's default
+  reads the session that inserts a row, such as the account (`CURRENT_USER()`, `USER()`), the
+  database, the connection or a variable, or takes the next value of a sequence on MariaDB. In
+  the restore's session it would give another value than on the site, so the import stops at
+  that table; a backup since 2026-12-07 named it in its warnings. The import reads a default
+  that is a value, or an expression of the table's columns, of the clock (`NOW()`,
+  `CURDATE()` and the like) or of chance (`RAND()`, `UUID()`). The job's log names the table
+  and the column. Import the database by hand, as for a line break in a name,
+  then change the column's default on the site, so that later backups can be rehearsed and
+  applied.
+- **A definition that the import does not read** (`database_restore_format`): among others, a
+  partitioned table, MySQL's attributes of a secondary engine, and on MariaDB a table with
+  system versioning, whose history the dump does not hold, or with an option of an engine
+  that the server's plugins provide, such as page compression or encryption. A backup since
+  2026-12-07 named such a table in its warnings, with the reason. Import the database by hand,
+  as for a line break in a name.
 - **A statement too large for the import** (`database_restore_too_large`): the backup holds
   a row whose statement is larger than the 16 MiB that the plugin's import reads. The log
   names the table and the size. No setting of the server changes that limit: import the
