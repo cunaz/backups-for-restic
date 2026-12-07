@@ -23,6 +23,13 @@ final class BrowserSession {
 	private string $nonce = '';
 
 	/**
+	 * Names of the cookies that the last answer that the browser read set, in their order.
+	 *
+	 * @var list<string>
+	 */
+	private array $answered = [];
+
+	/**
 	 * What authenticates the REST requests in place of the login session's nonce: an application
 	 * password as "user:password", headers, or both; null while the nonce does.
 	 *
@@ -88,6 +95,15 @@ final class BrowserSession {
 	 */
 	public function authenticate_otherwise( ?string $application_password, array $headers = [] ): void {
 		$this->otherwise = [ $application_password, $headers ];
+	}
+
+	/**
+	 * The names of the cookies that the last answer that the browser read set, in their order.
+	 *
+	 * @return list<string> Names.
+	 */
+	public function answer_cookies(): array {
+		return $this->answered;
 	}
 
 	/**
@@ -176,6 +192,7 @@ final class BrowserSession {
 			CURLOPT_HTTPHEADER     => [ ...$headers, ...$this->cookie_header() ],
 			CURLOPT_HEADERFUNCTION => function ( $curl, string $line ): int {
 				if ( 1 === preg_match( '/\ASet-Cookie:\s*([^=;\s]+)=([^;\r\n]*)(.*)\z/is', $line, $match ) ) {
+					$this->answered[] = $match[1];
 					if ( 1 === preg_match( '/;\s*(Max-Age=0|Max-Age=-|expires=[^;]*1970)/i', $match[3] ) || 'deleted' === $match[2] ) {
 						unset( $this->cookies[ $match[1] ] );
 					} else {
@@ -192,7 +209,8 @@ final class BrowserSession {
 			$options[ CURLOPT_USERPWD ] = $password;
 		}
 		curl_setopt_array( $handle, $options );
-		$answer = curl_exec( $handle );
+		$this->answered = [];
+		$answer         = curl_exec( $handle );
 		return [ (int) curl_getinfo( $handle, CURLINFO_RESPONSE_CODE ), is_string( $answer ) ? $answer : '' ];
 	}
 }

@@ -965,17 +965,34 @@ final class RestRoutes {
 	/**
 	 * Gives the browser that reviews or confirms a live change the control of its job as a cookie,
 	 * which maintenance admits to the job's routes before WordPress performs its ordinary
-	 * authentication and capability checks: the credential of a review, which becomes the grant of
-	 * the job that its confirmation starts, or the token that a confirmation made (control()). The
-	 * cookie is HttpOnly, so that no script of the page reads it. Only the reviewing or initiating
-	 * client gets it.
+	 * authentication and capability checks: the credential of its reviews, which becomes the grant
+	 * of each job that a confirmation of one of them starts, or the token that a confirmation made
+	 * (control()). The cookie is HttpOnly, so that no script of the page reads it. Only the
+	 * reviewing or initiating client gets it. It goes with the other cookies of the answer, as
+	 * setcookie() adds them; as a header of the answer, which the REST server sends in its replacing
+	 * form, it took the place of every cookie that other code set in the same request, such as the
+	 * session cookie of another plugin, until 2026-12-07. Where output has begun already, as where
+	 * other code dispatches the route within a page of its own, no cookie can be sent: the browser
+	 * then holds none, and a confirmation makes a token of its own.
 	 *
 	 * @param \WP_REST_Response $response Answer.
 	 * @param string            $control Control token.
-	 * @return \WP_REST_Response The answer with the cookie.
+	 * @return \WP_REST_Response The answer, which the cookie goes with.
 	 */
 	private static function controlled( \WP_REST_Response $response, string $control ): \WP_REST_Response {
-		$response->header( 'Set-Cookie', 'bfr_file_control=' . $control . '; Path=/; Max-Age=' . DAY_IN_SECONDS . '; HttpOnly; SameSite=Strict' . ( is_ssl() ? '; Secure' : '' ) );
+		if ( ! headers_sent() ) {
+			setcookie(
+				'bfr_file_control',
+				$control,
+				[
+					'expires'  => time() + DAY_IN_SECONDS,
+					'path'     => '/',
+					'secure'   => is_ssl(),
+					'httponly' => true,
+					'samesite' => 'Strict',
+				]
+			);
+		}
 		return $response;
 	}
 

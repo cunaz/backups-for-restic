@@ -361,6 +361,44 @@ final class ControlBeforeTheAnswerTest extends TestCase {
 	}
 
 	/**
+	 * The control cookie goes with the cookies that other code sets in the same answer (the review
+	 * of #117): a plugin of the site sets one of its own on `init`, and the answers to the review
+	 * and to the confirmation carry both. Before, the control cookie took its place.
+	 */
+	#[DependsExternal( WordPressSiteTest::class, self::SETUP )]
+	public function test_the_control_cookie_leaves_a_cookie_that_another_plugin_sets_in_the_same_answer(): void {
+		$restore = '20261207T230900Z-0a9309';
+		$live    = TestSite::root() . '/bfr-control-next-to-another-cookie.txt';
+		$plugin  = TestSite::root() . '/wp-content/mu-plugins/bfr-another-cookie.php';
+		TestSite::staged_file( $restore, $live, "Staged for answers with two cookies.\n" );
+		$job = null;
+		self::quiet();
+		try {
+			// A plugin that sets a cookie of its own in the requests for the plugin's restores, as the
+			// session of a shop or a consent banner does in every request.
+			file_put_contents( $plugin, '<?php add_action( "init", static function (): void { if ( str_starts_with( (string) ( $_GET["rest_route"] ?? "" ), "/backups-for-restic/v1/restores/" ) ) { setcookie( "bfr_test_another_cookie", "kept", [ "path" => "/" ] ); } } );' );
+			$browser                 = BrowserSession::login();
+			[ $status, $plan, $raw ] = self::review( $browser, $restore );
+			self::assertSame( 200, $status, $raw );
+			self::assertEqualsCanonicalizing( [ 'bfr_test_another_cookie', 'bfr_file_control' ], $browser->answer_cookies(), 'The answer to the review carries both cookies.' );
+			[ $status, $started, $raw ] = $browser->api( 'POST', '/restores/' . $restore . '/apply', self::confirmation( $plan ) );
+			self::assertSame( 201, $status, $raw );
+			$job = $started['job']['id'] ?? null;
+			self::assertEqualsCanonicalizing( [ 'bfr_test_another_cookie', 'bfr_file_control' ], $browser->answer_cookies(), 'So does the answer to the confirmation.' );
+			self::assertSame( hash( 'sha256', (string) $browser->cookie( 'bfr_file_control' ) ), TestSite::job_document( (string) $job )['data']['maintenance_grant'] ?? null );
+		} finally {
+			self::end( $job );
+			self::loud();
+			@unlink( $plugin ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Absent where the test failed before it wrote it.
+			@unlink( $live ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Absent where no apply created it.
+			foreach ( array_filter( [ $restore, $job ] ) as $id ) {
+				TempDir::remove( TestSite::private_dir() . '/jobs/' . $id );
+			}
+			TempDir::remove( TestSite::private_dir() . '/restores/' . $restore );
+		}
+	}
+
+	/**
 	 * The review of an apply of a restore's files, as the page asks for it.
 	 *
 	 * @return array{int, array<mixed>, string} Status, decoded body, raw body.
