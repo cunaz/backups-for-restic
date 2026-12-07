@@ -5,8 +5,11 @@ namespace BackupsForRestic\Tests\Unit\Database;
 
 use BackupsForRestic\Database\Dump\Catalog;
 use BackupsForRestic\Database\Dump\Connection;
+use BackupsForRestic\Database\Dump\KeyColumn;
 use BackupsForRestic\Database\Dump\SqlFormatter;
 use BackupsForRestic\Database\Dump\SqlScanner;
+use BackupsForRestic\Database\Dump\Table;
+use BackupsForRestic\Database\Dump\TableSource;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
@@ -14,7 +17,7 @@ use PHPUnit\Framework\TestCase;
  * What MySQL 8.0 and 8.4 and MariaDB 10.6, 10.11 and 11.4 write in SHOW CREATE for line breaks in
  * strings, names and comments (issue #88), as tests/Fixtures/Database/show-create keeps it byte
  * for byte, read by the dump: SqlScanner, SqlFormatter::one_line(), the catalog's engine and
- * definer.
+ * definer, and the heading and warnings of a table's file.
  */
 final class DumpStatementLinesTest extends TestCase {
 
@@ -200,6 +203,39 @@ final class DumpStatementLinesTest extends TestCase {
 	}
 
 	/**
+	 * The first line of a table's file is a comment that ends where its line does. Before, a line
+	 * break in a table's name ended it early, and a client that imported the dump ran the rest of
+	 * the name as a statement.
+	 */
+	public function test_the_heading_of_a_table_whose_name_holds_a_line_break_stays_one_comment(): void {
+		self::assertSame( '-- backups-for-restic-dump/1 table `wp_posts`', TableSource::heading( 'wp_posts' ) );
+		self::assertSame( '-- backups-for-restic-dump/1 table `t\n-- x`', TableSource::heading( "t\n-- x" ) );
+		self::assertSame( '-- backups-for-restic-dump/1 table `a\r\nDROP TABLE ``b``;\r`', TableSource::heading( "a\r\nDROP TABLE `b`;\r" ) );
+	}
+
+	/**
+	 * A table whose statements span lines is written as it is, and the backup says that the
+	 * plugin's restore stops at it; a table without such a name gets no such warning.
+	 */
+	public function test_a_table_with_a_line_break_in_a_name_is_written_as_it_is_with_a_warning(): void {
+		$name   = "t\n-- x";
+		$create = SqlFormatter::one_line( (string) file_get_contents( self::FIXTURES . '/mysql-8.4.11/names-with-breaks.sql' ) );
+		$source = self::source( new Table( $name, $create, [ 'id' => SqlFormatter::NUMERIC ], 'PRIMARY', [ new KeyColumn( 'id', KeyColumn::INTEGER ) ] ) );
+		$file   = '';
+		for ( $block = $source->read( 65536 ); '' !== $block; $block = $source->read( 65536 ) ) {
+			$file .= $block;
+		}
+		self::assertStringStartsWith( "-- backups-for-restic-dump/1 table `t\\n-- x`\nSET NAMES utf8mb4;\n", $file );
+		self::assertStringContainsString( "\nDROP TABLE IF EXISTS `t\n-- x`;\n" . $create . ";\nINSERT INTO `t\n-- x` (`id`) VALUES (7);\n", $file );
+		self::assertSame( [ 'Database table "t\n-- x" has a line break in a name of its definition: its own name, or that of a column, a key or a constraint. The backup holds the table exactly, in statements over several lines that a database client imports, but the plugin\'s restore cannot read them and stops at this table. Rename it on the site so that later backups restore through the plugin, or restore this backup with a database client as the recovery guide describes.' ], $source->warnings() );
+		$plain = self::source( new Table( 'wp_rows', 'CREATE TABLE `wp_rows` (`id` int NOT NULL, PRIMARY KEY (`id`)) ENGINE=InnoDB', [ 'id' => SqlFormatter::NUMERIC ], 'PRIMARY', [ new KeyColumn( 'id', KeyColumn::INTEGER ) ] ) );
+		while ( '' !== $plain->read( 65536 ) ) {
+			continue;
+		}
+		self::assertSame( [], $plain->warnings() );
+	}
+
+	/**
 	 * The values of the strings of a statement, as the server reads them with backslash escapes.
 	 *
 	 * @return list<string> Values.
@@ -253,5 +289,16 @@ final class DumpStatementLinesTest extends TestCase {
 				return [];
 			}
 		};
+	}
+
+	/** A source of the table that reads one row with id 7. */
+	private static function source( Table $table ): TableSource {
+		$db = new class() implements Connection {
+			public int $pages = 0;
+			public function rows( string $sql ): array {
+				return 1 === ++$this->pages ? [ [ 'id' => '7' ] ] : [];
+			}
+		};
+		return new TableSource( $db, $table, "SET NAMES utf8mb4;\n", null, static function (): void {} );
 	}
 }
