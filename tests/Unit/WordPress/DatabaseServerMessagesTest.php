@@ -4,6 +4,7 @@ declare( strict_types=1 );
 namespace BackupsForRestic\Tests\Unit\WordPress;
 
 use BackupsForRestic\Database\Restore\ServerFloor;
+use BackupsForRestic\Doctor\Doctor;
 use BackupsForRestic\Jobs\Job;
 use BackupsForRestic\Jobs\JobError;
 use BackupsForRestic\Jobs\JobState;
@@ -64,5 +65,32 @@ final class DatabaseServerMessagesTest extends TestCase {
 		// The version of another code's job is not used.
 		$job->error = new JobError( 'database_restore_format', 'The SQL dump could not be verified.', false );
 		self::assertSame( Messages::job_error( 'database_restore_format', 'restore' ), Messages::job_failure( $job ) );
+	}
+
+	#[RunInSeparateProcess]
+	public function test_the_environment_names_the_version_and_says_what_goes_on_below_the_floor(): void {
+		self::translations();
+		$texts = static fn ( string $version ): array => Messages::check( Doctor::database_server( ServerFloor::of( $version ) ) );
+
+		self::assertSame(
+			[
+				'label'       => 'The database server is supported',
+				'description' => 'It reports version 8.4.13.',
+			],
+			$texts( '8.4.13' )
+		);
+		$dump = $texts( '5.7.44-log' );
+		self::assertSame( 'The database server is older than MySQL 8.0 and MariaDB 10.6', $dump['label'] );
+		self::assertStringStartsWith( 'It reports version 5.7.44-log. Backups go on and keep the database as plain SQL files, which the command-line client imports as the recovery guide describes; the database dump is tested on this release.', $dump['description'] );
+		$untested = $texts( '10.5.29-MariaDB' );
+		self::assertSame( $dump['label'], $untested['label'] );
+		self::assertStringContainsString( 'It reports version 10.5.29-MariaDB.', $untested['description'] );
+		self::assertStringContainsString( 'but the database dump is not tested on this release; it is tested from MySQL 5.7 and MariaDB 10.6 on.', $untested['description'] );
+		$unknown = $texts( 'unknown' );
+		self::assertSame( 'The version of the database server is not known', $unknown['label'] );
+		self::assertStringContainsString( 'so database rehearsals and table exchanges are not refused for it.', $unknown['description'] );
+		foreach ( [ $dump, $untested, $unknown ] as $below ) {
+			self::assertStringContainsString( 'MySQL 8.0 or MariaDB 10.6 or later, and the table exchange needs MySQL 8.0.22 or later.', $below['description'] );
+		}
 	}
 }

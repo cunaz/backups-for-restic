@@ -25,6 +25,7 @@ use BackupsForRestic\Crypto\SystemRandom;
 use BackupsForRestic\Database\Dump\DatabaseDump;
 use BackupsForRestic\Database\Dump\DedicatedConnection;
 use BackupsForRestic\Database\Restore\MysqliConnection;
+use BackupsForRestic\Database\Restore\ServerFloor;
 use BackupsForRestic\Exception\DatabaseFailed;
 use BackupsForRestic\Jobs\Restore\DatabasePreview;
 use BackupsForRestic\Doctor\Doctor;
@@ -1090,13 +1091,28 @@ final class Container {
 	}
 
 	/**
-	 * Runs the Doctor.
+	 * Runs the Doctor, with where the site's database server stands as its last result.
 	 *
 	 * @param bool $fresh Re-run the HTTP probes.
 	 * @return list<\BackupsForRestic\Doctor\Check> Results.
 	 */
 	public function doctor( bool $fresh = false ): array {
-		return Doctor::check( $this->environment( $fresh ) );
+		return [ ...Doctor::check( $this->environment( $fresh ) ), Doctor::database_server( $this->database_server() ) ];
+	}
+
+	/**
+	 * The site's database server as it reports its version (ServerFloor), read through the
+	 * site's connection: for the Doctor and the CLI's status. A server that does not answer is
+	 * one whose version is not known.
+	 *
+	 * @return ServerFloor The server.
+	 */
+	public function database_server(): ServerFloor {
+		try {
+			return ServerFloor::read( new WpdbConnection( self::wpdb() ) );
+		} catch ( PluginException ) {
+			return ServerFloor::of( '' );
+		}
 	}
 
 	/**

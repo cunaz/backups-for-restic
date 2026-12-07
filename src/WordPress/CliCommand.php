@@ -9,6 +9,7 @@ declare( strict_types=1 );
 
 namespace BackupsForRestic\WordPress;
 
+use BackupsForRestic\Doctor\Doctor;
 use BackupsForRestic\Exception\JobConflict;
 use BackupsForRestic\Exception\PluginException;
 use BackupsForRestic\Exception\StorageFailed;
@@ -357,9 +358,11 @@ final class CliCommand {
 	}
 
 	/**
-	 * Shows the last backup and the active job, and the stored jobs that cannot be read, which
-	 * keep every new job, scheduled backups included, from starting: the newest five with their
-	 * texts, as the page shows them, and how many more there are.
+	 * Shows the last backup, the active job and the version of the database server, with a
+	 * warning below the oldest releases that a database rehearsal and a table exchange run on,
+	 * and the stored jobs that cannot be read, which keep every new job, scheduled backups
+	 * included, from starting: the newest five with their texts, as the page shows them, and how
+	 * many more there are.
 	 */
 	public function status(): void {
 		$jobs     = $this->container->jobs();
@@ -368,6 +371,14 @@ final class CliCommand {
 		$active   = $overview['active'];
 		\WP_CLI::line( sprintf( '%s: %s', __( 'Last backup', 'backups-for-restic' ), is_int( $last['finished'] ?? null ) ? gmdate( 'Y-m-d H:i:s', $last['finished'] ) . ' UTC' : '-' ) );
 		\WP_CLI::line( sprintf( '%s: %s', __( 'Active job', 'backups-for-restic' ), null === $active ? '-' : $active->id . ' (' . Messages::job_step( $active ) . ')' ) );
+		// As the Environment tab says it: below the oldest releases that a database rehearsal
+		// and a table exchange run on, before a restore is asked for.
+		$server = $this->container->database_server();
+		\WP_CLI::line( sprintf( '%s: %s', __( 'Database server', 'backups-for-restic' ), '' === $server->server ? '-' : $server->server ) );
+		if ( $server->below() ) {
+			$texts = Messages::check( Doctor::database_server( $server ) );
+			\WP_CLI::warning( $texts['label'] . '. ' . $texts['description'] );
+		}
 		$unreadable = $overview['unreadable'];
 		foreach ( array_slice( $unreadable, 0, self::UNREADABLE_SHOWN ) as $id ) {
 			$texts = Messages::stored_job( $jobs->unreadable_code( $id ), $id );

@@ -4,6 +4,7 @@ declare( strict_types=1 );
 namespace BackupsForRestic\Tests\Unit\Doctor;
 
 use PHPUnit\Framework\TestCase;
+use BackupsForRestic\Database\Restore\ServerFloor;
 use BackupsForRestic\Doctor\Check;
 use BackupsForRestic\Doctor\Doctor;
 use BackupsForRestic\Doctor\Environment;
@@ -116,5 +117,20 @@ final class DoctorTest extends TestCase {
 				)
 			)['zstd']
 		);
+	}
+
+	public function test_a_database_server_below_the_floor_is_a_recommendation_that_blocks_nothing(): void {
+		$cases = [
+			'8.0.46'                => [ Check::GOOD, 'supported' ],
+			'10.6.8-MariaDB'        => [ Check::GOOD, 'supported' ],
+			'5.7.44-log'            => [ Check::RECOMMENDED, 'dump_only' ],
+			'5.5.5-10.5.29-MariaDB' => [ Check::RECOMMENDED, 'untested' ],
+			''                      => [ Check::GOOD, 'unknown' ],
+		];
+		foreach ( $cases as $version => [ $status, $code ] ) {
+			$check = Doctor::database_server( ServerFloor::of( (string) $version ) );
+			self::assertSame( [ 'database_server', $status, $code, [ 'server' => (string) $version ] ], [ $check->id, $check->status, $check->code, $check->values ], (string) $version );
+			self::assertFalse( Doctor::blocked( [ $check ] ), 'Backups go on below the floor.' );
+		}
 	}
 }
