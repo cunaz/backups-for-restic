@@ -121,7 +121,9 @@ The site records each delivery. Store the file with the other offline recovery m
    background preview the later of the two, naming the earlier, which it lists as **Create
    file** or **Create directory**. Neither preview can be applied. Restore one of them in a
    restore of its own, apply it, and then the other: its preview asks the file system about
-   the first.
+   the first. Where the live folder takes the two names for one, that preview refuses the
+   second as a path that the live site holds in another spelling (`equated_destination`):
+   the folder cannot hold both. Keep one of them there, and download the other.
    Without the intl extension this also refuses two new names that differ only in letters
    outside ASCII, such as `Müller.pdf` and `Möller.pdf`.
 5. The **Restores** tab lists available undo jobs and their expiry times. Choose
