@@ -1,0 +1,291 @@
+<?php
+declare( strict_types=1 );
+
+namespace BackupsForRestic\Tests\Unit\Engine;
+
+use BackupsForRestic\Backend\ObjectType;
+use BackupsForRestic\Crypto\Cipher;
+use BackupsForRestic\Crypto\ScryptParameters;
+use BackupsForRestic\Crypto\SystemRandom;
+use BackupsForRestic\Engine\Backup\BackupPlan;
+use BackupsForRestic\Engine\Backup\BackupRun;
+use BackupsForRestic\Engine\Identity;
+use BackupsForRestic\Engine\MemoryBudget;
+use BackupsForRestic\Engine\Repository;
+use BackupsForRestic\Exception\FormatException;
+use BackupsForRestic\Exception\IndexTooLarge;
+use BackupsForRestic\Exception\StorageFailed;
+use BackupsForRestic\Format\BlobType;
+use BackupsForRestic\Format\Id;
+use BackupsForRestic\Format\Pack\PackReader;
+use BackupsForRestic\Jobs\JobError;
+use BackupsForRestic\Support\Decoded;
+use BackupsForRestic\Support\GoQuote;
+use BackupsForRestic\Tests\Support\FrozenClock;
+use BackupsForRestic\Tests\Support\GiveBacks;
+use BackupsForRestic\Tests\Support\InMemoryBackend;
+use BackupsForRestic\Tests\Support\TempDir;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\TestCase;
+
+/**
+ * A backup writes the listing of each folder, its tree, from the entries it saved for the folder,
+ * a line each, once the folder's files are saved. A folder whose listing is longer than the plugin
+ * reads, or whose writing does not fit into the memory left, is refused with its path before the
+ * entries are read, so that a folder too wide for the host never ends in PHP's fatal error.
+ */
+final class BackupFolderListingTest extends TestCase {
+
+	private string $directory;
+	private string $site;
+	private string $work;
+	private Repository $repository;
+	private Identity $identity;
+	private FrozenClock $clock;
+
+	protected function setUp(): void {
+		$this->directory = TempDir::create( 'folder-listing' );
+		$this->site      = $this->directory . '/site';
+		mkdir( $this->site . '/wide', 0700, true );
+		mkdir( $this->site . '/empty', 0700 );
+		foreach ( [ 'c', 'a', 'b' ] as $name ) {
+			file_put_contents( $this->site . '/wide/' . $name . '.txt', 'file ' . $name );
+		}
+		$this->work       = $this->directory . '/run';
+		$this->identity   = new Identity( 'example.com', 'www-data' );
+		$this->clock      = new FrozenClock();
+		$this->repository = Repository::initialize( new InMemoryBackend(), 'listing password', $this->identity, new SystemRandom(), new ScryptParameters( 1024, 8, 1 ) );
+	}
+
+	protected function tearDown(): void {
+		$this->repository->limit_memory( null );
+		TempDir::remove( $this->directory );
+	}
+
+	private function start(): BackupRun {
+		return BackupRun::start( $this->repository, new BackupPlan( [ $this->site ] ), $this->work, $this->identity, $this->clock );
+	}
+
+	private function resume(): BackupRun {
+		return BackupRun::resume( $this->repository, new BackupPlan( [ $this->site ] ), $this->work, $this->identity, $this->clock );
+	}
+
+	private static function finish( BackupRun $run ): Id {
+		while ( ! $run->advance( INF ) ) {
+			continue;
+		}
+		$id = $run->snapshot_id();
+		self::assertNotNull( $id );
+		return $id;
+	}
+
+	/** @return array<mixed> */
+	private function state(): array {
+		$state = json_decode( (string) file_get_contents( $this->work . '/state.json' ), true );
+		self::assertIsArray( $state );
+		return $state;
+	}
+
+	/**
+	 * Steps a run until the frame of a folder holds all its entries, so that its next step writes
+	 * the folder's listing.
+	 *
+	 * @param BackupRun $run    The run.
+	 * @param string    $folder Path of the folder, empty for the root.
+	 * @return array<mixed> The folder's frame.
+	 */
+	private function before_listing( BackupRun $run, string $folder ): array {
+		return $this->before_entry( $run, $folder, null );
+	}
+
+	/**
+	 * Steps a run until the frame of a folder is at the given entry, its next step.
+	 *
+	 * @param BackupRun $run    The run.
+	 * @param string    $folder Path of the folder, empty for the root.
+	 * @param int|null  $next   Position of the entry; null for the folder's listing, after its entries.
+	 * @return array<mixed> The folder's frame.
+	 */
+	private function before_entry( BackupRun $run, string $folder, ?int $next ): array {
+		for ( $tick = 0; $tick < 500; $tick++ ) {
+			$stack = $this->state()['stack'];
+			self::assertIsArray( $stack );
+			$frame = end( $stack );
+			if ( is_array( $frame ) && $folder === $frame['path'] && ( $next ?? count( $frame['entries'] ) ) === $frame['next'] ) {
+				return $frame;
+			}
+			self::assertFalse( $run->advance( 0 ) );
+		}
+		self::fail( 'The backup never came to entry ' . ( $next ?? 'listing' ) . ' of ' . $folder );
+	}
+
+	/**
+	 * Makes the checkpoint say that the folder's frame saved the given bytes of entries; its file of
+	 * entries is cut or extended to them without writing (sparse), as resume() then finds it.
+	 *
+	 * @param array<mixed> $frame The folder's frame (before_listing()).
+	 * @param int          $bytes Bytes of entries.
+	 */
+	private function claim_entries( array $frame, int $bytes ): void {
+		$state = $this->state();
+		$stack = $state['stack'];
+		self::assertIsArray( $stack );
+		$stack[ array_key_last( $stack ) ]['nodes_bytes'] = $bytes;
+		$state['stack']                                   = $stack;
+		file_put_contents( $this->work . '/state.json', (string) json_encode( $state, JSON_UNESCAPED_SLASHES ) );
+		$handle = fopen( $this->work . '/nodes-' . $frame['sequence'] . '.jsonl', 'r+' );
+		self::assertNotFalse( $handle );
+		self::assertTrue( ftruncate( $handle, max( $bytes, (int) filesize( $this->work . '/nodes-' . $frame['sequence'] . '.jsonl' ) ) ) );
+		fclose( $handle );
+	}
+
+	/**
+	 * A folder's listing is its entries as saved, joined by commas, in the form that restic and the
+	 * tree encoder write; an empty folder's has no entries.
+	 */
+	public function test_a_folder_listing_is_its_entries_joined_as_the_tree_encoder_writes_them(): void {
+		$run   = $this->start();
+		$frame = $this->before_listing( $run, $this->site . '/wide' );
+		$lines = (string) file_get_contents( $this->work . '/nodes-' . $frame['sequence'] . '.jsonl' );
+		self::assertSame( 3, substr_count( $lines, "\n" ) );
+		self::finish( $run );
+
+		$index = $this->repository->load_index();
+		$wide  = '{"nodes":[' . implode( ',', explode( "\n", rtrim( $lines, "\n" ) ) ) . "]}\n";
+		foreach ( [ $wide, "{\"nodes\":[]}\n" ] as $listing ) {
+			self::assertSame( $listing, $this->repository->load_blob( $index, BlobType::Tree, Id::of( $listing ) ) );
+		}
+		self::assertSame( [ 'a.txt', 'b.txt', 'c.txt' ], array_map( static fn ( $node ): string => $node->name, $this->repository->load_tree( $index, Id::of( $wide ) ) ) );
+	}
+
+	/**
+	 * A listing longer than the plugin reads back (PackReader::MAX_TREE_LENGTH, sealed) is refused
+	 * with the folder's path before its entries are read: here they are not even on the disk.
+	 */
+	public function test_a_listing_longer_than_the_plugin_reads_is_refused_with_its_folder_before_it_is_read(): void {
+		$frame = $this->before_listing( $this->start(), $this->site . '/wide' );
+		$most  = PackReader::MAX_TREE_LENGTH - Cipher::OVERHEAD;
+		$this->claim_entries( $frame, $most - 12 + 1 );
+		try {
+			$this->resume()->advance( 0 );
+			self::fail( 'The listing is longer than the plugin reads.' );
+		} catch ( FormatException $refused ) {
+			self::assertSame( 'The listing of a folder is longer than the plugin reads.', $refused->getMessage() );
+			self::assertSame(
+				[
+					'folder'     => $this->site . '/wide',
+					'tree_bytes' => $most + 1,
+					'limit'      => $most,
+					'code'       => 'backup_folder_too_large',
+				],
+				$refused->context()
+			);
+			self::assertSame( 'backup_folder_too_large', JobError::from_throwable( $refused )->code );
+		}
+	}
+
+	/**
+	 * A listing as long as the plugin reads is not refused for its length: here it is refused for
+	 * the memory that writing it takes, before its entries are read.
+	 */
+	public function test_a_listing_as_long_as_the_plugin_reads_is_written_where_memory_allows(): void {
+		$frame = $this->before_listing( $this->start(), $this->site . '/wide' );
+		$most  = PackReader::MAX_TREE_LENGTH - Cipher::OVERHEAD;
+		$this->claim_entries( $frame, $most - 12 );
+		$this->repository->limit_memory( ( new GiveBacks() )->budget( memory_get_usage( true ) + 64 * 1048576 ) );
+		try {
+			$this->resume()->advance( 0 );
+			self::fail( 'Writing the listing does not fit.' );
+		} catch ( IndexTooLarge $refused ) {
+			self::assertSame( 'backup_folder_memory', $refused->context()['code'] ?? null );
+			self::assertSame( MemoryBudget::tree_write( $most ), $refused->context()['tree_bytes'] ?? null );
+		}
+	}
+
+	/**
+	 * The folders whose listing does not fit: a folder of the site, and the root, which holds the
+	 * leading folders of the site's path.
+	 *
+	 * @return iterable<string, array{string, string}>
+	 */
+	public static function folders(): iterable {
+		yield 'a folder of the site' => [ '/site/wide', '/site/wide' ];
+		yield 'the root' => [ '', '/' ];
+	}
+
+	/**
+	 * A listing whose writing does not fit into the memory left is refused with the folder's path,
+	 * what was measured and the moment, once PHP gave back what it keeps, before its entries are
+	 * read; the job ends with a code of its own.
+	 */
+	#[DataProvider( 'folders' )]
+	public function test_a_listing_that_does_not_fit_into_the_memory_left_is_refused_with_its_folder( string $folder, string $named ): void {
+		$run    = $this->start();
+		$path   = '' === $folder ? '' : $this->directory . $folder;
+		$frame  = $this->before_listing( $run, $path );
+		$length = (int) $frame['nodes_bytes'] + 12;
+		$gives  = new GiveBacks();
+		$this->repository->limit_memory( $gives->budget( memory_get_usage( true ) + MemoryBudget::MARGIN + 1024 ) );
+		try {
+			$run->advance( 0 );
+			self::fail( 'Writing the listing does not fit.' );
+		} catch ( IndexTooLarge $refused ) {
+			$context = $refused->context();
+			self::assertSame( 'The listing of a folder does not fit beside the memory already in use.', $refused->getMessage() );
+			self::assertSame( [ 'folder', 'memory_limit', 'available', 'tree_bytes', 'moment', 'code' ], array_keys( $context ) );
+			self::assertSame( '/' === $named ? '/' : $this->directory . $named, $context['folder'] );
+			self::assertSame( MemoryBudget::tree_write( $length ), $context['tree_bytes'] );
+			self::assertLessThan( $context['tree_bytes'], $context['available'] );
+			self::assertSame( 'writing', $context['moment'] );
+			self::assertSame( 'backup_folder_memory', JobError::from_throwable( $refused )->code );
+			self::assertSame( 1, $gives->asked, 'PHP gave back what it keeps before the refusal.' );
+		}
+	}
+
+	/**
+	 * An open pack of listings that a folder's listing would not join is uploaded before writing the
+	 * listing is measured, so that the pack's upload and the listing do not take memory at once:
+	 * here the listing of wide does not fit then, and the pack that holds the listing of the folder
+	 * below it was uploaded before the refusal. Each slice uploads its packs at its end, so the
+	 * folder below and wide are written in one slice.
+	 */
+	public function test_an_open_pack_of_listings_is_uploaded_before_a_listing_that_it_would_not_hold_is_measured(): void {
+		mkdir( $this->site . '/wide/sub' );
+		// The content of a.txt, whose data is stored already: no pack of data opens in the slice.
+		file_put_contents( $this->site . '/wide/sub/d.txt', 'file a' );
+		$plan  = new BackupPlan( [ $this->site ] );
+		$run   = BackupRun::start( $this->repository, $plan, $this->work, $this->identity, $this->clock, null, MemoryBudget::SMALLEST_PACK );
+		$frame = $this->before_entry( $run, $this->site . '/wide', 3 );
+		self::assertSame( 'sub', GoQuote::unquote( Decoded::string( $frame['entries'][3] ?? null ) ) );
+		$this->claim_entries( $frame, 12 * 1048576 );
+		$before = $this->repository->backend()->list( ObjectType::Data );
+		// Room for the index, the packs and the listing of sub, not for writing one of 12 MiB.
+		$this->repository->limit_memory( ( new GiveBacks() )->budget( memory_get_usage( true ) + 40 * 1048576 ) );
+		try {
+			BackupRun::resume( $this->repository, $plan, $this->work, $this->identity, $this->clock, MemoryBudget::SMALLEST_PACK )->advance( INF );
+			self::fail( 'Writing the listing of wide does not fit.' );
+		} catch ( IndexTooLarge $refused ) {
+			self::assertSame( 'backup_folder_memory', $refused->context()['code'] ?? null );
+			self::assertSame( $this->site . '/wide', $refused->context()['folder'] ?? null );
+		}
+		$uploaded = array_diff_key( $this->repository->backend()->list( ObjectType::Data ), $before );
+		self::assertCount( 1, $uploaded, 'The pack of the listing of sub, uploaded before wide was measured.' );
+		self::assertLessThan( 4096, (int) reset( $uploaded ) );
+	}
+
+	/**
+	 * Entries whose last line was cut are no listing: the run stops, and the last entry is not
+	 * written with a bracket for its last byte.
+	 */
+	public function test_entries_cut_within_their_last_line_are_not_written_as_a_listing(): void {
+		$frame = $this->before_listing( $this->start(), $this->site . '/wide' );
+		$this->claim_entries( $frame, (int) $frame['nodes_bytes'] - 1 );
+		try {
+			$this->resume()->advance( 0 );
+			self::fail( 'The entries were cut.' );
+		} catch ( StorageFailed $refused ) {
+			self::assertSame( 'The saved backup entries could not be read completely.', $refused->getMessage() );
+			self::assertSame( [ 'file' => 'nodes-' . $frame['sequence'] . '.jsonl' ], $refused->context() );
+		}
+	}
+}

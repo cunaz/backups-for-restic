@@ -263,6 +263,14 @@ final class Messages {
 				'message' => __( 'The repository holds a blob that is larger than the plugin reads.', 'backups-for-restic' ),
 				'hint'    => __( 'The plugin reads the data of a file in blobs of up to 64 MiB as stored, the listing of a folder in a blob of up to 128 MiB, and up to 128 MiB decompressed. restic stores the data of files in blobs of at most 8 MiB, so only the listing of a folder with about 300,000 entries or more comes near these limits, or a damaged repository claims such a size. The log names the blob. Run "restic check" on another computer to find out which it is; restic there also reads such a listing.', 'backups-for-restic' ),
 			],
+			'backup_folder_memory'           => [
+				'message' => __( 'PHP has too little memory left to write the listing of a folder of the backup.', 'backups-for-restic' ),
+				'hint'    => __( 'The backup writes the listing of each folder whole, once the folder\'s files are saved. Its entries take about 400 bytes each in it, and writing and uploading it takes about four times its size for a moment, so a folder of 50,000 files needs about 80 MiB. WordPress, the other plugins and the repository index share PHP\'s memory limit. The log names the folder. Raise the memory limit for WordPress (WP_MAX_MEMORY_LIMIT) or ask your host to increase memory_limit, then start the backup again. You can also leave the folder out with an exclude pattern in the backup settings, or back it up with restic on another computer.', 'backups-for-restic' ),
+			],
+			'backup_folder_too_large'        => [
+				'message' => __( 'A folder of the backup has more entries than the plugin can list in one snapshot.', 'backups-for-restic' ),
+				'hint'    => __( 'The plugin writes the listing of a folder as one piece of up to 128 MiB, about 300,000 entries, the most that it reads back. The log names the folder. Leave the folder out with an exclude pattern in the backup settings, or spread its files over several folders, or back it up with restic on another computer, which has no such limit.', 'backups-for-restic' ),
+			],
 			'quota_exceeded'                 => [
 				'message' => __( 'The repository server has no space left.', 'backups-for-restic' ),
 				'hint'    => __( 'Increase the quota of the repository or remove old snapshots.', 'backups-for-restic' ),

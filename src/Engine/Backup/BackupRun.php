@@ -10,10 +10,12 @@ declare( strict_types=1 );
 namespace BackupsForRestic\Engine\Backup;
 
 use BackupsForRestic\Backend\ObjectType;
+use BackupsForRestic\Crypto\Cipher;
 use BackupsForRestic\Engine\BlobStore;
 use BackupsForRestic\Engine\Identity;
 use BackupsForRestic\Engine\IndexCache;
 use BackupsForRestic\Engine\Locking;
+use BackupsForRestic\Engine\MemoryBudget;
 use BackupsForRestic\Engine\Repository;
 use BackupsForRestic\Exception\FormatException;
 use BackupsForRestic\Exception\IndexTooLarge;
@@ -28,6 +30,7 @@ use BackupsForRestic\Format\Chunker\RabinChunker;
 use BackupsForRestic\Format\Id;
 use BackupsForRestic\Format\Index\IndexFile;
 use BackupsForRestic\Format\Index\IndexSet;
+use BackupsForRestic\Format\Pack\PackReader;
 use BackupsForRestic\Format\Snapshot;
 use BackupsForRestic\Format\SnapshotSummary;
 use BackupsForRestic\Format\Tree\FileMode;
@@ -614,20 +617,13 @@ final class BackupRun {
 	 * Builds the tree of the top frame, pops it and adds the directory node to its parent.
 	 *
 	 * @param int $depth Frame depth.
+	 * @throws FormatException With the code backup_folder_too_large if the folder's listing is longer than the plugin reads.
+	 * @throws IndexTooLarge With the code backup_folder_memory if writing the folder's listing does not fit into the memory left.
 	 */
 	private function finish_frame( int $depth ): void {
-		$frame = $this->frames()[ $depth ];
-		$lines = '';
-		if ( Decoded::int( $frame['nodes_bytes'] ) > 0 ) {
-			$file  = $this->nodes_file( Decoded::int( $frame['sequence'] ) );
-			$bytes = Decoded::int( $frame['nodes_bytes'] );
-			$lines = file_get_contents( $file, false, null, 0, $bytes );
-			if ( false === $lines || strlen( $lines ) !== $bytes ) {
-				StorageFailed::raise( 'The saved backup entries could not be read completely.', [ 'file' => basename( $file ) ] );
-			}
-		}
-		$nodes = '' === $lines ? [] : explode( "\n", rtrim( $lines, "\n" ) );
-		$tree  = $this->store()->save( BlobType::Tree, '{"nodes":[' . implode( ',', $nodes ) . "]}\n" );
+		$frame  = $this->frames()[ $depth ];
+		$folder = GoQuote::unquote( Decoded::string( $frame['path'] ) );
+		$tree   = $this->save_tree( Decoded::int( $frame['sequence'] ), Decoded::count( $frame['nodes_bytes'] ), $folder );
 
 		$stack = $this->frames();
 		array_pop( $stack );
@@ -638,8 +634,7 @@ final class BackupRun {
 			return;
 		}
 
-		$path     = GoQuote::unquote( Decoded::string( $frame['path'] ) );
-		$name     = substr( $path, (int) strrpos( $path, '/' ) + 1 );
+		$name     = substr( $folder, (int) strrpos( $folder, '/' ) + 1 );
 		$previous = $this->parent_node( $depth - 1, $name );
 		if ( null === $previous ) {
 			$this->count( 'dirs_new' );
@@ -649,6 +644,61 @@ final class BackupRun {
 
 		$stat = array_filter( is_array( $frame['stat'] ) ? $frame['stat'] : [], 'is_int' );
 		$this->append_node( $depth - 1, $this->factory->from_stat( $name, $stat, null, $tree ) );
+	}
+
+	/**
+	 * Saves the listing of a folder, its tree, from the entries saved for it, a line each. Before
+	 * the lines are read, a listing longer than the plugin reads (PackReader::MAX_TREE_LENGTH) is
+	 * refused, an open pack of listings that it would not join is uploaded (BlobStore::make_room()),
+	 * and with a budget what writing the listing takes (MemoryBudget::tree_write()) must fit into
+	 * the memory left; both refusals name the folder. The listing is made in one string from the
+	 * lines, which are let go before it is sealed, and changed in place: the newlines become
+	 * commas, and the last three bytes, the last newline and the closing brackets, become the
+	 * closing brackets and a newline.
+	 *
+	 * @param int         $sequence Number of the frame's file of entries.
+	 * @param int<0, max> $bytes    Length of its lines.
+	 * @param string      $folder   Path of the folder, empty for the root.
+	 * @return Id The tree's ID.
+	 * @throws FormatException With the code backup_folder_too_large if the listing is longer than the plugin reads.
+	 * @throws IndexTooLarge With the code backup_folder_memory if writing it does not fit into the memory left.
+	 * @throws StorageFailed If the entries cannot be read completely.
+	 */
+	private function save_tree( int $sequence, int $bytes, string $folder ): Id {
+		$store = $this->store();
+		if ( 0 === $bytes ) {
+			return $store->save( BlobType::Tree, "{\"nodes\":[]}\n" );
+		}
+		$length = $bytes + 12;
+		$path   = '' === $folder ? '/' : $folder;
+		if ( $length + Cipher::OVERHEAD > PackReader::MAX_TREE_LENGTH ) {
+			FormatException::raise(
+				'The listing of a folder is longer than the plugin reads.',
+				[
+					'folder'     => $path,
+					'tree_bytes' => $length,
+					'limit'      => PackReader::MAX_TREE_LENGTH - Cipher::OVERHEAD,
+					'code'       => 'backup_folder_too_large',
+				]
+			);
+		}
+		$store->make_room( BlobType::Tree, $length );
+		$this->repository->memory()?->fit_folder( $path, MemoryBudget::tree_write( $length ) );
+
+		$file  = $this->nodes_file( $sequence );
+		$lines = file_get_contents( $file, false, null, 0, $bytes );
+		if ( false === $lines || strlen( $lines ) !== $bytes || "\n" !== $lines[ $bytes - 1 ] ) {
+			StorageFailed::raise( 'The saved backup entries could not be read completely.', [ 'file' => basename( $file ) ] );
+		}
+		$tree = implode( '', [ '{"nodes":[', $lines, ']}' ] );
+		unset( $lines );
+		for ( $at = strpos( $tree, "\n" ); false !== $at; $at = strpos( $tree, "\n", $at ) ) {
+			$tree[ $at ] = ',';
+		}
+		$tree[ $length - 3 ] = ']';
+		$tree[ $length - 2 ] = '}';
+		$tree[ $length - 1 ] = "\n";
+		return $store->save( BlobType::Tree, $tree );
 	}
 
 	/**

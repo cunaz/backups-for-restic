@@ -553,6 +553,68 @@ final class MemoryBudget {
 	}
 
 	/**
+	 * What a backup's writing the listing of a folder (a tree) takes beside the memory in use, at
+	 * most (Engine\Backup\BackupRun): what sealing the listing holds at once (Crypto\Cipher::seal()),
+	 * the listing, its ciphertext, one byte longer as openssl_encrypt() makes it, the ciphertext
+	 * behind the nonce, and that with the tag, which can be a copy as it grows, beside Poly1305's
+	 * pages. The other moments of the write take no more: before, the folder's entries as saved,
+	 * a line each, and the listing made of them, two strings no longer than the listing; after,
+	 * where the sealed listing fills a pack by itself and is uploaded at once, the listing and
+	 * PACK_COPIES copies of the pack (the pack's blobs, the finished pack and the transport's
+	 * copy), each 73 bytes longer than the sealed listing, which Poly1305's pages outweigh. A pack
+	 * that the listing joins grows by it as by any blob, which the pack size leaves room for
+	 * (pack_size()); an open pack that it would not join is uploaded before the listing is made
+	 * (Engine\BlobStore::make_room()). The strings that go into blocks count in new blocks, as
+	 * download() counts them, the others as memory of their own.
+	 *
+	 * @param int $length Length of the listing: its entries' lines, and 12 bytes.
+	 * @return int Bytes.
+	 */
+	public static function tree_write( int $length ): int {
+		$space = new PageSpace();
+		$own   = 0;
+		foreach ( [ $length, $length + 1, $length + 16, $length + Cipher::OVERHEAD ] as $bytes ) {
+			if ( self::in_block( $bytes ) ) {
+				$space->put( self::pages( $bytes ) );
+			} else {
+				$own += self::own( $bytes );
+			}
+		}
+		$space->put( self::POLY1305_PAGES );
+		return $own + $space->blocks() * self::BLOCK;
+	}
+
+	/**
+	 * Makes sure that a backup's writing the listing of a folder fits beside the memory in use
+	 * (measure()), once more after PHP gave back what it keeps; otherwise the folder is refused as
+	 * one whose listing does not fit into the memory left, with its path, before the listing is
+	 * read (Engine\Backup\BackupRun). The job's log names the folder.
+	 *
+	 * @param string $folder Path of the folder.
+	 * @param int    $bytes  What writing its listing takes (tree_write()).
+	 * @throws IndexTooLarge With the code backup_folder_memory if it does not fit.
+	 */
+	public function fit_folder( string $folder, int $bytes ): void {
+		$room = $this->measure();
+		if ( $bytes > $room ) {
+			$room = $this->measure( true );
+		}
+		if ( $bytes > $room ) {
+			IndexTooLarge::raise(
+				'The listing of a folder does not fit beside the memory already in use.',
+				[
+					'folder'       => $folder,
+					'memory_limit' => $this->limit,
+					'available'    => $room,
+					'tree_bytes'   => $bytes,
+					'moment'       => 'writing',
+					'code'         => 'backup_folder_memory',
+				]
+			);
+		}
+	}
+
+	/**
 	 * The pack size a backup can afford with the memory that is free now.
 	 *
 	 * @param int $wanted Configured pack size in bytes.
