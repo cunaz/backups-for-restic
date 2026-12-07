@@ -42,15 +42,15 @@ final class CacheDirectoryTest extends TestCase {
 	}
 
 	public function test_a_cache_that_could_not_be_removed_is_reported(): void {
-		if ( ! function_exists( 'posix_mkfifo' ) ) {
-			self::markTestSkipped( 'Needs the posix extension for a named pipe.' );
+		if ( function_exists( 'posix_geteuid' ) && 0 === posix_geteuid() ) {
+			self::markTestSkipped( 'Root ignores the permissions used to refuse deletion.' );
 		}
-		// A named pipe is neither a file nor a directory: removing the tree leaves it behind.
-		$stuck = $this->root . '/cache/old-repository/stuck';
-		self::assertTrue( posix_mkfifo( $stuck, 0600 ) );
+		// The folder of the caches may not be changed: what a cache holds can be removed, the
+		// cache's own folder cannot.
+		chmod( $this->root . '/cache', 0500 );
 		$cache = new CacheDirectory( $this->root . '/cache' );
 
-		// rmdir() warns about the directory that is not empty.
+		// rmdir() warns about the directory that it may not remove.
 		set_error_handler( static fn (): bool => true, E_WARNING );
 		try {
 			$cache->remove_others( 'current' );
@@ -59,7 +59,7 @@ final class CacheDirectoryTest extends TestCase {
 			self::assertSame( 'old-repository', $error->context()['file'] ?? null );
 		} finally {
 			restore_error_handler();
-			unlink( $stuck );
+			chmod( $this->root . '/cache', 0700 );
 		}
 
 		self::assertDirectoryExists( $this->root . '/cache/old-repository' );

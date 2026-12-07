@@ -1301,3 +1301,9 @@ All notable changes are documented here. The format follows
   WP-CLI. Before, it staged the whole selection and then said that the job log contained the
   database error, which there was not. The review of such a restore gives the same answer
   instead of asking for a new rehearsal.
+- Removing a folder in the private directory, such as the staging of a restore, the working
+  directory of a job or the cache of another repository, no longer fails at a FIFO or a socket
+  in it, which stayed and kept the folder from being removed. Every entry that is not a folder
+  is now unlinked, which opens nothing: a FIFO is not read and a device node is not touched.
+  Each entry is looked at afresh, so a folder that another process replaced with a link is not
+  followed: the link alone is removed (issue #96).
