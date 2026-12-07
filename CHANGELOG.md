@@ -1328,5 +1328,7 @@ All notable changes are documented here. The format follows
   directory of a job or the cache of another repository, no longer fails at a FIFO or a socket
   in it, which stayed and kept the folder from being removed. Every entry that is not a folder
   is now unlinked, which opens nothing: a FIFO is not read and a device node is not touched.
-  Each entry is looked at afresh, so a folder that another process replaced with a link is not
-  followed: the link alone is removed (issue #96).
+  Each entry is looked at afresh before it is removed, so a link that another process had put
+  in the place of a folder by then is not followed: the link alone is removed. A link that
+  takes a folder's place between that look and the listing of the folder is still followed, as
+  PHP cannot list a folder without following a link in its place (issue #96).

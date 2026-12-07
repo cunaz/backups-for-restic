@@ -266,7 +266,11 @@ final class Files {
 	}
 
 	/**
-	 * Deletes a directory with everything in it. Symbolic links are removed, not followed.
+	 * Deletes a directory with everything in it. Symbolic links are removed, not followed: each
+	 * entry is looked at with lstat() just before it is removed. A link that takes a directory's
+	 * place between that lstat() and the scandir() after it is still followed, as PHP has no
+	 * listing that refuses a link; only a process that writes to the private directory can put
+	 * one there.
 	 *
 	 * Every entry that is not a directory is unlinked, whatever its type: a file, a symbolic link,
 	 * or a special file such as a FIFO, a socket or a device node, as Restore\Staging::delete()
