@@ -100,7 +100,7 @@ final class ReviewBlockerLabelsTest extends TestCase {
 		};
 		$apply  = $labels( 'databaseFindings' );
 		$undo   = $labels( 'databaseUndoFindings' );
-		$codes  = [ 'database_admin_capabilities', 'database_roles_invalid', 'database_roles_too_large', 'database_plugins_invalid', 'database_plugins_too_large' ];
+		$codes  = [ 'database_admin_capabilities', 'database_roles_invalid', 'database_roles_too_large', 'database_plugins_invalid', 'database_plugins_too_large', 'database_charset_lossy' ];
 		foreach ( [ ...$codes, 'database_admin_capabilities_unreadable' ] as $code ) {
 			self::assertArrayHasKey( $code, $apply );
 		}

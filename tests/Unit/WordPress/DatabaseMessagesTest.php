@@ -201,7 +201,7 @@ final class DatabaseMessagesTest extends TestCase {
 
 	#[RunInSeparateProcess]
 	public function test_an_undo_points_to_the_retained_tables_and_a_restore_to_the_staged_sql(): void {
-		foreach ( [ 'database_admin_capabilities', 'database_roles_invalid', 'database_roles_too_large', 'database_plugins_invalid', 'database_plugins_too_large' ] as $code ) {
+		foreach ( [ 'database_admin_capabilities', 'database_roles_invalid', 'database_roles_too_large', 'database_plugins_invalid', 'database_plugins_too_large', 'database_charset_lossy' ] as $code ) {
 			$undo = self::text( $code, 'database_undo' );
 			self::assertStringContainsString( 'the earlier database', $undo, $code );
 			self::assertStringContainsString( 'Until the undo window ends, a database administrator can recover the earlier tables', $undo, $code );
