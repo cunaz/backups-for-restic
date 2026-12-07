@@ -228,6 +228,18 @@ final class BackupWorkFilesTest extends TestCase {
 		self::assertSame( [], array_values( array_diff( (array) scandir( $second ), [ '.', '..' ] ) ), 'An aborted run leaves nothing behind.' );
 	}
 
+	/** Only the run's node files are removed: files whose names merely start or end like theirs stay. */
+	public function test_files_that_only_look_like_node_files_stay(): void {
+		$this->run->abort();
+		$work = $this->directory . '/other-run';
+		$run  = BackupRun::start( $this->repository, $this->plan, $work, $this->identity, $this->clock );
+		foreach ( [ 'nodes-notes.txt', 'notes.jsonl' ] as $name ) {
+			file_put_contents( $work . '/' . $name, 'not a node file' );
+		}
+		self::assertTrue( $run->advance( INF ) );
+		self::assertSame( [ 'nodes-notes.txt', 'notes.jsonl', 'state.json' ], array_values( array_diff( (array) scandir( $work ), [ '.', '..' ] ) ) );
+	}
+
 	public function test_checkpoint_and_node_files_are_owner_only(): void {
 		$node = $this->site_nodes( true );
 		foreach ( [ $node, $this->work . '/state.json' ] as $file ) {
