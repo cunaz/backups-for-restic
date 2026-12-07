@@ -7,6 +7,10 @@ use BackupsForRestic\Backup\ExcludePattern;
 use BackupsForRestic\Backup\PlanFactory;
 use BackupsForRestic\Backup\SitePaths;
 use BackupsForRestic\Engine\Backup\BackupPlan;
+use BackupsForRestic\Exception\InvalidArgument;
+use BackupsForRestic\Exception\ValidationFailed;
+use BackupsForRestic\Jobs\JobError;
+use BackupsForRestic\Jobs\JobType;
 use BackupsForRestic\Settings\Settings;
 use BackupsForRestic\Storage\PrivateDirectory;
 use BackupsForRestic\Tests\Support\TempDir;
@@ -207,5 +211,164 @@ final class PlanFactoryTest extends TestCase {
 		self::assertFalse( $plan->excluded( $site->content_dir . '/cache', true ), 'The folder holds an additional root.' );
 		self::assertFalse( $plan->excluded( $site->content_dir . '/upgrade', true ), 'The folder is an additional root.' );
 		self::assertTrue( $plan->excluded( $site->content_dir . '/updraft', true ), 'The other default exclusions stay.' );
+	}
+
+	/**
+	 * Patterns that would leave out a root of the backup, or everything in one, from the
+	 * settings and from the filter (issue #92). Each fails the plan with a code of its own and
+	 * names the pattern and the folder.
+	 *
+	 * @return iterable<string, array{string, string}>
+	 */
+	public static function refused_patterns(): iterable {
+		yield 'the file system root' => [ '/', '' ];
+		yield 'slashes alone' => [ '///', '' ];
+		yield 'everything from the root' => [ '/*', '' ];
+		yield 'every name' => [ '*', '' ];
+		yield 'every name of one character or more' => [ '?*', '' ];
+		yield 'every name below another' => [ '*/*', '' ];
+		yield 'any number of names' => [ '**', '' ];
+		yield 'every name, from the root' => [ '/**', '' ];
+		yield 'a folder above the site' => [ '<root>', '' ];
+		yield 'the site itself' => [ '<site>', '' ];
+		yield 'everything in the site' => [ '<site>/*', '' ];
+		yield 'everything in the site, as last names' => [ 'site/*', '' ];
+		yield 'the content directory by name' => [ 'wp-content', '/wp-content' ];
+		yield 'the content directory by path' => [ '<site>/wp-content', '/wp-content' ];
+		yield 'every name but dot files, the content directory among them' => [ '[!.]*', '/wp-content' ];
+		yield 'every name of two characters or more' => [ '??*', '/wp-content' ];
+		yield 'everything two levels down' => [ '<site>/*/*', '/wp-content' ];
+		yield 'everything two levels down in the content directory' => [ '<site>/wp-content/*/*', '/wp-content/uploads' ];
+		yield 'the uploads directory by name' => [ 'uploads', '/wp-content/uploads' ];
+		yield 'the uploads directory by last names' => [ 'wp-content/uploads', '/wp-content/uploads' ];
+		yield 'everything in the uploads directory' => [ '<site>/wp-content/uploads/*', '/wp-content/uploads' ];
+		yield 'the uploads directory and below' => [ 'uploads/**', '/wp-content/uploads' ];
+	}
+
+	/**
+	 * @param string $pattern Pattern; <site> and <root> stand for the site's path and its parent's.
+	 * @param string $folder  The folder below the site that is named.
+	 */
+	#[DataProvider( 'refused_patterns' )]
+	public function test_a_pattern_that_would_leave_out_a_root_fails_the_plan( string $pattern, string $folder ): void {
+		$site    = $this->site();
+		$pattern = str_replace( [ '<site>', '<root>' ], [ $site->abspath, $this->root ], $pattern );
+		$sources = [
+			'setting' => [ [ 'backup.excludes' => [ 'cache', $pattern ] ], [] ],
+			'filter'  => [ [], [ '*.log', $pattern ] ],
+		];
+		foreach ( $sources as $source => [ $settings, $excludes ] ) {
+			try {
+				$this->plan( $site, $settings, [], $excludes );
+				self::fail( 'The plan was built with ' . $pattern . ' from the ' . $source . '.' );
+			} catch ( InvalidArgument $error ) {
+				self::assertSame(
+					[
+						'code'    => 'exclude_too_broad',
+						'pattern' => $pattern,
+						'folder'  => $site->abspath . $folder,
+					],
+					$error->context(),
+					$source
+				);
+				self::assertSame( 'exclude_too_broad', JobError::from_throwable( $error, JobType::Backup )->code );
+			}
+		}
+	}
+
+	/**
+	 * An additional root is left out as a whole by a pattern that matches everything in it. A
+	 * pattern that matches the root's own name alone leaves out nothing of it: the walk compares
+	 * the patterns with what it finds in the roots, not with the roots themselves.
+	 */
+	public function test_a_pattern_that_would_leave_out_an_additional_root_fails_the_plan(): void {
+		$site   = $this->site();
+		$shared = $this->root . '/shared';
+		mkdir( $shared . '/media', 0700, true );
+		foreach ( [ 'shared/*', 'shared/**', $shared, $shared . '/*' ] as $pattern ) {
+			try {
+				$this->plan( $site, [ 'backup.excludes' => [ $pattern ] ], [ $shared ] );
+				self::fail( 'The plan was built with ' . $pattern . '.' );
+			} catch ( InvalidArgument $error ) {
+				self::assertSame( $shared, $error->context()['folder'] ?? null, $pattern );
+			}
+		}
+		foreach ( [ 'shared', '/*/shared', 'media/*' ] as $pattern ) {
+			$plan = $this->plan( $site, [ 'backup.excludes' => [ $pattern ] ], [ $shared ] );
+			self::assertFalse( $plan->excluded( $shared . '/media', true ), $pattern );
+		}
+	}
+
+	/**
+	 * Patterns that leave out less than a whole root: the name of the site's own directory,
+	 * which no pattern is compared with; some names of every folder; names of one character.
+	 *
+	 * @return iterable<string, array{string}>
+	 */
+	public static function kept_patterns(): iterable {
+		yield 'name of the site directory' => [ 'site' ];
+		yield 'dot files' => [ '.*' ];
+		yield 'names of one character' => [ '?' ];
+		yield 'names of one character but a dot' => [ '[!.]' ];
+		yield 'a slash between brackets still ends a name' => [ '[!/]*' ];
+		yield 'PHP files' => [ '*.php' ];
+		yield 'one file of the site' => [ '<site>/index.php' ];
+		yield 'everything in the themes folder' => [ '<site>/wp-content/themes/*' ];
+		yield 'a folder in the content directory' => [ 'wp-content/cache' ];
+		yield 'a name below any folder' => [ '*/cache' ];
+	}
+
+	/**
+	 * @param string $pattern Pattern; <site> stands for the site's path.
+	 */
+	#[DataProvider( 'kept_patterns' )]
+	public function test_a_pattern_that_leaves_out_less_than_a_root_is_kept( string $pattern ): void {
+		$site    = $this->site();
+		$pattern = str_replace( '<site>', $site->abspath, $pattern );
+		$plan    = $this->plan( $site, [ 'backup.excludes' => [ $pattern ] ] );
+		self::assertContains( $pattern, $this->manifest( $plan )['excludes'] ?? null );
+	}
+
+	/**
+	 * The check when the settings are saved: a pattern that would leave out a root is refused on
+	 * the field that changed, and a pattern stored before blocks no other setting.
+	 */
+	public function test_saved_settings_with_a_pattern_that_would_leave_out_a_root_are_refused_on_the_changed_field(): void {
+		$site  = $this->site();
+		$roots = PlanFactory::roots( $site, [] );
+		try {
+			PlanFactory::check( Settings::from_stored( [ 'backup.excludes' => [ 'cache', '/*' ] ] ), [ 'backup.excludes' => "cache\n/*" ], $roots );
+			self::fail( 'The patterns were accepted.' );
+		} catch ( ValidationFailed $error ) {
+			self::assertSame(
+				[
+					'backup.excludes' => [
+						'code'    => 'exclude_too_broad',
+						'pattern' => '/*',
+						'folder'  => $site->abspath,
+					],
+				],
+				$error->errors()
+			);
+		}
+
+		mkdir( $this->root . '/shared', 0700 );
+		$settings = Settings::from_stored(
+			[
+				'backup.excludes'    => [ 'shared/*' ],
+				'backup.extra_roots' => [ $this->root . '/shared' ],
+			]
+		);
+		try {
+			PlanFactory::check( $settings, [ 'backup.extra_roots' => $this->root . '/shared' ], PlanFactory::roots( $site, [ $this->root . '/shared' ] ) );
+			self::fail( 'The additional root was accepted.' );
+		} catch ( ValidationFailed $error ) {
+			self::assertSame( [ 'backup.extra_roots' ], array_keys( $error->errors() ) );
+			self::assertSame( $this->root . '/shared', $error->errors()['backup.extra_roots']['folder'] ?? null );
+		}
+
+		PlanFactory::check( $settings, [ 'schedule.backup.hour' => 4 ], PlanFactory::roots( $site, [ $this->root . '/shared' ] ) );
+		PlanFactory::check( Settings::from_stored( [ 'backup.excludes' => [ 'cache' ] ] ), [ 'backup.extra_roots' => "/\nrelative" ], [ '/', 'relative', $site->abspath ] );
+		self::assertSame( [ $site->abspath, $site->content_dir, $site->uploads_dir ], $roots, 'Every root that is a directory, as configured.' );
 	}
 }

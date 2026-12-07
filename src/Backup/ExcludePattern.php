@@ -28,9 +28,18 @@ defined( 'ABSPATH' ) || exit;
  *
  * The comparison is made here and not by fnmatch(), whose answers depend on the C library and
  * on the locale: with C.UTF-8, which PHP sets, one C library reads a byte that is no UTF-8 as
- * a character and another one fails on it, so that "*" would not match such a name there.
+ * a character and another one fails on it, so that "*" would not match such a name, and the
+ * refusal of a pattern that leaves out everything (leaves_out()) would differ between servers.
  */
 final readonly class ExcludePattern {
+
+	/**
+	 * The characters that a name can hold, as ranges of code points: all but NUL, "/" and the
+	 * UTF-16 surrogates, which UTF-8 does not encode.
+	 *
+	 * @var list<array{int, int}>
+	 */
+	private const array CHARACTERS = [ [ 0x01, 0x2e ], [ 0x30, 0xd7ff ], [ 0xe000, 0x10ffff ] ];
 
 	/**
 	 * The code point at which a byte that is no part of a UTF-8 character is read, plus the
@@ -75,6 +84,13 @@ final readonly class ExcludePattern {
 	private array $expressions;
 
 	/**
+	 * The names that match every name, such as "*" or "?*".
+	 *
+	 * @var array<string, true>
+	 */
+	private array $every;
+
+	/**
 	 * Reads a pattern.
 	 *
 	 * @param string $pattern The pattern as written.
@@ -96,14 +112,19 @@ final readonly class ExcludePattern {
 			array_shift( $names );
 		}
 		$expressions = [];
+		$every       = [];
 		foreach ( $names as $name ) {
 			if ( '**' !== $name && false !== strpbrk( $name, '*?[\\' ) ) {
-				$expressions[ $name ] = self::expression( $name );
+				[ $expressions[ $name ], $all ] = self::expression( $name );
+				if ( $all ) {
+					$every[ $name ] = true;
+				}
 			}
 		}
 		$this->names       = $names;
 		$this->deep        = in_array( '**', $names, true );
 		$this->expressions = $expressions;
+		$this->every       = $every;
 	}
 
 	/**
@@ -138,9 +159,48 @@ final readonly class ExcludePattern {
 	}
 
 	/**
-	 * Whether the pattern matches a path.
+	 * The root that the pattern would leave out as a whole, or null. The walk of a backup reads
+	 * a root that lies below no other root whatever a pattern says of the root itself; it leaves
+	 * out a root below another one where the pattern matches the root or a folder between the
+	 * two. And it keeps none of a root's content where the pattern matches every name directly
+	 * in the root.
 	 *
-	 * @param list<string> $path Names of an absolute path, from the top.
+	 * @param list<string> $roots Roots of the backup, absolute and without empty, "." or ".." names.
+	 * @return string|null The first root left out, or null.
+	 */
+	public function leaves_out( array $roots ): ?string {
+		$split = [];
+		foreach ( $roots as $root ) {
+			$split[] = [ $root, explode( '/', substr( $root, 1 ) ) ];
+		}
+		foreach ( $split as [ $root, $names ] ) {
+			// The walk reaches a root below others through the outermost of them.
+			$outer = count( $names );
+			foreach ( $split as [ $other, $other_names ] ) {
+				if ( count( $other_names ) < $outer && str_starts_with( $root, $other . '/' ) ) {
+					$outer = count( $other_names );
+				}
+			}
+			$depth = count( $names );
+			for ( $above = $outer + 1; $above <= $depth; $above++ ) {
+				if ( $this->compare( array_slice( $names, 0, $above ) ) ) {
+					return $root;
+				}
+			}
+			if ( $this->compare( [ ...$names, null ] ) ) {
+				return $root;
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Whether the pattern matches a path. A null for the last name stands for every name: the
+	 * pattern then matches only if it matches the path whatever that name is. That is exact:
+	 * the last name of the path meets either a "**" at the pattern's end, whatever the name, or
+	 * the pattern's last other name, which must then match every name.
+	 *
+	 * @param list<string|null> $path Names of an absolute path, from the top.
 	 * @return bool True if the path is left out.
 	 */
 	private function compare( array $path ): bool {
@@ -166,8 +226,8 @@ final readonly class ExcludePattern {
 	/**
 	 * Whether names of a pattern, with "**" among them, match all names of a path.
 	 *
-	 * @param list<string> $pattern Names of the pattern.
-	 * @param list<string> $path    Names of the path.
+	 * @param list<string>      $pattern Names of the pattern.
+	 * @param list<string|null> $path    Names of the path; null stands for every name.
 	 * @return bool True if they match.
 	 */
 	private function sequence( array $pattern, array $path ): bool {
@@ -197,11 +257,14 @@ final readonly class ExcludePattern {
 	/**
 	 * Whether a name of the pattern matches a name of a path.
 	 *
-	 * @param string $pattern Name of the pattern.
-	 * @param string $name    Name of the path.
+	 * @param string      $pattern Name of the pattern.
+	 * @param string|null $name    Name of the path, or null for every name.
 	 * @return bool True if it matches.
 	 */
-	private function name( string $pattern, string $name ): bool {
+	private function name( string $pattern, ?string $name ): bool {
+		if ( null === $name ) {
+			return isset( $this->every[ $pattern ] );
+		}
 		$expression = $this->expressions[ $pattern ] ?? null;
 		return null === $expression ? $pattern === $name : 1 === preg_match( $expression, self::characters( $name ) );
 	}
@@ -226,23 +289,29 @@ final readonly class ExcludePattern {
 	}
 
 	/**
-	 * The regular expression of one name of a pattern. The parts between the "*" have a fixed
-	 * number of characters; the expression takes the first place where each part fits and lets
-	 * only the last one move, so it needs time in proportion to the name compared and does not
-	 * try every way that the "*" could split it.
+	 * The regular expression of one name of a pattern, and whether the name matches every name.
+	 * The parts between the "*" have a fixed number of characters; the expression takes the
+	 * first place where each part fits and lets only the last one move, so it needs time in
+	 * proportion to the name compared and does not try every way that the "*" could split it.
+	 *
+	 * A name matches every name exactly when it holds a "*" and at most one other element, and
+	 * that one, if it comes, matches every character: a name of one character needs one element
+	 * that takes it, and a longer name a "*".
 	 *
 	 * @param string $name Name of the pattern, with "*", "?", "[" or "\".
-	 * @return string Expression.
+	 * @return array{string, bool} The expression, and whether the name matches every name.
 	 */
-	private static function expression( string $name ): string {
+	private static function expression( string $name ): array {
 		$characters = preg_split( '//u', self::characters( $name ), -1, PREG_SPLIT_NO_EMPTY );
 		if ( false === $characters ) {
 			// Not reached: characters() gives valid UTF-8.
 			$characters = [];
 		}
-		$count = count( $characters );
-		$parts = [ '' ];
-		$star  = false;
+		$count  = count( $characters );
+		$parts  = [ '' ];
+		$star   = false;
+		$others = 0;
+		$all    = true;
 		for ( $at = 0; $at < $count; $at++ ) {
 			$character = $characters[ $at ];
 			if ( '*' === $character ) {
@@ -254,8 +323,10 @@ final readonly class ExcludePattern {
 			}
 			$star  = false;
 			$class = '[' === $character ? self::brackets( $characters, $at + 1 ) : null;
+			++$others;
 			if ( null !== $class ) {
-				[ $part, $at ] = $class;
+				[ $part, $takes_all, $at ] = $class;
+				$all                       = $all && $takes_all;
 			} elseif ( '?' === $character ) {
 				$part = '.';
 			} else {
@@ -263,18 +334,19 @@ final readonly class ExcludePattern {
 					$character = $characters[ ++$at ];
 				}
 				$part = self::character( self::code( $character ) );
+				$all  = false;
 			}
 			$parts[ count( $parts ) - 1 ] .= $part;
 		}
 		$last = count( $parts ) - 1;
 		if ( 0 === $last ) {
-			return '/\A' . $parts[0] . '\z/su';
+			return [ '/\A' . $parts[0] . '\z/su', false ];
 		}
 		$middle = '';
 		for ( $index = 1; $index < $last; $index++ ) {
 			$middle .= '(?>.*?' . $parts[ $index ] . ')';
 		}
-		return '/\A' . $parts[0] . $middle . '.*' . $parts[ $last ] . '\z/su';
+		return [ '/\A' . $parts[0] . $middle . '.*' . $parts[ $last ] . '\z/su', $others <= 1 && $all ];
 	}
 
 	/**
@@ -285,7 +357,7 @@ final readonly class ExcludePattern {
 	 *
 	 * @param list<string> $characters Characters of the name of the pattern.
 	 * @param int          $at         Position after the "[".
-	 * @return array{string, int}|null The expression and the position of the closing "]", or null if no "]" closes the brackets.
+	 * @return array{string, bool, int}|null The expression, whether it takes every character a name can hold, and the position of the closing "]"; null if no "]" closes the brackets.
 	 */
 	private static function brackets( array $characters, int $at ): ?array {
 		$count   = count( $characters );
@@ -310,13 +382,13 @@ final readonly class ExcludePattern {
 			return null;
 		}
 		if ( [] === $ranges ) {
-			return [ $negated ? '.' : '(?!)', $at ];
+			return [ $negated ? '.' : '(?!)', $negated, $at ];
 		}
 		$class = '';
 		foreach ( $ranges as [ $low, $high ] ) {
 			$class .= self::character( $low ) . '-' . self::character( $high );
 		}
-		return [ '[' . ( $negated ? '^' : '' ) . $class . ']', $at ];
+		return [ '[' . ( $negated ? '^' : '' ) . $class . ']', $negated ? ! self::meets( $ranges ) : self::covers( $ranges ), $at ];
 	}
 
 	/**
@@ -331,6 +403,46 @@ final readonly class ExcludePattern {
 			++$at;
 		}
 		return [ self::code( $characters[ $at ] ), $at + 1 ];
+	}
+
+	/**
+	 * Whether ranges of code points hold every character that a name can hold.
+	 *
+	 * @param list<array{int, int}> $ranges Ranges.
+	 * @return bool True if they do.
+	 */
+	private static function covers( array $ranges ): bool {
+		usort( $ranges, static fn ( array $a, array $b ): int => $a[0] <=> $b[0] );
+		foreach ( self::CHARACTERS as [ $low, $high ] ) {
+			// The first code point of this span that no range has held so far.
+			$next = $low;
+			foreach ( $ranges as [ $from, $to ] ) {
+				if ( $from <= $next && $to >= $next ) {
+					$next = $to + 1;
+				}
+			}
+			if ( $next <= $high ) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Whether ranges of code points hold any character that a name can hold.
+	 *
+	 * @param list<array{int, int}> $ranges Ranges.
+	 * @return bool True if they do.
+	 */
+	private static function meets( array $ranges ): bool {
+		foreach ( $ranges as [ $from, $to ] ) {
+			foreach ( self::CHARACTERS as [ $low, $high ] ) {
+				if ( $from <= $high && $to >= $low ) {
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 
 	/**

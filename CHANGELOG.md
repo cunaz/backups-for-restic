@@ -527,6 +527,17 @@ All notable changes are documented here. The format follows
   said that the repository contained data that the plugin could not read.
 
 ### Fixed
+- A backup no longer runs with an exclude pattern that leaves out the WordPress folder, the
+  content or uploads folder or an additional directory, or everything in one of them. Before, a
+  pattern such as `/`, `/*`, `*` or `**`, in the settings or from a plugin's filter, made every
+  backup succeed with the database and the site manifest but without one file of the site.
+  Saving such a pattern is refused now, with a message that names the pattern and the folder;
+  a backup that meets one anyway, from the filter or stored before, fails with
+  `exclude_too_broad` and writes no snapshot, and its log names the pattern and the folder
+  (issue #92). Snapshots written while such a pattern was in effect hold no file of the site:
+  the Snapshots tab counts for them only the files of the database dump and the site manifest,
+  and lists the pattern under "Site in this snapshot". Keep an earlier snapshot for the site's
+  files until new backups have run.
 - The folders that a backup leaves out by default, `cache`, `upgrade`, `upgrade-temp-backup`
   and the folders of other backup plugins (`updraft`, `ai1wm-backups`, `backups-dup-lite`,
   `backups-dup-pro`) directly in the content folder, are compared as paths. Before, the path of

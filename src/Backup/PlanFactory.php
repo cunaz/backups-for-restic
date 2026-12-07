@@ -14,6 +14,7 @@ use BackupsForRestic\Engine\Backup\VirtualFile;
 use BackupsForRestic\Engine\Snapshot\Manifest;
 use BackupsForRestic\Exception\InvalidArgument;
 use BackupsForRestic\Exception\StorageFailed;
+use BackupsForRestic\Exception\ValidationFailed;
 use BackupsForRestic\Settings\Settings;
 use BackupsForRestic\Storage\Files;
 use BackupsForRestic\Storage\PrivateDirectory;
@@ -87,11 +88,10 @@ final class PlanFactory {
 			$this->ensure( $database );
 		}
 
-		$roots = array_merge( [ $this->site->abspath, $this->site->content_dir, $this->site->uploads_dir ], $this->roots );
-		$roots = array_values( array_filter( $roots, static fn ( string $root ): bool => '' !== $root && is_dir( $root ) ) );
+		$roots = self::roots( $this->site, $this->roots );
 		// The walk compares clean paths: a root spelled with "//" or "/./" is walked without them.
 		$clean       = array_map( static fn ( string $root ): string => BackupPlan::normalize( [ $root ] )[0], $roots );
-		$patterns    = array_map( static fn ( string $pattern ): ExcludePattern => new ExcludePattern( $pattern ), $this->exclude_patterns() );
+		$patterns    = $this->patterns( $clean );
 		$directories = $this->default_exclusions( $clean );
 		$caches      = $this->settings->bool( 'backup.exclude_caches' );
 		$excluded    = static function ( string $path, bool $is_dir ) use ( $directories, $patterns, $caches ): bool {
@@ -169,12 +169,86 @@ final class PlanFactory {
 	}
 
 	/**
-	 * The exclude patterns of the settings and the filter.
+	 * The roots of a backup: ABSPATH, WP_CONTENT_DIR, the uploads directory and the additional
+	 * ones, those that are directories, as configured.
 	 *
-	 * @return list<string> Patterns.
+	 * @param SitePaths    $site  Site facts.
+	 * @param list<string> $extra Additional roots after filters.
+	 * @return list<string> Roots.
 	 */
-	private function exclude_patterns(): array {
-		return array_values( array_unique( array_merge( $this->settings->list( 'backup.excludes' ), $this->excludes ) ) );
+	public static function roots( SitePaths $site, array $extra ): array {
+		$roots = array_merge( [ $site->abspath, $site->content_dir, $site->uploads_dir ], $extra );
+		return array_values( array_filter( $roots, static fn ( string $root ): bool => '' !== $root && is_dir( $root ) ) );
+	}
+
+	/**
+	 * Refuses a list of exclude patterns of which one would leave out a root of the backup, or
+	 * everything in one, when the patterns or the additional directories change. The error
+	 * belongs to the field that changed, where the settings page and WP-CLI show it.
+	 *
+	 * @param Settings             $settings Settings with the changes.
+	 * @param array<string, mixed> $changes  Changes by dotted path.
+	 * @param list<string>         $roots    Roots of a backup with these settings (roots()).
+	 * @throws ValidationFailed If a pattern would leave out a root.
+	 */
+	public static function check( Settings $settings, array $changes, array $roots ): void {
+		$field = array_key_exists( 'backup.excludes', $changes ) ? 'backup.excludes' : 'backup.extra_roots';
+		if ( ! array_key_exists( $field, $changes ) ) {
+			return;
+		}
+		$clean = [];
+		foreach ( $roots as $root ) {
+			try {
+				$clean[] = BackupPlan::normalize( [ $root ] )[0];
+			} catch ( InvalidArgument ) {
+				// The plan refuses such a root by itself.
+				continue;
+			}
+		}
+		foreach ( $settings->list( 'backup.excludes' ) as $pattern ) {
+			$folder = ( new ExcludePattern( $pattern ) )->leaves_out( $clean );
+			if ( null !== $folder ) {
+				ValidationFailed::raise_for(
+					[
+						$field => [
+							'code'    => 'exclude_too_broad',
+							'pattern' => $pattern,
+							'folder'  => $folder,
+						],
+					]
+				);
+			}
+		}
+	}
+
+	/**
+	 * The exclude patterns of the settings and the filter. One that would leave out a root of
+	 * the backup, or everything in one, is refused here too, not only when the settings are
+	 * saved: the filter, or a setting stored before that check existed, can bring one in, and the
+	 * backup must not then run without the root.
+	 *
+	 * @param list<string> $roots Clean roots.
+	 * @return list<ExcludePattern> Patterns.
+	 * @throws InvalidArgument If a pattern would leave out a root.
+	 */
+	private function patterns( array $roots ): array {
+		$patterns = [];
+		foreach ( array_values( array_unique( array_merge( $this->settings->list( 'backup.excludes' ), $this->excludes ) ) ) as $text ) {
+			$pattern = new ExcludePattern( $text );
+			$folder  = $pattern->leaves_out( $roots );
+			if ( null !== $folder ) {
+				InvalidArgument::raise(
+					'An exclude pattern would leave out a folder of the backup, or everything in it.',
+					[
+						'code'    => 'exclude_too_broad',
+						'pattern' => $text,
+						'folder'  => $folder,
+					]
+				);
+			}
+			$patterns[] = $pattern;
+		}
+		return $patterns;
 	}
 
 	/**

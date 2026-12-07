@@ -145,4 +145,63 @@ final class ExcludePatternTest extends TestCase {
 		self::assertFalse( $pattern->matches( '/srv/a*b/[x]/cXd\\e/[!y]' ) );
 		self::assertFalse( $pattern->matches( '/srv/a*b/[x]/c?d\\e/z' ) );
 	}
+
+	/**
+	 * Patterns and the root of three that each would leave out, or null.
+	 *
+	 * @return iterable<string, array{string, string|null}>
+	 */
+	public static function roots_left_out(): iterable {
+		yield 'every name' => [ '*', '/srv/site' ];
+		yield 'every name of one byte or more' => [ '?*', '/srv/site' ];
+		yield 'one byte and any more, the other way' => [ '*?', '/srv/site' ];
+		yield 'any bytes around one' => [ '*?*', '/srv/site' ];
+		yield 'every name, from the root' => [ '/', '/srv/site' ];
+		yield 'a folder above a root' => [ '/srv', '/srv/site' ];
+		yield 'everything in a root' => [ '/srv/site/*', '/srv/site' ];
+		yield 'everything in a root, as last names' => [ 'site/*', '/srv/site' ];
+		yield 'everything in a root, below any folder' => [ 'site/**', '/srv/site' ];
+		yield 'every character between brackets' => [ "[\u{1}-.0-\u{10ffff}]*", '/srv/site' ];
+		yield 'every character but NUL and slash, in brackets with a caret' => [ "[^\0]*", '/srv/site' ];
+		yield 'a root inside another, by name' => [ 'wp-content', '/srv/site/wp-content' ];
+		yield 'a folder between a root and the one inside it' => [ '/srv/site/wp-content', '/srv/site/wp-content' ];
+		yield 'a root inside another, by last names' => [ 'wp-content/uploads', '/srv/site/wp-content/uploads' ];
+		yield 'a root inside another, by a pattern of its name' => [ 'up*', '/srv/site/wp-content/uploads' ];
+		yield 'the name of a root that lies inside no other' => [ 'site', null ];
+		yield 'a folder above every root, by name' => [ 'srv', null ];
+		yield 'names of one byte' => [ '?', null ];
+		yield 'names of two bytes or more' => [ '??*', '/srv/site/wp-content' ];
+		yield 'every name but those that start with a dot' => [ '[!.]*', '/srv/site/wp-content' ];
+		yield 'names that start with a small letter' => [ '[a-z]*', '/srv/site/wp-content' ];
+		yield 'every character between brackets but a control character' => [ "[\u{2}-.0-\u{10ffff}]*", '/srv/site/wp-content' ];
+		yield 'every character between brackets but the last code point' => [ "[\u{1}-.0-\u{10fffe}]*", '/srv/site/wp-content' ];
+		yield 'every character but one beyond ASCII' => [ "[!\u{e9}]*", '/srv/site/wp-content' ];
+		yield 'names of two characters or more that end with a dot' => [ '?*.', null ];
+		yield 'a file name' => [ '*.php', null ];
+		yield 'a folder deep inside' => [ '/srv/site/wp-content/uploads/cache', null ];
+		yield 'the empty pattern' => [ '', null ];
+	}
+
+	/**
+	 * @param string      $pattern Pattern.
+	 * @param string|null $root    The root left out, or null.
+	 */
+	#[DataProvider( 'roots_left_out' )]
+	public function test_a_pattern_names_the_root_it_would_leave_out( string $pattern, ?string $root ): void {
+		self::assertSame( $root, ( new ExcludePattern( $pattern ) )->leaves_out( [ '/srv/site', '/srv/site/wp-content', '/srv/site/wp-content/uploads' ] ) );
+	}
+
+	/**
+	 * The walk reaches a root inside another through the outermost one, and checks each folder
+	 * between them: a pattern that matches one of them leaves out the root inside.
+	 */
+	public function test_a_root_inside_another_is_left_out_by_any_folder_between_them(): void {
+		$roots = [ '/srv/site', '/srv/site/a/b/c' ];
+		foreach ( [ 'a', '/srv/site/a', 'b', 'site/a/b', 'c', '/srv/site/a/b/c' ] as $pattern ) {
+			self::assertSame( '/srv/site/a/b/c', ( new ExcludePattern( $pattern ) )->leaves_out( $roots ), $pattern );
+		}
+		self::assertNull( ( new ExcludePattern( 'srv' ) )->leaves_out( $roots ) );
+		self::assertNull( ( new ExcludePattern( 'd' ) )->leaves_out( $roots ) );
+		self::assertSame( '/srv/site/a/b/c', ( new ExcludePattern( 'b' ) )->leaves_out( [ '/srv/site/a/b/c', '/srv/site/a', '/srv/site' ] ), 'Whatever the order of the roots.' );
+	}
 }

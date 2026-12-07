@@ -683,6 +683,26 @@ text of the settings page says it in short.
   is backed up. The site manifest lists them among its excludes as patterns that match each
   folder alone, with such characters escaped.
 
+**Patterns that would leave out a root.** No pattern may leave out a root of the backup, or
+everything in one; the roots are `ABSPATH`, `WP_CONTENT_DIR`, the uploads directory and the
+additional directories (`backup.extra_roots` after the filter
+`backups_for_restic_backup_roots`). `ExcludePattern::leaves_out()` decides it by a rule, not by
+a list of patterns. The walk reaches a root that lies inside another one as an entry of the
+outer root, so a pattern that matches that root, or a folder between it and the outer root,
+leaves it out. And a pattern that matches every name directly in a root leaves out everything
+in it. A name of a pattern matches every name exactly when it holds a `*` and at most one other
+element, which then matches every character: a `?`, or brackets that hold every character. On a
+usual site `/`, `///`, `/*`, `*`, `?*`, `*/*`, `**`, `wp-content`, `uploads`, the path of
+`ABSPATH`, that path with `/*` and `[!.]*` are refused; `.*`, `?`, `*.php` and the name of the
+folder of `ABSPATH` are not. Saving the settings refuses such a pattern, on the settings page
+as with WP-CLI's `settings set`, with the field error `exclude_too_broad` on the field that
+changed, which names the pattern and the folder. The check runs when the patterns or the
+additional directories change. A pattern that reaches the plan in another way, from the filter
+or stored before the check existed, fails the backup with the job error `exclude_too_broad`,
+and the job's log names the pattern and the folder (§14). The plan is made at every tick of the
+step *backing up*: the backup fails before it reads a file, or, where a filter brings the
+pattern in while it runs, at its next tick, and in either case writes no snapshot.
+
 **Compared with restic's `--exclude`.** restic also cuts a pattern into names at `/` and
 compares each name by itself, with Go's `filepath.Match`: `*` and `?` stay within a name, `?`
 stands for one character, `**` for any number of names, none included, a leading `/` anchors a
@@ -692,6 +712,8 @@ differences are deliberate:
 - restic compares a pattern with each target it is given and with every name of a path, so
   `--exclude www` with the target `/var/www/html` leaves out everything. The plugin compares
   patterns only with what it finds in the roots, as above.
+- restic writes a snapshot without the target that a pattern leaves out; the plugin refuses
+  the pattern.
 - `[!abc]` is one character that is none of `a`, `b`, `c`, as in shell patterns. restic takes
   only `[^abc]` so; `[!abc]` is one of `!`, `a`, `b`, `c` there.
 - A `[` that no `]` closes, and a `\` at the end of a name, stand for themselves; restic
@@ -1721,6 +1743,7 @@ translated message and a hint. The codes:
 | `staging_write` | a file operation of a restore in the private directory failed (a write, flush, close, directory, permission or rename): a full disk, a quota or missing permissions |
 | `download_write` | a range of a pack that a restore or a check downloads could not be written to its private file in the working directory, read back from it or removed from it, or the directory has no free space for it, a little more than twice the range, which is asked for before every download because a chunked answer is decoded into a second copy: a full disk, a quota or missing permissions ([ADR 0036](adr/0036-selected-file-staging.md)) |
 | `restore_path_missing` | a path selected for a restore is not in the snapshot |
+| `exclude_too_broad` | an exclude pattern of the settings or of the filter `backups_for_restic_backup_excludes` would leave out a root of the backup, or everything in one (§6.1). The backup fails without a snapshot, and its log names the pattern and the folder. Saving such a pattern is refused with the field error of the same code |
 | `database_dump_failed` | a query of the dump failed |
 | `database_dump_locked` | another connection kept a table locked for longer than the dump waits, five seconds; retryable ([ADR 0021](adr/0021-database-streaming.md)) |
 | `database_restore_too_large`, `database_restore_packet_limit` | the largest statement that the manifest records for a table is beyond the 16 MiB that the importer reads, or with the shadow's name beyond the session's `max_allowed_packet`, found before the first statement of a tick where the manifest records statement sizes; or a table's CREATE beyond `max_allowed_packet` (`database_restore_packet_limit`), found just before it is sent, after the tables before it are imported ([ADR 0035](adr/0035-transactional-shadow-import.md)) |

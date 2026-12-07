@@ -201,7 +201,12 @@ final class Container {
 	public function save_settings( array $changes ): Settings {
 		$store = $this->settings_store();
 		$mode  = array_key_exists( 'retention.mode', $changes ) ? $store->load( true )->string( 'retention.mode' ) : null;
-		$saved = $store->update( $changes );
+		$saved = $store->update(
+			$changes,
+			function ( Settings $next ) use ( $changes ): void {
+				PlanFactory::check( $next, $changes, PlanFactory::roots( $this->site(), $this->extra_roots( $next ) ) );
+			}
+		);
 		// Every path is one of the schema here: the update refuses any other.
 		foreach ( array_keys( $changes ) as $path ) {
 			if ( str_starts_with( $path, 'retention.' ) ) {
@@ -720,12 +725,7 @@ final class Container {
 	public function plan( Job $job ): BackupPlan {
 		$wpdb     = self::wpdb();
 		$settings = $this->settings();
-		/**
-		 * Filters additional directories to back up.
-		 *
-		 * @param list<string> $roots Absolute paths from the settings.
-		 */
-		$roots = apply_filters( 'backups_for_restic_backup_roots', $settings->list( 'backup.extra_roots' ) );
+		$roots    = $this->extra_roots( $settings );
 		/**
 		 * Filters additional exclude patterns.
 		 *
@@ -750,7 +750,22 @@ final class Container {
 			$dump     = new DatabaseDump( new WpdbConnection( $wpdb ), BackupServices::dump_state( $this->jobs(), $job ), $prefix, $exclude, $job->created_at, fn ( ?string $time_zone ): ?DedicatedConnection => WpdbConnection::dedicated( $wpdb, $this->random(), $time_zone ) );
 			$database = $dump->files( ... );
 		}
-		return ( new PlanFactory( $this->site(), $settings, $this->private_dir(), self::strings( $roots ), self::strings( $excludes ), $database, $job->id, $job->created_at ) )->plan();
+		return ( new PlanFactory( $this->site(), $settings, $this->private_dir(), $roots, self::strings( $excludes ), $database, $job->id, $job->created_at ) )->plan();
+	}
+
+	/**
+	 * The additional directories of a backup with these settings.
+	 *
+	 * @param Settings $settings Settings.
+	 * @return list<string> Paths after the filter.
+	 */
+	private function extra_roots( Settings $settings ): array {
+		/**
+		 * Filters additional directories to back up.
+		 *
+		 * @param list<string> $roots Absolute paths from the settings.
+		 */
+		return self::strings( apply_filters( 'backups_for_restic_backup_roots', $settings->list( 'backup.extra_roots' ) ) );
 	}
 
 	/**

@@ -382,4 +382,28 @@ final class JobMessagesTest extends TestCase {
 		$job->error = new JobError( 'database_restore_format', 'The SQL dump could not be verified.', false );
 		self::assertSame( Messages::job_error( 'database_restore_format', 'restore' ), Messages::job_failure( $job ) );
 	}
+
+	/**
+	 * A pattern that would leave out a folder of the backup (issue #92): the job says that no
+	 * snapshot was written and where the pattern comes from, and the settings page names the
+	 * pattern and the folder.
+	 */
+	#[RunInSeparateProcess]
+	public function test_a_refused_exclude_pattern_is_named_with_its_folder_and_what_to_do(): void {
+		$job = self::text( 'exclude_too_broad' );
+		self::assertStringContainsString( 'The backup wrote no snapshot', $job );
+		self::assertStringContainsString( 'The log of the job names the pattern and the folder.', $job );
+		self::assertStringContainsString( 'under "What to back up" in the settings', $job );
+		self::assertStringContainsString( 'the filter backups_for_restic_backup_excludes', $job );
+		self::assertSame(
+			'The pattern "/*" would leave out /srv/site, or everything in it. A pattern may leave out files and folders inside the WordPress, content and uploads folders and the additional directories, but not one of these folders, nor everything in one. Remove the pattern or make it narrower.',
+			Messages::validation(
+				[
+					'code'    => 'exclude_too_broad',
+					'pattern' => '/*',
+					'folder'  => '/srv/site',
+				]
+			)
+		);
+	}
 }

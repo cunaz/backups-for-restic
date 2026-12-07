@@ -127,6 +127,51 @@ final class SettingsTest extends TestCase {
 		self::assertSame( 3, $saved->int( 'schedule.backup.hour' ) );
 	}
 
+	/**
+	 * The check of a change that needs more than the schema, such as the exclude patterns
+	 * against the site's directories (issue #92), sees the stored settings with the change,
+	 * and a refusal saves nothing.
+	 */
+	public function test_a_check_sees_the_settings_with_the_change_and_its_refusal_saves_nothing(): void {
+		$options = new InMemoryOptions();
+		$store   = new SettingsStore( $options );
+		$store->update( [ 'schedule.backup.hour' => 4 ] );
+
+		$seen  = [];
+		$saved = $store->update(
+			[ 'backup.excludes' => "cache\n*.log" ],
+			static function ( Settings $settings ) use ( &$seen ): void {
+				$seen[] = $settings;
+			}
+		);
+		self::assertCount( 1, $seen );
+		self::assertSame( [ 'cache', '*.log' ], $seen[0]->list( 'backup.excludes' ) );
+		self::assertSame( 4, $seen[0]->int( 'schedule.backup.hour' ), 'The stored settings, with the change.' );
+		self::assertEquals( $saved, $seen[0] );
+
+		try {
+			$store->update(
+				[ 'backup.excludes' => '/*' ],
+				static function ( Settings $settings ): never {
+					ValidationFailed::raise_for(
+						[
+							'backup.excludes' => [
+								'code'    => 'exclude_too_broad',
+								'pattern' => $settings->list( 'backup.excludes' )[0] ?? '',
+								'folder'  => '/srv/site',
+							],
+						]
+					);
+				}
+			);
+			self::fail( 'The refused change was saved.' );
+		} catch ( ValidationFailed $error ) {
+			self::assertSame( '/*', $error->errors()['backup.excludes']['pattern'] ?? null );
+		}
+		self::assertSame( [ 'cache', '*.log' ], $store->load( true )->list( 'backup.excludes' ) );
+		self::assertSame( [ 'cache', '*.log' ], $options->values[ SettingsStore::OPTION ]['backup.excludes'] ?? null );
+	}
+
 	public function test_durations_and_e_mail_addresses_are_normalized(): void {
 		$saved = ( new SettingsStore( new InMemoryOptions() ) )->update(
 			[
