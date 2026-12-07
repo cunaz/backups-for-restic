@@ -175,8 +175,10 @@ final class BlobBatch {
 	 * into blocks: PHP is asked about its free pages where it holds such blocks
 	 * (MemoryBudget::kept()), so that the group the plan let through is read. Where PHP gave back
 	 * (here or at the plan), the mark is lowered to what PHP reserves afterwards, so that such a
-	 * block is seen above it. What is refused is a blob for which other code took memory
-	 * meanwhile.
+	 * block is seen above it. With less than a block of room PHP gives back before it is asked:
+	 * asking then has nothing but the block kept free beside it, and pages that other code's small
+	 * strings left would be taken for such a block (MemoryBudget::MARGIN). What is refused is a
+	 * blob for which other code took memory meanwhile.
 	 *
 	 * @param MemoryBudget                    $memory The job's budget.
 	 * @param PackEntry                       $entry  The blob.
@@ -188,21 +190,28 @@ final class BlobBatch {
 		if ( MemoryBudget::plainly_fits( $entry, $room ) ) {
 			return;
 		}
+		$given = $room < MemoryBudget::BLOCK;
+		if ( $given ) {
+			// With less than a block of room, asking PHP could take the block kept free (MemoryBudget::MARGIN):
+			// PHP gives back first, which lets go of the pages that kept() would take for a block.
+			$room  = $memory->measure( true );
+			$since = MemoryBudget::lowered( $since );
+		}
 		$need = MemoryBudget::blob( $entry, $room, $memory->kept( $since ) );
-		if ( $need > $room ) {
+		if ( $need > $room && ! $given ) {
 			$room  = $memory->measure( true );
 			$since = MemoryBudget::lowered( $since );
 			$need  = MemoryBudget::blob( $entry, $room, $memory->kept( $since ) );
-			if ( $need > $room ) {
-				MemoryBudget::refuse_blob(
-					[
-						'memory_limit' => $memory->limit,
-						'available'    => $room,
-						'blob_bytes'   => $need,
-						'moment'       => 'after_download',
-					]
-				);
-			}
+		}
+		if ( $need > $room ) {
+			MemoryBudget::refuse_blob(
+				[
+					'memory_limit' => $memory->limit,
+					'available'    => $room,
+					'blob_bytes'   => $need,
+					'moment'       => 'after_download',
+				]
+			);
 		}
 	}
 }

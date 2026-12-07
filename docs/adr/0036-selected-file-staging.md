@@ -346,7 +346,15 @@ Final-head CI remains the merge gate.
   block (`MemoryBudget::kept()`), the budget asks PHP whether its free pages take the blob's
   strings (`MemoryBudget::blob()`) also with less than a block of room: the strings that PHP
   places without reserving more count no block, and the asking stops at the first one for which
-  it takes a block, which the block kept free then holds, below PHP's limit. Until 2026-11-29 a
+  it takes a block, which the block kept free then holds, below PHP's limit. Since 2026-12 a
+  reader with less than a block of room has PHP give back first, and asks after that
+  (`BlobBatch::still_fits()`, and `CheckRun::fits()` once for a piece): pages that PHP keeps
+  after other code let small strings go are growth that `kept()` takes for such a block, and in
+  a heap with no free slot in the bins of the count's own small allocations and no free page
+  those allocations took the block kept free before the asking took one more. Built on PHP
+  8.3.31 with four blocks of other code's strings let go (package I, the sixth review's note 2),
+  both readers ended in PHP's fatal error in `MemoryBudget::placed()` for blobs of 1 and 1.9 MB;
+  giving back first lets go of those pages, and the same heaps read the blobs. Until 2026-11-29 a
   group at the boundary of its largest blob could be refused after its download because of that
   block: the fourth review measured it in heaps whose free pages were used up (8 blobs of
   600,000 bytes, 16 of 300,000), and on some builds of PHP 8.4 to 8.6 in this repository's own

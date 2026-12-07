@@ -439,6 +439,12 @@ All notable changes are documented here. The format follows
   said that the repository contained data that the plugin could not read.
 
 ### Fixed
+- With less than 2 MiB of memory left beside the block that a read keeps free, a restore and a
+  check have PHP give back what it keeps before they ask PHP about the blocks it holds. Where other
+  code had made small strings and let them go, the asking took their pages for a free block, and
+  in a heap with no free slot and no free page left, the count's own small allocations took the
+  block kept free first: PHP ended the request with its fatal error. Such a heap was built on
+  purpose; no measured history of the reviews reached it.
 - An entry whose staged files went away while an undo or its review ran is kept with the reason
   `staging_unavailable` ("Staging is unavailable"). Before, it was kept with
   `destination_changed` ("The site now maps this snapshot path to another live path"), although
