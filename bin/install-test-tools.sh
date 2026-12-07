@@ -34,30 +34,43 @@ REST_SERVER="0.14.0|rest-server_0.14.0_linux_amd64.tar.gz|4c9c95bc079a0334e81fad
 INFECTION="0.35.10|infection.phar|aa8ac8aeb3d7b96d4e66119908c1654c6bbf29472ef8bf1d1e84900fd01d6b31"
 WP_CLI="2.12.0|wp-cli-2.12.0.phar|ce34ddd838f7351d6759068d09793f26755463b4a4610a5a5c0a97b68220d85c"
 
+# Fetches a URL into a file and tries again, up to three times, whatever the failure. Without
+# --retry-all-errors (curl 7.71 and later) curl repeats only after a timeout and a few statuses;
+# the hosts of the releases answered with others now and then (HTTP 618 in CI, five times in two
+# days), which ended the job. The answer goes into a file, which curl empties before it tries
+# again; a pipe would keep what a failed attempt wrote.
+fetch() {
+	curl -fsSL --retry 3 --retry-all-errors -o "$2" "$1"
+}
+
 # Downloads into a fresh directory, verifies the checksum, then moves the file into place.
 download() {
 	local url="$1" sum="$2" target="$3" work
 	work="$(mktemp -d "$TOOLS/download.XXXXXX")"
-	curl -fsSL --retry 3 -o "$work/file" "$url"
+	fetch "$url" "$work/file"
 	echo "$sum  $work/file" | sha256sum --check --quiet -
 	mv "$work/file" "$target"
 	rmdir "$work"
 }
 
 install_restic() {
-	local entry version asset sum target release
+	local entry version asset sum target release work
 	for entry in "${RESTIC_RELEASES[@]}"; do
 		IFS='|' read -r version asset sum <<<"$entry"
 		target="$BIN/restic-$version"
 		if [ ! -x "$target" ]; then
 			release="https://github.com/restic/restic/releases/download/v$version"
-			if ! curl -fsSL --retry 3 "$release/SHA256SUMS" | awk -v name="$asset" -v hash="$sum" '
+			work="$(mktemp -d "$TOOLS/download.XXXXXX")"
+			fetch "$release/SHA256SUMS" "$work/sums"
+			if ! awk -v name="$asset" -v hash="$sum" '
 				$2 == name || $2 == "*" name { matches++; if ($1 != hash) bad = 1 }
 				END { exit !(matches == 1 && !bad) }
-			'; then
+			' "$work/sums"; then
+				rm -rf "$work"
 				echo "The pinned checksum for $asset does not match the upstream SHA256SUMS." >&2
 				return 1
 			fi
+			rm -rf "$work"
 			download "$release/$asset" "$sum" "$target.bz2"
 			bzip2 -d -f "$target.bz2"
 			chmod 0755 "$target"

@@ -101,7 +101,8 @@ install_site() {
 	if [ ! -f "$archive" ]; then
 		local work
 		work="$(mktemp -d "$ROOT/.tools/download.XXXXXX")"
-		curl -fsSL --retry 3 -o "$work/file" "https://wordpress.org/wordpress-$WP_VERSION.tar.gz"
+		# Tried again whatever the failure, as bin/install-test-tools.sh fetches its tools.
+		curl -fsSL --retry 3 --retry-all-errors -o "$work/file" "https://wordpress.org/wordpress-$WP_VERSION.tar.gz"
 		echo "$WP_SHA256  $work/file" | sha256sum --check --quiet -
 		mv "$work/file" "$archive"
 		rmdir "$work"
