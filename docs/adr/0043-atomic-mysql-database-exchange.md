@@ -1534,20 +1534,26 @@ three is one that the site's connection cannot carry: the rehearsal's report rec
 `database_charset_lossy`, as a value of the backup or of the earlier database; so do the
 exchange's reads of the generation that it brings live, its list of active plugins, which the
 activation and the check under the write barrier read, and its role map and the administrator's
-record, under which the administrator's capabilities are checked (`WordPressState::carried()`). A
-value that the connection carries reads as before. Until then the first two reached the readers as
-empty values, which they refused with the code of the value (`database_roles_invalid`,
-`database_plugins_invalid`, `database_admin_capabilities_unreadable`), and MySQL's question marks
-were read as the value: in a character set of one byte for each character the lengths that
-`serialize()` wrote still matched, so the review accepted a changed path, and the exchange wrote
-it. On MySQL 8.0.46 and 8.4.11 a path with `à` in a latin1 table came through ascii, cp1251 and
-latin2 as `x/?.php` without a warning, and the list parsed; on 8.4.11 the exchange stored
-`plügin/plügin.php` of a latin1 site, read through cp1251, as `pl??gin/pl??gin.php`. MariaDB
-10.6.23, 11.4.13 and 11.8.9 warned (1977) at the plugin's conversion; the site's own connection
-received the question marks from every one of these servers without a warning. Until 2026-11-28
-the first was accepted and the second ended MariaDB's rehearsal without a code. The review's reads
-of the running site, through WordPress's own connection, receive what WordPress receives and are
-compared only; the exchange never writes them back.
+record, under which the administrator's capabilities are checked (`WordPressState::carried()`). The
+review reads the running site's values the same way, converted into the site's character set in
+the statement (`DatabaseReview::state()`): the approving administrator's own record, which the
+exchange reads again under the write barrier, is refused at the review with the same code, before
+the confirmation, and a role map or a list of the running site, which the exchange discards, is
+one that the review cannot compare (readable: false). Read as the connection gives it, a record
+with a question mark for a lost character would pass the review on MySQL, and the exchange would
+stop at it in its maintenance and leave the site as it was. A value that the connection carries
+reads as before. Until then the first two reached the readers as empty values, which they refused
+with the code of the value (`database_roles_invalid`, `database_plugins_invalid`,
+`database_admin_capabilities_unreadable`), and MySQL's question marks were read as the value: in a
+character set of one byte for each character the lengths that `serialize()` wrote still matched, so
+the review accepted a changed path, and the exchange wrote it. On MySQL 8.0.46 and 8.4.11 a path
+with `à` in a latin1 table came through ascii, cp1251 and latin2 as `x/?.php` without a warning, and
+the list parsed; on 8.4.11 the exchange stored `plügin/plügin.php` of a latin1 site, read through
+cp1251, as `pl??gin/pl??gin.php`. MariaDB 10.6.23, 11.4.13 and 11.8.9 warned (1977) at the plugin's
+conversion; the site's own connection received the question marks from every one of these servers
+without a warning. Until 2026-11-28 the first was accepted and the second ended MariaDB's rehearsal
+without a code. The running site's role map and list are compared only, and the exchange never
+writes them back: one that the connection cannot carry costs the comparison, not the restore.
 
 The reads are bounded: a role map at 1 MiB, a list of active plugins at 256 KiB, an account's
 capabilities at 64 KiB. A longer value is not transferred from the database; its length is,
@@ -1833,15 +1839,17 @@ tick; the same failure where the job's marker stands without its entry, which co
 a cleanup that completes a committed exchange and loses its session, which counts none either; a
 first renewal that comes half a window after the marker's last one; on MySQL and on MariaDB a role
 and a list whose letters the site's connection turns into question marks, refused with
-`database_charset_lossy`; an exchange whose site can no longer carry the list, which stops before
-it writes it; and a report whose stored value is none that a read gives. Unit tests cover a marker
-changed in place, edited, edited to the same length, without its proof, with a byte after its
-proof and as long as the bound with a proof of it; a renewal whose marker is removed, replaced or
-changed in place after its look; the count of the question marks that a conversion added; and the
-code of a value that the connection cannot carry. On a real WordPress the integration suite shows
-the run of the command that WordPress started in the maintenance, with chaining off, and the
-request that the entry sends to the site itself, with chaining on, each losing its session at that
-read twice in a row: the site leaves maintenance at once, a run in the back-off finds the site up,
-and the job enters again and exchanges.
+`database_charset_lossy`; the approving administrator's own record with such a letter, refused at
+the review with the same code and carried through the connection that wrote it; a list of the
+running site with one, which the review does not compare; an exchange whose site can no longer
+carry the list, which stops before it writes it; and a report whose stored value is none that a read
+gives. Unit tests cover a marker changed in place, edited, edited to the same length, without its
+proof, with a byte after its proof and as long as the bound with a proof of it; a renewal whose
+marker is removed, replaced or changed in place after its look; the count of the question marks that
+a conversion added; and the code of a value that the connection cannot carry. On a real WordPress
+the integration suite shows the run of the command that WordPress started in the maintenance, with
+chaining off, and the request that the entry sends to the site itself, with chaining on, each losing
+its session at that read twice in a row: the site leaves maintenance at once, a run in the back-off
+finds the site up, and the job enters again and exchanges.
 
 The server behavior is described in the MySQL manual. [RENAME TABLE](https://dev.mysql.com/doc/refman/8.4/en/rename-table.html), [LOCK TABLES](https://dev.mysql.com/doc/refman/8.4/en/lock-tables.html), [atomic DDL](https://dev.mysql.com/doc/refman/8.4/en/atomic-ddl.html).

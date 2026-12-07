@@ -539,12 +539,15 @@ All notable changes are documented here. The format follows
 - A stored role map, list of active plugins or administrator's record that the site's database
   connection cannot carry as stored is refused with a code of its own,
   `database_charset_lossy`, at the review of a database restore or undo, and an exchange whose
-  site can no longer carry the list stops before it writes it. On MySQL, which turns a character
-  that the site's character set lacks into a question mark without a warning, such a value was
-  read with the question marks: in a character set of one byte for each character the review
-  accepted a plugin's changed path, and the exchange wrote it into the restored list. A
-  character of four bytes for a connection in utf8mb3, and a character that MariaDB refuses to
-  convert, were refused with the code of the value.
+  site can no longer carry the list stops before it writes it. Where it is the confirming
+  administrator's own record, a review with another administrator account does not meet it; a
+  role map or a list of the running site that the connection cannot carry is shown as one that
+  the review cannot compare. On MySQL, which turns a character that the site's character set
+  lacks into a question mark without a warning, such a value was read with the question marks:
+  in a character set of one byte for each character the review accepted a plugin's changed
+  path, and the exchange wrote it into the restored list. A character of four bytes for a
+  connection in utf8mb3, and a character that MariaDB refuses to convert, were refused with the
+  code of the value.
 - A database exchange whose request in maintenance fails before its attempt begins, as for a
   lost database connection, leaves maintenance at once, counts the attempt and enters
   maintenance again after the pause before its retry. Before, the site stayed in maintenance
