@@ -29,6 +29,7 @@ use BackupsForRestic\Restore\Staging;
 use BackupsForRestic\Support\Redactor;
 use BackupsForRestic\Tests\Support\ActivePlugins;
 use BackupsForRestic\Tests\Support\FrozenClock;
+use BackupsForRestic\Tests\Support\JumpingClock;
 use BackupsForRestic\Database\Restore\MysqliConnection as Direct;
 use BackupsForRestic\Database\Restore\SessionDrain;
 use BackupsForRestic\Database\Restore\SwapCatalog;
@@ -491,7 +492,7 @@ final class DatabaseExchangeTest extends TestCase {
 	/**
 	 * Stages this suite's dump as a successful rehearsal and builds the database job services
 	 * of one site around it. The default drain keeps its grace period and its quiet interval
-	 * short for the tests.
+	 * short for the tests, and its pauses take no time (jumping()).
 	 *
 	 * @return array{changes:DatabaseChanges,runner:Runner,jobs:JobStore,staging:Staging,clock:FrozenClock,source:Job,files:string,site:string}
 	 */
@@ -555,7 +556,7 @@ final class DatabaseExchangeTest extends TestCase {
 				},
 				$missed ?? static fn ( ?string $key, float $since ): bool => true
 			),
-			$drain ?? new SessionDrain( 0.05, 10.0, 5.0, 0.02, 0.1 )
+			$drain ?? self::jumping( 0.05, 10.0, 5.0, 0.02, 0.1 )
 		);
 		return [
 			'changes' => $changes,
@@ -568,6 +569,17 @@ final class DatabaseExchangeTest extends TestCase {
 			'site'    => $site,
 			'keys'    => $keys,
 		];
+	}
+
+	/**
+	 * A drain with these bounds on a JumpingClock: it looks at the sessions as often and in the
+	 * same order as a drain that sleeps, but its pauses take no time. Until 2026-12-07 the drains
+	 * of these tests slept, about 35 seconds of every run of this class, which the database
+	 * mutation gate paid again for each mutant whose covering tests ran it (docs/04 §5.6).
+	 */
+	private static function jumping( float $grace, float $bound, float $minimum, float $poll, float $quiet ): SessionDrain {
+		$clock = new JumpingClock();
+		return new SessionDrain( $grace, $bound, $minimum, $poll, $quiet, $clock->now( ... ), $clock->pause( ... ) );
 	}
 
 	/**
@@ -703,7 +715,7 @@ final class DatabaseExchangeTest extends TestCase {
 
 	public function test_a_session_that_outlasts_the_wait_stops_the_exchange_with_its_own_code(): void {
 		$this->mysql_only();
-		$services = $this->services( new SessionDrain( 0.05, 0.3, 0.3, 0.02, 0.1 ) );
+		$services = $this->services( self::jumping( 0.05, 0.3, 0.3, 0.02, 0.1 ) );
 		$job      = self::before_swap( $services );
 		$open     = MysqliConnection::connect( $this->database ); // For example a long WP-CLI process.
 		self::assertNotNull( $open );
@@ -3182,13 +3194,16 @@ final class DatabaseExchangeTest extends TestCase {
 	public function test_an_admitted_request_late_in_the_window_has_the_whole_wait_for_a_request_from_before_maintenance(): void {
 		$this->mysql_only();
 		// A request from before maintenance keeps its session for another eight seconds of the
-		// drain's sleeps; the production drain waits for it after the grace that the entry began.
+		// drain's pauses; the production drain waits for it after the grace that the entry began.
+		// Its pauses take no time: the wait is measured on its clock (JumpingClock).
 		$earlier = MysqliConnection::connect( $this->database );
 		self::assertNotNull( $earlier );
+		$clock    = new JumpingClock();
 		$slept    = new \ArrayObject( [ 'seconds' => 0.0 ] );
 		$drain    = new SessionDrain(
-			sleep: static function ( float $seconds ) use ( $slept, $earlier ): void {
-				usleep( (int) ( $seconds * 1e6 ) );
+			clock: $clock->now( ... ),
+			sleep: static function ( float $seconds ) use ( $clock, $slept, $earlier ): void {
+				$clock->pause( $seconds );
 				$slept['seconds'] += $seconds;
 				if ( $slept['seconds'] >= 8.0 && null === ( $slept['closed'] ?? null ) ) {
 					$slept['closed'] = $earlier->mysqli->close();
@@ -3202,11 +3217,11 @@ final class DatabaseExchangeTest extends TestCase {
 		$job->data['database_maintenance'] = (float) $job->data['database_maintenance'] - 55.0;
 		$services['jobs']->save( $job );
 		self::assertTrue( touch( $services['site'] . '/.maintenance', time() - 55 ) );
-		$started = microtime( true );
+		$started = $clock->now();
 		$after   = $services['runner']->tick( 30.0 )->job;
 		self::assertNotNull( $after );
 		self::assertTrue( $slept['closed'] ?? false, 'The request from before maintenance ended during the wait.' );
-		self::assertGreaterThanOrEqual( 8.0, microtime( true ) - $started );
+		self::assertGreaterThanOrEqual( 8.0, $clock->now() - $started );
 		self::assertSame( 0, $after->consecutive_failures, (string) json_encode( array_slice( $services['jobs']->log( $after )->read( 20 ), -3 ) ) );
 		$applied = $after->state->is_terminal() ? $after : self::advance( $services['runner'], $after );
 		self::assertSame( JobState::Succeeded, $applied->state, $applied->error?->message ?? '' );
@@ -3215,7 +3230,7 @@ final class DatabaseExchangeTest extends TestCase {
 
 	public function test_a_session_that_stays_through_every_attempt_ends_the_job_after_five_retries(): void {
 		$this->mysql_only();
-		$services = $this->services( new SessionDrain( 0.05, 0.3, 0.3, 0.02, 0.1 ) );
+		$services = $this->services( self::jumping( 0.05, 0.3, 0.3, 0.02, 0.1 ) );
 		$job      = self::before_swap( $services );
 		// Another session of the site's account stays in the site's database, as a persistent
 		// connection, a long WP-CLI process or another application would.
@@ -3490,9 +3505,11 @@ final class DatabaseExchangeTest extends TestCase {
 		// A request from before maintenance keeps its session for three seconds of the wait. At
 		// the wait's first pause the marker's last renewal is made three seconds short of the
 		// window: without a renewal it no longer holds the site three seconds into the wait, and
-		// each renewal finds it holding still.
+		// each renewal finds it holding still. The pauses take no time, and the marker's age is
+		// read on the drain's clock (JumpingClock), which is ahead of the real one by them.
 		$earlier = MysqliConnection::connect( $this->database );
 		self::assertNotNull( $earlier );
+		$clock        = new JumpingClock();
 		$seen         = new \ArrayObject( [ 'slept' => 0.0 ] );
 		$site         = new \ArrayObject( [ 'root' => '' ] );
 		$drain        = new SessionDrain(
@@ -3501,17 +3518,18 @@ final class DatabaseExchangeTest extends TestCase {
 			5.0,
 			0.05,
 			0.1,
-			sleep: static function ( float $seconds ) use ( $seen, $site, $earlier ): void {
+			$clock->now( ... ),
+			static function ( float $seconds ) use ( $clock, $seen, $site, $earlier ): void {
 				$marker = $site['root'] . '/.maintenance';
 				if ( 0.0 === $seen['slept'] ) {
-					touch( $marker, time() - DatabaseChanges::WINDOW + 3 );
+					touch( $marker, (int) $clock->now() - DatabaseChanges::WINDOW + 3 );
 				}
-				usleep( (int) ( $seconds * 1e6 ) );
+				$clock->pause( $seconds );
 				$seen['slept'] += $seconds;
 				if ( $seen['slept'] >= 3.0 && ! isset( $seen['held'] ) ) {
 					clearstatcache( true );
 					// The gate's own test of the marker: it holds for a request that boots now.
-					$seen['held'] = time() - (int) filemtime( $marker ) < DatabaseChanges::WINDOW;
+					$seen['held'] = (int) $clock->now() - (int) filemtime( $marker ) < DatabaseChanges::WINDOW;
 					$earlier->mysqli->close();
 				}
 			}
@@ -3579,7 +3597,7 @@ final class DatabaseExchangeTest extends TestCase {
 	public function test_a_retry_activates_again_and_keeps_the_reviewed_copy_of_this_plugin_out(): void {
 		$this->mysql_only();
 		$this->build( 'utf8mb4', [ 'active_plugins' => serialize( [ self::COPY, self::SNAPSHOT_PLUGIN ] ) ] );
-		$services = $this->services( new SessionDrain( 0.05, 0.3, 0.3, 0.02, 0.1 ), copy: static fn ( string $path ): bool => self::COPY === $path );
+		$services = $this->services( self::jumping( 0.05, 0.3, 0.3, 0.02, 0.1 ), copy: static fn ( string $path ): bool => self::COPY === $path );
 		$job      = self::in_maintenance( $services );
 		self::assertSame( [ self::COPY ], $job->data['plugin_copies'] );
 		// The first attempt waits in vain for a request from before maintenance and is tried again;
@@ -3708,26 +3726,30 @@ final class DatabaseExchangeTest extends TestCase {
 		// renew anything, so the marker's time must have changed from the one that the test gave it
 		// by then. Before, the test only looked whether the marker still held, which it did without
 		// the first renewal too where a second had passed between the entry and the backdating.
-		$seen              = new \ArrayObject();
-		$site              = new \ArrayObject(
+		$seen = new \ArrayObject();
+		$site = new \ArrayObject(
 			[
 				'root'      => '',
 				'backdated' => 0,
 			]
 		);
+		// The grace takes no time, and the marker's age is read on the drain's clock, which is
+		// ahead of the real one by the pauses (JumpingClock).
+		$clock             = new JumpingClock();
 		$drain             = new SessionDrain(
 			2.0,
 			10.0,
 			5.0,
 			0.05,
 			0.1,
-			sleep: static function ( float $seconds ) use ( $seen, $site ): void {
-				usleep( (int) ( $seconds * 1e6 ) );
+			$clock->now( ... ),
+			static function ( float $seconds ) use ( $clock, $seen, $site ): void {
+				$clock->pause( $seconds );
 				if ( ! isset( $seen['held'] ) ) {
 					clearstatcache( true );
 					$renewed         = (int) filemtime( $site['root'] . '/.maintenance' );
 					$seen['renewed'] = $renewed > $site['backdated'];
-					$seen['held']    = time() - $renewed < DatabaseChanges::WINDOW;
+					$seen['held']    = (int) $clock->now() - $renewed < DatabaseChanges::WINDOW;
 				}
 			}
 		);
@@ -3948,14 +3970,16 @@ final class DatabaseExchangeTest extends TestCase {
 		// while no attempt has begun and ends once one has (Cron::run()).
 		$seen          = new \ArrayObject();
 		$store         = new \ArrayObject();
+		$clock         = new JumpingClock();
 		$drain         = new SessionDrain(
 			0.05,
 			10.0,
 			5.0,
 			0.02,
 			0.1,
-			sleep: static function ( float $seconds ) use ( $seen, $store ): void {
-				usleep( (int) ( $seconds * 1e6 ) );
+			$clock->now( ... ),
+			static function ( float $seconds ) use ( $clock, $seen, $store ): void {
+				$clock->pause( $seconds );
 				if ( ! isset( $seen['waiting'] ) ) {
 					$stored          = $store['jobs']->get( $store['id'] );
 					$seen['waiting'] = [ null === $stored ? null : DatabaseChanges::exchange( $stored ), DatabaseChanges::awaits_attempt( $stored ) ];
@@ -4051,6 +4075,7 @@ final class DatabaseExchangeTest extends TestCase {
 	/**
 	 * A drain on the real clock plus an offset, for an admitted request that is held up at the
 	 * moment a test chooses: the clock then jumps 70 seconds and the marker is set as far back.
+	 * Its pauses take no time: each moves the offset on by its length (JumpingClock).
 	 *
 	 * @param \ArrayObject<string,mixed> $held Shared with the test: site, job, directory, and when to jump.
 	 */
@@ -4064,7 +4089,7 @@ final class DatabaseExchangeTest extends TestCase {
 			0.1,
 			static fn (): float => microtime( true ) + (float) $held['offset'],
 			static function ( float $seconds ) use ( $held ): void {
-				usleep( (int) ( $seconds * 1e6 ) );
+				$held['offset'] = (float) $held['offset'] + $seconds;
 				if ( ! isset( $held['held'] ) && true === ( $held['now'] )() ) {
 					$held['offset'] = (float) $held['offset'] + 70.0;
 					touch( $held['site'] . '/.maintenance', time() - 70 );
@@ -4201,14 +4226,16 @@ final class DatabaseExchangeTest extends TestCase {
 		// file, holding the site. Before, it renewed that marker, could pass the look under the
 		// write barrier with it, and released it at its end.
 		$store         = new \ArrayObject();
+		$clock         = new JumpingClock();
 		$drain         = new SessionDrain(
 			0.05,
 			10.0,
 			5.0,
 			0.02,
 			0.1,
-			sleep: static function ( float $seconds ) use ( $store ): void {
-				usleep( (int) ( $seconds * 1e6 ) );
+			$clock->now( ... ),
+			static function ( float $seconds ) use ( $clock, $store ): void {
+				$clock->pause( $seconds );
 				if ( isset( $store['id'] ) && ! isset( $store['next'] ) ) {
 					// The next attempt entered meanwhile: the job's maintenance is another entry, and
 					// its marker has a renewal of its own, which still holds the site.
@@ -4245,17 +4272,19 @@ final class DatabaseExchangeTest extends TestCase {
 		// runner lock keeps every other attempt out: the marker goes. Before, the attempt said that
 		// another attempt had taken over, and the site stayed in maintenance until the window ended.
 		$store         = new \ArrayObject();
+		$clock         = new JumpingClock();
 		$drain         = new SessionDrain(
 			0.05,
 			10.0,
 			5.0,
 			0.02,
 			0.1,
-			sleep: static function ( float $seconds ) use ( $store ): void {
+			$clock->now( ... ),
+			static function ( float $seconds ) use ( $clock, $store ): void {
 				if ( isset( $store['file'] ) && ! isset( $store['broken'] ) ) {
 					$store['broken'] = file_put_contents( $store['file'], '{' );
 				}
-				usleep( (int) ( $seconds * 1e6 ) );
+				$clock->pause( $seconds );
 			}
 		);
 		$services      = $this->services( $drain );
