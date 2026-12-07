@@ -1136,9 +1136,10 @@ the settings:
   ([ADR 0029](adr/0029-wordpress-free-core.md)); `phpcs.xml.dist` exempts the same
   namespaces from the same sniff and keeps it for `src/WordPress` (§3). The codes are
   ignored one by one, so a native function of another kind is reported.
-- `src/Support/GoQuote.php` is left out of the scan. The scanner reports `mb_chr()` and
-  `mb_ord()` there as functions that need WordPress 7.1, while they are PHP's own, from
-  the mbstring extension that the plugin requires and the Doctor checks.
+- `src/Support/GoQuote.php` and `src/Backup/ExcludePattern.php` are left out of the scan. The
+  scanner reports `mb_chr()` and `mb_ord()` there as functions that need WordPress 7.1, while
+  they are PHP's own, from the mbstring extension that the plugin requires and the Doctor
+  checks. Neither file calls WordPress.
 
 Three calls carry individual annotations. `WordPress\Cron` requests a finite grace period
 to checkpoint the worker and release its lock. `Restore\FileChange` preserves the reviewed
