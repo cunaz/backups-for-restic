@@ -53,7 +53,9 @@
     // same commit again and shows a defect of the measurement. Otherwise they may only rise;
     // ADR 0024's 90 % is the goal. The 73.75 % and 79.20 % of 2026-11-20 were measured on older
     // code, under Infection's file wrapper, on which every durable write of a job document
-    // failed.
+    // failed. In CI the gate runs in two parts, each with half of the source files and these
+    // floors at 0, and a job holds the sum of both parts' counts to these floors as Infection
+    // and bin/mutation-gate.sh hold one run (database-mutation.yml, bin/mutation-verdict.sh).
     "minMsi": 80,
     "minCoveredMsi": 84,
     "mutators": {
