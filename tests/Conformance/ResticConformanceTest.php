@@ -33,8 +33,10 @@ use BackupsForRestic\Format\BlobType;
 use BackupsForRestic\Format\Compression;
 use BackupsForRestic\Format\Id;
 use BackupsForRestic\Format\Index\IndexFile;
+use BackupsForRestic\Format\Pack\PackReader;
 use BackupsForRestic\Format\Pack\PackWriter;
 use BackupsForRestic\Format\Snapshot;
+use BackupsForRestic\Format\ZstdFrame;
 use BackupsForRestic\Secrets\Secret;
 use BackupsForRestic\Support\SystemClock;
 use BackupsForRestic\Tests\Support\CurlHttpClient;
@@ -531,6 +533,60 @@ final class ResticConformanceTest extends TestCase {
 		$this->cleanup[] = $target = TempDir::create( 'restic-restore' );
 		$cli->must( [ 'restore', 'latest', '--host', 'example.com', '--target', $target ] );
 		self::assertSame( TempDir::describe( $site ), TempDir::describe( $target . $site ) );
+	}
+
+	/**
+	 * restic's frames at --compression max (ADR 0019): one frame per object, 128 KiB in every
+	 * block but the last, so that a chunk of 8 MiB takes 64 blocks and the tree of a folder of
+	 * 2,000 files several; RLE blocks for zeros; no declared size below 256 bytes. Each compressed
+	 * blob is bounded by the size its frame declares, and the plugin restores what restic wrote.
+	 */
+	public function test_format_2_repositories_that_restic_compresses_at_its_highest_level_restore_with_zstd(): void {
+		if ( ! Compression::available() ) {
+			self::markTestSkipped( 'Needs the zstd extension.' );
+		}
+		$this->cleanup[] = $site = TempDir::create( 'site-max' );
+		mt_srand( 91 );
+		$words = '';
+		// A thousand words of four to six letters and a space or a line break: more than 4 KiB.
+		for ( $count = 0; $count < 1000; ++$count ) {
+			$words .= [ 'index', 'tree', 'blob', 'pack', 'frame', 'window', 'block' ][ mt_rand( 0, 6 ) ] . ( mt_rand( 0, 7 ) > 0 ? ' ' : "\n" );
+		}
+		file_put_contents( $site . '/repeated.txt', str_repeat( substr( $words, 0, 4096 ), 2304 ) );
+		file_put_contents( $site . '/zeros.bin', str_repeat( "\0", 1048576 ) );
+		mkdir( $site . '/many' );
+		for ( $number = 0; $number < 2000; ++$number ) {
+			file_put_contents( sprintf( '%s/many/file-%04d.txt', $site, $number ), 'file ' . $number . "\n" );
+		}
+		$cli = new ResticCli( $this->server(), 'restic-v2-max', self::PASSWORD );
+		$cli->must( [ 'init' ] );
+		$cli->must( [ 'backup', '--compression', 'max', $site ] );
+
+		$backend    = $this->server()->backend( 'restic-v2-max' );
+		$repository = Repository::open( $backend, $this->master_key( $cli ), new SystemRandom() );
+		$cipher     = $repository->cipher();
+		$blocks     = [];
+		foreach ( $backend->list( ObjectType::Data ) as $name => $size ) {
+			$pack   = $backend->load( ObjectType::Data, $name );
+			$length = PackReader::header_length( substr( $pack, -4 ), $size );
+			foreach ( PackReader::read_header( $cipher, substr( $pack, -4 - $length, $length ), $size ) as $entry ) {
+				if ( $entry->uncompressed_length > 0 ) {
+					$stream = $cipher->open( substr( $pack, $entry->offset, $entry->length ) );
+					$frame  = ZstdFrame::read( $stream, 0, Compression::MAX_DECOMPRESSED_SIZE );
+					self::assertSame( strlen( $stream ), $frame->end, 'One frame per blob.' );
+					self::assertSame( $frame->size ?? $entry->uncompressed_length, $entry->uncompressed_length );
+					self::assertSame( $frame->size ?? $frame->bound, $frame->bound, 'A declared size is the bound.' );
+					$blocks[] = intdiv( $entry->uncompressed_length + 131071, 131072 );
+				}
+			}
+		}
+		self::assertContains( 64, $blocks, 'The chunk of 8 MiB spans 64 blocks.' );
+		self::assertNotEmpty( array_filter( $blocks, static fn ( int $count ): bool => $count > 1 && $count < 64 ), 'A tree spans several blocks.' );
+
+		$snapshots = $repository->snapshots();
+		self::assertCount( 1, $snapshots );
+		$restored = $this->restore( $repository, Id::from_hex( (string) array_key_first( $snapshots ) ) );
+		self::assertSame( TempDir::describe( $site ), StagedTree::describe( $restored, $site, $this->restore_work[ $restored ] ) );
 	}
 
 	/**
