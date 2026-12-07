@@ -25,9 +25,11 @@ use BackupsForRestic\Database\Restore\PluginList;
 use BackupsForRestic\Database\Restore\RoleMap;
 use BackupsForRestic\Database\Restore\SerializedValue;
 use BackupsForRestic\Engine\Forget\Duration;
+use BackupsForRestic\Engine\KeySearch;
 use BackupsForRestic\Engine\Restore\Selection;
 use BackupsForRestic\Engine\Snapshot\Manifest;
 use BackupsForRestic\Engine\Snapshot\Path;
+use BackupsForRestic\Exception\FormatException;
 use BackupsForRestic\Exception\PluginException;
 use BackupsForRestic\Format\BlobType;
 use BackupsForRestic\Format\Config;
@@ -144,6 +146,41 @@ final class Targets {
 				true,
 				static function ( string $input ): void {
 					KeyFile::from_json( $input );
+				}
+			),
+			'key-search'         => static fn (): Target => new Target(
+				[
+					...self::raw( 'keys/*' ),
+					...array_map(
+						static fn ( string $key ): string => str_replace( '"N":32768,', '"N":2097152,', $key ),
+						self::raw( 'keys/*' )
+					),
+					...array_map(
+						static fn ( string $key ): string => str_replace( '"N":32768,', '"N":24,', $key ),
+						self::raw( 'keys/*' )
+					),
+				],
+				true,
+				static function ( string $input ): void {
+					// Also a finding: a key file that escapes the search, one that it skips without
+					// counting it once, and one that it tries but counted or with other parameters.
+					$search = new KeySearch( 1 );
+					try {
+						$read = $search->read( $input );
+					} catch ( PluginException $escaped ) {
+						throw new \LogicException( 'A key file escaped the search: ' . $escaped->getMessage(), 0, $escaped );
+					}
+					if ( null === $read ) {
+						if ( 1 !== $search->beyond + $search->damaged ) {
+							throw new \LogicException( 'The search skipped a key file without counting it once.' );
+						}
+						// A rejection of each kind, so that the fuzzer keeps inputs of both.
+						FormatException::raise( 0 === $search->beyond ? 'Skipped as damaged.' : 'Skipped as beyond what the plugin computes.' );
+					}
+					[ $key, $parameters ] = $read;
+					if ( 0 !== $search->beyond + $search->damaged || [ $key->n, $key->r, $key->p ] !== [ $parameters->n, $parameters->r, $parameters->p ] ) {
+						throw new \LogicException( 'The search tries a key file that it counted, or with other parameters.' );
+					}
 				}
 			),
 			'master-key'         => static fn (): Target => new Target(
