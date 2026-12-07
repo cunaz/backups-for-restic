@@ -334,6 +334,20 @@ final class JobMessagesTest extends TestCase {
 	}
 
 	/**
+	 * A sampled pack whose header does not fit into the memory left is read for its hash alone: its
+	 * label says that the pack matches its name and that its blobs were not verified, and what to
+	 * do, as the label of blobs not opened does.
+	 */
+	#[RunInSeparateProcess]
+	public function test_a_pack_whose_header_a_check_could_not_read_in_the_memory_left_has_a_label_of_its_own(): void {
+		self::text( 'internal' );
+		$label = Messages::check_finding( 'pack_header_memory' );
+		self::assertNotSame( Messages::check_finding( 'some_other_finding' ), $label );
+		self::assertNotSame( Messages::check_finding( 'pack_memory' ), $label );
+		self::assertSame( 'The header of a sampled pack does not fit into the memory that PHP has left, so its blobs were not verified. The pack matches its name, but its blobs may still be damaged. Raise PHP\'s memory limit and check again, or verify it with "restic check --read-data" on another computer.', $label );
+	}
+
+	/**
 	 * The findings of a check that have a label have one of their own, not the one of an unknown
 	 * code, and no two share one.
 	 */
@@ -342,7 +356,7 @@ final class JobMessagesTest extends TestCase {
 		self::text( 'internal' );
 		$unknown = Messages::check_finding( 'some_other_finding' );
 		$labels  = [];
-		foreach ( [ 'index_unreadable', 'pack_in_several_indexes', 'pack_missing', 'pack_size', 'pack_unindexed', 'snapshot_unreadable', 'blob_missing', 'tree_unreadable', 'pack_hash', 'pack_header', 'blob_corrupt', 'compressed_unverified', 'pack_memory' ] as $code ) {
+		foreach ( [ 'index_unreadable', 'pack_in_several_indexes', 'pack_missing', 'pack_size', 'pack_unindexed', 'snapshot_unreadable', 'blob_missing', 'tree_unreadable', 'pack_hash', 'pack_header', 'blob_corrupt', 'compressed_unverified', 'pack_memory', 'pack_header_memory' ] as $code ) {
 			$labels[ $code ] = Messages::check_finding( $code );
 			self::assertNotSame( $unknown, $labels[ $code ], $code );
 		}

@@ -564,6 +564,19 @@ All notable changes are documented here. The format follows
   in a heap with no free slot and no free page left, the count's own small allocations took the
   block kept free first: PHP ended the request with its fatal error. Such a heap was built on
   purpose; no measured history of the reviews reached it.
+- A check no longer reads a pack's header outside its memory budget. The header and its
+  entries take about 330 bytes an entry while they are read, and a pack of many small files
+  that the plugin writes holds tens of thousands of them: with less memory left than they take,
+  PHP ended the request, and after three requests the pack was the warning `pack_unverified`.
+  Now a header that does not fit is not read, the pack is still read for its hash, so that
+  damage is still `pack_hash`, and a sound pack is the warning `pack_header_memory`, which says
+  that its blobs were not verified and what to do. Under 128 MiB a pack of 50,000 small blobs is
+  verified while up to 104 MiB are in use and is the warning above that, where PHP ended the
+  request from 112 MiB.
+- A check compares a pack's header with all of the index's entries for that pack, from both
+  sides, as restic does: a header that listed a blob that the index has in another pack, while
+  the index listed another blob at its place, passed the check, and a blob in two packs was
+  compared in one of them. Such a pack is now the error `pack_header`.
 - An entry whose staged files went away while an undo or its review ran is kept with the reason
   `staging_unavailable` ("Staging is unavailable"). Before, it was kept with
   `destination_changed` ("The site now maps this snapshot path to another live path"), although
@@ -629,17 +642,17 @@ All notable changes are documented here. The format follows
   the part asked for, in any case and form of the RFC, one without the header, and a 200 that holds
   exactly the part are read as before. An answer that names the part asked for and holds other
   bytes is still told when a restore opens its blobs, and by a check also by the pack's hash.
-- A check reads every sampled pack whole once the pack's header is read, whatever memory is
-  left, and so reports damage to the pack's bytes at any memory. It downloads the pack into its
+- A check reads every sampled pack whole, whatever memory is left, and so reports damage to the
+  pack's bytes at any memory. It downloads the pack into its
   private file in pieces of 8 MiB, compares the content with the pack's name from that file, and
   leaves only the blobs that cannot be opened in the memory left unopened: a pack whose name and
   header are right reports them as the warning `pack_memory`, which says how many blobs were not
   verified (they may still be damaged: a blob stored under an ID that is not its content's is
   found only when it is opened), and to raise PHP's memory limit and check again or to verify
-  the pack with restic on another computer. The header of a pack and its entries are still read
-  outside the memory budget, before the pieces: a header that the memory left does not take ends
-  the request with PHP's fatal error, and after three such requests the pack is the warning
-  `pack_unverified`. A pack header that gives a compressed blob another content length than the
+  the pack with restic on another computer. What reading the pack's header takes is counted
+  before it is read: a header that does not fit into the memory left is not read, the pack is
+  read for its hash alone, and a sound pack is the warning `pack_header_memory`, whose blobs were
+  not verified. A pack header that gives a compressed blob another content length than the
   index is the error `pack_header`, as restic reports it; the check compared offset and stored
   length only.
 - What the memory budget lets a restore or a check open is no longer refused for memory once it

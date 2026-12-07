@@ -354,19 +354,25 @@ final class MemoryBudget {
 	 * pages, and let go again, and the asking stops at the first block PHP takes, which the room
 	 * or, with less room, the block kept free has (MARGIN); the strings made before that take no
 	 * new block, the others count as before. A string with memory of its own is never taken to
-	 * fit: PHP's free pages do not hold it.
+	 * fit: PHP's free pages do not hold it. What the caller makes beside the strings in small
+	 * allocations, such as the entries of a pack's header (Check\CheckRun), counts in pages that
+	 * need not be one run: those that the strings leave in their new blocks take them first
+	 * (PageSpace::fill()), and the others count page by page, the blocks that they take beyond
+	 * being, as for other small allocations, what PHP's free pages and the block kept free are
+	 * for. PHP is not asked about them.
 	 *
-	 * @param PackEntry $entry Index or header entry of the blob.
-	 * @param int       $room  What may be taken (measure()).
-	 * @param int       $kept  Whole blocks that PHP holds free since the read began (kept()).
+	 * @param PackEntry $entry  Index or header entry of the blob.
+	 * @param int       $room   What may be taken (measure()).
+	 * @param int       $kept   Whole blocks that PHP holds free since the read began (kept()).
+	 * @param int       $beside Bytes that the caller makes beside the strings in small allocations.
 	 * @return int Bytes.
 	 */
-	public static function blob( PackEntry $entry, int $room = PHP_INT_MAX, int $kept = 0 ): int {
-		$need = self::blob_with( $entry, 0 );
+	public static function blob( PackEntry $entry, int $room = PHP_INT_MAX, int $kept = 0, int $beside = 0 ): int {
+		$need = self::blob_with( $entry, 0, $beside );
 		if ( $need > $room && ( $room >= self::BLOCK || $kept >= self::BLOCK ) ) {
 			$free = self::placed( $entry, memory_get_usage( true ) );
 			if ( $free > 0 ) {
-				$need = self::blob_with( $entry, $free );
+				$need = self::blob_with( $entry, $free, $beside );
 			}
 		}
 		return $need;
@@ -500,13 +506,15 @@ final class MemoryBudget {
 
 	/**
 	 * What opening a blob takes (blob()), with the first strings that go into blocks, in the
-	 * order opening makes them, in pages that PHP has free, and the others in new blocks.
+	 * order opening makes them, in pages that PHP has free, and the others in new blocks, beside
+	 * the caller's small allocations in the pages that they leave and page by page beyond.
 	 *
-	 * @param PackEntry $entry The blob.
-	 * @param int       $free  How many of its strings that go into blocks PHP's free pages take.
+	 * @param PackEntry $entry  The blob.
+	 * @param int       $free   How many of its strings that go into blocks PHP's free pages take.
+	 * @param int       $beside Bytes that the caller makes beside the strings in small allocations.
 	 * @return int Bytes.
 	 */
-	private static function blob_with( PackEntry $entry, int $free ): int {
+	private static function blob_with( PackEntry $entry, int $free, int $beside = 0 ): int {
 		$frame = $entry->length - Cipher::OVERHEAD;
 		$space = new PageSpace();
 		$made  = 0;
@@ -534,7 +542,8 @@ final class MemoryBudget {
 		} elseif ( $made++ >= $free ) {
 			$space->put( self::pages( $frame + 1 ) );
 		}
-		$taken = $space->blocks() * self::BLOCK;
+		$over  = $space->fill( intdiv( $beside + self::BLOCK_PAGE - 1, self::BLOCK_PAGE ) );
+		$taken = $space->blocks() * self::BLOCK + $over * self::BLOCK_PAGE;
 		$need  = $taken + $own + $plain;
 		if ( self::decoded( $entry ) ) {
 			$need = max( $need, $taken + $plain + self::decoder( $entry->uncompressed_length, null, max( 0, $free - $made ), $freed ) );

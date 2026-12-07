@@ -1577,26 +1577,35 @@ final class CheckTest extends TestCase {
 	 * Runs a whole check and looks at one pack: what was found about it and its blobs, how many
 	 * ranges were read from it, and the most memory in use while it was read, above the memory in
 	 * use when its size was asked for. The budget, if any, is given right then, as
-	 * check_with_budget() gives it, and only for that pack.
+	 * check_with_budget() gives it, and only for that pack. With $after_header it has 8 MiB more of
+	 * room while the header is read, and its own room from the pack's third download on, its first
+	 * piece: a string of 8 MiB is held while the budget is made, let go for the header and held
+	 * again for the pieces, so that a header that the check counts before it reads it (since
+	 * 2026-12) is read where the pieces' blobs face the budget's room.
 	 *
-	 * @param (\Closure(): MemoryBudget)|null $budget Budget for the pack.
+	 * @param (\Closure(): MemoryBudget)|null $budget       Budget for the pack.
+	 * @param bool                            $after_header Whether the budget is given once the header is read.
 	 * @return array{list<string>, int, int, list<string>, list<int>, int} Severity:code of the findings about it and its blobs, ranges read, peak, the findings' messages, the lengths of the ranges, and the blobs verified in the whole check.
 	 */
-	private function read_one_pack( string $name, ?\Closure $budget = null, int $piece = CheckRun::READ_PIECE ): array {
+	private function read_one_pack( string $name, ?\Closure $budget = null, int $piece = CheckRun::READ_PIECE, bool $after_header = false ): array {
 		$before  = null;
 		$peak    = null;
 		$ranges  = 0;
 		$lengths = [];
 		$within  = false;
+		$held    = null;
 		$backend = new HookedBackend(
 			$this->backend,
-			static function ( string $method, ?ObjectType $type, string $requested = '', int $offset = 0, ?int $length = null ) use ( $name, $budget, &$repository, &$before, &$peak, &$ranges, &$lengths, &$within ): void {
+			static function ( string $method, ?ObjectType $type, string $requested = '', int $offset = 0, ?int $length = null ) use ( $name, $budget, $after_header, &$repository, &$before, &$peak, &$ranges, &$lengths, &$within, &$held ): void {
 				if ( ObjectType::Data !== $type ) {
 					return;
 				}
 				if ( 'load' === $method && $within ) {
 					++$ranges;
 					$lengths[] = (int) $length;
+					if ( $after_header && 3 === $ranges ) {
+						$held = str_repeat( 'h', 8 * 1048576 );
+					}
 				}
 				if ( 'size' !== $method ) {
 					return;
@@ -1606,7 +1615,9 @@ final class CheckTest extends TestCase {
 					$within = false;
 				}
 				// The other packs are read without a budget, so that what is counted is this pack's.
+				$held = $after_header && $name === $requested ? str_repeat( 'h', 8 * 1048576 ) : null;
 				$repository?->limit_memory( $name === $requested && null !== $budget ? $budget() : null );
+				$held = null;
 				if ( $name === $requested ) {
 					memory_reset_peak_usage();
 					$before = memory_get_usage();
@@ -1966,11 +1977,25 @@ final class CheckTest extends TestCase {
 			);
 		};
 		$repository = null;
+		$loads      = 0;
+		$extra      = null;
+		// The header, which the check counts before it reads it since 2026-12, has 8 MiB more of
+		// room than the pieces: a string of 8 MiB is held while the budget is made, let go for the
+		// header and held again from the first piece on, so that the giving back that cuts the file
+		// is the piece's.
 		$counted    = new HookedBackend(
 			$this->backend,
-			static function ( string $method, ?ObjectType $type ) use ( &$repository, $budget ): void {
-				if ( 'size' === $method && ObjectType::Data === $type ) {
+			static function ( string $method, ?ObjectType $type ) use ( &$repository, &$loads, &$extra, $budget ): void {
+				if ( ObjectType::Data !== $type ) {
+					return;
+				}
+				if ( 'size' === $method ) {
+					$loads = 0;
+					$extra = str_repeat( 'e', 8 * 1048576 );
 					$repository?->limit_memory( $budget() );
+					$extra = null;
+				} elseif ( 'load' === $method && 3 === ++$loads ) {
+					$extra = str_repeat( 'e', 8 * 1048576 );
 				}
 			}
 		);
@@ -2311,11 +2336,329 @@ final class CheckTest extends TestCase {
 		}
 	}
 
-	public function test_a_pack_is_read_whole_with_no_room_left_and_only_its_blobs_are_not_verified(): void {
+	/**
+	 * Stores a pack of data blobs of the given contents with its header, and gives its name and the
+	 * header's entries; no index file lists it. With $framed each blob is stored compressed, as a
+	 * zstd frame of one raw block that declares its size, which needs no extension to write.
+	 *
+	 * @param list<string> $contents Contents of the blobs, up to 128 KiB each.
+	 * @return array{string, list<PackEntry>} Name and the entries of its header.
+	 */
+	private function unindexed_pack( array $contents, bool $framed = false ): array {
+		$cipher  = $this->repository->cipher();
+		$body    = '';
+		$header  = '';
+		$entries = [];
+		foreach ( $contents as $content ) {
+			$id        = Id::of( $content );
+			$sealed    = $cipher->seal( $framed ? "\x28\xb5\x2f\xfd\xa0" . pack( 'V', strlen( $content ) ) . substr( pack( 'V', strlen( $content ) << 3 | 1 ), 0, 3 ) . $content : $content );
+			$header   .= $framed ? chr( 2 ) . pack( 'VV', strlen( $sealed ), strlen( $content ) ) . $id->bytes() : chr( 0 ) . pack( 'V', strlen( $sealed ) ) . $id->bytes();
+			$entries[] = new PackEntry( BlobType::Data, $id, strlen( $body ), strlen( $sealed ), $framed ? strlen( $content ) : 0 );
+			$body     .= $sealed;
+		}
+		$header                                  = $cipher->seal( $header );
+		$body                                   .= $header . pack( 'V', strlen( $header ) );
+		$name                                    = hash( 'sha256', $body );
+		$this->backend->objects['data'][ $name ] = $body;
+		return [ $name, $entries ];
+	}
+
+	/**
+	 * The third review's finding 5: the header of a pack lists a blob that the index has in
+	 * another pack, and the index lists another blob at its place in this one. The numbers of
+	 * entries agree, and the header's entry was compared only with the location that the index
+	 * keeps, in the other pack: the check reported nothing, while a restore of the other blob
+	 * refused it as damage. The header and the index's entries for the pack are compared as sets
+	 * now, from both sides, as restic compares them.
+	 */
+	public function test_a_header_entry_whose_place_the_index_gives_another_blob_is_a_header_error(): void {
+		$listed            = random_bytes( 1000 );
+		[ $first, $kept ]  = $this->unindexed_pack( [ $listed ] );
+		[ $second, $head ] = $this->unindexed_pack( [ $listed ] );
+		$other             = new PackEntry( BlobType::Data, Id::of( random_bytes( 1000 ) ), $head[0]->offset, $head[0]->length );
+		$this->repository->save_unpacked(
+			ObjectType::Index,
+			IndexFile::encode(
+				[
+					$first  => $kept,
+					$second => [ $other ],
+				]
+			)
+		);
+		try {
+			[ $findings, , , $messages ] = $this->read_one_pack( $second );
+			self::assertSame( [ 'error:pack_header' ], $findings );
+			self::assertSame( [ 'The pack header and the index list different blobs.' ], $messages );
+			[ $findings ] = $this->read_one_pack( $first );
+			self::assertSame( [], $findings, 'The first pack is as its index entries say.' );
+		} finally {
+			unset( $this->backend->objects['data'][ $first ], $this->backend->objects['data'][ $second ] );
+		}
+	}
+
+	/**
+	 * A blob that the index lists in two packs is compared with the header of each: the index
+	 * keeps one location of a blob (ADR 0031), and the header's entry was compared only in the
+	 * pack of that location. Here the index gives the blob another place in the second pack than
+	 * that pack's header gives it.
+	 */
+	public function test_a_blob_in_two_packs_is_compared_with_the_header_of_each(): void {
+		$shared            = random_bytes( 2000 );
+		[ $first, $kept ]  = $this->unindexed_pack( [ $shared ] );
+		[ $second, $head ] = $this->unindexed_pack( [ random_bytes( 1000 ), $shared ] );
+		$moved             = new PackEntry( BlobType::Data, $head[1]->id, $head[1]->offset - 1, $head[1]->length );
+		$this->repository->save_unpacked(
+			ObjectType::Index,
+			IndexFile::encode(
+				[
+					$first  => $kept,
+					$second => [ $head[0], $moved ],
+				]
+			)
+		);
+		try {
+			[ $findings ] = $this->read_one_pack( $second );
+			self::assertSame( [ 'error:pack_header' ], $findings );
+			[ $findings ] = $this->read_one_pack( $first );
+			self::assertSame( [], $findings );
+		} finally {
+			unset( $this->backend->objects['data'][ $first ], $this->backend->objects['data'][ $second ] );
+		}
+	}
+
+	/**
+	 * Index entries for the second pack of two that hold the same blobs, which differ from that
+	 * pack's header in one field: the index lists the first pack first and keeps its locations.
+	 *
+	 * @return iterable<string, array{string}>
+	 */
+	public static function changed_index_entries(): iterable {
+		yield 'none' => [ 'none' ];
+		yield 'the type of a blob' => [ 'type' ];
+		yield 'the stored lengths of two blobs, swapped' => [ 'lengths' ];
+		yield 'the content length of a compressed blob' => [ 'content' ];
+	}
+
+	/**
+	 * Every field of the index's entries for a pack is compared with the pack's header, also for
+	 * blobs whose location that the index keeps is another pack, as restic compares each header
+	 * entry with all of the index's locations of its blob: a blob listed as a tree where the header
+	 * has a data blob, two stored lengths swapped, which keeps the size of the pack, and a content
+	 * length one byte longer are each the error pack_header in the second pack, and the first pack
+	 * stays without a finding. Until 2026-12 the check compared such entries only by their number.
+	 */
+	#[DataProvider( 'changed_index_entries' )]
+	public function test_every_field_of_the_index_entries_for_a_pack_is_compared_with_its_header( string $change ): void {
+		if ( 'content' === $change ) {
+			$this->repository = $this->format_2();
+		}
+		$contents          = [ random_bytes( 1000 ), random_bytes( 3000 ) ];
+		[ $first, $kept ]  = $this->unindexed_pack( $contents, 'content' === $change );
+		[ $second, $head ] = $this->unindexed_pack( $contents, 'content' === $change );
+		$listed            = match ( $change ) {
+			'type'    => [ new PackEntry( BlobType::Tree, $head[0]->id, $head[0]->offset, $head[0]->length ), $head[1] ],
+			'lengths' => [ new PackEntry( BlobType::Data, $head[0]->id, $head[0]->offset, $head[1]->length ), new PackEntry( BlobType::Data, $head[1]->id, $head[1]->offset, $head[0]->length ) ],
+			'content' => [ new PackEntry( BlobType::Data, $head[0]->id, $head[0]->offset, $head[0]->length, $head[0]->uncompressed_length + 1 ), $head[1] ],
+			default   => $head,
+		};
+		$this->repository->save_unpacked(
+			ObjectType::Index,
+			IndexFile::encode(
+				[
+					$first  => $kept,
+					$second => $listed,
+				]
+			)
+		);
+		try {
+			// Only the comparison is asked about: without zstd the compressed blobs are not opened.
+			[ $findings, , , $messages ] = $this->read_one_pack( $second );
+			$header                      = array_values( array_filter( array_map( null, $findings, $messages ), static fn ( array $finding ): bool => 'error:pack_header' === $finding[0] ) );
+			self::assertSame( 'none' === $change ? [] : [ [ 'error:pack_header', 'The pack header and the index list different blobs.' ] ], $header );
+			self::assertNotContains( 'error:pack_size', $findings, 'The pack has the size that the index gives it.' );
+			[ $findings ] = $this->read_one_pack( $first );
+			self::assertSame( [], array_values( array_filter( $findings, static fn ( string $finding ): bool => str_starts_with( $finding, 'error:' ) ) ), 'The first pack is as its index entries say.' );
+		} finally {
+			unset( $this->backend->objects['data'][ $first ], $this->backend->objects['data'][ $second ] );
+		}
+	}
+
+	/**
+	 * What must stay without a finding where restic finds none: a blob in two packs whose index
+	 * entries are right, and a pack that two index files list alike, of which the check warns that
+	 * several index files list it (pack_in_several_indexes) and compares the header with the first.
+	 */
+	public function test_a_blob_in_two_packs_and_a_pack_in_two_index_files_are_no_header_error(): void {
+		$shared            = random_bytes( 2000 );
+		[ $first, $kept ]  = $this->unindexed_pack( [ $shared ] );
+		[ $second, $head ] = $this->unindexed_pack( [ random_bytes( 1000 ), $shared ] );
+		$listing           = [
+			$first  => $kept,
+			$second => $head,
+		];
+		$this->repository->save_unpacked( ObjectType::Index, IndexFile::encode( $listing ) );
+		$this->repository->save_unpacked( ObjectType::Index, IndexFile::encode( [ $second => array_reverse( $head ) ] ) );
+		try {
+			[ $findings, , , , , $verified ] = $this->read_one_pack( $second );
+			self::assertSame( [ 'warning:pack_in_several_indexes' ], $findings );
+			[ $findings ] = $this->read_one_pack( $first );
+			self::assertSame( [], $findings );
+			self::assertGreaterThanOrEqual( 3, $verified );
+		} finally {
+			unset( $this->backend->objects['data'][ $first ], $this->backend->objects['data'][ $second ] );
+		}
+	}
+
+	/**
+	 * A check begun before the digests of the packs' entries (2026-12) resumes with a checkpoint
+	 * that has none: it compares the number of a pack's entries as before, and reports nothing
+	 * about a sound pack.
+	 */
+	public function test_a_checkpoint_without_digests_compares_the_number_of_entries(): void {
+		$work = $this->work_dir();
+		$run  = CheckRun::start( $this->repository, $work, $this->identity, new SystemClock(), new SystemRandom(), 100 );
+		while ( 'read' !== $run->progress()['phase'] ) {
+			self::assertFalse( $run->advance( 0.0 ) );
+		}
+		$state = json_decode( (string) file_get_contents( $work . '/state.json' ), true, flags: JSON_THROW_ON_ERROR );
+		self::assertIsArray( $state );
+		foreach ( $state['packs'] as $pack => $values ) {
+			self::assertCount( 3, $values, 'Size, number and digest of the entries.' );
+			$state['packs'][ $pack ] = array_slice( $values, 0, 2 );
+		}
+		file_put_contents( $work . '/state.json', json_encode( $state, JSON_THROW_ON_ERROR ) );
+		$run = CheckRun::resume( $this->repository, $work, $this->identity, new SystemClock() );
+		while ( ! $run->advance( INF ) ) {
+			continue;
+		}
+		self::assertSame( [], $run->result()['findings'] );
+		self::assertGreaterThan( 0, $run->result()['stats']['blobs_verified'] ?? 0 );
+	}
+
+	/**
+	 * A sound pack whose header does not fit into the memory left is not read for its header: its
+	 * pieces are downloaded and hashed as for a header that cannot be read, and the pack is the
+	 * warning pack_header_memory, which says that it matches its name and that its blobs were not
+	 * verified. Until 2026-12 the header and its entries were read outside the budget, and with
+	 * less left than they take PHP ended the request (the third review's finding 3). With memory
+	 * enough the same pack is verified.
+	 */
+	public function test_a_sound_pack_whose_header_does_not_fit_is_hashed_and_the_warning_pack_header_memory(): void {
+		$name = $this->add_pack( array_fill( 0, 3000, 100 ) );
+		try {
+			// 1 MiB of room: less than a block, where PHP is not asked about its free pages and each
+			// string of the header's opening counts a block.
+			[ $findings, $ranges, , $messages, , $verified ] = $this->read_one_pack( $name, static fn (): MemoryBudget => self::leaving( 1048576 ) );
+			self::assertSame( [ 'warning:pack_header_memory' ], $findings );
+			self::assertStringStartsWith( 'The header of the pack does not fit into the memory that PHP has left and was not read', $messages[0] );
+			self::assertStringContainsString( 'the pack matches its name', $messages[0] );
+			self::assertSame( 2, $ranges, 'The length of the header, and the pack in one piece; the header itself is not downloaded.' );
+			[ $findings, $ranges, , , , $all ] = $this->read_one_pack( $name, static fn (): MemoryBudget => self::leaving( 64 * 1048576 ) );
+			self::assertSame( [], $findings );
+			self::assertSame( 4, $ranges, 'The length of the header, the header, its blobs in one piece and the rest after them in another.' );
+			self::assertSame( $verified + 3000, $all, 'With memory enough its 3,000 blobs are verified.' );
+		} finally {
+			unset( $this->backend->objects['data'][ $name ] );
+		}
+	}
+
+	/**
+	 * What reading a header takes is counted from the length that the pack's last four bytes claim,
+	 * before the header is downloaded: an entry for every 37 bytes that so many bytes can hold, 352
+	 * bytes each (CheckRun::ENTRY_MEMORY), beside the opening of that many stored bytes. A claim of
+	 * 7.5 MiB, room for 212,548 entries, is not downloaded with less room than its entries take, also
+	 * where the opening and half of the entries would plainly fit, and is downloaded with room for
+	 * four strings of its length and the entries. Either way the pack is damage.
+	 */
+	public function test_what_a_header_takes_is_counted_from_the_length_that_the_pack_claims(): void {
+		// Not the length of a piece, in which a pack whose header is not read is read.
+		$claim   = 7864320;
+		$entries = intdiv( $claim - 32, 37 ) * 352;
+		$name    = $this->add_pack( array_fill( 0, 140, 65536 ) );
+		$packed  = $this->backend->objects['data'][ $name ];
+		// The last four bytes claim the header; the pack keeps its size, which holds the claim.
+		$this->backend->objects['data'][ $name ] = substr( $packed, 0, -4 ) . pack( 'V', $claim );
+		try {
+			// Less than the entries alone take: no asking of PHP lets the header fit.
+			[ $findings, , , , $lengths ] = $this->read_one_pack( $name, static fn (): MemoryBudget => self::leaving( $entries - 1048576 ) );
+			self::assertSame( [ 'error:pack_hash' ], $findings );
+			self::assertNotContains( $claim, $lengths, 'The header that the pack claims was not downloaded.' );
+			[ $findings, , , , $lengths ] = $this->read_one_pack( $name, static fn (): MemoryBudget => self::leaving( 4 * ( $claim + MemoryBudget::BLOCK ) + $entries ) );
+			self::assertSame( [ 'error:pack_hash' ], $findings );
+			self::assertContains( $claim, $lengths, 'The header that the pack claims was downloaded.' );
+		} finally {
+			unset( $this->backend->objects['data'][ $name ] );
+		}
+	}
+
+	/**
+	 * A header that fits only once PHP has given back what it keeps is read, as a piece's blobs
+	 * are: here what PHP gives back is a string of 16 MiB, let go when the budget asks, and the
+	 * room left then is what the opening of the header counts at most, four blocks, its 3,000
+	 * entries and 4 MiB, more than a block that PHP may take before the header is counted. Before
+	 * PHP gives back, the room is less than the entries alone take.
+	 */
+	public function test_a_header_that_fits_once_php_has_given_back_is_read(): void {
+		$name = $this->add_pack( array_fill( 0, 3000, 100 ) );
+		$room = 4 * MemoryBudget::BLOCK + 3000 * 352 + 4 * 1048576;
+		$held = [];
+		try {
+			[ $findings ] = $this->read_one_pack(
+				$name,
+				static function () use ( $room, &$held ): MemoryBudget {
+					gc_mem_caches();
+					$reserved = memory_get_usage( true );
+					$held[]   = str_repeat( 'h', 16 * 1048576 );
+					return new MemoryBudget(
+						$reserved + $room + MemoryBudget::MARGIN,
+						static function () use ( &$held ): void {
+							$held = [];
+						}
+					);
+				}
+			);
+			self::assertSame( [], $findings, 'The header and the blobs were read once PHP gave back.' );
+			self::assertSame( [], $held, 'PHP was asked to give back.' );
+		} finally {
+			unset( $this->backend->objects['data'][ $name ] );
+		}
+	}
+
+	/**
+	 * The length of a header comes from the last four bytes of the pack, before anything is
+	 * authenticated. A pack whose last four bytes claim a large header is read for its hash
+	 * whether that header fits or not, and is damage (pack_hash), never the warning.
+	 */
+	public function test_a_pack_whose_last_bytes_claim_a_large_header_is_damage_whether_or_not_the_header_fits(): void {
+		$name   = $this->add_pack( array_fill( 0, 30, 65536 ) );
+		$packed = $this->backend->objects['data'][ $name ];
+		// The last four bytes claim a header of 1 MiB; the pack keeps its size.
+		$this->backend->objects['data'][ $name ] = substr( $packed, 0, -4 ) . pack( 'V', 1048576 );
+		try {
+			foreach ( [ MemoryBudget::BLOCK, 64 * 1048576 ] as $room ) {
+				[ $findings ] = $this->read_one_pack( $name, static fn (): MemoryBudget => self::leaving( $room ) );
+				self::assertSame( [ 'error:pack_hash' ], $findings, 'Room for ' . $room . ' bytes.' );
+			}
+		} finally {
+			unset( $this->backend->objects['data'][ $name ] );
+		}
+	}
+
+	/**
+	 * With no room left a pack is still read whole for its hash. Since 2026-12 its header is not
+	 * read either, as what reading it takes is counted first: the pack is the warning
+	 * pack_header_memory, read in the requests of a pack whose header cannot be read; once the
+	 * header is read, its blob alone is not opened (pack_memory).
+	 */
+	public function test_a_pack_is_read_whole_with_no_room_left_and_neither_its_header_nor_its_blobs_are_opened(): void {
 		$name = $this->add_pack( [ 65536 ] );
 		try {
-			// A limit of one byte: the blob cannot be opened, but the pack is read for its hash.
+			// A limit of one byte: neither the header nor the blob fits, but the pack is read for its hash.
 			[ $findings, $ranges, , $messages ] = $this->read_one_pack( $name, static fn (): MemoryBudget => new MemoryBudget( 1 ) );
+			self::assertSame( [ 'warning:pack_header_memory' ], $findings, 'Memory, not damage.' );
+			self::assertStringStartsWith( 'The header of the pack does not fit into the memory that PHP has left', $messages[0] );
+			self::assertSame( 1 + 1, $ranges, 'The length of the header, and the pack in one piece.' );
+			[ $findings, $ranges, , $messages ] = $this->read_one_pack( $name, static fn (): MemoryBudget => self::leaving( 0 ), CheckRun::READ_PIECE, true );
 			self::assertSame( [ 'warning:pack_memory' ], $findings, 'Memory, not damage.' );
 			self::assertStringStartsWith( 'The only blob of the pack could not be opened', $messages[0] );
 			self::assertSame( 2 + 2, $ranges, 'The length of the header, the header, the blob, and the rest.' );
@@ -2567,7 +2910,9 @@ final class CheckTest extends TestCase {
 			);
 		};
 		try {
-			[ $findings, $ranges, , $messages ] = $this->read_one_pack( $name, $budget );
+			// Given once the header is read: with less than a block of room the header, counted as a
+			// blob of its length is since 2026-12, would not be read either.
+			[ $findings, $ranges, , $messages ] = $this->read_one_pack( $name, $budget, CheckRun::READ_PIECE, true );
 			self::assertSame( [ 'warning:pack_memory' ], $findings );
 			self::assertStringStartsWith( '20 of the 20 blobs of the pack could not be opened', $messages[0] );
 			self::assertSame( 2 + 1 + 1, $ranges, 'The length of the header, the header, the blobs in one piece, and the rest.' );
