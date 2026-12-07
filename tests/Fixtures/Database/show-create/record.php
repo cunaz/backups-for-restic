@@ -3,9 +3,10 @@
  * Records what a database server's SHOW CREATE TABLE and SHOW CREATE VIEW write, byte for byte,
  * under the settings that the dump's Catalog::show_create() sets (sql_quote_show_create = 1,
  * sql_mode = 'NO_AUTO_VALUE_ON_ZERO', utf8mb4), for the cases of issue #88: line breaks and tabs
- * inside strings, names and comments, a definer that holds a space or a backtick. Each answer goes
- * to <directory>/<case>.sql, the server's version to <directory>/VERSION; a case that the server
- * refuses goes to <directory>/<case>.refused with the server's error.
+ * inside strings, names and comments, a definer that holds a space or a backtick or is a role, and
+ * an option that MySQL writes before ENGINE=. Each answer goes to <directory>/<case>.sql, the
+ * server's version to <directory>/VERSION; a case that the server refuses goes to
+ * <directory>/<case>.refused with the server's error.
  *
  * The answers in this directory were recorded on MySQL 8.0.46 and 8.4.11 and MariaDB 10.6.28,
  * 10.11.20 and 11.4.13, each a fresh server with its default settings. The account needs
@@ -74,8 +75,13 @@ $cases = [
 	'introducers'        => [ 'TABLE', 't_intro', [ "CREATE TABLE t_intro (id INT NOT NULL PRIMARY KEY, c VARCHAR(64) CHARACTER SET latin1, b VARBINARY(64), g VARBINARY(128) AS (CONCAT(b, _binary'$text')) VIRTUAL, CONSTRAINT i_chk CHECK (c <> _latin1'$text\xe9')) ENGINE=InnoDB" ] ],
 	'view-introducers'   => [ 'VIEW', 'v_intro', [ "CREATE VIEW v_intro AS SELECT _binary'$text' AS b, _latin1'$text\xe9' AS l, X'0A0D09' AS h, 'é\n' AS u" ] ],
 ];
-if ( ! $mariadb ) {
+if ( $mariadb ) {
+	// A role as the definer, which MariaDB writes without a host.
+	$cases['view-definer-role'] = [ 'VIEW', 'v_role', [ "CREATE ROLE IF NOT EXISTS 'app role'", "CREATE DEFINER='app role' SQL SECURITY DEFINER VIEW v_role AS SELECT 1 AS one" ] ];
+} else {
 	$cases['view-hint'] = [ 'VIEW', 'v_hint', [ 'CREATE VIEW v_hint AS SELECT /*+ NO_INDEX_MERGE(t_default) */ id FROM t_default' ] ];
+	// MySQL writes AUTOEXTEND_SIZE in an executable comment before ENGINE=.
+	$cases['options-compression'] = [ 'TABLE', 't_compression', [ "CREATE TABLE t_compression (id INT NOT NULL PRIMARY KEY) ENGINE=InnoDB COMPRESSION='zlib' ENCRYPTION='N' AUTOEXTEND_SIZE=4M" ] ];
 }
 
 @mkdir( $out, 0777, true );
@@ -100,3 +106,6 @@ foreach ( $cases as $case => [ $type, $object, $statements ] ) {
 }
 run( $db, "DROP DATABASE `$name`" );
 run( $db, "DROP USER IF EXISTS 'app user'@'local host', 'a`b'@'localhost'" );
+if ( $mariadb ) {
+	run( $db, "DROP ROLE IF EXISTS 'app role'" );
+}

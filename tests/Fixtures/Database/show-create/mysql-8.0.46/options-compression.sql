@@ -1,0 +1,4 @@
+CREATE TABLE `t_compression` (
+  `id` int NOT NULL,
+  PRIMARY KEY (`id`)
+) /*!80023 AUTOEXTEND_SIZE=4194304 */ ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMPRESSION='zlib'

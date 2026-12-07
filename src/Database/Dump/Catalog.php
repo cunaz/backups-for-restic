@@ -119,10 +119,10 @@ final class Catalog {
 			$bound += $column->computed() ? $mosts[ $column->name ] ?? 0 : 0;
 		}
 		$raw = $create[0]['Create Table'];
-		// The table options follow the line that closes the column list; no literal can start a
-		// line, and the table comment comes after AUTO_INCREMENT, which changes with every insert.
-		$engine     = 1 === preg_match( '/^\) ENGINE=([A-Za-z0-9_]+)/m', $raw, $match ) ? $match[1] : '';
-		$definition = (string) preg_replace( '/^(\)[^\'\n]*?) AUTO_INCREMENT=[0-9]+/m', '$1', $raw );
+		// The table options follow the parenthesis that closes the definitions, which a name, a
+		// string or a comment before it can hold as well; the counter changes with every insert.
+		$engine     = SqlScanner::engine( $raw );
+		$definition = SqlScanner::without_counter( $raw );
 		$parts      = [ $definition, (string) $key ];
 		foreach ( $columns as $field => $kind ) {
 			$parts[] = $field . "\t" . $kind;
@@ -207,10 +207,12 @@ final class Catalog {
 	}
 
 	/**
-	 * The CREATE statement of a view, without DEFINER so that it imports on other servers.
+	 * The CREATE statement of a view, without DEFINER so that it imports on other servers. The
+	 * servers write the definer's account as names in backticks, user@host, or a MariaDB role
+	 * without a host, and a name can hold a space or a backtick written twice.
 	 *
 	 * @param string $name View name.
-	 * @return string One-line CREATE OR REPLACE VIEW statement.
+	 * @return string CREATE OR REPLACE VIEW statement, on one line unless a name holds a line break (SqlFormatter::one_line()).
 	 * @throws DatabaseFailed If the view cannot be read.
 	 */
 	public function view( string $name ): string {
@@ -219,7 +221,7 @@ final class Catalog {
 			DatabaseFailed::raise( 'The view cannot be read.', [ 'view' => $name ] );
 		}
 		$create = SqlFormatter::one_line( $rows[0]['Create View'] );
-		$create = (string) preg_replace( '/\ACREATE\s+(ALGORITHM=\S+\s+)?DEFINER=\S+\s+/i', 'CREATE $1', $create );
+		$create = (string) preg_replace( '/\ACREATE (ALGORITHM=[A-Z]+ )?DEFINER=`(?:[^`]|``)*`(?:@`(?:[^`]|``)*`)? /', 'CREATE $1', $create );
 		return (string) preg_replace( '/\ACREATE\s+/i', 'CREATE OR REPLACE ', $create, 1 );
 	}
 
