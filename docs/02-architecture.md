@@ -694,7 +694,13 @@ passes the table's CREATE through the importer's parser and names a table that t
 refuses in its warnings, with the parser's reason. Besides such a default, the parser refuses
 partitions, MySQL's attributes of a secondary engine, and MariaDB's system versioning and
 options of an engine that the server's plugins provide. Such a table is restored with a
-database client (docs/06). `DumpRestoreListsTest` holds the dump's and the importer's lists
+database client (docs/06). The dump holds the site's base tables and views, not its triggers,
+routines and events ([ADR 0021](adr/0021-database-streaming.md)) or MariaDB's sequences. A
+default that takes a sequence's next value names the sequence with the site's database, and
+the backup does not hold the sequence itself: where the warning says that a database client
+imports the table, that holds once a sequence of that name exists, and docs/06 says how to
+create it before the import and restart it beyond the column's highest value.
+`DumpRestoreListsTest` holds the dump's and the importer's lists
 against each other and against what the five servers wrote
 ([ADR 0035](adr/0035-transactional-shadow-import.md), "What the five servers write").
 

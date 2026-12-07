@@ -534,7 +534,9 @@ All notable changes are documented here. The format follows
   MySQL's attributes of a secondary engine, or with MariaDB's system versioning or options of an
   engine that the server's plugins provide), is named in the backup's warnings, so that it can
   be changed on the site, or restored with a database client as the recovery guide describes
-  (docs/06). The dump writes MySQL 8's geometry collections as binary, as it writes the other
+  (docs/06). The backup does not hold a sequence: for a default that takes its next value, the
+  guide says how to create it before such an import and restart it beyond the column's highest
+  value. The dump writes MySQL 8's geometry collections as binary, as it writes the other
   geometries; a dump of an earlier version holds the same bytes. If a database restore was
   reviewed before this update and a table of the site has the option `CHECKSUM` or
   `DELAY_KEY_WRITE`, applying it stops before anything is changed, and its log says that a
