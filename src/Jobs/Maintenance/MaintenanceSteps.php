@@ -209,7 +209,10 @@ final class MaintenanceSteps implements StepProvider {
 
 		$job->progress = $run->progress();
 		$result        = $run->result();
-		$job->result   = array_merge(
+		// The blobs that memory kept from being opened, as far as the check knows them now: not a
+		// number of an earlier request where they are no longer known.
+		unset( $job->result['blobs_unverified_memory'] );
+		$job->result = array_merge(
 			$job->result,
 			[
 				'errors'   => $result['errors'],
@@ -221,17 +224,46 @@ final class MaintenanceSteps implements StepProvider {
 		if ( $done ) {
 			// Kept with the job: recording then needs neither the checkpoint nor the server, and
 			// so also works in the last tick before the plugin is switched off.
-			$job->data['check_details'] = $this->details( $result );
-			$log->write(
-				$result['errors'] > 0 ? 'error' : 'info',
-				$result['errors'] > 0 ? 'The check found damage.' : 'The check found no errors.',
-				[
-					'errors'   => $result['errors'],
-					'warnings' => $result['warnings'],
-				]
-			);
+			$job->data['check_details']    = $this->details( $result );
+			[ $level, $message, $context ] = self::outcome( $result );
+			$log->write( $level, $message, $context );
 		}
 		return $done;
+	}
+
+	/**
+	 * The log line of a finished check. A check that memory kept from verifying packs it sampled
+	 * says so apart from its other warnings, with how many and what to do (ADR 0022): it did not
+	 * find those packs sound, it could not look. A check that verified all it sampled reads as
+	 * before.
+	 *
+	 * @param array<string, mixed> $result Result of the check.
+	 * @phpstan-param array{errors: int, warnings: int, stats: array<string, int>, ...} $result
+	 * @return array{string, string, array<string, int>} Level, message and context.
+	 */
+	private static function outcome( array $result ): array {
+		$context = [
+			'errors'   => $result['errors'],
+			'warnings' => $result['warnings'],
+		];
+		$packs   = $result['stats']['packs_unverified_memory'] ?? 0;
+		if ( 0 === $packs ) {
+			return $result['errors'] > 0 ? [ 'error', 'The check found damage.', $context ] : [ 'info', 'The check found no errors.', $context ];
+		}
+		$blobs    = $result['stats']['blobs_unverified_memory'] ?? null;
+		$context += [ 'packs_unverified_memory' => $packs ] + ( null === $blobs ? [] : [ 'blobs_unverified_memory' => $blobs ] );
+		$in       = 1 === $packs ? 'it' : 'them';
+		if ( $result['errors'] > 0 ) {
+			return [ 'error', sprintf( 'The check found damage. The memory that PHP had left also kept it from verifying %d of the packs it downloaded.', $packs ), $context ];
+		}
+		$opened = null === $blobs
+			? sprintf( 'the blobs in %s were not opened', $in )
+			: sprintf( '%1$d %2$s in %3$s %4$s not opened', $blobs, 1 === $blobs ? 'blob' : 'blobs', $in, 1 === $blobs ? 'was' : 'were' );
+		return [
+			'warning',
+			sprintf( 'The check found no errors, but the memory that PHP had left kept it from verifying %1$d of the packs it downloaded: %2$s and may still be damaged. Raise PHP\'s memory limit and run the check again, or verify the repository with restic check --read-data on another computer.', $packs, $opened ),
+			$context,
+		];
 	}
 
 	/**

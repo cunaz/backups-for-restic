@@ -139,6 +139,167 @@ final class MaintenanceStepsTest extends TestCase {
 		self::assertCount( $found, (array) ( $last['findings'] ?? [] ) );
 	}
 
+	/**
+	 * What the log says of a finished check, and what its job's result holds of the packs that
+	 * memory kept from being verified (ADR 0022).
+	 *
+	 * @return iterable<string, array{array<string, int>, array<string, int>, string, string, array<string, int>, array<string, int>}>
+	 */
+	public static function check_outcomes(): iterable {
+		$ways = ' Raise PHP\'s memory limit and run the check again, or verify the repository with restic check --read-data on another computer.';
+		$none = [
+			'packs_unverified_memory' => 0,
+			'blobs_unverified_memory' => 0,
+		];
+		yield 'all it sampled verified' => [
+			[],
+			[],
+			'info',
+			'The check found no errors.',
+			[
+				'errors'   => 0,
+				'warnings' => 0,
+			],
+			$none,
+		];
+		yield 'damage' => [
+			[ 'error:pack_hash' => 1 ],
+			[],
+			'error',
+			'The check found damage.',
+			[
+				'errors'   => 1,
+				'warnings' => 0,
+			],
+			$none,
+		];
+		yield 'two packs not verified' => [
+			[
+				'warning:pack_memory'        => 1,
+				'warning:pack_header_memory' => 1,
+				'warning:pack_unindexed'     => 1,
+			],
+			[
+				'blobs_unverified_memory'    => 3002,
+				'packs_blobs_counted_memory' => 2,
+			],
+			'warning',
+			'The check found no errors, but the memory that PHP had left kept it from verifying 2 of the packs it downloaded: 3002 blobs in them were not opened and may still be damaged.' . $ways,
+			[
+				'errors'                  => 0,
+				'warnings'                => 3,
+				'packs_unverified_memory' => 2,
+				'blobs_unverified_memory' => 3002,
+			],
+			[
+				'packs_unverified_memory' => 2,
+				'blobs_unverified_memory' => 3002,
+			],
+		];
+		yield 'one blob not opened' => [
+			[ 'warning:pack_memory' => 1 ],
+			[
+				'blobs_unverified_memory'    => 1,
+				'packs_blobs_counted_memory' => 1,
+			],
+			'warning',
+			'The check found no errors, but the memory that PHP had left kept it from verifying 1 of the packs it downloaded: 1 blob in it was not opened and may still be damaged.' . $ways,
+			[
+				'errors'                  => 0,
+				'warnings'                => 1,
+				'packs_unverified_memory' => 1,
+				'blobs_unverified_memory' => 1,
+			],
+			[
+				'packs_unverified_memory' => 1,
+				'blobs_unverified_memory' => 1,
+			],
+		];
+		yield 'blobs not known' => [
+			[ 'warning:pack_header_memory' => 1 ],
+			[],
+			'warning',
+			'The check found no errors, but the memory that PHP had left kept it from verifying 1 of the packs it downloaded: the blobs in it were not opened and may still be damaged.' . $ways,
+			[
+				'errors'                  => 0,
+				'warnings'                => 1,
+				'packs_unverified_memory' => 1,
+			],
+			[ 'packs_unverified_memory' => 1 ],
+		];
+		yield 'damage and packs not verified' => [
+			[
+				'error:pack_hash'     => 1,
+				'warning:pack_memory' => 2,
+			],
+			[
+				'blobs_unverified_memory'    => 5,
+				'packs_blobs_counted_memory' => 2,
+			],
+			'error',
+			'The check found damage. The memory that PHP had left also kept it from verifying 2 of the packs it downloaded.',
+			[
+				'errors'                  => 1,
+				'warnings'                => 2,
+				'packs_unverified_memory' => 2,
+				'blobs_unverified_memory' => 5,
+			],
+			[
+				'packs_unverified_memory' => 2,
+				'blobs_unverified_memory' => 5,
+			],
+		];
+	}
+
+	/**
+	 * A check that memory kept from verifying packs it sampled says so in the log apart from its
+	 * other warnings, how many and what to do, and its job's result counts them; one that
+	 * verified all it sampled reads as before. The outcome is given to a finished check's
+	 * checkpoint as the check counts it, after a first request that knew of nothing unverified:
+	 * blobs that are not known any more are not taken from there.
+	 *
+	 * @param array<string, int> $counts     Counts of the findings.
+	 * @param array<string, int> $stats      Statistics that the check counts.
+	 * @param string             $level      Level of the log line.
+	 * @param string             $message    The log line.
+	 * @param array<string, int> $context    Its details.
+	 * @param array<string, int> $unverified What the job's result holds of the packs and blobs not verified.
+	 */
+	#[DataProvider( 'check_outcomes' )]
+	public function test_the_log_says_what_memory_kept_the_check_from_verifying( array $counts, array $stats, string $level, string $message, array $context, array $unverified ): void {
+		( new EncryptedOptionStore( $this->options, new Secret( 'salts' ), new SystemRandom() ) )->set( SecretName::RepositoryPassword, new Secret( self::PASSWORD ) );
+		Repository::initialize( $this->access()->backend(), self::PASSWORD, new Identity( 'example.com', 'www-data' ), new SystemRandom(), new ScryptParameters( 1024, 8, 1 ) );
+		$job = new Job( '20270115T030000Z-abcdef', JobType::Check, 'manual', 1_800_000_000 );
+		$this->run_step( $job, 'unlocking' );
+		$this->run_step( $job, 'checking' );
+		$entries = $this->jobs->log( $job )->read();
+		self::assertSame( [ 'info', 'The check found no errors.' ], [ $entries[ count( $entries ) - 1 ]['level'] ?? null, $entries[ count( $entries ) - 1 ]['message'] ?? null ] );
+
+		$file  = $this->jobs->directory( $job ) . '/maintenance/state.json';
+		$state = json_decode( (string) file_get_contents( $file ), true, flags: JSON_THROW_ON_ERROR );
+		self::assertIsArray( $state );
+		self::assertSame( 'done', $state['phase'] ?? null );
+		$state['counts'] = $counts;
+		$state['stats']  = $stats + (array) $state['stats'];
+		file_put_contents( $file, json_encode( $state, JSON_THROW_ON_ERROR ) );
+		$this->run_step( $job, 'checking' );
+
+		$entries = $this->jobs->log( $job )->read();
+		$last    = $entries[ count( $entries ) - 1 ];
+		self::assertSame( [ $level, $message, $context ], [ $last['level'] ?? null, $last['message'] ?? null, $last['context'] ?? null ] );
+		self::assertSame(
+			$unverified,
+			array_intersect_key(
+				$job->result,
+				[
+					'packs_unverified_memory' => true,
+					'blobs_unverified_memory' => true,
+				]
+			),
+			'The job\'s result counts the packs, and the blobs where they are known.'
+		);
+	}
+
 	#[RunInSeparateProcess]
 	public function test_resumed_check_redacts_its_report_before_recording_it_in_site_state(): void {
 		$redactor = new Redactor();
