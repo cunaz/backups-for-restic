@@ -652,6 +652,9 @@ final class DatabaseExchangeRequestTest extends TestCase {
 		$restore = $setup['restore'];
 		$apply   = null;
 		$job     = null;
+		// The tick that enters maintenance chains the request that runs the exchange. Before, the
+		// test took chaining as the site had it, and on a site with it off the apply ended unadmitted.
+		self::settings( 'auto' );
 		try {
 			[ $apply ] = self::confirm( '/restores/' . $restore . '/database/apply', '/restores/' . $restore . '/database/plan' );
 			$job       = self::drive( $apply, 1800 );
@@ -661,6 +664,7 @@ final class DatabaseExchangeRequestTest extends TestCase {
 			if ( null === $job ) {
 				self::recover( $apply );
 			}
+			self::settings( self::$chaining );
 		}
 		self::assertSame( 'succeeded', $job['state'], (string) json_encode( $job['error'] ?? null ) );
 		self::assertFileDoesNotExist( TestSite::root() . '/.maintenance' );
@@ -854,6 +858,8 @@ final class DatabaseExchangeRequestTest extends TestCase {
 		$active_before = 'yes' === TestSite::last_line( TestSite::php( 'require_once ABSPATH . "wp-admin/includes/plugin.php"; echo "\n", is_plugin_active( "hello.php" ) ? "yes" : "no";' ) );
 		$undo          = null;
 		$job           = null;
+		// As for the apply: the entry's chained request runs the exchange.
+		self::settings( 'auto' );
 		try {
 			[ $undo ] = self::confirm( '/database-changes/' . $apply . '/undo', '/database-changes/' . $apply . '/undo-plan' );
 			$job      = self::drive( $undo, 1800 );
@@ -875,6 +881,7 @@ final class DatabaseExchangeRequestTest extends TestCase {
 			if ( ! $active_before ) {
 				TestSite::php( 'require_once ABSPATH . "wp-admin/includes/plugin.php"; deactivate_plugins( "hello.php", true );' );
 			}
+			self::settings( self::$chaining );
 		}
 	}
 

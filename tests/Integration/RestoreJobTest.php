@@ -621,10 +621,14 @@ final class RestoreJobTest extends TestCase {
 	 */
 	#[Depends( 'test_a_database_preview_verifies_the_dump_and_removes_its_private_tables' )]
 	public function test_a_review_whose_jobs_cannot_be_listed_answers_as_a_failed_review( string $restore ): void {
-		[ , $settings ] = TestSite::api( 'GET', '/settings' );
-		$chaining       = (string) ( $settings['values']['advanced.loopback_chaining'] ?? 'auto' );
-		$jobs           = TestSite::private_dir() . '/jobs';
-		$moved          = $jobs . '.moved';
+		// The setting is read before the test changes it, or the test does not run. Before, a
+		// reading that failed gave "auto", which the cleanup wrote to a site that may have had "off".
+		[ $status, $settings, $raw ] = TestSite::api( 'GET', '/settings' );
+		self::assertSame( 200, $status, 'The settings could not be read before the test: ' . $raw );
+		$chaining = $settings['values']['advanced.loopback_chaining'] ?? null;
+		self::assertIsString( $chaining, 'The settings name loopback chaining: ' . $raw );
+		$jobs  = TestSite::private_dir() . '/jobs';
+		$moved = $jobs . '.moved';
 		// The review asks only where chaining is on and nothing is known.
 		[ $status, , $raw ] = TestSite::api( 'PUT', '/settings', [ 'values' => [ 'advanced.loopback_chaining' => 'auto' ] ] );
 		self::assertSame( 200, $status, $raw );
@@ -694,11 +698,15 @@ final class RestoreJobTest extends TestCase {
 	#[Depends( 'test_a_backup_for_the_restore' )]
 	public function test_a_schedule_slot_waits_while_a_restore_is_active( string $snapshot ): void {
 		TestSite::idle( 600 );
-		[ , $settings ] = TestSite::api( 'GET', '/settings' );
-		$before         = [
-			'schedule.backup.frequency'  => (string) ( $settings['values']['schedule.backup.frequency'] ?? 'daily' ),
-			'advanced.loopback_chaining' => (string) ( $settings['values']['advanced.loopback_chaining'] ?? 'auto' ),
+		// Both settings are read before the test changes them, or the test does not run. Before, a
+		// reading that failed gave defaults, which the cleanup wrote to a site that had others.
+		[ $status, $settings, $raw ] = TestSite::api( 'GET', '/settings' );
+		self::assertSame( 200, $status, 'The settings could not be read before the test: ' . $raw );
+		$before = [
+			'schedule.backup.frequency'  => $settings['values']['schedule.backup.frequency'] ?? null,
+			'advanced.loopback_chaining' => $settings['values']['advanced.loopback_chaining'] ?? null,
 		];
+		self::assertContainsOnlyString( $before, 'The settings name the schedule and loopback chaining: ' . $raw );
 		// Without chaining a new job schedules no tick event and takes no cron lock: nothing but
 		// a heartbeat advances it, and a heartbeat looks at the schedule before it does.
 		[ $status, , $raw ] = TestSite::api(
