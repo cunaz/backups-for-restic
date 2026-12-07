@@ -166,7 +166,14 @@ final class Cron {
 	 * attempt runs while it waits, so its session holds nothing up; its time limit covers the
 	 * wait (tick()). Once an attempt has begun or the marker is gone, it ends within the next of
 	 * those 50 milliseconds, and its session does not keep that attempt's wait for earlier
-	 * requests going.
+	 * requests going. It does not ask again where the runner tells it to wait: a tick that fails
+	 * in the maintenance before an attempt ends that maintenance before the runner's back-off
+	 * begins (DatabaseChanges::unentered()), so no back-off stands in one, and a wait through a
+	 * back-off of minutes would hold this request's PHP worker for as long. The one path left is a
+	 * host where the runner lock does not hold: a tick held up beyond its lease that fails then
+	 * writes its back-off while the marker of a later entry holds the site, and the request that
+	 * entry admitted ends at once; that maintenance ends with its window, and the job enters again
+	 * after the back-off.
 	 *
 	 * @param Container              $container Services.
 	 * @param float                  $budget    Seconds of the tick.
