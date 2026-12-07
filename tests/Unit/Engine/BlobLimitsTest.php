@@ -137,11 +137,11 @@ final class BlobLimitsTest extends TestCase {
 	}
 
 	/**
-	 * A budget that leaves the given room (MemoryBudget::measure()) beside the memory now reserved,
-	 * whose asks to give back are counted.
+	 * A budget that leaves the given room (MemoryBudget::measure()) beside the memory reserved once
+	 * PHP gave back what it keeps (GiveBacks::reserved()), whose asks to give back are counted.
 	 */
 	private static function budget( GiveBacks $gives, int $room ): MemoryBudget {
-		return $gives->budget( memory_get_usage( true ) + MemoryBudget::MARGIN + $room );
+		return $gives->budget( GiveBacks::reserved() + MemoryBudget::MARGIN + $room );
 	}
 
 	/**

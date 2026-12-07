@@ -56,18 +56,20 @@ final class TreeGuardTest extends TestCase {
 	}
 
 	/**
-	 * A budget that leaves the given room beside the memory now reserved (MemoryBudget::measure()).
+	 * A budget that leaves the given room beside the memory reserved once PHP gave back what it
+	 * keeps (MemoryBudget::measure(), GiveBacks::reserved()).
 	 */
 	private static function budget( GiveBacks $gives, int $room ): MemoryBudget {
-		return $gives->budget( memory_get_usage( true ) + MemoryBudget::MARGIN + $room );
+		return $gives->budget( GiveBacks::reserved() + MemoryBudget::MARGIN + $room );
 	}
 
 	/**
 	 * A tree that was downloaded and opened, and one of whose nodes then does not fit, is refused as
-	 * a folder listing that does not fit, with its ID, before the node is decoded.
+	 * a folder listing that does not fit, with its ID, before the node is decoded. The node takes
+	 * about six times the room, more than PHP can give back of what the reads free.
 	 */
 	public function test_a_tree_whose_node_does_not_fit_is_refused_before_the_node_is_decoded(): void {
-		[ $index, $id, $text ] = $this->tree( [ 100, 100000 ] );
+		[ $index, $id, $text ] = $this->tree( [ 100, 300000 ] );
 		$gives                 = new GiveBacks();
 		$this->repository->limit_memory( self::budget( $gives, 4194304 ) );
 		self::assertSame( $text, $this->repository->load_blob( $index, BlobType::Tree, $id ), 'The text fits.' );
@@ -167,19 +169,19 @@ final class TreeGuardTest extends TestCase {
 
 	/**
 	 * A tree that fits by itself is refused where the caller keeps more free beside it than is
-	 * left, before its first node is decoded.
+	 * left, four times as much, before its first node is decoded.
 	 */
 	public function test_a_tree_is_refused_where_what_the_caller_keeps_free_leaves_no_room(): void {
 		[ $index, $id ] = $this->tree( [ 100 ] );
 		$this->repository->limit_memory( self::budget( new GiveBacks(), 4194304 ) );
 		self::assertCount( 1, $this->repository->load_tree( $index, $id ) );
 		try {
-			$this->repository->load_tree( $index, $id, 8388608 );
+			$this->repository->load_tree( $index, $id, 16777216 );
 			self::fail( 'The tree was decoded beside more than the room left.' );
 		} catch ( IndexTooLarge $refused ) {
 			self::assertSame( 'tree_memory', $refused->context()['code'] ?? null );
 			self::assertSame( $id->hex(), $refused->context()['tree'] ?? null );
-			self::assertGreaterThan( 8388608, $refused->context()['parsing_bytes'] ?? 0 );
+			self::assertGreaterThan( 16777216, $refused->context()['parsing_bytes'] ?? 0 );
 		}
 	}
 

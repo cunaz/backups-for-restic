@@ -219,25 +219,36 @@ final class BackupFolderListingTest extends TestCase {
 	/**
 	 * A listing whose writing does not fit into the memory left is refused with the folder's path,
 	 * what was measured and the moment, once PHP gave back what it keeps, before its entries are
-	 * read; the job ends with a code of its own.
+	 * read; the job ends with a code of its own. The folder claims 16 MiB of entries, so that
+	 * writing its listing needs far more than the room, by more than PHP can give back of what the
+	 * run frees before it measures; and the limit is taken once PHP gave back the blocks that were
+	 * freed before (GiveBacks::reserved()), which is why the strings made and let go here change
+	 * nothing.
 	 */
 	#[DataProvider( 'folders' )]
 	public function test_a_listing_that_does_not_fit_into_the_memory_left_is_refused_with_its_folder( string $folder, string $named ): void {
-		$run    = $this->start();
-		$path   = '' === $folder ? '' : $this->directory . $folder;
-		$frame  = $this->before_listing( $run, $path );
-		$length = (int) $frame['nodes_bytes'] + 12;
-		$gives  = new GiveBacks();
-		$this->repository->limit_memory( $gives->budget( memory_get_usage( true ) + MemoryBudget::MARGIN + 1024 ) );
+		$path  = '' === $folder ? '' : $this->directory . $folder;
+		$frame = $this->before_listing( $this->start(), $path );
+		$bytes = 16 * 1048576;
+		$this->claim_entries( $frame, $bytes );
+		// Blocks that earlier tests of a run freed: PHP keeps them until it is asked to give back.
+		$freed = [];
+		for ( $string = 0; $string < 3000; $string++ ) {
+			$freed[] = str_repeat( 'f', 3000 );
+		}
+		unset( $freed );
+		$gives = new GiveBacks();
+		// Room for the index beside a backup with the smallest packs, not for writing the listing.
+		$this->repository->limit_memory( $gives->budget( GiveBacks::reserved() + MemoryBudget::MARGIN + 36 * 1048576 ) );
 		try {
-			$run->advance( 0 );
+			$this->resume()->advance( 0 );
 			self::fail( 'Writing the listing does not fit.' );
 		} catch ( IndexTooLarge $refused ) {
 			$context = $refused->context();
 			self::assertSame( 'The listing of a folder does not fit beside the memory already in use.', $refused->getMessage() );
 			self::assertSame( [ 'folder', 'memory_limit', 'available', 'tree_bytes', 'moment', 'code' ], array_keys( $context ) );
 			self::assertSame( '/' === $named ? '/' : $this->directory . $named, $context['folder'] );
-			self::assertSame( MemoryBudget::tree_write( $length ), $context['tree_bytes'] );
+			self::assertSame( MemoryBudget::tree_write( $bytes + 12 ), $context['tree_bytes'] );
 			self::assertLessThan( $context['tree_bytes'], $context['available'] );
 			self::assertSame( 'writing', $context['moment'] );
 			self::assertSame( 'backup_folder_memory', JobError::from_throwable( $refused )->code );
@@ -263,7 +274,7 @@ final class BackupFolderListingTest extends TestCase {
 		$this->claim_entries( $frame, 12 * 1048576 );
 		$before = $this->repository->backend()->list( ObjectType::Data );
 		// Room for the index, the packs and the listing of sub, not for writing one of 12 MiB.
-		$this->repository->limit_memory( ( new GiveBacks() )->budget( memory_get_usage( true ) + 40 * 1048576 ) );
+		$this->repository->limit_memory( ( new GiveBacks() )->budget( GiveBacks::reserved() + 40 * 1048576 ) );
 		try {
 			BackupRun::resume( $this->repository, $plan, $this->work, $this->identity, $this->clock, MemoryBudget::SMALLEST_PACK )->advance( INF );
 			self::fail( 'Writing the listing of wide does not fit.' );
@@ -328,7 +339,7 @@ final class BackupFolderListingTest extends TestCase {
 		$run   = $this->start( $first, $this->directory . '/second' );
 		self::assertFalse( $run->advance( 0 ) );
 		// Room for the listings, but not for three packs of 16 MiB beside them.
-		$this->repository->limit_memory( ( new GiveBacks() )->budget( memory_get_usage( true ) + MemoryBudget::MARGIN + 32 * 1048576 ) );
+		$this->repository->limit_memory( ( new GiveBacks() )->budget( GiveBacks::reserved() + MemoryBudget::MARGIN + 32 * 1048576 ) );
 		self::finish( $run );
 		// The first folder below the root: the folders below it have no listing of the parent then.
 		$top = '/' . strstr( ltrim( $this->site, '/' ), '/', true );
