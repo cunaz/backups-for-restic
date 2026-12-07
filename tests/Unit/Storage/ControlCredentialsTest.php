@@ -91,6 +91,12 @@ final class ControlCredentialsTest extends TestCase {
 		self::assertCount( 2, $this->stored() );
 		$controls->forget( self::ADMIN );
 		self::assertTrue( $controls->holds( $another, '2|session-of-an-editor', self::REVIEW ), 'Forgetting a holder leaves the others.' );
+		self::assertStringContainsString( '"credentials":[{', (string) file_get_contents( $this->directory . '/control-credentials.json' ), 'The store stays a list.' );
+		$this->clock->advance( 1 );
+		$last = $controls->issue( '3|third', self::REVIEW );
+		$controls->forget( '2|session-of-an-editor' );
+		self::assertTrue( $controls->holds( $last, '3|third', self::REVIEW ) );
+		self::assertStringContainsString( '"credentials":[{', (string) file_get_contents( $this->directory . '/control-credentials.json' ), 'Also where the first record goes.' );
 	}
 
 	public function test_a_credential_expires_with_its_review(): void {
@@ -110,9 +116,9 @@ final class ControlCredentialsTest extends TestCase {
 		$controls   = $this->controls();
 		$credential = $controls->issue( self::ADMIN, self::REVIEW );
 
-		$this->clock->advance( -60 );
-		self::assertTrue( $controls->holds( $credential, self::ADMIN, self::REVIEW ) );
-		$this->clock->advance( -400 );
+		$this->clock->advance( -300 );
+		self::assertTrue( $controls->holds( $credential, self::ADMIN, self::REVIEW ), 'Five minutes back, the most that the store allows.' );
+		$this->clock->advance( -1 );
 		self::assertFalse( $controls->holds( $credential, self::ADMIN, self::REVIEW ), 'A record that expires further ahead than a lifetime and the tolerance is none of this class.' );
 	}
 
@@ -222,10 +228,88 @@ final class ControlCredentialsTest extends TestCase {
 					self::assertCount( 1, $this->stored() );
 				}
 			}
+			self::assertTrue( $controls->holds( $credential, self::ADMIN, self::REVIEW ), 'A reading of the store, which is replaced at once, needs no lock.' );
 		} finally {
 			rmdir( $lock );
 		}
 		self::assertTrue( $controls->holds( $credential, self::ADMIN, self::REVIEW ) );
+	}
+
+	public function test_the_store_keeps_64_credentials_and_one_at_least(): void {
+		$controls = $this->controls();
+		$issued   = [];
+		for ( $number = 0; $number < 65; $number++ ) {
+			$issued[] = $controls->issue( 'holder-' . $number, self::REVIEW );
+			$this->clock->advance( 1 );
+		}
+		self::assertCount( 64, $this->stored() );
+		self::assertFalse( $controls->holds( $issued[0], 'holder-0', self::REVIEW ) );
+		self::assertTrue( $controls->holds( $issued[1], 'holder-1', self::REVIEW ) );
+
+		TempDir::remove( $this->directory );
+		$this->directory = TempDir::create( 'controls' );
+		$single          = new ControlCredentials( $this->directory, new SystemRandom(), $this->clock, 1 );
+		$first           = $single->issue( 'holder-a', self::REVIEW );
+		$this->clock->advance( 1 );
+		$second = $single->issue( 'holder-b', self::REVIEW );
+		self::assertCount( 1, $this->stored() );
+		self::assertFalse( $single->holds( $first, 'holder-a', self::REVIEW ) );
+		self::assertTrue( $single->holds( $second, 'holder-b', self::REVIEW ) );
+	}
+
+	public function test_the_credential_that_expires_first_gives_way_also_where_it_came_later(): void {
+		$controls = new ControlCredentials( $this->directory, new SystemRandom(), $this->clock, 2 );
+		$early    = $controls->issue( 'holder-a', self::REVIEW );
+		// A clock set back a little between two reviews: the later one expires first.
+		$this->clock->advance( -100 );
+		$sooner = $controls->issue( 'holder-b', self::REVIEW );
+		$this->clock->advance( 100 );
+		$latest = $controls->issue( 'holder-c', self::REVIEW );
+
+		self::assertTrue( $controls->holds( $early, 'holder-a', self::REVIEW ) );
+		self::assertFalse( $controls->holds( $sooner, 'holder-b', self::REVIEW ) );
+		self::assertTrue( $controls->holds( $latest, 'holder-c', self::REVIEW ) );
+	}
+
+	public function test_a_store_larger_than_its_records_can_be_and_records_beyond_the_bound_are_not_read(): void {
+		$controls   = new ControlCredentials( $this->directory, new SystemRandom(), $this->clock, 2 );
+		$credential = $controls->issue( self::ADMIN, self::REVIEW );
+		$file       = $this->directory . '/control-credentials.json';
+		$sound      = (string) file_get_contents( $file );
+		// 1024 bytes and 320 for each record that the bound allows.
+		$largest = 1024 + 320 * 2;
+		file_put_contents( $file, str_pad( $sound, $largest ) );
+		self::assertTrue( $controls->holds( $credential, self::ADMIN, self::REVIEW ), 'A store of the largest size is read.' );
+		file_put_contents( $file, str_pad( $sound, $largest + 1 ) );
+		self::assertFalse( $controls->holds( $credential, self::ADMIN, self::REVIEW ), 'One byte more, and it is not a store of this class.' );
+		$single = new ControlCredentials( $this->directory, new SystemRandom(), $this->clock, 1 );
+		file_put_contents( $file, str_pad( $sound, 1024 + 320 + 1 ) );
+		self::assertFalse( $single->holds( $credential, self::ADMIN, self::REVIEW ), 'The size follows the bound of one record.' );
+		file_put_contents( $file, str_pad( $sound, 1024 + 320 ) );
+		self::assertTrue( $single->holds( $credential, self::ADMIN, self::REVIEW ) );
+
+		$records = [];
+		$tokens  = [];
+		foreach ( [ 'holder-a', 'holder-b', 'holder-c' ] as $number => $holder ) {
+			$tokens[ $holder ] = str_repeat( (string) $number, 64 );
+			$records[]         = [
+				'hash'    => hash( 'sha256', $tokens[ $holder ] ),
+				'holder'  => hash( 'sha256', $holder ),
+				'review'  => hash( 'sha256', self::REVIEW ),
+				'expires' => $this->clock->seconds + 1000 + $number,
+			];
+		}
+		file_put_contents(
+			$file,
+			(string) json_encode(
+				[
+					'version'     => 1,
+					'credentials' => $records,
+				]
+			)
+		);
+		self::assertTrue( $controls->holds( $tokens['holder-b'], 'holder-b', self::REVIEW ) );
+		self::assertFalse( $controls->holds( $tokens['holder-c'], 'holder-c', self::REVIEW ), 'A record beyond the bound is not read.' );
 	}
 
 	private function controls(): ControlCredentials {
