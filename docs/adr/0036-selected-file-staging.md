@@ -497,7 +497,8 @@ Final-head CI remains the merge gate.
   are decoded. A data blob whose header entry claims more than restic's chunks of 8 MiB is
   damage: the restore refuses it before the download (`repository_damaged`), and a check
   reports it as `blob_corrupt` (2026-11-27; it was counted as a blob too large for the
-  memory left).
+  memory left). Since 2026-12 a tree that a check cannot read in the memory left stops it
+  with `tree_memory` instead of `decompression_limit` (ADR 0031).
 
 - A check reads its sampled packs in the same budget, and memory keeps a blob from being
   opened, never a pack from being read (2026-11-27). Since 2026-11-29 the pack goes into the

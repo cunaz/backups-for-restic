@@ -533,6 +533,18 @@ comparison uses the decoded name bytes, including non-UTF-8 names, rather than t
 or Go escapes. An unordered or duplicate name makes the whole tree unreadable; the
 repository check reports it and restore refuses it before using its entries.
 
+A tree is one blob, however many entries its folder has. restic bounds it only by the 32-bit
+length of a pack header entry; the plugin reads a tree of up to 128 MiB as stored and a data
+blob of up to 64 MiB (restic's chunks are at most 8 MiB), and an index entry beyond these is
+refused before the blob is asked for (`blob_too_large`, `Format\Pack\PackReader::max_length()`).
+At about 400 bytes per entry, 128 MiB is the listing of some 300,000 entries; a larger one
+that restic wrote is read with restic. A tree is downloaded and opened within the job's
+memory budget as a data blob is (ADR 0031), and its nodes are then decoded one after the
+other from the text, each only where what decoding it takes fits beside the memory in use
+(`TreeCodec::decode()`, `Repository::tree_guard()`): the text, the nodes made and one node's
+decoded form are held at once, not the decoded document as a whole. A tree that does not fit
+is `tree_memory` (§14), with the tree's ID, before the memory is taken.
+
 ### 5.9 Snapshots and locks
 
 Snapshot: `{"time","parent","tree","paths","hostname","username","uid","gid","excludes","tags","program_version","summary":{…}}`
@@ -631,8 +643,17 @@ Steps of a `backup` job (`Jobs\Backup\BackupSteps`):
    a table whose definition changed, starts over, and the chunks of its earlier parts are
    dropped; a complete source hands its warnings to the run. Directories become tree blobs
    bottom-up, then the snapshot is written with `summary` and tags `backups-for-restic`,
-   `site:<hash>` and `run:<job>`. The lock is refreshed every five minutes and released at
-   the end.
+   `site:<hash>` and `run:<job>`. The run keeps a folder's entries a line each in a file of its
+   directory and writes the folder's listing once its files are saved, in one string that it
+   changes in place. Before it reads the entries, a listing longer than the plugin reads back
+   (128 MiB as sealed, §5.8) is refused with `backup_folder_too_large`, an open pack of listings
+   that the listing would not join is uploaded, and writing the listing must fit into the memory
+   left (`MemoryBudget::tree_write()`: the listing and the three strings of sealing it), or the
+   job ends with `backup_folder_memory`; both name the folder. The folder's listing in the parent
+   snapshot is read only where three packs of the run's size still fit beside its nodes, and let
+   go once the folder is written; a listing that is damaged or does not fit is no listing, and the
+   folder's files are read again with a warning that names the folder. The lock is refreshed every
+   five minutes and released at the end.
 4. **Recording**: last result in `backups_for_restic_state` for the dashboard and Site Health.
 5. **Releasing** and **cleaning up** run on every path to the end: an unfinished run releases
    its lock, the scrypt files and the checkpoint are deleted, old jobs are pruned to
@@ -894,9 +915,9 @@ and import it into a separate database. [Database exchange](adr/0043-atomic-mysq
   `pack_memory`; they are not verified and may still be damaged. The header and the index's
   entries for the pack must be the same set, compared from both sides as restic compares them:
   the same number, and the same digest of the entries, taken while the index is walked. A pack
-  whose reading ends the request three times is the warning `pack_unverified` (ADR 0022). An index file, a snapshot or a tree that cannot be decoded
-  in the memory left stops the check with `decompression_limit`; none of these is reported as
-  damage. Monthly by
+  whose reading ends the request three times is the warning `pack_unverified` (ADR 0022). An index file or a snapshot that cannot be decoded
+  in the memory left stops the check with `decompression_limit`, and a tree that does not fit
+  with `tree_memory` (§5.8); none of these is reported as damage. Monthly by
   default; errors raise a persistent critical notice and are reported in Site Health,
   warnings only appear with the result (ADR 0022). The check counts every finding and keeps
   the details of at most 50; when that list is full, an error takes the place of the newest
@@ -1655,7 +1676,11 @@ translated message and a hint. The codes:
 | `repository_append_only` | the server refused a deletion |
 | `index_too_large` | the repository's index does not fit into PHP's memory limit with room for a backup beside it, or a compressed index file cannot be decoded beside the memory in use ([ADR 0031](adr/0031-compact-index-and-memory-budget.md)) |
 | `restore_blob_memory` | a restore cannot open the next blob of a file in the memory that PHP has left beside the index: its stored bytes, its ciphertext and its plaintext at once while it is decrypted, and for a compressed blob its frame beside twice its decoded size and the decoder's 2 MiB, or the decoder's buffers where they take more (three times the decoded size with ext-zstd 0.15), counted as PHP reserves them at most, with the strings smaller than a block in new blocks of 2 MiB (26.0 MiB for a full chunk stored uncompressed; 22.5 MiB for a full chunk that restic stored compressed in 2.5 MiB; about 4 MiB for a small compressed one, 2 MiB for a small one stored uncompressed), and one block of 2 MiB that a read keeps free beyond that. The group of blobs is downloaded into a private file, never into memory. Refused before the group is downloaded when its first blob does not fit, or after it when the memory left no longer takes what opening a blob takes, or the decoder finds that decoding takes more, as for a frame without a declared size and with a large window ([ADR 0036](adr/0036-selected-file-staging.md)) |
-| `decompression_limit` | a compressed object that would decode to more than 128 MiB, or whose decoding does not fit into the memory PHP has left, such as a tree or a snapshot read beside a large index. No data blob reaches the 128 MiB: one that claims more than restic's chunks of 8 MiB is damage, `repository_damaged` in a restore and `blob_corrupt` in a check. A data blob whose decoding does not fit is `restore_blob_memory` in a restore, and a check leaves it unverified, the warning `pack_memory` ([ADR 0019](adr/0019-repository-format-and-chunker.md)) |
+| `decompression_limit` | a compressed object that would decode to more than 128 MiB, or whose decoding does not fit into the memory PHP has left, such as a snapshot read beside a large index; a tree that does not fit is `tree_memory`. No data blob reaches the 128 MiB: one that claims more than restic's chunks of 8 MiB is damage, `repository_damaged` in a restore and `blob_corrupt` in a check. A data blob whose decoding does not fit is `restore_blob_memory` in a restore, and a check leaves it unverified, the warning `pack_memory` ([ADR 0019](adr/0019-repository-format-and-chunker.md)) |
+| `blob_too_large` | the index names a blob whose stored bytes are longer than the plugin reads for its type, 64 MiB for the data of a file and 128 MiB for the listing of a folder (§5.8), or that claims more content than the plugin decompresses, 128 MiB: refused with the blob's ID before the blob is asked for (T-19 of [docs/03](03-security-and-threat-model.md)). A damaged or foreign repository, or the listing of a folder with some 300,000 entries or more, which restic reads on another computer |
+| `tree_memory` | the listing of a folder in a snapshot, a tree, does not fit into the memory that PHP has left: downloading and opening it, counted as a data blob's (`MemoryBudget::loaded_blob()`), or decoding its next node, counted from the node's text (`TreeCodec::parsing()`), each measured again after PHP gave back what it keeps (§5.8). A restore, check or prune stops with it and its log names the tree; the snapshot browser's answer names it. A backup reads the files of a folder whose listing in the parent snapshot does not fit again instead, with a warning that names the folder (§6) |
+| `backup_folder_too_large` | a backup would write the listing of a folder longer than the plugin reads back, 128 MiB as sealed, some 300,000 entries; refused with the folder's path before its entries are read (§6) |
+| `backup_folder_memory` | writing the listing of a folder does not fit into the memory that PHP has left: the listing and the three strings of sealing it, with Poly1305's pages (`MemoryBudget::tree_write()`), measured again after PHP gave back what it keeps; refused with the folder's path before its entries are read (§6) |
 | `repository_unreachable` | a network error or an unexpected status; retryable |
 | `repository_missing`, `repository_exists` | HTTP 404; a `config` that is already there |
 | `unauthorized` | HTTP 401, or 403 on anything but a deletion or an upload |

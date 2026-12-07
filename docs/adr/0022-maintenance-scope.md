@@ -55,8 +55,9 @@ a state every restic tool understands.
   since the pieces go into the file, that warning is gone. Until 2026-11-27 a pack with a
   blob, or a rest after its blobs, that did not fit became `pack_memory` before it was read,
   so a pack whose header damage made the rest larger could come out as that warning. An index
-  file, a snapshot or a tree that cannot be decoded in the memory left stops the check with
-  `decompression_limit` (2026-11-26). Beside 94 MiB in use, the check before ended with PHP's
+  file or a snapshot that cannot be decoded in the memory left stops the check with
+  `decompression_limit` (2026-11-26); a tree that does not fit stops it with `tree_memory`
+  since 2026-12 (ADR 0031). Beside 94 MiB in use, the check before 2026-11-26 ended with PHP's
   fatal error on a pack of full chunks in format 2. PHP cannot carry a SHA-256 state into the
   next request without `unserialize()`, which the plugin does not use, so one pack is verified
   within one request; a marker written before the read counts requests that end during it, and
