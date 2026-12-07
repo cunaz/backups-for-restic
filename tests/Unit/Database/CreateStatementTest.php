@@ -113,6 +113,91 @@ final class CreateStatementTest extends TestCase {
 		self::assertSame( "CREATE TABLE `shadow` (`id` int) ENGINE=InnoDB MIN_ROWS=10 MAX_ROWS=1000 AVG_ROW_LENGTH=100 PACK_KEYS=1 CHECKSUM=1 DELAY_KEY_WRITE=1 COMMENT='owner';", $myisam->sql );
 	}
 
+	/**
+	 * A default of the clock, of chance or of a function of its arguments is read as MySQL writes
+	 * it, in parentheses, and as MariaDB writes it, as a bare call (tests/Fixtures/Database/show-create),
+	 * and the shadow keeps it as it was written. Before, the restore refused each: MySQL's DEFAULT
+	 * before its parenthesis as a call, MariaDB's functions of the clock and of chance as unknown.
+	 */
+	public function test_a_default_of_the_clock_chance_or_its_arguments_is_read_as_the_servers_write_it(): void {
+		$mysql = CreateStatement::parse( "CREATE TABLE `wp_posts` (`id` int NOT NULL, `b` binary(16) DEFAULT (uuid_to_bin(uuid())), `jk` json DEFAULT (json_object(_utf8mb4'k',1,_utf8mb4'a',json_array(1,_utf8mb4'x',NULL))), `hm` datetime DEFAULT ((now() + interval _utf8mb4'1:30' hour_minute)), `m` int DEFAULT (-(1)), `p` int DEFAULT ((`id` + 1)), PRIMARY KEY (`id`)) ENGINE=InnoDB;", 'wp_posts', 'shadow', 'owner' );
+		self::assertSame( "CREATE TABLE `shadow` (`id` int NOT NULL, `b` binary( 16 ) DEFAULT( uuid_to_bin( uuid( ) ) ), `jk` json DEFAULT( json_object( _utf8mb4'k' , 1 , _utf8mb4'a' , json_array( 1 , _utf8mb4'x' , NULL ) ) ), `hm` datetime DEFAULT( ( now( ) + interval _utf8mb4'1:30' hour_minute ) ), `m` int DEFAULT( - ( 1 ) ), `p` int DEFAULT( ( `id` + 1 ) ), PRIMARY KEY( `id` )) ENGINE=InnoDB  COMMENT='owner';", $mysql->sql );
+		$mariadb = CreateStatement::parse( "CREATE TABLE `wp_posts` (`id` int(11) NOT NULL, `u` uuid DEFAULT uuid(), `f` bigint(20) DEFAULT floor(rand() * 1000), `later` datetime DEFAULT (current_timestamp() + interval '1:30' hour_minute), `b` bit(4) DEFAULT b'101', `ja` longtext DEFAULT json_array() CHECK (json_valid(`ja`)), `ts` timestamp NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(), PRIMARY KEY (`id`)) ENGINE=InnoDB;", 'wp_posts', 'shadow', 'owner' );
+		self::assertSame( "CREATE TABLE `shadow` (`id` int( 11 ) NOT NULL, `u` uuid DEFAULT uuid( ), `f` bigint( 20 ) DEFAULT floor( rand( ) * 1000 ), `later` datetime DEFAULT( current_timestamp( ) + interval'1:30' hour_minute ), `b` bit( 4 ) DEFAULT b'101', `ja` longtext DEFAULT json_array( ) CHECK( json_valid( `ja` ) ), `ts` timestamp NOT NULL DEFAULT current_timestamp( ) ON UPDATE current_timestamp( ), PRIMARY KEY( `id` )) ENGINE=InnoDB  COMMENT='owner';", $mariadb->sql );
+	}
+
+	/**
+	 * What a default may hold is no more than that: a column's default that reads the session's
+	 * account, database, connection or variables, takes a sequence's next value or calls a function
+	 * outside the lists is refused with a code of its own and the table, and its text names the
+	 * column, escaped as the job's log shows names. Before, each was refused with the parser's text
+	 * and no code, which the rehearsal reported as database_restore_format.
+	 *
+	 * @return iterable<string, array{string, string}>
+	 */
+	public static function refused_defaults(): iterable {
+		yield 'MySQL, the account' => [ '`u` varchar(300) COLLATE utf8mb4_unicode_ci DEFAULT (current_user())', '"u"' ];
+		yield 'MySQL, the database' => [ '`d` varchar(64) DEFAULT (database())', '"d"' ];
+		yield 'MySQL, the connection' => [ '`c` bigint DEFAULT (connection_id())', '"c"' ];
+		yield 'MariaDB, the account' => [ '`u` varchar(300) DEFAULT current_user()', '"u"' ];
+		yield 'MariaDB, the role' => [ '`r` varchar(300) DEFAULT current_role()', '"r"' ];
+		yield 'MariaDB, a variable' => [ '`v` varchar(300) DEFAULT @`x`', '"v"' ];
+		yield 'a variable in parentheses' => [ '`v` int DEFAULT (@x)', '"v"' ];
+		yield 'MariaDB, a sequence' => [ '`n` bigint(20) DEFAULT nextval(`site`.`s_next`)', '"n"' ];
+		yield 'MariaDB, a function the restore does not know' => [ '`g` binary(16) DEFAULT sys_guid()', '"g"' ];
+		yield 'MySQL, a function the restore does not know' => [ '`h` char(32) DEFAULT (md5(`id`))', '"h"' ];
+		yield 'a quoted call' => [ '`q` int DEFAULT (`f`(1))', '"q"' ];
+		yield 'the default of another column' => [ '`a` int DEFAULT (DEFAULT(`id`))', '"a"' ];
+		yield 'a name that does not print as itself' => [ '`u' . mb_chr( 0x202E ) . 'x` varchar(300) DEFAULT (user())', '"u\\u202ex"' ];
+	}
+
+	#[DataProvider( 'refused_defaults' )]
+	public function test_a_default_that_the_restore_does_not_read_is_refused_with_the_column_and_a_code_of_its_own( string $column, string $quoted ): void {
+		try {
+			CreateStatement::parse( 'CREATE TABLE `wp_posts` (`id` int NOT NULL, ' . $column . ', PRIMARY KEY (`id`)) ENGINE=InnoDB;', 'wp_posts', 'shadow', 'owner' );
+			self::fail( 'A default that the restore does not read was accepted.' );
+		} catch ( FormatException $refused ) {
+			self::assertSame( 'The default of column ' . $quoted . ' of a table of the dump is an expression that the plugin\'s restore does not read.', $refused->getMessage() );
+			self::assertSame(
+				[
+					'code'  => 'database_restore_default',
+					'table' => 'wp_posts',
+				],
+				$refused->context()
+			);
+			self::assertInstanceOf( FormatException::class, $refused->getPrevious(), 'The refusal keeps what the lexer or the parser refused.' );
+		}
+	}
+
+	/**
+	 * Only the expression of a column's default is refused as a default: what comes after it, the
+	 * update of a column, a generated column, a check and a key keep the parser's refusal, and the
+	 * functions that only a default may call stay refused there.
+	 *
+	 * @return iterable<string, array{string}>
+	 */
+	public static function refused_outside_defaults(): iterable {
+		yield 'a comment after a literal default' => [ '`a` int DEFAULT 1 /* x */' ];
+		yield 'a comment after a default call' => [ '`a` datetime DEFAULT now() /* x */' ];
+		yield 'the update of a column' => [ '`a` timestamp NULL DEFAULT NULL ON UPDATE user()' ];
+		yield 'a generated column' => [ '`a` double AS (rand()) VIRTUAL' ];
+		yield 'a check' => [ '`a` int, CHECK ((`a` > unix_timestamp()))' ];
+		yield 'a key' => [ '`a` int, KEY `k` ((rand()))' ];
+		yield 'the default of a column in a check' => [ '`a` int, CHECK ((`a` <> DEFAULT(`a`)))' ];
+		yield 'a default in a key' => [ '`a` int, KEY `k` (`a`) DEFAULT (now())' ];
+	}
+
+	#[DataProvider( 'refused_outside_defaults' )]
+	public function test_a_refusal_outside_a_default_keeps_the_parsers_text( string $definitions ): void {
+		try {
+			CreateStatement::parse( 'CREATE TABLE `wp_posts` (`id` int NOT NULL, ' . $definitions . ', PRIMARY KEY (`id`)) ENGINE=InnoDB;', 'wp_posts', 'shadow', 'owner' );
+			self::fail( 'The definition was accepted.' );
+		} catch ( FormatException $refused ) {
+			self::assertSame( [], $refused->context(), $refused->getMessage() );
+			self::assertStringStartsNotWith( 'The default of column', $refused->getMessage() );
+		}
+	}
+
 	/** @return iterable<string, array{string}> */
 	public static function rejected(): iterable {
 		foreach ( [

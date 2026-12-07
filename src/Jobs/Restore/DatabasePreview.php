@@ -167,15 +167,16 @@ final readonly class DatabasePreview {
 
 	/**
 	 * Gives a statement of the dump that the import does not read the code the administrator
-	 * can act on. A name with a line break keeps its code and the table it is in (TableFile),
-	 * which the job's log names; any other refusal of the reader is database_restore_format.
+	 * can act on. A name with a line break (TableFile) and a column's default that the import
+	 * does not read (CreateStatement) keep their codes and the table they are in, which the
+	 * job's log names; any other refusal of the reader is database_restore_format.
 	 *
 	 * @param FormatException $error Refusal of the import's reader.
 	 * @return DatabaseFailed Failure with a job error code.
 	 */
 	public static function unread( FormatException $error ): DatabaseFailed {
 		$context = $error->context();
-		return new DatabaseFailed( $error->getMessage(), 'database_restore_line_break' === ( $context['code'] ?? null ) ? $context : [ 'code' => 'database_restore_format' ] );
+		return new DatabaseFailed( $error->getMessage(), in_array( $context['code'] ?? null, [ 'database_restore_line_break', 'database_restore_default' ], true ) ? $context : [ 'code' => 'database_restore_format' ] );
 	}
 
 	/**

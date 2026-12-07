@@ -31,6 +31,17 @@ final readonly class CreateStatement {
 	private const array ENGINES   = [ 'INNODB', 'MYISAM', 'ARIA', 'MEMORY' ];
 
 	/**
+	 * What the expression of a column's default may hold besides FUNCTIONS and WORDS: functions
+	 * of the clock, of chance and of their arguments, and the words of an interval. Such a default
+	 * reads nothing of the session that inserts a row but its time zone, writes nothing and waits
+	 * for nothing; the restore's own INSERTs name every column, and the exchange inserts the rows
+	 * that it carries over with their columns named, so that it can run in the restore's session
+	 * only for a column that those rows leave out. What reads the session's account, database,
+	 * connection or variables, or takes a sequence's next value, is refused (refuse_default()).
+	 */
+	private const array DEFAULTS = [ 'NOW', 'CURDATE', 'CURTIME', 'SYSDATE', 'UTC_DATE', 'UTC_TIME', 'UTC_TIMESTAMP', 'UNIX_TIMESTAMP', 'RAND', 'UUID', 'UUID_SHORT', 'UUID_TO_BIN', 'BIN_TO_UUID', 'JSON_ARRAY', 'JSON_OBJECT', 'JSON_QUOTE', 'INTERVAL', 'MICROSECOND', 'SECOND', 'MINUTE', 'HOUR', 'DAY', 'WEEK', 'MONTH', 'QUARTER', 'SECOND_MICROSECOND', 'MINUTE_MICROSECOND', 'MINUTE_SECOND', 'HOUR_MICROSECOND', 'HOUR_SECOND', 'HOUR_MINUTE', 'DAY_MICROSECOND', 'DAY_SECOND', 'DAY_MINUTE', 'DAY_HOUR', 'YEAR_MONTH' ];
+
+	/**
 	 * Keeps a safe CREATE and the original local-engine/comment options for later finalization.
 	 *
 	 * @param string       $sql CREATE for the shadow table, with its ownership marker.
@@ -67,11 +78,11 @@ final readonly class CreateStatement {
 		$columns     = [];
 		$seen        = [];
 		do {
-			[ $tokens, $more ] = self::definition_tokens( $lexer );
+			[ $tokens, $more, $expression ] = self::definition_tokens( $lexer, $source );
 			if ( count( $definitions ) >= 4096 ) {
 				throw new FormatException( 'The database table has too many definitions.' );
 			}
-			[ $clause, $column, $generated ] = self::definition( $tokens, $shadow, count( $definitions ) );
+			[ $clause, $column, $generated ] = self::definition( $tokens, $expression, $source, $shadow, count( $definitions ) );
 			if ( null !== $column ) {
 				$key = strtolower( $column );
 				if ( isset( $seen[ $key ] ) ) {
@@ -103,20 +114,36 @@ final readonly class CreateStatement {
 
 	/**
 	 * Reads one definition, preserving nested expressions without allowing a second statement.
+	 * In a column's definition it marks the expression of the column's DEFAULT: the token after
+	 * the word, and the parentheses that this token opens or that follow it as a call's.
 	 *
-	 * @param SqlLexer $lexer Statement.
-	 * @return array{list<SqlToken>, bool} Tokens and whether a comma introduces another definition.
-	 * @throws FormatException If a definition is empty, unfinished or too deeply nested.
+	 * @param SqlLexer $lexer  Statement.
+	 * @param string   $source The table, which a refused default names.
+	 * @return array{list<SqlToken>, bool, array<int, true>} Tokens, whether a comma introduces another definition, and the positions of the default's expression.
+	 * @throws FormatException If a definition is empty, unfinished or too deeply nested, or the lexer refuses its default.
 	 */
-	private static function definition_tokens( SqlLexer $lexer ): array {
+	private static function definition_tokens( SqlLexer $lexer, string $source ): array {
 		$tokens      = [];
 		$parentheses = '';
-		for ( $token = $lexer->next(); null !== $token; $token = $lexer->next() ) {
+		$expression  = [];
+		$open        = null;
+		for ( $token = self::next( $lexer, $source, $tokens, $open, $parentheses ); null !== $token; $token = self::next( $lexer, $source, $tokens, $open, $parentheses ) ) {
 			if ( '' === $parentheses && ( $token->is( ',' ) || $token->is( ')' ) ) ) {
 				if ( [] === $tokens ) {
 					throw new FormatException( 'The database CREATE contains an empty definition.' );
 				}
-				return [ $tokens, $token->is( ',' ) ];
+				return [ $tokens, $token->is( ',' ), $expression ];
+			}
+			$position = count( $tokens );
+			if ( '' === $parentheses ) {
+				$open = match ( true ) {
+					$token->is( 'DEFAULT' ) && null !== self::column( $tokens ) => $position,
+					null !== $open && ( $position === $open + 1 || ( $position === $open + 2 && $token->is( '(' ) ) ) => $open,
+					default => null,
+				};
+			}
+			if ( null !== $open && $position > $open ) {
+				$expression[ $position ] = true;
 			}
 			if ( $token->is( '(' ) ) {
 				$parentheses .= '(';
@@ -132,15 +159,85 @@ final readonly class CreateStatement {
 	}
 
 	/**
-	 * Allows table-local column, index and check definitions only.
+	 * The next token of a definition. One that the lexer refuses right after a column's DEFAULT,
+	 * or inside the parentheses of its expression, is refused as that column's default.
 	 *
-	 * @param list<SqlToken> $tokens Definition tokens.
-	 * @param string         $shadow Generated table name.
-	 * @param int            $number Definition ordinal, for unique check names.
+	 * @param SqlLexer       $lexer       Statement.
+	 * @param string         $source      Table.
+	 * @param list<SqlToken> $tokens      The definition as far as it was read.
+	 * @param int|null       $open        Position of the column's DEFAULT while its expression goes on.
+	 * @param string         $parentheses The parentheses that are open.
+	 * @return SqlToken|null Token, or null at the end.
+	 * @throws FormatException If the lexer refuses the token.
+	 */
+	private static function next( SqlLexer $lexer, string $source, array $tokens, ?int $open, string $parentheses ): ?SqlToken {
+		try {
+			return $lexer->next();
+		} catch ( FormatException $refused ) {
+			if ( null !== $open && ( '' !== $parentheses || count( $tokens ) === $open + 1 ) ) {
+				self::refuse_default( $source, (string) self::column( $tokens ), $refused );
+			}
+			throw $refused;
+		}
+	}
+
+	/**
+	 * The column that a definition defines: a quoted name, then a type.
+	 *
+	 * @param list<SqlToken> $tokens Definition.
+	 * @return string|null Column, or null for a key or a constraint.
+	 */
+	private static function column( array $tokens ): ?string {
+		return isset( $tokens[1] ) && SqlToken::IDENTIFIER === $tokens[0]->kind && SqlToken::WORD === $tokens[1]->kind && in_array( $tokens[1]->value, self::TYPES, true ) ? $tokens[0]->value : null;
+	}
+
+	/**
+	 * Refuses a definition, as the default of a column where the refused token is in its expression.
+	 *
+	 * @param string      $message Refusal.
+	 * @param string      $source  Table.
+	 * @param string|null $column  The column whose default holds the token, or null.
+	 * @throws FormatException Always.
+	 */
+	private static function refuse( string $message, string $source, ?string $column ): never {
+		if ( null !== $column ) {
+			self::refuse_default( $source, $column, new FormatException( $message ) );
+		}
+		FormatException::raise( $message );
+	}
+
+	/**
+	 * Refuses the default of a column with a code of its own, naming the table and the column.
+	 *
+	 * @param string          $source  Table.
+	 * @param string          $column  Column.
+	 * @param FormatException $refused What the lexer or the parser refused in the expression.
+	 * @throws FormatException Always.
+	 */
+	private static function refuse_default( string $source, string $column, FormatException $refused ): never {
+		FormatException::raise(
+			sprintf( 'The default of column %s of a table of the dump is an expression that the plugin\'s restore does not read.', Manifest::quoted( $column ) ),
+			[
+				'code'  => 'database_restore_default',
+				'table' => $source,
+			],
+			$refused
+		);
+	}
+
+	/**
+	 * Allows table-local column, index and check definitions only. What it refuses in the
+	 * expression of a column's default, it refuses as that default (refuse_default()).
+	 *
+	 * @param list<SqlToken>   $tokens     Definition tokens.
+	 * @param array<int, true> $expression Positions of the expression of a column's default (definition_tokens()).
+	 * @param string           $source     Table.
+	 * @param string           $shadow     Generated table name.
+	 * @param int              $number     Definition ordinal, for unique check names.
 	 * @return array{string, string|null, bool} Rendered definition, column name and generated flag.
 	 * @throws FormatException If a definition could refer to external objects or execute unknown functions.
 	 */
-	private static function definition( array $tokens, string $shadow, int $number ): array {
+	private static function definition( array $tokens, array $expression, string $source, string $shadow, int $number ): array {
 		$first     = $tokens[0];
 		$column    = null;
 		$generated = false;
@@ -160,21 +257,25 @@ final readonly class CreateStatement {
 		foreach ( $tokens as $position => $token ) {
 			$previous = $tokens[ $position - 1 ] ?? null;
 			$next     = $tokens[ $position + 1 ] ?? null;
+			// In the expression of a column's default: what it refuses names the column; what a default may hold is read.
+			$named = isset( $expression[ $position ] ) ? $column : null;
+			$extra = null === $named ? [] : self::DEFAULTS;
 			if ( SqlToken::WORD === $token->kind ) {
 				$charset    = ( $previous?->is( 'COLLATE' ) ?? false ) || ( $previous?->is( 'USING' ) ?? false ) || ( ( $previous?->is( 'SET' ) ?? false ) && ( ( $tokens[ $position - 2 ] ?? null )?->is( 'CHARACTER' ) ?? false ) );
 				$introducer = SqlToken::STRING === $next?->kind && ( in_array( $token->value, [ 'B', 'X' ], true ) || 1 === preg_match( '/\A_[A-Z0-9_]+\z/', $token->value ) );
-				if ( ! $charset && ! $introducer && ! in_array( $token->value, [ ...self::TYPES, ...self::WORDS, ...self::FUNCTIONS, 'CONSTRAINT' ], true ) ) {
-					throw new FormatException( 'The database table uses an unsupported keyword or function.' );
+				if ( ! $charset && ! $introducer && ! in_array( $token->value, [ ...self::TYPES, ...self::WORDS, ...self::FUNCTIONS, ...$extra, 'CONSTRAINT' ], true ) ) {
+					self::refuse( 'The database table uses an unsupported keyword or function.', $source, $named );
 				}
-				if ( ( $next?->is( '(' ) ?? false ) && ! in_array( $token->value, [ ...self::TYPES, ...self::FUNCTIONS, 'AS', 'CHECK', 'KEY', 'INDEX', 'IN', 'AND', 'OR', 'XOR', 'NOT', 'WHEN', 'THEN', 'ELSE' ], true ) ) {
-					throw new FormatException( 'The database table calls an unsupported function.' );
+				// The column's DEFAULT before the parenthesis of its expression, which MySQL always writes, is no call.
+				if ( ( $next?->is( '(' ) ?? false ) && ! in_array( $token->value, [ ...self::TYPES, ...self::FUNCTIONS, ...$extra, 'AS', 'CHECK', 'KEY', 'INDEX', 'IN', 'AND', 'OR', 'XOR', 'NOT', 'WHEN', 'THEN', 'ELSE' ], true ) && ! ( $token->is( 'DEFAULT' ) && null === $named && isset( $expression[ $position + 1 ] ) ) ) {
+					self::refuse( 'The database table calls an unsupported function.', $source, $named );
 				}
 				$generated = $generated || ( null !== $column && 0 === $depth && $token->is( 'AS' ) );
 			}
 			if ( SqlToken::IDENTIFIER === $token->kind && ( $next?->is( '(' ) ?? false ) ) {
 				$prefix = 1 === $depth && isset( $tokens[ $position + 2 ], $tokens[ $position + 3 ] ) && SqlToken::NUMBER === $tokens[ $position + 2 ]->kind && ctype_digit( $tokens[ $position + 2 ]->text ) && $tokens[ $position + 3 ]->is( ')' );
 				if ( ! $index || ( 0 !== $depth && ! $prefix ) ) {
-					throw new FormatException( 'Quoted function calls are not supported in database table definitions.' );
+					self::refuse( 'Quoted function calls are not supported in database table definitions.', $source, $named );
 				}
 			}
 			if ( $token->is( '(' ) ) {
