@@ -174,7 +174,7 @@ no subject any more, because all adapters live in the one namespace `WordPress`.
 | `Engine\Forget` | parity with 11 recorded `restic forget --dry-run --json` results over 150 snapshots in four time zones. The recorded policies use `--keep-last`, `--keep-hourly`, `--keep-daily`, `--keep-weekly`, `--keep-monthly`, `--keep-yearly`, `--keep-within`, `--keep-within-daily`, `--keep-within-weekly` and `--keep-tag`. `--keep-within-hourly` has a hand-written case; `--keep-within-monthly` and `--keep-within-yearly` have none |
 | `Engine\Prune`, `Engine\Check` | against `InMemoryBackend`: unreferenced packs deleted, index rewritten, partially used packs kept; corrupted pack detected |
 | `Engine\Backup` and `Restore` | an interrupted backup produces the same snapshot tree as an uninterrupted one; unchanged files are reused, changed ones read again, identical files share blobs; restore refuses names that leave the target |
-| `Engine\Locking`, `KeyUnlock`, `IndexCache` | leftovers of a dead refresh, conflicts between runs and hosts; unlock resumed across ticks and key files; the cache fetches only new index files and respects its limit |
+| `Engine\Locking`, `KeyUnlock`, `KeySearch`, `IndexCache` | leftovers of a dead refresh, conflicts between runs and hosts; unlock resumed across ticks and key files; the first 20 key files that the server lists tried, in its order, both ways; a key file beyond the scrypt limits or damaged skipped and counted, the counts in the refusal; a state saved before the bound continued from its checkpoint; a try's memory below a 16th of its table; the cache fetches only new index files and respects its limit |
 | `Backend\RestBackend` | request methods, paths, headers and ranges, a range read only from an answer that shows that it holds it (a 206 that names it, from offset 0 also a 200), status mapping, credential handling, retry of reads and streamed listings, identical upload bytes across five attempts and delays of 0.5, 1, 2 and 4 seconds. Ambiguous uploads, configuration writes and quota errors are checked for a single attempt |
 | `Jobs\Runner`, `JobType`, `JobError`, `TickReport`, `RetentionGuard` | steps in order across ticks; cleanup after success, failure and cancellation; back-off of retryable errors; lease and runner lock; one active job; redacted job files; the error codes; which ticks chain; the switching rules of the retention modes |
 | `Storage\Zip\ZipWriter`, `ZipRecords`, `Crc32`, `Storage\DownloadTokens` | archives read back by `unzip -t`, `unzip -l` and an unpacking where `unzip` is installed, by `ZipArchive` where the extension is loaded, and always by a reader of the central directory in the test; the same bytes whether written in one call, in calls that stop at once, by a new object per call or after a kill between two checkpoints; zip64 with lowered limits; links, second hard links and unsafe names refused. Tokens: redeemed once, wrong token or subject, expiry, a full and a damaged store, no token in the file, every access under the lock |
@@ -1074,18 +1074,18 @@ or a file the job reads (its configuration, `phpunit.xml.dist`, the scripts it r
 files and the workflow; the same test checks that list), and on request. It is not a required
 check of a pull request; the release gate requires a successful run for the release commit (§7).
 
-The [built-in fuzzer](adr/0028-built-in-fuzzer.md) exercises 30 parsers. It covers
-repository metadata, pack framing and decryption, REST listings and the answers to a range,
-persisted listings and chunks, Go quoting, timestamps, durations and IDs. Restore targets
-cover selections, snapshot paths, manifest locators, site manifests, SQL dump schemas, rows
-and manifests, and the serialized values, roles and active plugins that a database exchange
-reads from the backup. The unit suite runs 2,000 deterministic inputs per target. The
-nightly workflow runs each target for two minutes. It saves each finding with a replay
-command so that a reproducible input can be added to `tests/Fixtures/fuzz/<target>/`. The
-job's name states the seconds per target, and a run seeds the fuzzer with its run ID, so
-re-running a run that found a crash finds it again. The release gate requires a run of at
-least 120 seconds per target for the release commit, and no run of that commit with a
-finding (§7).
+The [built-in fuzzer](adr/0028-built-in-fuzzer.md) exercises 31 parsers. It covers
+repository metadata, key files as the key search reads them, pack framing and decryption,
+REST listings and the answers to a range, persisted listings and chunks, Go quoting,
+timestamps, durations and IDs. Restore targets cover selections, snapshot paths, manifest
+locators, site manifests, SQL dump schemas, rows and manifests, and the serialized values,
+roles and active plugins that a database exchange reads from the backup. The unit suite runs
+2,000 deterministic inputs per target. The nightly workflow runs each target for two
+minutes. It saves each finding with a replay command so that a reproducible input can be
+added to `tests/Fixtures/fuzz/<target>/`. The job's name states the seconds per target, and
+a run seeds the fuzzer with its run ID, so re-running a run that found a crash finds it
+again. The release gate requires a run of at least 120 seconds per target for the release
+commit, and no run of that commit with a finding (§7).
 
 ### 5.7 Live smoke tests
 

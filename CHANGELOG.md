@@ -227,6 +227,11 @@ All notable changes are documented here. The format follows
   removed it.
 
 ### Security
+- An unlock derives a key for at most 20 key files, the first that the server lists, as restic
+  does. It derived one for every key file listed, so a server that listed many key files with
+  the most costly parameters that the plugin computes kept an unlock busy for as long as it
+  listed them. Where none of the 20 opens and the server lists more, the job ends with
+  `too_many_keys`; remove keys that are no longer used with `restic key remove` (#95).
 - The undo of live file changes through WP-CLI is bound to a review that the command printed,
   on a terminal or by its digest: on a terminal, `wp backups-for-restic undo` prints the review
   and asks; without one it undoes only with `--digest` and the digest of a review that an
@@ -514,6 +519,14 @@ All notable changes are documented here. The format follows
   said that the repository contained data that the plugin could not read.
 
 ### Fixed
+- The repository password is tried on every key file that the plugin can use. A key file whose
+  scrypt parameters are beyond what the plugin computes ended the unlock with
+  `repository_unsupported_version`, which spoke of compression, and a damaged one with
+  `repository_damaged`, though another key file might have opened with the password. Such a
+  key file is now skipped and counted. Where no key file opens, the job says what it met:
+  `keys_untried` where it skipped key files, and `wrong_password` as before otherwise; the log
+  counts the key files listed, tried, skipped and not read. An unlock that was under way when
+  the plugin was updated goes on from its checkpoint (#95).
 - A range of a repository file is read only from an answer that shows that it holds the range:
   a partial answer (206) whose `Content-Range` names it, or, for a range from the first byte,
   the whole object (200). A server or a proxy that ignores ranges answers with the whole

@@ -441,9 +441,26 @@ The user key is `scrypt(password, salt, N, r, p, 64 B)`: bytes 0–31 become the
 accepts any power-of-two `N > 1`). Repositories created by restic typically carry
 `N = 32768…131072`; the plugin derives those too, once, with a file-backed ROMix table and
 checkpointing, then caches the master key ([ADR 0020](adr/0020-unlocking-and-kdf.md)). Key
-files come from the server, so their cost is capped (`Crypto\ScryptParameters`): `N` above
-2^20, `r` above 32, `p` above 16 or a table of more than 1 GiB (`128 · N · r` bytes) is
-refused with `repository_unsupported_version`.
+files come from the server, so their cost is capped (`Crypto\ScryptParameters`): a key file
+whose `N` is above 2^20, `r` above 32, `p` above 16 or whose table is above 1 GiB
+(`128 · N · r` bytes) is not tried.
+
+An unlock tries the password on the first 20 key files that the server lists, in its order,
+as restic 0.20.0 does (`maxKeys` in `internal/global/global.go`, `searchKey()` in
+`internal/repository/key.go`), and stops at the first that opens (`Engine\KeySearch`, #95).
+A key file that the plugin cannot use, one beyond these limits or a damaged one (not of
+restic's form, or with parameters that scrypt does not allow), is skipped and counted, where
+restic stops at it. Where none opens, the job ends with `too_many_keys` where the server lists
+more than 20, with `keys_untried` where a key file was skipped, and with `wrong_password`
+otherwise; the message counts the key files listed, tried, skipped for their parameters or
+as damaged, and not read. The counts tell nothing beyond what restic tells: anyone who may read
+the repository reads the key files without the password, and whether a key opened is what
+restic answers too. `KeyUnlock` keeps the names of the key files to try and the counts in its
+state and saves them after each key file; a state saved by an earlier version, with every
+name listed and no counts, goes on as the search of the first 20, with the key files before
+its index tried. A try keeps the scrypt table in its file: its memory does not grow with `N`
+(a peak of 286,608 bytes on PHP 8.3 with `r = 32, p = 16`). `Repository::unlock()`, which
+the tests and the live smoke use, searches the same way in one call with the table in memory.
 
 ### 5.4 Config and repository version
 
@@ -1643,10 +1660,12 @@ translated message and a hint. The codes:
 
 | Code | Raised for |
 | --- | --- |
-| `wrong_password` | no key file accepts the repository password |
+| `wrong_password` | no key file accepts the repository password: the server lists at most 20, and the plugin could try each of them (§5.3) |
+| `keys_untried` | no key file that the plugin could try accepts the password, and it skipped key files: scrypt parameters beyond the limits of §5.3, or damaged; the message counts them |
+| `too_many_keys` | none of the first 20 key files that the server lists accepts the password, and it lists more (§5.3) |
 | `authentication_failed` | a MAC mismatch on an object (corruption or tampering), or a failure inside the cryptographic code (`CryptoException`); never retried |
 | `repository_damaged` | an object that does not match its name or cannot be parsed (`FormatException`) |
-| `repository_unsupported_version` | compressed data without `ext-zstd`, an unknown repository version, a key file that is not scrypt or beyond the limits of §5.3 |
+| `repository_unsupported_version` | compressed data without `ext-zstd`, an unknown repository version. A key file that is not scrypt or beyond the limits of §5.3 ended an unlock with this code until 2026-12; it is skipped since (`keys_untried`) |
 | `repository_locked` | a conflicting lock of another client; retryable |
 | `repository_changed` | another client removed what a backup or a check relied on while the job's lock did not hold, after a pause of more than 25 minutes or because the lock was removed, more than three times in one job (§5.9, [ADR 0030](adr/0030-lock-continuity.md)). The first three times the job starts the backup or the check over and logs a warning. A restore whose lock did not hold takes up its work again from its checkpoint, three times, and then fails with this code ([ADR 0037](adr/0037-restore-job.md)) |
 | `restore_snapshot_missing` | the repository does not hold the snapshot of a restore when the restore takes its lock, or when a database rehearsal reads the snapshot's site manifest before it stages a file: the request named an unknown ID, or another client forgot the snapshot. The restore fails in the tick that finds out and keeps no files. Before 2026-11-26 it was `repository_changed`, whose text said that the job "started over three times" |
