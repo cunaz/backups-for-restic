@@ -1,0 +1,1 @@
+4161 Unknown data type: 'UUID' in: CREATE TABLE t_uuid (id UUID NOT NULL PRIMARY KEY, u UUID DEFAULT uuid()) ENGINE=InnoDB

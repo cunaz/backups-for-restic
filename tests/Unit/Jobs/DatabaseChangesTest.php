@@ -2255,6 +2255,11 @@ final class DatabaseChangesTest extends TestCase {
 		$home    = $this->server( self::OTHER );
 		$review  = $changes->discard_review( $job->id, 7 );
 		self::assertTrue( DatabaseGeneration::readable( $job ) );
+		// A plan of the current version is one that the plugin saves as well; until 2026-12-07 it
+		// saved version 1 only, which an exchange begun or applied before still holds.
+		$current                                   = clone $job;
+		$current->data['exchange_plan']['version'] = 2;
+		self::assertTrue( DatabaseGeneration::readable( $current ) );
 		$pair = static fn ( int $number, array $change ): array => [ 'pairs' => array_replace( $plan['pairs'], [ $number => $change + $plan['pairs'][ $number ] ] ) ] + $plan;
 		// Records that only a change outside the plugin leaves, beside a binding of the same
 		// database, server and number of tables: the plan's own check (ExchangePlan::load())
@@ -2263,7 +2268,8 @@ final class DatabaseChangesTest extends TestCase {
 			// The case of the review: binding and plan say _wp_, whose private tables begin
 			// with bfr_r_, while the plan's tables are those of wp_, whose begin with _bfr_r_.
 			'tables of another prefix than binding and plan' => [ [ 'prefix' => '_wp_' ] + $owner, [ 'prefix' => '_wp_' ] + $plan ],
-			'another version of the plan'               => [ $owner, [ 'version' => 2 ] + $plan ],
+			// Versions 1 and 2 are the plans' readings (ExchangePlan::VERSION, CreateStatement::READINGS).
+			'a version of the plan that no build saves' => [ $owner, [ 'version' => 3 ] + $plan ],
 			'a table of another prefix'                 => [ $owner, $pair( 2, [ 'name' => 'xy_usermeta' ] ) ],
 			'a table name of another form'              => [ $owner, $pair( 2, [ 'name' => 'wp_user-meta' ] ) ],
 			'a table twice'                             => [ $owner, $pair( 2, [ 'name' => 'wp_users' ] ) ],

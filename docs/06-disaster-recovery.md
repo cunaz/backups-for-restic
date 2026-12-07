@@ -302,6 +302,13 @@ plugin that stops WordPress from starting stops them as well; skip it with
    Then write the table's name in the `CREATE TABLE` statement as the `DROP TABLE` statement
    before it writes it.
 
+   On MariaDB, a column can take its default from a sequence, which the dump does not hold.
+   Its table's `CREATE TABLE` line names the sequence with the database of the site, and the
+   import needs that sequence before it reaches the line. List such lines with
+   `grep -m 1 -H '^CREATE TABLE' 010-*.sql | grep -F 'nextval('`, and see
+   "A default that the import does not read" under
+   [When a rehearsal refuses the dump](#when-a-rehearsal-refuses-the-dump).
+
    Every table's file (`010-<table>.sql`) ends with a trailer line
    `-- end table rows=… bytes=…`; a file without it was truncated and that snapshot should
    not be used for the database.
@@ -580,6 +587,57 @@ log has the details; the rehearsal's cleanup removes what it imported. Each case
   step 5 of Scenario B describes, which also says how to import a dump written before
   2026-12-07. Then rename the column, key or constraint on the site, so that later backups
   can be rehearsed and applied.
+- **A default that the import does not read** (`database_restore_default`): a column's default
+  reads the session that inserts a row, such as the account (`CURRENT_USER()`, `USER()`), the
+  database, the connection or a variable, or takes the next value of a sequence on MariaDB. In
+  the restore's session it would give another value than on the site, so the import stops at
+  that table; a backup since 2026-12-07 named it in its warnings. The import reads a default
+  that is a value, or an expression of the table's columns, of the clock (`NOW()`,
+  `CURDATE()` and the like) or of chance (`RAND()`, `UUID()`). The job's log names the table
+  and the column. Import the database by hand, as for a line break in a name (for a sequence,
+  as the next paragraphs say), then change the column's default on the site, so that later
+  backups can be rehearsed and applied.
+
+  The backup does not hold a sequence: the dump holds the site's tables and views, and the
+  table's `CREATE TABLE` line in its file names the sequence with the database of the site,
+  as in ``DEFAULT nextval(`site_db`.`wp_items_seq`)``. Where the server of the import has no
+  sequence of that name, the client stops at that line with
+  `ERROR 1146 … Table 'site_db.wp_items_seq' doesn't exist`, and the tables after it in name
+  order are missing as well. Where it has one, as on the site's server under another database
+  name, the import goes through, and the copy takes the values of its new rows from the
+  site's sequence. Before the import, do one of these, with your names in place of the
+  examples:
+
+  - Import under the site's database name, and create the sequence in the new database
+    first: `CREATE DATABASE site_db; CREATE SEQUENCE site_db.wp_items_seq;`
+  - Change the database's name in that one line to the database of the import, and create the
+    sequence there (`CREATE SEQUENCE new_db.wp_items_seq;`):
+
+    ```bash
+    sed -i '/^CREATE TABLE/s/nextval(`site_db`\./nextval(`new_db`./' 010-wp_items.sql
+    ```
+
+  - Take the default out of that line, and after the import create the sequence and give the
+    column its default again
+    (`ALTER TABLE wp_items ALTER COLUMN id SET DEFAULT nextval(wp_items_seq);`):
+
+    ```bash
+    sed -i '/^CREATE TABLE/s/ DEFAULT nextval([^)]*)//' 010-wp_items.sql
+    ```
+
+  A new sequence starts at 1 and knows nothing of the values that the import brings back: a
+  row that takes the default can get one that the column already holds, which a unique key
+  refuses with `ERROR 1062 … Duplicate entry`. After the import, find the highest value,
+  `SELECT MAX(id) FROM wp_items;`, and restart the sequence beyond it,
+  `ALTER SEQUENCE wp_items_seq RESTART WITH 4;` for a highest value of 3, or, where you took
+  the default out, create it with `START WITH 4`. If the site's sequence had other options,
+  another increment among them, `SHOW CREATE SEQUENCE` on the site's server shows them.
+- **A definition that the import does not read** (`database_restore_format`): among others, a
+  partitioned table, MySQL's attributes of a secondary engine, and on MariaDB a table with
+  system versioning, whose history the dump does not hold, or with an option of an engine
+  that the server's plugins provide, such as page compression or encryption. A backup since
+  2026-12-07 named such a table in its warnings, with the reason. Import the database by hand,
+  as for a line break in a name.
 - **A statement too large for the import** (`database_restore_too_large`): the backup holds
   a row whose statement is larger than the 16 MiB that the plugin's import reads. The log
   names the table and the size. No setting of the server changes that limit: import the

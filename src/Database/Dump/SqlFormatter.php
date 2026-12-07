@@ -24,7 +24,7 @@ final class SqlFormatter {
 	public const string NUMERIC = 'numeric';
 	public const string TEXT    = 'text';
 
-	private const string BINARY_TYPES  = '/\A(binary|varbinary|tinyblob|blob|mediumblob|longblob|geometry|point|linestring|polygon|multipoint|multilinestring|multipolygon|geometrycollection)\b/i';
+	private const string BINARY_TYPES  = '/\A(binary|varbinary|tinyblob|blob|mediumblob|longblob|geometry|point|linestring|polygon|multipoint|multilinestring|multipolygon|geometrycollection|geomcollection)\b/i';
 	private const string NUMERIC_TYPES = '/\A(tinyint|smallint|mediumint|int|integer|bigint|decimal|numeric|dec|fixed|float|double|real)\b/i';
 
 	/**

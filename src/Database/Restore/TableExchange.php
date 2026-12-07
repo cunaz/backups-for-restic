@@ -83,7 +83,7 @@ final readonly class TableExchange {
 							throw new FormatException( 'The database table comment is not one validated literal.' );
 						}
 						$current = $this->catalog->definition( $shadow );
-						if ( $current->structure !== $pair['after_schema'] ) {
+						if ( $plan->schema( $current ) !== $pair['after_schema'] ) {
 							throw new DatabaseFailed( 'The database shadow definition changed after import.' );
 						}
 						if ( $current->comment !== $comment ) {
@@ -366,7 +366,9 @@ final readonly class TableExchange {
 	}
 
 	/**
-	 * Builds the exact move list after checking every schema, identity and dependency.
+	 * Builds the exact move list after checking every schema, identity and dependency. Each
+	 * table's definition is compared with the plan's digests in the reading of the plan's
+	 * version (ExchangePlan::schema(), ExchangePlan::prior_schema()).
 	 *
 	 * @param ExchangePlan $plan Validated persisted plan.
 	 * @param Facts        $facts Current server identity.
@@ -396,12 +398,12 @@ final readonly class TableExchange {
 			$old    = $plan->owned->retained( $number );
 			$shadow = $plan->owned->shadow( $number );
 			$new    = $this->catalog->definition( $undo ? $live : $shadow );
-			if ( $new->structure !== $pair['after_schema'] || ( $metadata[ $number ]['table_number'] ?? null ) !== (string) $number || ( $metadata[ $number ]['original_comment'] ?? null ) !== $new->comment ) {
+			if ( $plan->schema( $new ) !== $pair['after_schema'] || ( $metadata[ $number ]['table_number'] ?? null ) !== (string) $number || ( $metadata[ $number ]['original_comment'] ?? null ) !== $new->comment ) {
 				throw new DatabaseFailed( 'The imported database generation changed its schema.' );
 			}
 			if ( null !== $pair['before'] ) {
 				$prior = $this->catalog->definition( $undo ? $old : $live );
-				if ( hash( 'sha256', $prior->structure . $prior->comment ) !== $pair['before_schema'] ) {
+				if ( $plan->prior_schema( $prior ) !== $pair['before_schema'] ) {
 					throw new DatabaseFailed( 'The prior database generation changed its schema.' );
 				}
 			}

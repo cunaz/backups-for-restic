@@ -23,6 +23,14 @@ final class DumpStatementLinesTest extends TestCase {
 
 	private const string FIXTURES = __DIR__ . '/../../Fixtures/Database/show-create';
 
+	/** The recorded tables of another engine than InnoDB, by case (record.php). */
+	private const array ENGINES = [
+		'options-myisam'   => 'MyISAM',
+		'options-memory'   => 'MEMORY',
+		'options-aria'     => 'Aria',
+		'options-aria-all' => 'Aria',
+	];
+
 	/** @return iterable<string, array{string}> Every answer of the servers, by server and case. */
 	public static function answers(): iterable {
 		foreach ( (array) glob( self::FIXTURES . '/*/*.sql' ) as $file ) {
@@ -109,9 +117,10 @@ final class DumpStatementLinesTest extends TestCase {
 	 */
 	#[DataProvider( 'tables' )]
 	public function test_the_engine_is_the_option_after_the_definitions( string $file ): void {
-		$table = ( new Catalog( self::connection( (string) file_get_contents( $file ) ) ) )->table( 'x' );
-		self::assertSame( 'InnoDB', $table->engine );
-		self::assertTrue( $table->versioned() );
+		$table  = ( new Catalog( self::connection( (string) file_get_contents( $file ) ) ) )->table( 'x' );
+		$engine = self::ENGINES[ basename( $file, '.sql' ) ] ?? 'InnoDB';
+		self::assertSame( $engine, $table->engine );
+		self::assertSame( 'InnoDB' === $engine, $table->versioned() );
 	}
 
 	public function test_the_engine_comes_from_the_options_and_never_from_a_string_name_or_partition(): void {

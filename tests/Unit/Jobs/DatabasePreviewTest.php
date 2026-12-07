@@ -43,11 +43,12 @@ final class DatabasePreviewTest extends TestCase {
 	}
 
 	/**
-	 * A name with a line break keeps its code and the table, which the job's log names; any other
-	 * refusal of the import's reader is database_restore_format, whatever it carries. Before,
-	 * the preview gave each of them database_restore_format.
+	 * A name with a line break and a column's default that the import does not read keep their
+	 * codes and the table, which the job's log names; any other refusal of the import's reader is
+	 * database_restore_format, whatever it carries. Before, the preview gave each of them
+	 * database_restore_format; before the default's code, that refusal as well.
 	 */
-	public function test_a_refusal_of_the_reader_keeps_the_code_of_a_line_break_in_a_name(): void {
+	public function test_a_refusal_of_the_reader_keeps_the_codes_of_a_line_break_in_a_name_and_of_a_default(): void {
 		$context = [
 			'code'  => 'database_restore_line_break',
 			'table' => 'wp_posts',
@@ -55,6 +56,13 @@ final class DatabasePreviewTest extends TestCase {
 		$failure = DatabasePreview::unread( new FormatException( 'A name in the definition of a table of the dump holds a line break.', $context ) );
 		self::assertSame( $context, $failure->context() );
 		self::assertSame( 'A name in the definition of a table of the dump holds a line break.', $failure->getMessage() );
+		$context = [
+			'code'  => 'database_restore_default',
+			'table' => 'wp_posts',
+		];
+		$failure = DatabasePreview::unread( new FormatException( 'The default of column "u" of a table of the dump is an expression that the plugin\'s restore does not read.', $context ) );
+		self::assertSame( $context, $failure->context() );
+		self::assertSame( 'The default of column "u" of a table of the dump is an expression that the plugin\'s restore does not read.', $failure->getMessage() );
 		foreach ( [ [], [ 'table' => 'wp_posts' ], [ 'code' => 'database_restore_name' ] ] as $other ) {
 			$failure = DatabasePreview::unread( new FormatException( 'A database dump statement contains unsupported SQL tokens.', $other ) );
 			self::assertSame( [ 'code' => 'database_restore_format' ], $failure->context() );

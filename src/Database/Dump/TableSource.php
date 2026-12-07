@@ -9,7 +9,9 @@ declare( strict_types=1 );
 
 namespace BackupsForRestic\Database\Dump;
 
+use BackupsForRestic\Database\Restore\CreateStatement;
 use BackupsForRestic\Exception\DatabaseFailed;
+use BackupsForRestic\Exception\FormatException;
 use BackupsForRestic\Support\GoQuote;
 use BackupsForRestic\Support\ResumableByteSource;
 
@@ -516,7 +518,9 @@ final class TableSource implements ResumableByteSource {
 	 * What the backup says of a complete table. One without a key that was read in more than one
 	 * view can miss rows or repeat them. One with a line break in a name of its definition is
 	 * written exactly, in statements over several lines, which the plugin's restore does not read
-	 * (SqlFormatter::one_line()); it stops at that table.
+	 * (SqlFormatter::one_line()); it stops at that table. So it does at a table whose definition
+	 * the restore's parser refuses (CreateStatement), which the backup holds as the server wrote
+	 * it: the warning gives the parser's reason.
 	 *
 	 * @return list<string> Warnings, or none.
 	 */
@@ -524,6 +528,12 @@ final class TableSource implements ResumableByteSource {
 		$warnings = [];
 		if ( $this->finished && false !== strpbrk( $this->table->create, "\r\n" ) ) {
 			$warnings[] = sprintf( 'Database table "%s" has a line break in a name of its definition: its own name, or that of a column, a key or a constraint. The backup holds the table exactly, in statements over several lines that a database client imports, but the plugin\'s restore cannot read them and stops at this table. Rename it on the site so that later backups restore through the plugin, or restore this backup with a database client as the recovery guide describes.', GoQuote::quote( $this->table->name ) );
+		} elseif ( $this->finished ) {
+			try {
+				CreateStatement::parse( $this->table->create . ';', $this->table->name, 'bfr_backup', '' );
+			} catch ( FormatException $refused ) {
+				$warnings[] = sprintf( 'Database table "%1$s" has a definition that the plugin\'s restore does not read, so it stops at this table: %2$s The backup holds the table as the database server wrote it, and a database client imports it. Change the table on the site so that later backups restore through the plugin, or restore this backup with a database client as the recovery guide describes.', GoQuote::quote( $this->table->name ), $refused->getMessage() );
+			}
 		}
 		if ( $this->finished && [] === $this->table->order && $this->views >= 2 ) {
 			$warnings[] = sprintf( 'Database table %s has no primary key and no unique key over NOT NULL columns and was read at %d moments: rows that were added or removed meanwhile can be missing or repeated in the backup.', $this->table->name, $this->views );

@@ -157,7 +157,9 @@ and makes an interrupted dump start from zero.
 - Restore: database files are restored to staging and executed through `$wpdb` in budgeted
   batches with maintenance mode and plugin state preserved (Milestone 3). The manual path is
   `cat *.sql | mariadb`, verified in the database test suite.
-- Not dumped in 1.0: triggers, routines, events (rare in WordPress; documented).
+- Not dumped in 1.0: triggers, routines, events (rare in WordPress; documented), and
+  MariaDB's sequences, which are named here since 2026-12-07 (see "What the restore reads,
+  said at backup time").
 
 ### Revised during Milestone 1
 - The trailer carries rows and bytes but no SHA-256. A running hash cannot survive the tick
@@ -269,6 +271,29 @@ name still counts as a space (`SwapCatalog::definition()`).
 The fixtures under `tests/Fixtures/Database/show-create/` keep what MySQL 8.0 and 8.4 and
 MariaDB 10.6, 10.11 and 11.4 write for each case, and `DumpStatementLinesRoundTripTest`
 takes each case through a dump and back on the server of the database suite.
+
+## What the restore reads, said at backup time (2026-12-07)
+
+The dump writes a table as the server writes it in SHOW CREATE TABLE, also one that the plugin's
+restore does not read: leaving such a table out would lose its rows, and the backup holds it
+for a database client. When a table is read to its end, `TableSource` passes its CREATE
+through the restore's parser (`CreateStatement`) and names a table that the parser refuses in
+the backup's warnings, with the parser's reason. Partitioned tables, a default that reads the
+session or a sequence, and the constructs that ADR 0035 ("What the five servers write") lists
+are refused this way. A backup thus says when it is taken which tables a rehearsal will stop
+at, instead of the rehearsal saying so when the backup is needed. The warning says that a
+database client imports such a table. For a default that takes a sequence's next value, that
+holds once the sequence exists: the catalog lists base tables and views, so the dump does not
+hold the sequence, and the table's CREATE names it with the database of the site. A client
+then stops at that CREATE where no sequence has that name, and on the site's server a copy
+under another name takes its values from the site's sequence. docs/06 says how to create the
+sequence, or change that one line, before an import by hand, and how to restart the sequence
+beyond the highest value that the column holds after it. `DumpRestoreListsTest` holds
+the dump's lists of types, options, executable comments and functions against the restore's.
+MySQL 8 names a GEOMETRYCOLLECTION column `geomcollection`, which the dump did not know as
+binary: it wrote such values as text, as hex where their bytes are not UTF-8 and otherwise as a
+string of escapes, as for an empty collection. It now writes them as hex, as every other
+geometry, and a dump of an earlier version gives the same bytes.
 
 ## Alternatives considered
 - **Single dump file spooled to disk** (ADR 0005): plaintext on disk, restart from zero,

@@ -20,9 +20,19 @@ defined( 'ABSPATH' ) || exit;
  * the persisted token and ordinal, not from the job document or the database dump.
  *
  * @phpstan-type Pair array{name:string,before:string|null,after:string,before_schema:string|null,after_schema:string}
- * @phpstan-type Document array{version:1,database:string,uuid:string,prefix:string,witness:string,pairs:list<Pair>}
+ * @phpstan-type Document array{version:1|2,database:string,uuid:string,prefix:string,witness:string,pairs:list<Pair>}
  */
 final readonly class ExchangePlan {
+
+	/**
+	 * The version of the plans that this build saves. A plan's version names the reading of a
+	 * table's definition whose digests it holds (CreateStatement::READINGS), and every digest of
+	 * a plan is compared in that reading (schema(), prior_schema()), also by a later build: a plan
+	 * of version 1, saved before 2026-12-07 by a build that left CHECKSUM and DELAY_KEY_WRITE out
+	 * of its digests, still matches the tables that it was saved for, at the exchange and at its
+	 * undo. A plan keeps its version through every rewrite (rebind()).
+	 */
+	public const int VERSION = 2;
 
 	/**
 	 * Holds an already validated immutable generation map.
@@ -100,7 +110,7 @@ final readonly class ExchangePlan {
 				( new WordPressState( $connection ) )->check( $manifest->prefix, $targets, $admin );
 				return self::load(
 					[
-						'version'  => 1,
+						'version'  => self::VERSION,
 						'database' => $check['facts']['database'],
 						'uuid'     => $check['facts']['uuid'],
 						'prefix'   => $manifest->prefix,
@@ -128,7 +138,8 @@ final readonly class ExchangePlan {
 	}
 
 	/**
-	 * The saved document of a plan as load() takes it, checked without a server: its version;
+	 * The saved document of a plan as load() takes it, checked without a server: its version, one
+	 * of the readings of CreateStatement::READINGS as an integer, which the document keeps;
 	 * the forms of its database name, server UUID and witness identity; its prefix, which must
 	 * be the expected one; and its pairs, a list of at most as many tables as an exchange takes,
 	 * each with a unique name of the simple form that begins with the prefix and identities and
@@ -143,7 +154,7 @@ final readonly class ExchangePlan {
 	 * @throws FormatException If the document is not one that the plugin saves for this prefix.
 	 */
 	public static function checked( mixed $data, string $prefix ): array {
-		if ( ! is_array( $data ) || 1 !== ( $data['version'] ?? null ) || $prefix !== ( $data['prefix'] ?? null ) || ! is_string( $data['uuid'] ?? null ) || 1 !== preg_match( '/\A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\z/', $data['uuid'] ) || ! is_string( $data['database'] ?? null ) || 1 !== preg_match( '/\A[A-Za-z0-9_]{1,64}\z/', $data['database'] ) || ! self::id( $data['witness'] ?? null ) || ! is_array( $data['pairs'] ?? null ) || ! array_is_list( $data['pairs'] ) || [] === $data['pairs'] || count( $data['pairs'] ) > SwapCatalog::MAX_TABLES || '' === $prefix ) {
+		if ( ! is_array( $data ) || ! in_array( $data['version'] ?? null, array_keys( CreateStatement::READINGS ), true ) || $prefix !== ( $data['prefix'] ?? null ) || ! is_string( $data['uuid'] ?? null ) || 1 !== preg_match( '/\A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\z/', $data['uuid'] ) || ! is_string( $data['database'] ?? null ) || 1 !== preg_match( '/\A[A-Za-z0-9_]{1,64}\z/', $data['database'] ) || ! self::id( $data['witness'] ?? null ) || ! is_array( $data['pairs'] ?? null ) || ! array_is_list( $data['pairs'] ) || [] === $data['pairs'] || count( $data['pairs'] ) > SwapCatalog::MAX_TABLES || '' === $prefix ) {
 			throw new FormatException( 'The stored database exchange document is invalid.' );
 		}
 		$seen  = [];
@@ -179,7 +190,7 @@ final readonly class ExchangePlan {
 			}
 		}
 		return [
-			'version'  => 1,
+			'version'  => $data['version'],
 			'database' => $data['database'],
 			'uuid'     => $data['uuid'],
 			'prefix'   => $prefix,
@@ -206,6 +217,28 @@ final readonly class ExchangePlan {
 		}
 		$document['witness'] = $witness ?? $document['witness'];
 		return self::load( $document, $this->owned, $document['prefix'] );
+	}
+
+	/**
+	 * The digest of a table's definition in the reading of this plan's version, as after_schema
+	 * holds it of the table that the plan brings live.
+	 *
+	 * @param CreateStatement $definition The table's definition as the server gives it now.
+	 * @return string Digest to compare with after_schema.
+	 */
+	public function schema( CreateStatement $definition ): string {
+		return $definition->readings[ $this->document['version'] ];
+	}
+
+	/**
+	 * The digest of a table's definition and comment in the reading of this plan's version, as
+	 * before_schema holds it of the table that the plan replaces.
+	 *
+	 * @param CreateStatement $definition The table's definition as the server gives it now.
+	 * @return string Digest to compare with before_schema.
+	 */
+	public function prior_schema( CreateStatement $definition ): string {
+		return hash( 'sha256', $this->schema( $definition ) . $definition->comment );
 	}
 
 	/**

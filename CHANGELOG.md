@@ -514,6 +514,36 @@ All notable changes are documented here. The format follows
   said that the repository contained data that the plugin could not read.
 
 ### Fixed
+- A database rehearsal now imports the tables that MySQL 8.0 and 8.4 and MariaDB 10.6, 10.11 and
+  11.4 write, as far as a restore can give them back, and a backup says when it is taken which
+  table the plugin's restore will not read, and why. Before, the rehearsal stopped with
+  `database_restore_format` at a table with MySQL's invisible key, a CHECK that is not enforced,
+  a column with an SRID, a tablespace's growth (`AUTOEXTEND_SIZE`) or a geometry collection;
+  with MariaDB's compressed columns, ignored keys or `UUID`, `INET4` or `INET6` columns; with
+  one of the table options `MIN_ROWS`, `MAX_ROWS`, `AVG_ROW_LENGTH`, `PACK_KEYS`,
+  `PAGE_CHECKSUM`, `TRANSACTIONAL` or `COMPRESSION`; or with a default of the clock or of
+  chance, such as `DEFAULT (uuid())` or `DEFAULT (now() + INTERVAL 1 DAY)`. It stopped with
+  `database_restore_failed` at every table that the server warns of when it creates it as its
+  own SHOW CREATE TABLE wrote it: on MySQL 8 a BOOLEAN column, a ZEROFILL integer, utf8mb3 or a
+  spatial index without an SRID, and on both a second index on the same columns. A table's
+  `CHECKSUM` and `DELAY_KEY_WRITE` were dropped without a word and now come back. A default that
+  reads the session that inserts a row (the account, the database, the connection or a variable)
+  or takes a sequence's next value would give another value in the restore's session, so the
+  rehearsal stops at it with `database_restore_default`, and the job's log names the table and
+  the column. Such a table, and one that the restore does not read on purpose (partitioned, with
+  MySQL's attributes of a secondary engine, or with MariaDB's system versioning or options of an
+  engine that the server's plugins provide), is named in the backup's warnings, so that it can
+  be changed on the site, or restored with a database client as the recovery guide describes
+  (docs/06). The backup does not hold a sequence: for a default that takes its next value, the
+  guide says how to create it before such an import and restart it beyond the column's highest
+  value. The dump writes MySQL 8's geometry collections as binary, as it writes the other
+  geometries; a dump of an earlier version holds the same bytes. If a database restore was
+  reviewed before this update and a table of the site has the option `CHECKSUM` or
+  `DELAY_KEY_WRITE`, applying it stops before anything is changed, and its log says that a
+  table definition changed after the database review: rehearse the database restore again and
+  review it again. A database restore whose exchange was prepared or applied before this update
+  is not affected: the plugin reads its tables as the version that prepared it did, so its
+  exchange goes on, and it can still be undone in its 24 hours.
 - A database table whose column, key or constraint has a line break in its name now comes back
   from the database dump as it was, through a database client. SQL has no escape for such a
   line break, so the dump writes the name as it is and the table's statements span lines.
