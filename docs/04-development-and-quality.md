@@ -34,7 +34,7 @@ backups-for-restic/
 │   ├── Integration/                 a real WordPress from bin/test-site.sh: who may call the routes, wizard over REST, backups through wp-cron.php, a killed tick, cancelling, deactivation, schedules, an append-only server, WP-CLI, the multisite refusal, uninstall
 │   ├── E2E/                         browser tests with Playwright against the test site: wizard, first backup, dashboard, settings, recovery kit, cancel
 │   └── Fixtures/                    restic vectors per version, Go and libsodium vectors, fuzz regressions
-├── bin/                             install-test-tools.sh, test-site.sh with its router, diagnostics and the filters that switch TLS verification off for a test, record-vectors.sh, record-forget-vectors.sh, bench.php, fuzz.php, build-package.sh
+├── bin/                             install-test-tools.sh, test-site.sh with its router, diagnostics and the filters that switch TLS verification off for a test, record-vectors.sh, record-forget-vectors.sh, record-zstd-vectors.sh, bench.php, fuzz.php, build-package.sh
 ├── docs/                            design documents, ADRs, guides/, benchmarks/
 └── .github/                         workflows ci.yml, conformance.yml, integration.yml, fuzz.yml; dependabot.yml; pull_request_template.md; ISSUE_TEMPLATE/bug_report.md; codeql.yml; live-servers.yml; deploy-wordpress-org.yml
 ```
@@ -232,8 +232,9 @@ chunker's parity with the restic CLI is tested here indirectly: after restic bac
 fixture, a plugin backup of the same files must add no data blob, which holds only if both
 cut the same chunks. Runs on every change under `src/` and `tests/`, and nightly. Vectors
 recorded with restic 0.19.1 can be regenerated with `bin/record-vectors.sh` and
-`bin/record-forget-vectors.sh`. The live conformance matrix uses the versions pinned in
-`bin/install-test-tools.sh`.
+`bin/record-forget-vectors.sh`, the zstd frames that restic 0.20.0 writes at
+`--compression max` with `bin/record-zstd-vectors.sh`. The live conformance matrix uses the
+versions pinned in `bin/install-test-tools.sh`.
 
 ### 5.3 Database and integration tests
 

@@ -12,6 +12,7 @@ use BackupsForRestic\Format\ZstdFrame;
 use BackupsForRestic\Tests\Support\BuiltFrame;
 use BackupsForRestic\Tests\Support\ResticFrame;
 use BackupsForRestic\Tests\Support\ResticIndexFile;
+use BackupsForRestic\Tests\Support\Vectors;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use PHPUnit\Framework\TestCase;
@@ -574,6 +575,28 @@ final class CompressionTest extends TestCase {
 		$read = ZstdFrame::read( $frame, 0, Compression::MAX_DECOMPRESSED_SIZE );
 		self::assertSame( [ RabinChunker::MAX_SIZE, RabinChunker::MAX_SIZE, 524288 ], [ $read->size, $read->bound, $read->window ] );
 		self::assertSame( hash( 'sha256', $content ), hash( 'sha256', Compression::decompress( $frame, RabinChunker::MAX_SIZE ) ) );
+	}
+
+	/**
+	 * The frames that restic 0.20.0 wrote at --compression max (bin/record-zstd-vectors.sh) are
+	 * named by the SHA-256 of their content, for a blob its id, and decode to it with what each
+	 * frame takes free.
+	 */
+	public function test_the_frames_restic_writes_at_its_highest_compression_decode_to_what_they_are_named_by(): void {
+		if ( ! Compression::available() ) {
+			self::markTestSkipped( 'Needs the zstd extension.' );
+		}
+		$files = glob( Vectors::fixtures() . '/restic-0.20.0-zstd-max/*.zst' );
+		self::assertNotFalse( $files );
+		self::assertCount( 5, $files );
+		foreach ( $files as $file ) {
+			$name    = basename( $file, '.zst' );
+			$exactly = static function ( int $bytes ): void {
+				self::leave_free( $bytes );
+			};
+			$content = Compression::decompress( (string) file_get_contents( $file ), null, $exactly );
+			self::assertSame( substr( $name, (int) strpos( $name, '-' ) + 1 ), hash( 'sha256', $content ), $name );
+		}
 	}
 
 	public function test_an_unknown_encoding_byte_is_refused_before_anything_is_decompressed(): void {

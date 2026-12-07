@@ -7,6 +7,7 @@ use BackupsForRestic\Exception\FormatException;
 use BackupsForRestic\Format\Compression;
 use BackupsForRestic\Format\ZstdFrame;
 use BackupsForRestic\Tests\Support\BuiltFrame;
+use BackupsForRestic\Tests\Support\Vectors;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
@@ -99,5 +100,36 @@ final class ZstdFrameTest extends TestCase {
 				self::assertSame( 'decompression_limit', $error->context()['code'] ?? null );
 			}
 		}
+	}
+
+	/**
+	 * The frames that restic 0.20.0 wrote at --compression max (bin/record-zstd-vectors.sh): one
+	 * frame per object, 128 KiB in every block but the last, a single segment where the content
+	 * fits the window, no declared size below 256 bytes, and for an index file a window of 1 KiB,
+	 * whose one compressed block may regenerate more than the file declares.
+	 *
+	 * @return iterable<string, array{string, int|null, int, int}>
+	 */
+	public static function restic_frames(): iterable {
+		$directory = Vectors::fixtures() . '/restic-0.20.0-zstd-max/';
+		yield 'a chunk of 8 MiB in 64 compressed blocks' => [ $directory . 'data-970cf789cc2d835b229c727aa4e0a12c26e6267edd374f9befb4bb0083a1d95a.zst', 8388608, 8388608, 524288 ];
+		yield 'a chunk of 1 MiB in 8 compressed blocks' => [ $directory . 'data-5a4c122cd958ebe21d6c5ebb6247de26255f330376d9f8d26e108fe798cb5767.zst', 1048576, 1048576, 524288 ];
+		yield 'zeros in RLE blocks of a single segment' => [ $directory . 'data-07854d2fef297a06ba81685e660c332de36d5d18d546927d30daad6d7fda1541.zst', 524288, 524288, 0 ];
+		yield 'a raw block without a declared size' => [ $directory . 'data-fb5a38cf6ae3f4c06efff78bf0f9422e7ae2fd300dfb7ad9632b0df9119716b0.zst', null, 45, 1024 ];
+		$index = glob( $directory . 'index-*.zst' );
+		self::assertNotFalse( $index );
+		self::assertCount( 1, $index );
+		$frame = (string) file_get_contents( $index[0] );
+		// Its size takes two bytes after the window descriptor, less 256: 887 bytes as recorded.
+		self::assertSame( "\x28\xb5\x2f\xfd\x40\x00", substr( $frame, 0, 6 ) );
+		yield 'an index file under a window of 1 KiB' => [ $index[0], unpack( 'v', substr( $frame, 6, 2 ) )[1] + 256, unpack( 'v', substr( $frame, 6, 2 ) )[1] + 256, 1024 ];
+	}
+
+	#[DataProvider( 'restic_frames' )]
+	public function test_a_frame_restic_wrote_at_its_highest_compression_is_bounded_by_what_it_declares( string $file, ?int $size, int $bound, int $window ): void {
+		$data  = (string) file_get_contents( $file );
+		$frame = ZstdFrame::read( $data, 0, Compression::MAX_DECOMPRESSED_SIZE );
+		self::assertSame( [ $size, $bound, $window, strlen( $data ), false ], [ $frame->size, $frame->bound, $frame->window, $frame->end, $frame->skip ] );
+		self::assertSame( $bound, ZstdFrame::read( $data, 0, $bound )->bound, 'Read with no more capacity than it decodes to.' );
 	}
 }
