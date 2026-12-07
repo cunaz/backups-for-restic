@@ -23,15 +23,30 @@ defined( 'ABSPATH' ) || exit;
  * Stores blobs that the repository does not have yet.
  *
  * Blobs go into one open pack per type (data and tree blobs never share a pack). A pack is
- * uploaded when it reaches the target size or when flush() is called, for example at the end of
- * a time slice. Uploaded packs are added to the in-memory index at once and written to an index
- * file later; write order guarantees that a snapshot never references a blob that is not
- * stored: packs first, then index files, then trees and the snapshot.
+ * uploaded when it reaches the target size, when it holds MAX_PACK_ENTRIES blobs, or when flush()
+ * is called, for example at the end of a time slice. Uploaded packs are added to the in-memory
+ * index at once and written to an index file later; write order guarantees that a snapshot never
+ * references a blob that is not stored: packs first, then index files, then trees and the
+ * snapshot.
  */
 final class BlobStore {
 
 	/** Default target size of a pack. */
 	public const int DEFAULT_PACK_SIZE = 16777216;
+
+	/**
+	 * The most blobs a pack holds: a pack is uploaded once it holds so many, as once it reaches its
+	 * size. Every job decodes a pack's record in the index whole, and a check counts and holds
+	 * every entry of the pack's header. Measured on PHP 8.3 for packs of files of 100 bytes, that
+	 * takes about 1.1 KB an entry while the index loads, 0.9 KB while a check or a prune walks the
+	 * index files, 1.9 KB while a prune writes an index file again, and 470 bytes that a check
+	 * counts for the header (Check\CheckRun::header_fits()). For 2,000 entries the most of these,
+	 * 3.7 MB, stays within a pack of the smallest size (MemoryBudget::SMALLEST_PACK), three of which
+	 * the budget keeps room for beside the index. Without the bound such files filled a pack of
+	 * 16 MiB with 99,273 entries, whose record ended the loading of the index in PHP's fatal error
+	 * under 128 MiB beside WordPress (ADR 0031, As built 2026-12).
+	 */
+	public const int MAX_PACK_ENTRIES = 2000;
 
 	/**
 	 * Target size of a pack in bytes.
@@ -126,7 +141,7 @@ final class BlobStore {
 		$this->stats['data_added']        += strlen( $plaintext );
 		$this->stats['data_added_packed'] += $stored;
 
-		if ( $writer->size() >= $this->pack_size ) {
+		if ( $writer->size() >= $this->pack_size || $writer->count() >= self::MAX_PACK_ENTRIES ) {
 			$this->upload( $type, $writer );
 		}
 		return $id;
