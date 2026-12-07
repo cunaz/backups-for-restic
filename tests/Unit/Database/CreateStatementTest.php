@@ -62,6 +62,57 @@ final class CreateStatementTest extends TestCase {
 		self::assertSame( [ 'id', 'hidden' ], $read->columns );
 	}
 
+	/**
+	 * The clause of each executable comment that MySQL 8.0 and 8.4 and MariaDB 10.6 to 11.4 write
+	 * in SHOW CREATE TABLE (tests/Fixtures/Database/show-create) is read as SQL and written without
+	 * the comment, which a server of the dump's kind runs anyway. Before, the lexer knew only the
+	 * invisible column's, and refused the table.
+	 */
+	public function test_the_clause_of_each_executable_comment_of_the_servers_is_read_as_sql(): void {
+		$read = CreateStatement::parse( "CREATE TABLE `wp_posts` (`id` int NOT NULL, `a` int DEFAULT NULL /*!80023 INVISIBLE */, `g` point NOT NULL /*!80003 SRID 4326 */, `t` text /*M!100301 COMPRESSED*/ DEFAULT NULL, PRIMARY KEY (`id`), KEY `k` (`a`) /*!80000 INVISIBLE */, SPATIAL KEY `s` (`g`), CONSTRAINT `c` CHECK ((`a` > 0)) /*!80016 NOT ENFORCED */) /*!80023 AUTOEXTEND_SIZE=4194304 */ ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='/*!80000 INVISIBLE */';", 'wp_posts', 'shadow', 'owner' );
+		self::assertSame( "CREATE TABLE `shadow` (`id` int NOT NULL, `a` int DEFAULT NULL INVISIBLE, `g` point NOT NULL SRID 4326, `t` text COMPRESSED DEFAULT NULL, PRIMARY KEY( `id` ), KEY `k` ( `a` ) INVISIBLE, SPATIAL KEY `s` ( `g` ), CONSTRAINT `shadow_c7` CHECK( ( `a` > 0 ) ) NOT ENFORCED) ENGINE=InnoDB AUTOEXTEND_SIZE=4194304 CHARSET=utf8mb4 COMMENT='owner';", $read->sql );
+		self::assertSame( "'/*!80000 INVISIBLE */'", $read->comment );
+		self::assertSame( [ 'id', 'a', 'g', 't' ], $read->columns );
+	}
+
+	/**
+	 * MySQL 8 writes a GEOMETRYCOLLECTION column as geomcollection; MariaDB has UUID, INET4 and
+	 * INET6 columns and keys that the optimizer ignores. The restore refused each.
+	 */
+	public function test_mysqls_geometry_collection_and_mariadbs_own_types_and_ignored_keys_are_read(): void {
+		$read = CreateStatement::parse( "CREATE TABLE `wp_posts` (`id` uuid NOT NULL, `a` inet4 DEFAULT '192.0.2.1', `b` inet6 DEFAULT '::1', `g` geomcollection DEFAULT NULL, PRIMARY KEY (`id`), KEY `k` (`a`) IGNORED) ENGINE=InnoDB;", 'wp_posts', 'shadow', 'owner' );
+		self::assertSame( "CREATE TABLE `shadow` (`id` uuid NOT NULL, `a` inet4 DEFAULT'192.0.2.1', `b` inet6 DEFAULT'::1', `g` geomcollection DEFAULT NULL, PRIMARY KEY( `id` ), KEY `k` ( `a` ) IGNORED) ENGINE=InnoDB  COMMENT='owner';", $read->sql );
+		self::assertSame( [ 'id', 'a', 'b', 'g' ], $read->columns );
+	}
+
+	/**
+	 * InnoDB stores the options of MyISAM and Aria without using them, and SHOW CREATE gives them
+	 * back: they are kept, so that an InnoDB table comes back with its own definition. Before,
+	 * MIN_ROWS, MAX_ROWS, AVG_ROW_LENGTH, PACK_KEYS, PAGE_CHECKSUM and TRANSACTIONAL refused the
+	 * table, and CHECKSUM and DELAY_KEY_WRITE were left out of it. MySQL's page compression is
+	 * kept as it was written.
+	 */
+	public function test_the_options_that_innodb_stores_are_kept(): void {
+		$read = CreateStatement::parse( "CREATE TABLE `wp_posts` (`id` int) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 MIN_ROWS=1 MAX_ROWS=5000 AVG_ROW_LENGTH=200 PACK_KEYS=0 STATS_PERSISTENT=0 CHECKSUM=1 PAGE_CHECKSUM=1 DELAY_KEY_WRITE=1 TRANSACTIONAL=0 COMPRESSION='Zlib';", 'wp_posts', 'shadow', 'owner' );
+		self::assertSame( "CREATE TABLE `shadow` (`id` int) ENGINE=InnoDB CHARSET=utf8mb4 MIN_ROWS=1 MAX_ROWS=5000 AVG_ROW_LENGTH=200 PACK_KEYS=0 STATS_PERSISTENT=0 CHECKSUM=1 PAGE_CHECKSUM=1 DELAY_KEY_WRITE=1 TRANSACTIONAL=0 COMPRESSION='Zlib' COMMENT='owner';", $read->sql );
+		foreach ( [ "'lz4'", "'none'", "'NONE'" ] as $compression ) {
+			self::assertStringContainsString( ' COMPRESSION=' . $compression . ' ', CreateStatement::parse( 'CREATE TABLE `wp_posts` (`id` int) ENGINE=InnoDB COMPRESSION=' . $compression . ';', 'wp_posts', 'shadow', 'owner' )->sql );
+		}
+		self::assertNotSame( CreateStatement::parse( 'CREATE TABLE `wp_posts` (`id` int) ENGINE=InnoDB;', 'wp_posts', 'shadow', 'owner' )->structure, CreateStatement::parse( 'CREATE TABLE `wp_posts` (`id` int) ENGINE=InnoDB CHECKSUM=1;', 'wp_posts', 'shadow', 'owner' )->structure );
+	}
+
+	/**
+	 * The shadow of a table of another engine, which the exchange does not apply, keeps the same
+	 * options, but not a layout that InnoDB has not, nor the key block size, which would compress it.
+	 */
+	public function test_the_shadow_of_an_aria_or_myisam_table_keeps_its_options_but_not_its_layout(): void {
+		$aria = CreateStatement::parse( 'CREATE TABLE `wp_posts` (`id` int NOT NULL, PRIMARY KEY (`id`)) ENGINE=Aria DEFAULT CHARSET=utf8mb4 PAGE_CHECKSUM=1 ROW_FORMAT=PAGE TRANSACTIONAL=1 KEY_BLOCK_SIZE=8;', 'wp_posts', 'shadow', 'owner' );
+		self::assertSame( "CREATE TABLE `shadow` (`id` int NOT NULL, PRIMARY KEY( `id` )) ENGINE=InnoDB CHARSET=utf8mb4 PAGE_CHECKSUM=1 TRANSACTIONAL=1 COMMENT='owner';", $aria->sql );
+		self::assertSame( 'ARIA', $aria->engine );
+		$myisam = CreateStatement::parse( 'CREATE TABLE `wp_posts` (`id` int) ENGINE=MyISAM MIN_ROWS=10 MAX_ROWS=1000 AVG_ROW_LENGTH=100 PACK_KEYS=1 CHECKSUM=1 DELAY_KEY_WRITE=1 ROW_FORMAT=FIXED;', 'wp_posts', 'shadow', 'owner' );
+		self::assertSame( "CREATE TABLE `shadow` (`id` int) ENGINE=InnoDB MIN_ROWS=10 MAX_ROWS=1000 AVG_ROW_LENGTH=100 PACK_KEYS=1 CHECKSUM=1 DELAY_KEY_WRITE=1 COMMENT='owner';", $myisam->sql );
+	}
+
 	/** @return iterable<string, array{string}> */
 	public static function rejected(): iterable {
 		foreach ( [
@@ -74,6 +125,24 @@ final class CreateStatementTest extends TestCase {
 			'following command'         => 'CREATE TABLE `wp_posts` (`id` int) ENGINE=InnoDB; DROP TABLE `wp_users`;',
 			'comment tail'              => 'CREATE TABLE `wp_posts` (`id` int) ENGINE=InnoDB; -- tail',
 			'changed invisible marker'  => 'CREATE TABLE `wp_posts` (`id` int /*!80023 INVISIBLE, `extra` int */) ENGINE=InnoDB;',
+			'marker without its space'  => 'CREATE TABLE `wp_posts` (`id` int, KEY `k` (`id`) /*!80000 INVISIBLE*/) ENGINE=InnoDB;',
+			'marker of another version' => 'CREATE TABLE `wp_posts` (`id` int, KEY `k` (`id`) /*!80001 INVISIBLE */) ENGINE=InnoDB;',
+			'invisible key of 80023'    => 'CREATE TABLE `wp_posts` (`id` int /*!80000 NOT ENFORCED */) ENGINE=InnoDB;',
+			'srid of a name'            => 'CREATE TABLE `wp_posts` (`g` point NOT NULL /*!80003 SRID x */) ENGINE=InnoDB;',
+			'srid of no number'         => 'CREATE TABLE `wp_posts` (`g` point NOT NULL /*!80003 SRID  */) ENGINE=InnoDB;',
+			'growth with more'          => 'CREATE TABLE `wp_posts` (`id` int) /*!80023 AUTOEXTEND_SIZE=4194304 ENGINE=MyISAM */ ENGINE=InnoDB;',
+			'growth of a word'          => 'CREATE TABLE `wp_posts` (`id` int) /*!80023 AUTOEXTEND_SIZE=DEFAULT */ ENGINE=InnoDB;',
+			'compressed with a space'   => 'CREATE TABLE `wp_posts` (`t` text /*M!100301 COMPRESSED */) ENGINE=InnoDB;',
+			'compressed of a version'   => 'CREATE TABLE `wp_posts` (`t` text /*M!100302 COMPRESSED*/) ENGINE=InnoDB;',
+			'compressed as mysqls'      => 'CREATE TABLE `wp_posts` (`t` text /*!100301 COMPRESSED*/) ENGINE=InnoDB;',
+			'secondary engine'          => "CREATE TABLE `wp_posts` (`id` int) ENGINE=InnoDB /*!80021 SECONDARY_ENGINE_ATTRIBUTE='{}' */;",
+			'quoted engine option'      => "CREATE TABLE `wp_posts` (`id` int) ENGINE=InnoDB `PAGE_COMPRESSED`='1';",
+			'system versioning'         => 'CREATE TABLE `wp_posts` (`id` int) ENGINE=InnoDB WITH SYSTEM VERSIONING;',
+			'compression of a kind'     => "CREATE TABLE `wp_posts` (`id` int) ENGINE=InnoDB COMPRESSION='bzip2';",
+			'compression as a word'     => 'CREATE TABLE `wp_posts` (`id` int) ENGINE=InnoDB COMPRESSION=zlib;',
+			'compression with more'     => "CREATE TABLE `wp_posts` (`id` int) ENGINE=InnoDB COMPRESSION='zlib ';",
+			'options repeated'          => 'CREATE TABLE `wp_posts` (`id` int) ENGINE=InnoDB MIN_ROWS=1 MIN_ROWS=2;',
+			'row count of a word'       => 'CREATE TABLE `wp_posts` (`id` int) ENGINE=InnoDB MAX_ROWS=many;',
 			'versioned engine'          => 'CREATE TABLE `wp_posts` (`id` int) ENGINE=InnoDB /*!50100 DATA DIRECTORY=\'/tmp\' */;',
 			'data directory'            => "CREATE TABLE `wp_posts` (`id` int) ENGINE=InnoDB DATA DIRECTORY='/tmp';",
 			'index directory'           => "CREATE TABLE `wp_posts` (`id` int) ENGINE=MyISAM INDEX DIRECTORY='/tmp';",

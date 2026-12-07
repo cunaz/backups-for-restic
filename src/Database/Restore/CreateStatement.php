@@ -17,14 +17,16 @@ defined( 'ABSPATH' ) || exit;
 /**
  * Permits table-local definitions, indexes and expressions using explicitly named builtins.
  * No server-selected engine, external table, file location, SELECT or executable comment
- * is passed through. Shadows use InnoDB so row batches and their progress can commit together.
+ * is passed through; the clause of one of the exact executable comments that SHOW CREATE
+ * writes is read as SQL (SqlLexer). Shadows use InnoDB so row batches and their progress can
+ * commit together.
  */
 final readonly class CreateStatement {
 
 	public const int MAX_BYTES = 262144;
 
-	private const array TYPES     = [ 'TINYINT', 'SMALLINT', 'MEDIUMINT', 'INT', 'INTEGER', 'BIGINT', 'DECIMAL', 'DEC', 'NUMERIC', 'FIXED', 'FLOAT', 'DOUBLE', 'REAL', 'BOOL', 'BOOLEAN', 'BIT', 'DATE', 'DATETIME', 'TIMESTAMP', 'TIME', 'YEAR', 'CHAR', 'VARCHAR', 'TINYTEXT', 'TEXT', 'MEDIUMTEXT', 'LONGTEXT', 'BINARY', 'VARBINARY', 'TINYBLOB', 'BLOB', 'MEDIUMBLOB', 'LONGBLOB', 'ENUM', 'SET', 'JSON', 'GEOMETRY', 'POINT', 'LINESTRING', 'POLYGON', 'MULTIPOINT', 'MULTILINESTRING', 'MULTIPOLYGON', 'GEOMETRYCOLLECTION' ];
-	private const array WORDS     = [ 'UNSIGNED', 'SIGNED', 'ZEROFILL', 'NOT', 'NULL', 'DEFAULT', 'AUTO_INCREMENT', 'PRIMARY', 'KEY', 'UNIQUE', 'INDEX', 'USING', 'BTREE', 'HASH', 'FULLTEXT', 'SPATIAL', 'VISIBLE', 'INVISIBLE', 'COMMENT', 'COLLATE', 'CHARACTER', 'GENERATED', 'ALWAYS', 'AS', 'VIRTUAL', 'STORED', 'PERSISTENT', 'ON', 'UPDATE', 'CHECK', 'ENFORCED', 'CASE', 'WHEN', 'THEN', 'ELSE', 'END', 'AND', 'OR', 'XOR', 'IS', 'TRUE', 'FALSE', 'BETWEEN', 'IN', 'LIKE', 'ESCAPE', 'REGEXP', 'DIV', 'MOD', 'ASC', 'DESC', 'PRECISION' ];
+	private const array TYPES     = [ 'TINYINT', 'SMALLINT', 'MEDIUMINT', 'INT', 'INTEGER', 'BIGINT', 'DECIMAL', 'DEC', 'NUMERIC', 'FIXED', 'FLOAT', 'DOUBLE', 'REAL', 'BOOL', 'BOOLEAN', 'BIT', 'DATE', 'DATETIME', 'TIMESTAMP', 'TIME', 'YEAR', 'CHAR', 'VARCHAR', 'TINYTEXT', 'TEXT', 'MEDIUMTEXT', 'LONGTEXT', 'BINARY', 'VARBINARY', 'TINYBLOB', 'BLOB', 'MEDIUMBLOB', 'LONGBLOB', 'ENUM', 'SET', 'JSON', 'GEOMETRY', 'POINT', 'LINESTRING', 'POLYGON', 'MULTIPOINT', 'MULTILINESTRING', 'MULTIPOLYGON', 'GEOMETRYCOLLECTION', 'GEOMCOLLECTION', 'UUID', 'INET4', 'INET6' ];
+	private const array WORDS     = [ 'UNSIGNED', 'SIGNED', 'ZEROFILL', 'NOT', 'NULL', 'DEFAULT', 'AUTO_INCREMENT', 'PRIMARY', 'KEY', 'UNIQUE', 'INDEX', 'USING', 'BTREE', 'HASH', 'FULLTEXT', 'SPATIAL', 'VISIBLE', 'INVISIBLE', 'COMMENT', 'COLLATE', 'CHARACTER', 'GENERATED', 'ALWAYS', 'AS', 'VIRTUAL', 'STORED', 'PERSISTENT', 'ON', 'UPDATE', 'CHECK', 'ENFORCED', 'CASE', 'WHEN', 'THEN', 'ELSE', 'END', 'AND', 'OR', 'XOR', 'IS', 'TRUE', 'FALSE', 'BETWEEN', 'IN', 'LIKE', 'ESCAPE', 'REGEXP', 'DIV', 'MOD', 'ASC', 'DESC', 'PRECISION', 'IGNORED', 'SRID', 'COMPRESSED' ];
 	private const array FUNCTIONS = [ 'ABS', 'CEIL', 'CEILING', 'FLOOR', 'ROUND', 'TRUNCATE', 'SIGN', 'MOD', 'IF', 'IFNULL', 'NULLIF', 'COALESCE', 'GREATEST', 'LEAST', 'CONCAT', 'CONCAT_WS', 'LOWER', 'LCASE', 'UPPER', 'UCASE', 'LENGTH', 'CHAR_LENGTH', 'CHARACTER_LENGTH', 'OCTET_LENGTH', 'TRIM', 'LTRIM', 'RTRIM', 'SUBSTRING', 'SUBSTR', 'LEFT', 'RIGHT', 'REPLACE', 'REVERSE', 'LOCATE', 'INSTR', 'HEX', 'UNHEX', 'ASCII', 'ORD', 'CAST', 'CONVERT', 'JSON_VALID', 'JSON_EXTRACT', 'JSON_UNQUOTE', 'JSON_TYPE', 'JSON_LENGTH', 'JSON_CONTAINS', 'CURRENT_TIMESTAMP', 'CURRENT_DATE', 'CURRENT_TIME', 'LOCALTIME', 'LOCALTIMESTAMP' ];
 	private const array ENGINES   = [ 'INNODB', 'MYISAM', 'ARIA', 'MEMORY' ];
 
@@ -185,7 +187,11 @@ final readonly class CreateStatement {
 	}
 
 	/**
-	 * Allows options that describe local storage, never file paths, table unions or plugins.
+	 * Allows options that describe local storage, never file paths, table unions or plugins. It
+	 * keeps those that InnoDB stores without using them, such as MyISAM's CHECKSUM and MIN_ROWS or
+	 * Aria's PAGE_CHECKSUM, so that an InnoDB table comes back with its own definition; the shadow
+	 * of another engine's table, which the exchange never applies (RehearsalReport, snapshot_engine),
+	 * keeps them as well. It leaves out only what would change an InnoDB shadow's storage.
 	 *
 	 * @param SqlLexer $lexer Remainder after the closing definition parenthesis.
 	 * @return array{array<string,string>, string, string} Safe options, original engine and original comment literal.
@@ -207,7 +213,7 @@ final readonly class CreateStatement {
 			} else {
 				$name = SqlToken::WORD === $token?->kind ? $token->value : '';
 			}
-			if ( isset( $seen[ $name ] ) || ! in_array( $name, [ 'ENGINE', 'AUTO_INCREMENT', 'CHARSET', 'COLLATE', 'COMMENT', 'ROW_FORMAT', 'KEY_BLOCK_SIZE', 'STATS_PERSISTENT', 'STATS_AUTO_RECALC', 'STATS_SAMPLE_PAGES', 'CHECKSUM', 'DELAY_KEY_WRITE' ], true ) ) {
+			if ( isset( $seen[ $name ] ) || ! in_array( $name, [ 'ENGINE', 'AUTO_INCREMENT', 'CHARSET', 'COLLATE', 'COMMENT', 'ROW_FORMAT', 'KEY_BLOCK_SIZE', 'STATS_PERSISTENT', 'STATS_AUTO_RECALC', 'STATS_SAMPLE_PAGES', 'CHECKSUM', 'DELAY_KEY_WRITE', 'MIN_ROWS', 'MAX_ROWS', 'AVG_ROW_LENGTH', 'PACK_KEYS', 'PAGE_CHECKSUM', 'TRANSACTIONAL', 'AUTOEXTEND_SIZE', 'COMPRESSION' ], true ) ) {
 				throw new FormatException( 'The database table uses a repeated or unsupported table option.' );
 			}
 			$seen[ $name ] = true;
@@ -228,6 +234,12 @@ final readonly class CreateStatement {
 					throw new FormatException( 'The database table comment is not a literal.' );
 				}
 				$comment = $value->text;
+			} elseif ( 'COMPRESSION' === $name ) {
+				// MySQL's page compression of an InnoDB table, written as it was given.
+				if ( SqlToken::STRING !== $value->kind || 1 !== preg_match( "/\\A'(?:zlib|lz4|none)'\\z/i", $value->text ) ) {
+					throw new FormatException( 'The database table option has an unsupported value.' );
+				}
+				$options[ $name ] = $name . '=' . $value->text;
 			} else {
 				$word = in_array( $name, [ 'CHARSET', 'COLLATE', 'ROW_FORMAT' ], true );
 				if ( $word ? SqlToken::WORD !== $value->kind : ( ! ( SqlToken::NUMBER === $value->kind && ctype_digit( $value->text ) ) && ! $value->is( 'DEFAULT' ) ) ) {
@@ -238,9 +250,7 @@ final readonly class CreateStatement {
 				if ( 'ROW_FORMAT' === $name && in_array( $value->value, [ 'FIXED', 'PAGE' ], true ) ) {
 					continue;
 				}
-				if ( ! in_array( $name, [ 'CHECKSUM', 'DELAY_KEY_WRITE' ], true ) ) {
-					$options[ $name ] = $name . '=' . $value->text;
-				}
+				$options[ $name ] = $name . '=' . $value->text;
 			}
 		}
 		if ( null === $engine ) {
