@@ -30,9 +30,12 @@ collisions, useful progress, and recovery after a killed request.
   selection and available space have been checked. Throttle applies during both traversals.
 - The caller supplies an empty job-owned target and a separate private work directory.
   Bind resumed work to the target's canonical path and identity; refuse symlinks and
-  unexpected replacements. All writes, seeks, truncations and checkpoint publications are
-  checked. A local nonblocking lock must serialize requests, with the checkpoint reread
-  after acquiring it so an older PHP object cannot overwrite newer progress.
+  unexpected replacements. The canonical path is read with PHP's whole cache of real paths
+  cleared (2026-12-02): each tick checks the bound directories first, and a parent that
+  another process replaced with a link went unseen before, as device and inode stay. All
+  writes, seeks, truncations and checkpoint publications are checked. A local nonblocking
+  lock must serialize requests, with the checkpoint reread after acquiring it so an older
+  PHP object cannot overwrite newer progress.
 - Before a file's first write, persist its intent. Resume truncates only that owned partial
   file to its committed byte offset. A completed file must match its declared size and
   every blob must authenticate and match its ID. Checkpoints advance only after successful
@@ -179,6 +182,15 @@ Final-head CI remains the merge gate.
     double implements it, the in-memory backend in the pieces that WordPress writes.
     Measured through the integration site with both transports: a range of 16 MiB takes no
     memory that grows with it (`HttpStreamingTest`).
+    `Backend::load()`, which holds a range as a string, takes a length with every offset other
+    than 0 (since 2026-12): for the rest of an object from an offset no length tells whether an
+    answer holds all of it, and an answer without `Content-Range`, with a value in no form of
+    RFC 9110, or with `*` for the object's length took a short rest for whole (the sixth
+    review's note 1). No caller asked for such a rest; an implementation refuses the call before
+    any request as a programming error (`InvalidArgument`), and `RestBackend::expect_range()`
+    compares a value with the range asked for alone. Until then it took for the rest only a
+    partial answer (206) whose value, where it was in such a form, named an interval as long as
+    the body and, where it gave the object's length, ending at its last byte.
   - `RangeFile` is that file: `pack-range` in the run's working directory, which is owner-only
     like the run's other files (a restore's working directory, a check's work directory). One
     file serves every range of a request and is made anew for each: what stands at its path is
@@ -240,16 +252,22 @@ Final-head CI remains the merge gate.
     blocks stay counted while the blob is opened: PHP keeps a block that it emptied in a cache
     of its own, counted in its reserved memory, which it does not give back when asked
     (`gc_mem_caches()`) and from which it takes before its limit is checked;
-  - decoding takes the larger of what the decoder requires free (`Format\Compression`: twice
-    the content and the 2 MiB that it keeps free) and what the buffers of the zstd extension
-    that PHP has loaded take (`MemoryBudget::decoder_buffers()`, for the version that
-    `phpversion( 'zstd' )` reports): ext-zstd 0.16 to 0.18 grow a first output buffer of
-    128 KiB to the content and append it to a `smart_str` of whole pages, about twice the
+  - decoding takes the larger of what the decoder requires free (the copies of the content that
+    the loaded zstd extension holds at once, which `Format\Compression::requires()` returns,
+    and the 2 MiB that the decoder keeps free beside them, which `Engine\MemoryBudget` adds to
+    that figure) and what the buffers of the zstd extension that PHP has loaded take
+    (`Format\Compression::buffers()`, for the version that `phpversion( 'zstd' )` reports, the one
+    place that knows the versions since 2026-12): ext-zstd 0.16 to 0.18 grow a first output buffer
+    of 128 KiB to the content and append it to a `smart_str` of whole pages, about twice the
     content; 0.15 appends to a `smart_string` and copies the result into a string of its own,
-    three times the content (24.0 MiB for 8 MiB of content, where the decoder requires 18.0
-    MiB); measured with both, `MemoryBudgetTest` and the boundary cases below. A buffer that
-    goes into a block takes the run that the stored bytes or the ciphertext left where that is
-    as long, as PHP then has a free run of it;
+    three times the content (24.0 MiB for 8 MiB of content, where the decoder requires 26.0 MiB
+    with its reserve since 2026-12 and required 18.0 MiB before); measured with both,
+    `MemoryBudgetTest` and the boundary cases below. A buffer that goes into a block takes the
+    run that the stored bytes or the ciphertext left where that is as long, as PHP then has a
+    free run of it. The decoder's own guard, which cannot see those runs, counts the buffers
+    that go into blocks in new blocks where that is more than their copies
+    (`Compression::decoding()`, ADR 0019, As built 2026-12); the block that a read keeps free
+    covers that difference, at most about 1 MiB;
   - with less room than that but at least a block, PHP is asked whether the free pages of its
     blocks take the blob's strings: they are made in the order opening makes them and at
     least as long, Poly1305's three as one run of their pages, and let go again, and the asking
@@ -346,7 +364,22 @@ Final-head CI remains the merge gate.
   block (`MemoryBudget::kept()`), the budget asks PHP whether its free pages take the blob's
   strings (`MemoryBudget::blob()`) also with less than a block of room: the strings that PHP
   places without reserving more count no block, and the asking stops at the first one for which
-  it takes a block, which the block kept free then holds, below PHP's limit. Until 2026-11-29 a
+  it takes a block, which the block kept free then holds, below PHP's limit. Since 2026-12 a
+  reader with less than a block of room has PHP give back first, and asks after that
+  (`BlobBatch::still_fits()`, and `CheckRun::fits()` once for a piece): pages that PHP keeps
+  after other code let small strings go are growth that `kept()` takes for such a block, and in
+  a heap with no free slot in the bins of the count's own small allocations and no free page
+  those allocations took the block kept free before the asking took one more. Built on PHP
+  8.3.31 with four blocks of other code's strings let go (package I, the sixth review's note 2),
+  both readers ended in PHP's fatal error in `MemoryBudget::placed()` for blobs of 1 and 1.9 MB;
+  giving back first lets go of those pages, and the same heaps read the blobs. Counted without
+  PHP's free pages every blob opens a block (Poly1305's pages), so with less than a block of
+  room none fitted without the asking: where `kept()` finds no block, a reader gave back for
+  such a blob before as well, and only the order changed; where it finds one, PHP now gives back
+  once more, once a piece of a check and once a blob of a restore, about 1 ms in a heap of
+  100,000 freed small strings. Pages of small strings still in use stay through the giving back,
+  and `kept()` can still take them for a block: the corner stays possible where such a heap also
+  has no free slot in those bins and no free page, which was not built. Until 2026-11-29 a
   group at the boundary of its largest blob could be refused after its download because of that
   block: the fourth review measured it in heaps whose free pages were used up (8 blobs of
   600,000 bytes, 16 of 300,000), and on some builds of PHP 8.4 to 8.6 in this repository's own
@@ -489,7 +522,17 @@ Final-head CI remains the merge gate.
   (since 2026-11-28; a header and an index that gave a blob different content lengths passed
   the check with memory enough and, with memory short, became `pack_memory`, which says that
   the header matches the index): such an entry is `pack_header` whatever memory is left, and
-  its blob is not opened. From 2026-11-27 to 2026-11-28 the pieces were halved while three
+  its blob is not opened. Since 2026-12 the header and the index's entries for the pack are
+  also compared as sets, from both sides: while the check walks the index file by file it takes
+  for each pack the sum, modulo 2^56, of the first seven bytes of the SHA-256 of each entry's
+  type, ID, place and lengths, which does not depend on the entries' order, and the header's
+  entries must give the same sum and number. Until then an entry was compared only where the
+  location that the index keeps for its blob is this pack: a header that listed a blob that the
+  index has in another pack, while the index listed another blob at its place, passed (the third
+  review's finding 5), and a blob in two packs was compared in one. A pack that several index
+  files list is compared with the first of them, as its number of entries is
+  (`pack_in_several_indexes`). The sum adds about 18 bytes to each pack of the check's state:
+  about 180 KB for a repository of 10,000 packs, where the packs took about 850 KB. From 2026-11-27 to 2026-11-28 the pieces were halved while three
   copies of one did not fit, down to 512 KiB, and a pack of which not even that fitted was
   the warning `pack_unread`; the warning is gone. Until 2026-11-27 a check that found a blob,
   or the rest of the pack after its blobs, too large for the memory left reported the pack as
@@ -497,10 +540,31 @@ Final-head CI remains the merge gate.
   not be read, or whose length was wrong, was read as one rest, so with 12 MiB left a damaged
   pack became the warning where the same pack undamaged was verified.
 
-  The header itself and its entries are read outside the budget, as before (the third
-  review's finding 3): its length and its bytes go through the file now, but the decrypted
-  header and the entries are held in memory, about 280 bytes an entry, and they set the peak,
-  the same before and now (`header_memory.php`):
+  What reading a pack's header takes is counted before it is read (since 2026-12, the third
+  review's finding 3; `CheckRun::header_fits()`): the sealed header opened as a blob of that
+  length is (`MemoryBudget::blob()`: the header read from the file, its ciphertext, Poly1305's
+  pages and its plaintext), and beside it 352 bytes for each entry that so many bytes can hold
+  (`CheckRun::ENTRY_MEMORY`, at least 37 bytes an entry) in small allocations, which take the
+  pages that the opening's strings leave in their new blocks and count page by page beyond them
+  (`PageSpace::fill()`), against the memory left beside the block kept free, measured right
+  then, and once more after PHP gave back what it keeps. A header of a few entries so counts what
+  its opening does, a block where PHP's free pages do not take its strings, and with less than a
+  block left a header is not read, as no blob is opened then. What the
+  check holds for an entry was measured on PHP 8.3.37, 8.4.28, 8.5.13 and 8.6.0 with headers of
+  100,000 and 400,000 entries: 332 bytes in use, and no more reserved, for the entry, its status
+  and its place among the blobs not opened, the same on every version; a place among the failed
+  blobs takes 16 bytes more. Where the header does not fit, it is neither downloaded nor read:
+  the pack is read for its hash alone, in the pieces of a header that cannot be read, so that a
+  damaged pack is still `pack_hash`, and a sound one is the warning `pack_header_memory` ("The
+  header of the pack does not fit into the memory that PHP has left and was not read, so the
+  blobs of the pack were not verified; the pack matches its name. …"). The length of the header
+  comes from the last four bytes of the pack, before anything is authenticated, and a damaged
+  pack can claim up to 16 MiB: such a claim is counted like any other.
+
+  Until then the header and its entries were read outside the budget, as before #69: its length
+  and its bytes went through the file, but the decrypted header and the entries were held in
+  memory, about 280 bytes an entry, and they set the peak (`header_memory.php` of the third
+  review):
 
   | Entries of the header | Header | Peak while it is read |
   | ---: | ---: | ---: |
@@ -508,9 +572,22 @@ Final-head CI remains the merge gate.
   | 50,000 | 1.76 MiB | 16.0 MiB |
   | 100,000 | 3.53 MiB | 33.1 MiB |
 
-  A default pack of files of 100 bytes holds about 99,000 entries; with less than its peak
-  left, PHP ends the request, and after three such requests the pack is the warning
-  `pack_unverified`.
+  Measured with PHP's real limit of 128 MiB in a process of its own, a check of a pack of 50,000
+  blobs of 100 bytes, with other code's small strings filling the memory to a baseline once the
+  index has loaded (`ReadMemoryTest`, `tests/Fixtures/memory/header.php`): before 2026-12 the
+  pack was verified up to a baseline of 106 MiB, read with no blob opened (`pack_memory`) at 108
+  and 110 MiB, and ended in PHP's fatal error from 112 MiB; now it is verified up to 104 MiB and
+  is `pack_header_memory` from 106 MiB, with no fatal error, in two runs. The count is above the
+  peak, as the ciphertext and Poly1305's pages, counted beside the entries, are let go before the
+  entries are made: 22.3 MiB for that header, whose reading took 16.5 MiB. The same pack cut short
+  so that its last four bytes claim a header of 6 to 10 MiB ended in the fatal error from a
+  baseline of 114 MiB in one run and of 116 MiB in another (the cut, and so the claim, is drawn
+  anew for each run); now it is `pack_size` and `pack_hash` at every baseline from 96 to
+  116 MiB. A default pack of the plugin's writer
+  of files of 100 bytes holds about 99,000 entries; the index file that lists such a pack is
+  already refused with `index_too_large` under 128 MiB, as decoding its record of 99,000 blobs
+  takes more than the index budget leaves (ADR 0031: an unusually large decoded pack still needs
+  a bound of its own).
 
   The second review's damage matrix, run again on 2026-11-29 on this head: one sampled pack in
   four shapes (40 blobs of 400 KiB; 20 of 400 KiB and a full chunk; 200 of 3 KB; format 2, 20

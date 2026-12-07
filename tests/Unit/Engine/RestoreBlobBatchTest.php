@@ -796,6 +796,63 @@ final class RestoreBlobBatchTest extends TestCase {
 		self::assertSame( 3, $this->counted->loads['data'], 'Each read was one group.' );
 	}
 
+	/**
+	 * Rooms beside the block kept free, the stored bytes of a blob, how often PHP is to give back
+	 * for it, and whether it fits.
+	 *
+	 * @return iterable<string, array{int, int, int, bool}>
+	 */
+	public static function rooms_of_a_group(): iterable {
+		yield 'less than a block' => [ 1048576, 300032, 1, true ];
+		yield 'a block' => [ MemoryBudget::BLOCK, 300032, 0, true ];
+		yield 'less than a block, a blob that does not fit after giving back' => [ 1048576, 8388640, 1, false ];
+	}
+
+	/**
+	 * With less than a block of room, a restore gives back before it asks PHP about the blocks
+	 * that PHP holds (MemoryBudget::kept()) for the next blob of a group that has arrived. Other
+	 * code made small strings after the group was planned and let them go: kept() takes their
+	 * pages for whole blocks, and an asking with nothing but the block kept free beside it could
+	 * leave the count's own small allocations a block short (MemoryBudget::MARGIN; a heap with no
+	 * free slot and no free page made such an asking end in PHP's fatal error). Here the asking
+	 * would succeed in a hole of 1.9 MB that other code let go, so that until 2026-12 PHP was not
+	 * asked to give back at all; now it gives back first, and the blob is read. With a block of
+	 * room the blob's count fits as it is, and PHP is not asked; a blob that does not fit once PHP
+	 * gave back is refused after the one giving back. In a process of its own, whose blocks the
+	 * small strings must take.
+	 */
+	#[DataProvider( 'rooms_of_a_group' )]
+	#[RunInSeparateProcess]
+	public function test_with_less_than_a_block_of_room_php_gives_back_before_it_is_asked( int $room, int $stored, int $asked, bool $fit ): void {
+		set_time_limit( 30 );
+		$entry = new PackEntry( BlobType::Data, Id::of( 'blob' ), 0, $stored );
+		$fits  = new \ReflectionMethod( BlobBatch::class, 'still_fits' );
+		// The code of the decision compiled before the heap is measured.
+		$warm = MemoryBudget::mark();
+		$fits->invokeArgs( null, [ new MemoryBudget( 1073741824 ), $entry, &$warm ] );
+		gc_mem_caches();
+		$hole  = str_repeat( 'h', 1900000 );
+		$since = MemoryBudget::mark();
+		$small = [];
+		for ( $i = 0; $i < 100000; ++$i ) {
+			$small[] = str_repeat( 's', 60 ) . $i;
+		}
+		$small = [];
+		unset( $hole );
+		$gives  = new GiveBacks();
+		$budget = $gives->budget( memory_get_usage( true ) + MemoryBudget::MARGIN + $room );
+		self::assertGreaterThanOrEqual( 2 * MemoryBudget::BLOCK, $budget->kept( $since ), 'The pages of the small strings are taken for blocks.' );
+		self::assertSame( $room, $budget->measure() );
+		$refused = false;
+		try {
+			$fits->invokeArgs( null, [ $budget, $entry, &$since ] );
+		} catch ( IndexTooLarge $error ) {
+			$refused = 'restore_blob_memory' === JobError::from_throwable( $error )->code;
+		}
+		self::assertSame( ! $fit, $refused, 'Whether the blob is refused.' );
+		self::assertSame( $asked, $gives->asked, 'How often PHP gave back before the restore decided.' );
+	}
+
 	public function test_with_memory_enough_a_group_is_as_large_as_without_a_budget(): void {
 		$values = [];
 		for ( $i = 0; $i < BlobBatch::MAX_BLOBS + 1; ++$i ) {

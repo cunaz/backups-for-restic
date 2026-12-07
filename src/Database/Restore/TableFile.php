@@ -13,6 +13,7 @@ use BackupsForRestic\Database\Dump\SqlFormatter;
 use BackupsForRestic\Database\Dump\TableSource;
 use BackupsForRestic\Exception\FormatException;
 use BackupsForRestic\Exception\StorageFailed;
+use BackupsForRestic\Storage\Files;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -99,7 +100,7 @@ final class TableFile {
 	 */
 	public function __construct( string $directory, Manifest $manifest, int $number, private readonly string $shadow, string $owner ) {
 		$directory = rtrim( $directory, '/\\' );
-		if ( ! isset( $manifest->tables[ $number ] ) || is_link( $directory ) || realpath( $directory ) !== $directory ) {
+		if ( ! isset( $manifest->tables[ $number ] ) || is_link( $directory ) || Files::real_path( $directory ) !== $directory ) {
 			throw new FormatException( 'The database staging directory or table ordinal is invalid.' );
 		}
 		$this->table    = $manifest->tables[ $number ];

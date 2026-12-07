@@ -499,8 +499,8 @@ final class ZipWriter {
 	 * @throws InvalidArgument If the tree is not a directory or holds the archive.
 	 */
 	private function check_places(): void {
-		$tree   = realpath( $this->source );
-		$folder = realpath( dirname( $this->target ) );
+		$tree   = Files::real_path( $this->source );
+		$folder = Files::real_path( dirname( $this->target ) );
 		if ( false === $tree || false === $folder || is_link( $this->source ) || ! is_dir( $tree ) || $folder === $tree || str_starts_with( $folder, $tree . DIRECTORY_SEPARATOR ) ) {
 			InvalidArgument::raise( 'A zip archive needs an existing directory to read and a place outside it to be written to.' );
 		}

@@ -86,7 +86,7 @@ final class DiskFilePlan {
 	 * @throws StorageFailed If the directory has become an alias.
 	 */
 	public function __construct( private readonly string $directory ) {
-		if ( realpath( $directory ) !== $directory || ! is_dir( $directory ) ) {
+		if ( Files::real_path( $directory ) !== $directory || ! is_dir( $directory ) ) {
 			throw new StorageFailed( 'The private file plan directory is unavailable.' );
 		}
 	}
@@ -541,7 +541,7 @@ final class DiskFilePlan {
 	 * @throws StorageFailed If the file is missing, oversized or not regular.
 	 */
 	private static function read( string $file, int $limit ): string {
-		clearstatcache( true, $file );
+		clearstatcache( true );
 		$text = ! is_link( $file ) && is_file( $file ) && realpath( $file ) === $file ? file_get_contents( $file, false, null, 0, $limit + 1 ) : false;
 		if ( false === $text || strlen( $text ) > $limit ) {
 			throw new StorageFailed( 'A bounded private file plan component is unreadable.' );

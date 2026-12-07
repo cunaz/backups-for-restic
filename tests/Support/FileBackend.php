@@ -7,6 +7,7 @@ use BackupsForRestic\Backend\Backend;
 use BackupsForRestic\Backend\ObjectType;
 use BackupsForRestic\Exception\AlreadyExists;
 use BackupsForRestic\Exception\BackendException;
+use BackupsForRestic\Exception\InvalidArgument;
 use BackupsForRestic\Exception\NotFound;
 use BackupsForRestic\Format\Id;
 
@@ -42,6 +43,9 @@ final readonly class FileBackend implements Backend {
 	}
 
 	public function load( ObjectType $type, string $name, int $offset = 0, ?int $length = null ): string {
+		if ( null === $length && 0 !== $offset ) {
+			throw new InvalidArgument( 'A range that does not start at the first byte of the object must give its length.' );
+		}
 		$path = $this->path( $type, $name );
 		if ( ! is_file( $path ) ) {
 			throw new NotFound( 'The fixture object does not exist.' );

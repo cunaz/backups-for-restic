@@ -13,6 +13,7 @@ use BackupsForRestic\Backend\Backend;
 use BackupsForRestic\Backend\ObjectType;
 use BackupsForRestic\Exception\AlreadyExists;
 use BackupsForRestic\Exception\AppendOnlyRefused;
+use BackupsForRestic\Exception\InvalidArgument;
 use BackupsForRestic\Exception\NotFound;
 
 /**
@@ -44,6 +45,9 @@ final class InMemoryBackend implements Backend {
 	}
 
 	public function load( ObjectType $type, string $name, int $offset = 0, ?int $length = null ): string {
+		if ( null === $length && 0 !== $offset ) {
+			throw new InvalidArgument( 'A range that does not start at the first byte of the object must give its length.' );
+		}
 		++$this->requests;
 		$data = $this->objects[ $type->value ][ $this->key( $type, $name ) ] ?? null;
 		if ( null === $data ) {

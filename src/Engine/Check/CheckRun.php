@@ -41,6 +41,7 @@ use BackupsForRestic\Format\Pack\PackEntry;
 use BackupsForRestic\Format\Pack\PackReader;
 use BackupsForRestic\Format\Snapshot;
 use BackupsForRestic\Storage\Files;
+use BackupsForRestic\Support\Bytes;
 use BackupsForRestic\Support\Clock;
 use BackupsForRestic\Support\Decoded;
 use BackupsForRestic\Support\Throttle;
@@ -58,12 +59,13 @@ defined( 'ABSPATH' ) || exit;
  * 3. trees: every snapshot decrypts, and every tree and data blob its trees reference is
  *    indexed; every tree decrypts and parses.
  * 4. read: a random sample of packs is downloaded and verified completely: the file name is
- *    the hash of the content, the header matches the index, and every blob decrypts to the
+ *    the hash of the content, the header and the index's entries for the pack are the same set,
+ *    compared from both sides (digest()), and every blob decrypts to the
  *    content its ID names. A pack is downloaded in pieces of READ_PIECE bytes (a blob is never
  *    split) into a private file, and its hash and its blobs are read from there, so memory
  *    stays bounded by the largest blob, not by the piece or the pack. Memory that is short keeps
- *    a blob from being opened, never the pack from being read: its hash and its header are
- *    always checked (verify_pack()).
+ *    the header from being read and a blob from being opened, never the pack from being read: its
+ *    hash is always checked, and its header against the index where it is read (verify_pack()).
  *
  * Damage becomes a finding and the check goes on; nothing is ever repaired. Errors are what
  * restic check reports as errors; warnings are its hints, such as packs that no index lists.
@@ -127,6 +129,24 @@ final class CheckRun {
 		'only' => 'The only blob of the pack could not be opened in the memory that PHP has left and was not verified; the pack matches its name, and its header matches the index. Raise PHP\'s memory limit and check again, or run restic check --read-data on another computer to verify it.',
 	];
 
+	/**
+	 * What the finding pack_header_memory says: the pack matches its name, its header was not read.
+	 */
+	private const string HEADER_MEMORY = 'The header of the pack does not fit into the memory that PHP has left and was not read, so the blobs of the pack were not verified; the pack matches its name. Raise PHP\'s memory limit and check again, or run restic check --read-data on another computer to verify it.';
+
+	/**
+	 * What the check holds for each entry of a pack's header while it reads the pack, at most: the
+	 * entry in the header's list, its status, and its place among the blobs not opened and among
+	 * those that failed. Measured on PHP 8.3.37, 8.4.28, 8.5.13 and 8.6.0 with headers of 100,000
+	 * and 400,000 entries: 332 bytes in use, and at most as many reserved, for the entry, its status
+	 * and its place among the blobs not opened, the same on each version; a place among the failed
+	 * blobs takes 16 bytes more, the message being a string the code holds anyway.
+	 */
+	private const int ENTRY_MEMORY = 352;
+
+	/** The digests of a pack's entries are sums modulo 2^56 (digest()). */
+	private const int DIGEST_MASK = 0xFFFFFFFFFFFFFF;
+
 	/** Within a call, the checkpoint is written again once it is this many seconds old. */
 	private const int CHECKPOINT_SECONDS = 5;
 
@@ -161,7 +181,7 @@ final class CheckRun {
 	/**
 	 * Checkpoint fields; see persist() for the shape.
 	 *
-	 * @var array{pid: int, lock: string, locked_at: int, begun: bool, restarts: int, listing_retries: int, phase: string, position: int, percent: int, piece: int, seed: string, index_files: list<string>, packs: array<string, array{int, int}>, missing: array<string, true>, snapshot_names: list<string>, roots: array<string, true>, frontier: list<string>, seen: array<string, true>, sample: list<string>, findings: list<array{severity: string, code: string, object: string, message: string}>, counts: array<string, int>, stats: array<string, int>}
+	 * @var array{pid: int, lock: string, locked_at: int, begun: bool, restarts: int, listing_retries: int, phase: string, position: int, percent: int, piece: int, seed: string, index_files: list<string>, packs: array<string, array{int, int, int}>, missing: array<string, true>, snapshot_names: list<string>, roots: array<string, true>, frontier: list<string>, seen: array<string, true>, sample: list<string>, findings: list<array{severity: string, code: string, object: string, message: string}>, counts: array<string, int>, stats: array<string, int>}
 	 */
 	private array $state;
 
@@ -185,8 +205,9 @@ final class CheckRun {
 	) {
 		$packs = [];
 		foreach ( is_array( $fields['packs'] ?? null ) ? $fields['packs'] : [] as $pack => $values ) {
-			$values                  = is_array( $values ) ? array_values( $values ) : [];
-			$packs[ (string) $pack ] = [ Decoded::int( $values[0] ?? null ), Decoded::count( $values[1] ?? null ) ];
+			$values = is_array( $values ) ? array_values( $values ) : [];
+			// A checkpoint of a check begun before the digests (2026-12) has none: -1, unknown.
+			$packs[ (string) $pack ] = [ Decoded::int( $values[0] ?? null ), Decoded::count( $values[1] ?? null ), Decoded::int( $values[2] ?? null, -1 ) ];
 		}
 		$findings = [];
 		foreach ( Decoded::arrays( $fields['findings'] ?? [] ) as $finding ) {
@@ -499,23 +520,41 @@ final class CheckRun {
 	}
 
 	/**
-	 * Collects only pack sizes and counts, not decoded blobs. A pack listed twice in one
-	 * file has the combined entries of both occurrences. An invalid later entry discards
-	 * the entire file, including its otherwise readable packs.
+	 * Collects only pack sizes, counts and digests of their entries (digest()), not decoded blobs. A
+	 * pack listed twice in one file has the combined entries of both occurrences. An invalid later
+	 * entry discards the entire file, including its otherwise readable packs.
 	 *
 	 * @param string $json Index JSON.
-	 * @return array<string, array{int, int}> Expected size and blob count by pack ID.
+	 * @return array<string, array{int, int, int}> Expected size, blob count and digest of the entries by pack ID.
 	 */
 	private function pack_sizes( string $json ): array {
 		$packs = [];
 		foreach ( IndexFile::packs( $json ) as $pack => $entries ) {
-			$packs[ $pack ] ??= [ 4 + Cipher::OVERHEAD, 0 ];
+			$packs[ $pack ] ??= [ 4 + Cipher::OVERHEAD, 0, 0 ];
 			foreach ( $entries as $entry ) {
 				$packs[ $pack ][0] += $entry->length + ( $entry->uncompressed_length > 0 ? self::COMPRESSED_ENTRY_SIZE : self::ENTRY_SIZE );
+				$packs[ $pack ][2]  = self::digest( $packs[ $pack ][2], $entry );
 			}
 			$packs[ $pack ][1] += count( $entries );
 		}
 		return $packs;
+	}
+
+	/**
+	 * Adds an entry to a digest of a pack's entries: the sum modulo 2^56 of the first seven bytes of
+	 * the SHA-256 of each entry's type, ID, offset, stored and content length, read as a
+	 * little-endian number. The sum does not
+	 * depend on the order of the entries, and counts an entry as often as it is listed, so that a
+	 * pack's header and the index's entries for the pack are the same set where their digests are
+	 * equal; the index is walked once, and the check keeps a number for each pack.
+	 *
+	 * @param int       $digest The digest so far.
+	 * @param PackEntry $entry  An entry of the index or of the pack's header.
+	 * @return int The digest with the entry.
+	 */
+	private static function digest( int $digest, PackEntry $entry ): int {
+		$hash = hash( 'sha256', ( BlobType::Tree === $entry->type ? "\x01" : "\x00" ) . $entry->id->bytes() . pack( 'VVV', $entry->offset, $entry->length, $entry->uncompressed_length ), true );
+		return ( $digest + Bytes::read_uint32_le( $hash ) + ( ( Bytes::read_uint32_le( $hash, 4 ) & 0xFFFFFF ) << 32 ) ) & self::DIGEST_MASK;
 	}
 
 	/**
@@ -774,8 +813,8 @@ final class CheckRun {
 	/**
 	 * Downloads a pack and verifies it: the hash of all its bytes, its header against the index,
 	 * and every blob. Findings follow restic: a pack whose content does not match its name is
-	 * reported as that alone, then a header that cannot be read, then what the header and the
-	 * blobs show.
+	 * reported as that alone, then a header that cannot be read, then a header that was not read
+	 * for the memory left (pack_header_memory), then what the header and the blobs show.
 	 *
 	 * The pack is downloaded into the run's private file (RangeFile), its header first, then its
 	 * data in pieces of the check's piece size, each a request of its own that holds whole blobs
@@ -808,9 +847,9 @@ final class CheckRun {
 		$file    = new RangeFile( $this->work_dir . '/' . self::RANGE_FILE );
 		$failure = null;
 		try {
-			[ $entries, $header_error ] = $this->pack_header( $pack, $size, $file );
-			$index                      = $this->index();
-			$statuses                   = [];
+			[ $entries, $header_error, $header_memory ] = $this->pack_header( $pack, $size, $file );
+			$index                                      = $this->index();
+			$statuses                                   = [];
 			foreach ( $entries as $position => $entry ) {
 				$statuses[ $position ] = $this->entry_status( $index, $pack, $entry );
 			}
@@ -881,13 +920,27 @@ final class CheckRun {
 			$this->find( 'error', 'pack_header', $pack, $header_error );
 			return;
 		}
-		$header_right = count( $entries ) === ( $this->state['packs'][ $pack ][1] ?? -1 );
-		if ( ! $header_right ) {
+		if ( $header_memory ) {
+			$this->find( 'warning', 'pack_header_memory', $pack, self::HEADER_MEMORY );
+			return;
+		}
+		// The header and the index's entries for the pack must be the same set, compared from both
+		// sides as restic compares them: the same number, and the same digest of the entries. A
+		// checkpoint of a check begun before the digests knows none (-1) and compares the number.
+		[ , $indexed, $known ] = $this->state['packs'][ $pack ] ?? [ 0, -1, -1 ];
+		$digest                = 0;
+		foreach ( $entries as $entry ) {
+			$digest = self::digest( $digest, $entry );
+		}
+		// An entry that the index does not lead to as the header lists it is a finding of its own; the
+		// sets differ then, and their difference is told by those findings.
+		$misplaced    = in_array( 'misplaced', $statuses, true );
+		$header_right = count( $entries ) === $indexed && ( -1 === $known || $digest === $known ) && ! $misplaced;
+		if ( count( $entries ) !== $indexed || ( ! $header_right && ! $misplaced ) ) {
 			$this->find( 'error', 'pack_header', $pack, 'The pack header and the index list different blobs.' );
 		}
 		foreach ( $entries as $position => $entry ) {
 			if ( 'misplaced' === $statuses[ $position ] ) {
-				$header_right = false;
 				$this->find( 'error', 'pack_header', $pack, 'A blob in the pack header is not indexed as the header lists it: ' . $entry->id->hex() );
 			} elseif ( 'oversized' === $statuses[ $position ] ) {
 				$this->find( 'error', 'blob_corrupt', $entry->id->hex(), 'The pack header gives the data blob a length that restic never writes.' );
@@ -940,7 +993,10 @@ final class CheckRun {
 	 * every free slot of the heap, and a piece of thousands of blobs that do not fit would ask for
 	 * it thousands of times. A block that the pack's blobs before it emptied and that PHP keeps in
 	 * its cache takes this blob's strings that go into blocks: PHP is asked about its free pages
-	 * where it holds such blocks (MemoryBudget::kept()).
+	 * where it holds such blocks (MemoryBudget::kept()). With less than a block of room, PHP gives
+	 * back before it is asked, where it has not for this piece: asking then has nothing but the
+	 * block kept free beside it, and pages that other code's small strings left would be taken for
+	 * such a block (MemoryBudget::MARGIN).
 	 *
 	 * @param MemoryBudget                    $memory The job's budget.
 	 * @param PackEntry                       $entry  The blob.
@@ -950,7 +1006,17 @@ final class CheckRun {
 	 */
 	private static function fits( MemoryBudget $memory, PackEntry $entry, bool &$given, array &$since ): bool {
 		$room = $memory->measure();
-		if ( MemoryBudget::plainly_fits( $entry, $room ) || MemoryBudget::blob( $entry, $room, $memory->kept( $since ) ) <= $room ) {
+		if ( MemoryBudget::plainly_fits( $entry, $room ) ) {
+			return true;
+		}
+		if ( ! $given && $room < MemoryBudget::BLOCK ) {
+			// With less than a block of room, asking PHP could take the block kept free (MemoryBudget::MARGIN):
+			// PHP gives back first, which lets go of the pages that kept() would take for a block.
+			$given = true;
+			$room  = $memory->measure( true );
+			$since = MemoryBudget::lowered( $since );
+		}
+		if ( MemoryBudget::blob( $entry, $room, $memory->kept( $since ) ) <= $room ) {
 			return true;
 		}
 		if ( $given ) {
@@ -974,31 +1040,65 @@ final class CheckRun {
 
 	/**
 	 * Reads and decodes the header of a pack with two ranged requests into the run's private file,
-	 * so that the header, too, is one string in memory.
+	 * so that the header, too, is one string in memory. Before the header is read, what reading it
+	 * takes is counted (header_fits()): where it does not fit into the memory left, the header is
+	 * neither downloaded nor read, and the pack is read for its hash alone, as for a header that
+	 * cannot be read.
 	 *
 	 * @param string    $pack Pack ID (hex).
 	 * @param int       $size Size of the pack on the server.
 	 * @param RangeFile $file The run's private file.
-	 * @return array{list<PackEntry>, string} Entries, and why the header is unusable (empty if it is fine).
+	 * @return array{list<PackEntry>, string, bool} Entries, why the header is unusable (empty if it is fine), and whether it was left unread for the memory left.
 	 * @throws BackendException If the server cannot be reached or the pack is gone.
 	 * @throws StorageFailed With the code RangeFile::WRITE_FAILED if it cannot be written to the private file.
 	 */
 	private function pack_header( string $pack, int $size, RangeFile $file ): array {
 		if ( $size < 4 ) {
-			return [ [], 'The pack is too small for a header.' ];
+			return [ [], 'The pack is too small for a header.', false ];
 		}
 		$backend = $this->repository->backend();
+		$memory  = $this->repository->memory();
 		try {
 			$file->load( $backend, $pack, $size - 4, 4 );
 			$length = PackReader::header_length( $file->read( 0, 4 ), $size );
+			if ( null !== $memory && ! self::header_fits( $memory, $pack, $length ) ) {
+				return [ [], '', true ];
+			}
 			$file->load( $backend, $pack, $size - 4 - $length, $length );
 			$entries = PackReader::read_header( $this->repository->cipher(), $file->read( 0, $length ), $size );
 		} catch ( BackendException | StorageFailed | UnsupportedRepository $exception ) {
 			throw $exception;
 		} catch ( PluginException $exception ) {
-			return [ [], $exception->getMessage() ];
+			return [ [], $exception->getMessage(), false ];
 		}
-		return [ $entries, '' ];
+		return [ $entries, '', false ];
+	}
+
+	/**
+	 * Whether reading a pack's header of the given length fits into the memory left, measured now:
+	 * opening it, as the budget counts opening stored bytes of that length (MemoryBudget::blob():
+	 * the sealed header read from the file, its ciphertext, Poly1305's pages and its plaintext), and
+	 * beside it ENTRY_MEMORY for each entry that so many bytes can hold, the least that an entry
+	 * takes being ENTRY_SIZE, in small allocations: in the pages that the opening's strings leave in
+	 * their new blocks, and in new blocks beyond them. The length comes from the last four bytes of
+	 * the pack, before anything is authenticated: a damaged pack can claim up to
+	 * PackWriter::MAX_HEADER_SIZE. When it would not fit, PHP first gives back what it keeps for
+	 * reuse, as for a piece's blobs (fits()).
+	 *
+	 * @param MemoryBudget $memory The job's budget.
+	 * @param string       $pack   Pack ID (hex).
+	 * @param int          $length Length of the sealed header.
+	 * @return bool Whether it fits.
+	 */
+	private static function header_fits( MemoryBudget $memory, string $pack, int $length ): bool {
+		$sealed  = new PackEntry( BlobType::Tree, Id::from_hex( $pack ), 0, $length, 0 );
+		$entries = intdiv( $length - Cipher::OVERHEAD, self::ENTRY_SIZE ) * self::ENTRY_MEMORY;
+		$room    = $memory->measure();
+		if ( MemoryBudget::blob( $sealed, $room, 0, $entries ) <= $room ) {
+			return true;
+		}
+		$room = $memory->measure( true );
+		return MemoryBudget::blob( $sealed, $room, 0, $entries ) <= $room;
 	}
 
 	/**

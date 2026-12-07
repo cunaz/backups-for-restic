@@ -57,7 +57,7 @@ The project is independent and not affiliated with restic or BorgBase. Both name
 5. Store the recovery kit outside the website, for example in a password manager.
 6. Choose the schedule and run the first backup.
 
-On hosts where WordPress cannot call itself, or that disable WP-Cron, set up a cron job in the hosting control panel that requests `wp-cron.php` every five minutes: see [Running backups with a real cron job](https://github.com/cunaz/backups-for-restic/blob/main/docs/guides/cron.md).
+On hosts where WordPress cannot call itself, or that disable WP-Cron, set up a cron job in the hosting control panel that requests `wp-cron.php` every five minutes: see [Running backups with a real cron job](https://github.com/cunaz/backups-for-restic/blob/main/docs/guides/cron.md). On a site that cannot call itself, a live database restore also needs the Restores tab kept open until it has run, or `wp backups-for-restic tick` at a terminal.
 
 == Screenshots ==
 
@@ -93,7 +93,7 @@ An append-only server accepts new backups but refuses to delete them. Then nobod
 
 = My site has few visitors, or the host disables WP-Cron. Do backups still run? =
 
-Yes, if a cron job of your host requests `wp-cron.php` every few minutes. [Running backups with a real cron job](https://github.com/cunaz/backups-for-restic/blob/main/docs/guides/cron.md) shows how in cPanel, Plesk and similar panels. While the dashboard is open in a browser tab, jobs also advance from there.
+Yes, if a cron job of your host requests `wp-cron.php` every few minutes. [Running backups with a real cron job](https://github.com/cunaz/backups-for-restic/blob/main/docs/guides/cron.md) shows how in cPanel, Plesk and similar panels. While the dashboard is open in a browser tab, jobs also advance from there. A live database restore on a site that cannot call itself, or whose calls to itself do not arrive, is the exception: its exchange of tables runs only in a request that the plugin starts at once, so keep the Restores tab open in the browser that confirmed it until it has run, or run `wp backups-for-restic tick --until-idle` at a terminal and `wp backups-for-restic tick` again when it says so. The same holds where a `cron_request` filter sends the site's calls to itself to a host that is neither the site's nor a loopback address (`localhost`, 127.0.0.0/8, `::1`), as to a container's name: the plugin follows such a filter only to the site's own host or a loopback address. A cron job alone does not put the site into maintenance for it; the restore then waits, and once it has waited for 15 minutes its next run stops it without changing the live database.
 
 = How do I run my own restic REST server? =
 

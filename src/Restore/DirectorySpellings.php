@@ -83,7 +83,7 @@ final class DirectorySpellings {
 	 * @throws StorageFailed If the workspace is not canonical.
 	 */
 	public function __construct( private readonly string $workspace, private readonly float $deadline, private readonly bool $undo = false ) {
-		if ( ! is_dir( $workspace ) || realpath( $workspace ) !== $workspace ) {
+		if ( ! is_dir( $workspace ) || Files::real_path( $workspace ) !== $workspace ) {
 			throw new StorageFailed( 'The file preview name-index directory is unavailable.' );
 		}
 	}
@@ -202,7 +202,7 @@ final class DirectorySpellings {
 		$marker  = $prefix . '.head';
 		$records = $prefix . '.names';
 		foreach ( [ $marker, $records ] as $file ) {
-			clearstatcache( true, $file );
+			clearstatcache( true );
 			if ( is_link( $file ) || ( file_exists( $file ) && ( realpath( $file ) !== $file || ! is_file( $file ) ) ) ) {
 				throw new StorageFailed( 'A directory spelling index is no longer a private regular file.' );
 			}

@@ -18,6 +18,17 @@
 	const DISCARD_READINGS = 4;
 	const READING_MS = 10 * POLL_MS;
 	const FAILED_READINGS = 10;
+	// How long a confirmation whose answer was lost goes on looking for the job that it may have
+	// started while its lookups get no answer about the job, POLL_MS after each (reviewConfirmation()).
+	// While a live job keeps the site in maintenance, WordPress answers every request of a browser
+	// without the job's control token, which came with the lost answer, with its maintenance page.
+	// Ten minutes and one to spare: a database exchange keeps the site in maintenance for about two
+	// minutes at most (the request that runs the exchange begins within a minute of the entry and
+	// waits up to a minute for the requests from before maintenance, SessionDrain), and a file apply
+	// or undo renews its marker in every tick, which WordPress honours until ten minutes after the
+	// last renewal (FileMaintenanceGate::stamp()). A file change that keeps working for longer
+	// outlasts the bound; the page then says that it could not read the list of jobs.
+	const LOOKUP_MS = 11 * 60 * 1000;
 	const JOB_ID = /^\d{8}T\d{6}Z-[0-9a-f]{6}$/;
 	// Refusals of a review or discard that say that a binding is gone, or not as the lists showed
 	// it: the Restores tab reads its lists again, so that no card goes on offering its review or
@@ -553,7 +564,9 @@
 
 	/**
 	 * Follows a job until it ends. Each request also advances the job a little, so an open tab
-	 * speeds up slow hosts.
+	 * speeds up slow hosts. Where the tick of this tab put the site into maintenance for a
+	 * database exchange, the next one, which runs it, follows at once: not through a timer, which
+	 * a browser may stretch for a tab in the background.
 	 *
 	 * @param {string}                  id            Job ID.
 	 * @param {Element}                 target        Where to show progress.
@@ -576,8 +589,11 @@
 				replace( feedback, [ notice( 'error', errorText( error ) ) ] );
 			} );
 		} );
+		const slow = __( 'Keep this tab open to speed up the job on slow hosts.', 'backups-for-restic' );
+		const advice = el( 'p', { className: 'description' }, [ slow ] );
+		let maintenance = false;
 		pending.hidden = true;
-		pending.append( el( 'p', { className: 'description' }, [ __( 'Keep this tab open to speed up the job on slow hosts.', 'backups-for-restic' ) ] ), cancel );
+		pending.append( advice, cancel );
 		replace( target, [ activity, pending, feedback ] );
 		function poll() {
 			api( '/jobs/' + id )
@@ -589,7 +605,23 @@
 						if ( job.cancel_requested ) {
 							cancel.setAttribute( 'aria-disabled', 'true' );
 						}
-						window.setTimeout( poll, POLL_MS );
+						// Only a tab with the job's control token can run its exchange; once a request that
+						// the site sent to itself has arrived, it needs neither the tab nor the command.
+						if ( true === job.control && false === job.requests_itself ) {
+							advice.textContent = __( 'Keep this tab open until the database exchange has run: this site does not request itself, so the exchange runs in a tick of this tab, or at a terminal: run "wp backups-for-restic tick --until-idle", then "wp backups-for-restic tick" when it says so.', 'backups-for-restic' );
+						} else if ( true === job.control && null === job.requests_itself ) {
+							advice.textContent = __( 'Keep this tab open until the database exchange has run: no request that this site sent to itself has arrived during the job, so the exchange may run only in a tick of this tab, or at a terminal: run "wp backups-for-restic tick --until-idle", then "wp backups-for-restic tick" when it says so.', 'backups-for-restic' );
+						} else {
+							advice.textContent = slow;
+						}
+						const entered = 'maintenance' === job.exchange;
+						if ( entered && ! maintenance ) {
+							maintenance = true;
+							poll();
+							return;
+						}
+						maintenance = entered;
+						window.setTimeout( poll, entered ? POLL_MS / 6 : POLL_MS );
 					} else {
 						const hadFocus = cancel.ownerDocument.activeElement === cancel;
 						replace( target, [ jobOutcome( job ) ] );
@@ -1645,22 +1677,36 @@
 	}
 
 	/**
-	 * Looks for the job that a confirmation started, when its answer did not arrive: the
-	 * active job, or the newest job in the list, of the type the confirmation starts and
-	 * created no earlier than the review that it confirmed. The list is searched also when
-	 * the status cannot be read.
+	 * Looks once for the job that a confirmation started, when its answer did not arrive: the
+	 * active job, or the newest job in the list, of the type the confirmation starts, with the
+	 * digest that it confirmed, and created no earlier than the review. A job that another
+	 * session started from another review is not taken for it; one that another administrator
+	 * started from the same review is, as it makes the changes that this confirmation asked
+	 * for. The time stays, as the same review of the same state can have been confirmed and
+	 * undone before, which left an older job with the same digest. The list is searched also
+	 * when the status cannot be read. A lookup that gets no list of jobs is no answer about the
+	 * job, and the promise is rejected: a request that fails, an answer that is no success, as
+	 * the maintenance page that WordPress sends while a live job keeps the site in maintenance,
+	 * or an answer without a list.
 	 *
-	 * @param {string} type  Job type: apply, undo, database_apply or database_undo.
-	 * @param {number} since Server time of the review, from its answer.
-	 * @return {Promise<Object|null>} The job, or null if none is listed.
+	 * @param {string}      type   Job type: apply, undo, database_apply or database_undo.
+	 * @param {number}      since  Server time of the review, from its answer.
+	 * @param {string}      digest Digest of the review, which the confirmation carried.
+	 * @param {AbortSignal} signal Aborts the lookup's requests.
+	 * @return {Promise<Object|null>} The job, or null if the list does not have it.
 	 */
-	function startedJob( type, since ) {
-		const started = ( job ) => job && type === job.type && job.created_at >= since;
-		return api( '/status' ).then( ( status ) => status.active_job, () => null ).then( function ( active ) {
+	function startedJob( type, since, digest, signal ) {
+		const started = ( job ) => job && type === job.type && digest === job.digest && job.created_at >= since;
+		return api( '/status', { signal } ).then( ( status ) => status && status.active_job, () => null ).then( function ( active ) {
 			if ( started( active ) ) {
 				return active;
 			}
-			return api( '/jobs' ).then( ( response ) => response.jobs.find( started ) || null );
+			return api( '/jobs', { signal } ).then( function ( response ) {
+				if ( ! response || ! Array.isArray( response.jobs ) ) {
+					throw new Error( 'The answer holds no list of jobs.' );
+				}
+				return response.jobs.find( started ) || null;
+			} );
 		} );
 	}
 
@@ -1668,7 +1714,9 @@
 	 * Confirms a reviewed live change without retaining a password or exposing it in a URL.
 	 * When the server's answer is lost or is not one of the REST API, as behind a proxy that
 	 * timed out, the job may have started all the same: the form looks for it and follows it,
-	 * and otherwise says that the request may have been accepted. A confirmation that starts no
+	 * and otherwise says that the request may have been accepted. It looks again while it gets
+	 * no list of jobs, as while that job keeps the site in maintenance, for up to LOOKUP_MS, and
+	 * then says that it could not read the list. A confirmation that starts no
 	 * job, as the discard of a database binding, passes `done`, which gets the answer, and
 	 * `lost`, the text for an answer that did not arrive.
 	 *
@@ -1691,6 +1739,92 @@
 			options.busy( false );
 			submit.disabled = false;
 			replace( message, [ notice( 'warning', __( 'The server did not answer in a way that this page can read, and no job of this confirmation is listed. The request may still have been accepted: reload this page, or look at the Logs tab, where every job is listed, before you confirm again.', 'backups-for-restic' ), false ) ] );
+		}
+		// No lookup got an answer about the job before the bound: the page cannot tell whether the
+		// confirmation started one.
+		function unread() {
+			options.busy( false );
+			submit.disabled = false;
+			replace( message, [ notice( 'warning', el( 'span', {}, [
+				__( 'The answer to the confirmation did not arrive, and this page could not read the list of jobs since then, so it cannot tell whether the confirmation started a job, and it stops asking. The change may have been started: load this page again once the site answers, and confirm again only if neither this tab nor the Logs tab lists a job of it.', 'backups-for-restic' ),
+				' ',
+				el( 'a', { href: window.location.href }, [ __( 'Load this page again', 'backups-for-restic' ) ] ),
+			] ), false ) ] );
+		}
+		// Looks for the job until a lookup answers about it, POLL_MS after each lookup that got no
+		// answer, for LOOKUP_MS at most. A timer of its own ends the search at the bound: the page
+		// says that it could not read the list, no lookup begins any more, and the one still under
+		// way is aborted, so that its answer changes nothing. The timers are the one clock of the
+		// search: a lookup due before the bound runs, and the bound's timer, set before any lookup's,
+		// clears one that is due at the bound or after it. The wall clock decides nothing, since it
+		// can jump past the bound while timers stand still, as while the computer sleeps. As a reading
+		// of the lists, a lookup that has not answered READING_MS after it began is given up, whatever
+		// the requests under it do, and the next follows POLL_MS later: a request that hangs does not
+		// use up the bound. That includes the one with which apiFetch renews a nonce that the site no
+		// longer takes, which no signal of the page reaches; a late answer of a lookup given up changes
+		// nothing. The form stays busy meanwhile, as a second confirmation could meet the first one
+		// still at work. The search ends without a word once its review is no longer on the page, as
+		// after "Inspect again" of a stored preview, which replaces the review while the search runs:
+		// it navigates nowhere, leaves the busy marker to what replaced the review, looks no more and
+		// aborts the lookup under way.
+		function lookFor( since, digest ) {
+			let ended = false;
+			let bound = null;
+			let next = null;
+			let lookup = null;
+			function end() {
+				ended = true;
+				window.clearTimeout( bound );
+				window.clearTimeout( next );
+				if ( lookup ) {
+					lookup.abort();
+				}
+			}
+			function gone() {
+				if ( message.isConnected ) {
+					return false;
+				}
+				end();
+				return true;
+			}
+			function look() {
+				if ( gone() ) {
+					return;
+				}
+				const patience = new window.AbortController();
+				const slow = window.setTimeout( () => patience.abort(), READING_MS );
+				lookup = patience;
+				const givenUp = new Promise( function ( resolve, reject ) {
+					patience.signal.addEventListener( 'abort', () => reject( new Error( 'The lookup was given up.' ) ), { once: true } );
+				} );
+				Promise.race( [ startedJob( options.jobType, since, digest, patience.signal ), givenUp ] ).finally( function () {
+					window.clearTimeout( slow );
+					lookup = null;
+				} ).then( function ( job ) {
+					if ( ended || gone() ) {
+						return;
+					}
+					end();
+					if ( job ) {
+						started( job.id );
+					} else {
+						unknown();
+					}
+				}, function () {
+					if ( ended || gone() ) {
+						return;
+					}
+					replace( message, [ notice( 'info', __( 'The answer to the confirmation did not arrive, and the site does not answer this page\'s questions about its jobs either, as while a job keeps it in maintenance. This page asks again every few seconds and offers nothing meanwhile.', 'backups-for-restic' ), false ) ] );
+					next = window.setTimeout( look, POLL_MS );
+				} ).catch( unknown );
+			}
+			bound = window.setTimeout( function () {
+				if ( ! gone() ) {
+					end();
+					unread();
+				}
+			}, LOOKUP_MS );
+			look();
 		}
 		const submit = button( options.submitLabel, function () {
 			submit.disabled = true;
@@ -1730,13 +1864,11 @@
 				if ( ! error || ! error.data || 'number' !== typeof error.data.status ) {
 					// No answer of the REST API: the request may have reached the server.
 					replace( message, [ notice( 'info', __( 'The answer to the confirmation did not arrive. Looking for the job that it may have started…', 'backups-for-restic' ), false ) ] );
-					( 'number' === typeof plan.reviewed_at ? startedJob( options.jobType, plan.reviewed_at ) : Promise.resolve( null ) ).then( function ( job ) {
-						if ( job ) {
-							started( job.id );
-						} else {
-							unknown();
-						}
-					} ).catch( unknown );
+					if ( 'number' === typeof plan.reviewed_at && 'string' === typeof plan.digest ) {
+						lookFor( plan.reviewed_at, plan.digest );
+					} else {
+						unknown();
+					}
 					return;
 				}
 				options.busy( false );
@@ -2211,8 +2343,8 @@
 			].filter( ( [ listing ] ) => listing.entries.length );
 			return lists.length ? el( 'div', {}, lists.flatMap( ( [ listing, label ] ) => [ el( 'p', {}, [ label ] ), names( listing ) ] ) ) : '–';
 		}
-		function plugins( listing, text ) {
-			if ( ! listing.entries.length ) {
+		function plugins( listing, text, missing ) {
+			if ( ! listing || ! listing.entries.length ) {
 				return null;
 			}
 			return el( 'div', {}, [
@@ -2221,7 +2353,7 @@
 					el( 'thead', {}, [ el( 'tr', {}, [ el( 'th', { scope: 'col' }, [ __( 'Plugin', 'backups-for-restic' ) ] ), el( 'th', { scope: 'col' }, [ __( 'File on this site', 'backups-for-restic' ) ] ) ] ) ] ),
 					el( 'tbody', {}, listing.entries.map( ( entry ) => el( 'tr', {}, [
 						el( 'td', {}, [ el( 'code', {}, [ untrusted( entry.plugin ) ] ) ] ),
-						el( 'td', {}, [ entry.file ? __( 'Yes', 'backups-for-restic' ) : __( 'No: WordPress skips this plugin', 'backups-for-restic' ) ] ),
+						el( 'td', {}, [ entry.file ? __( 'Yes', 'backups-for-restic' ) : missing || __( 'No: WordPress skips this plugin', 'backups-for-restic' ) ] ),
 					] ) ) ),
 				] ),
 				more( listing ),
@@ -2265,7 +2397,14 @@
 			added,
 			...unreadable.map( ( text ) => notice( 'warning', text ) ),
 			plugins( plan.plugins.deactivated, __( 'Active now and inactive afterwards. WordPress does not run their deactivation routines.', 'backups-for-restic' ) ),
-			plugins( plan.plugins.activated, __( 'Inactive now and active afterwards. WordPress does not run their activation routines and skips a plugin whose file is missing. Such a plugin can change what accounts may do, also on the pages of Backups for restic, for example by filtering capabilities or the capability that Backups for restic requires. If your account then lacks access, deactivate that plugin on the Plugins screen.', 'backups-for-restic' ) ),
+			plugins( plan.plugins.activated, __( 'Inactive now and active afterwards. WordPress does not run their activation routines and skips a plugin whose file is missing. Such a plugin can change what accounts may do, also on the pages of Backups for restic, for example by filtering capabilities, the capability that Backups for restic requires or whether files may be changed, which takes the capability update_core away. This review checks your account under the roles as they are stored, without the filters of any plugin, and does not count a capability that only a filter grants. If your account then lacks access, deactivate that plugin on the Plugins screen; where your account can no longer open that screen, rename the plugin’s folder on the server, which deactivates it.', 'backups-for-restic' ) ),
+			plugins(
+				plan.plugins.copies,
+				undo
+					? __( 'Other copies of Backups for restic that the earlier database lists as active, for example in a folder from which the plugin was moved. They stay inactive: WordPress would load both copies, and the one that comes first would give its code to both.', 'backups-for-restic' )
+					: __( 'Other copies of Backups for restic that the backup lists as active, for example in a folder of an earlier installation. They stay inactive: WordPress would load both copies, and the one that comes first would give its code to both.', 'backups-for-restic' ),
+				__( 'No: kept out all the same, since a copy can be put there later', 'backups-for-restic' ),
+			),
 			roles,
 			plan.missing_capabilities.length ? detailTable( 'bfr-database-capabilities', [ [ __( 'Capabilities your account would lack afterwards', 'backups-for-restic' ), textList( plan.missing_capabilities ) ] ] ) : null,
 		];
@@ -2321,6 +2460,8 @@
 					plan.missing_privileges.length ? detailTable( 'bfr-database-privileges', [ [ __( 'Missing database privileges', 'backups-for-restic' ), plan.missing_privileges.join( ', ' ) ] ] ) : null,
 					! plan.write_allowed ? notice( 'info', __( 'This account cannot apply or undo live database changes.', 'backups-for-restic' ) ) : null,
 					! canApply && plan.write_allowed && ! plan.blockers.length ? notice( 'info', __( 'No database changes can be applied from this review.', 'backups-for-restic' ) ) : null,
+					canApply && false === plan.requests_itself ? notice( 'warning', __( 'This site does not request itself, so nothing in the background starts the request that runs the exchange. Keep this tab open until the exchange has run: its ticks put the site into maintenance only then and run the exchange at once. Or run "wp backups-for-restic tick --until-idle" at a terminal, which runs the job up to its exchange and puts the site into maintenance, and then "wp backups-for-restic tick" when it says so, which WordPress starts in that maintenance and which runs the exchange. Without either the job waits with the site up, and once it has waited for 15 minutes its next run stops it without changing a table.', 'backups-for-restic' ) ) : null,
+					canApply && null === plan.requests_itself ? notice( 'warning', __( 'No request that this site sent to itself has arrived in the last day, so it is not known whether one starts the request that runs the exchange. Keep this tab open until the exchange has run: its ticks put the site into maintenance only then and run the exchange at once. Or run "wp backups-for-restic tick --until-idle" at a terminal, which runs the job up to its exchange and puts the site into maintenance, and then "wp backups-for-restic tick" when it says so, which WordPress starts in that maintenance and which runs the exchange. Without either the job waits with the site up, unless such a request arrives, and once it has waited for 15 minutes its next run stops it without changing a table.', 'backups-for-restic' ) ) : null,
 					confirmation,
 				] );
 				status.textContent = __( 'Database preview ready.', 'backups-for-restic' );

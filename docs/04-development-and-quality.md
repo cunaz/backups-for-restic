@@ -491,14 +491,42 @@ on one site, without retries:
 - the readings of the Restores tab after a lost answer to a discard, on the page's clock: a
   reading that never answers holds the next one for thirty seconds; a refusal of access ends the
   readings; ten failed readings in a row end them with what to do; and a list of bindings that
-  answers after a newer reading failed is shown, with the outcome of the discard.
+  answers after a newer reading failed is shown, with the outcome of the discard. These tests,
+  the one of an older answer of the list of database changes and those of the lookup for the
+  job of a lost confirmation (below), install Playwright's clock before the page opens and pause
+  it where it stands before they confirm (`pauseClock()`).
+  Until the pause arrives, the clock runs on in real time and catches up whenever the page
+  reads it or one of its timers comes due, so a pause one millisecond after the test's reading
+  can come too late; Playwright refuses it, but has stopped the clock by then. The test then
+  reads the clock again, which now stands still, and pauses one millisecond after that, and it
+  notes on the test that it did ("clock" in the annotations of a report); a third refusal in a
+  row fails the test.
 
 The restore tests download the selected file, ZIP and report, and a restore of a snapshot
 that another client forgot after the page listed it says so in the restore's own words. On a
 disposable site they
 exercise rejected and accepted live-file confirmations, a stale preview, undo and staged
-deletion. The two-installation test uses a second real WordPress, database, URL and content
-directory, created for that test from the same package. Where the database exchange is
+deletion. After a confirmation whose answer is lost, the page looks for the job again while
+its lookups get no list of jobs: once while the apply keeps the site in maintenance, which a
+process of the test holds there with the runner lock from the moment the marker appears, until
+the page follows the job when the maintenance has ended; and on the page's clock, where every
+lookup gets WordPress's maintenance page, until the page says after eleven minutes that it
+could not read the list of jobs and asks no more, also where the last lookup before that fails
+only a second before it. On the page's clock too: where no lookup ever answers, each is given
+up after thirty seconds and the next one sent, up to the same end, and so is one whose renewal
+of the REST nonce never answers; an answer that comes after the page said that it could not
+read the list changes nothing, even where the page cannot abort its request; a list without a
+job of the confirmation ends the search at once; where the system time jumps past the end while
+the timers stand still, as while the computer sleeps, the page looks again and follows the job;
+it follows the job with the review's digest, not one of the same type and time with another;
+and once "Inspect again" of a stored preview has replaced the review, the search ends without a
+word. Where the server accepted the apply and the test does not reach its end, its clean-up
+leaves the site without an apply to undo, as the server has it, before it puts the file back:
+it takes the test's own undo to its end with that undo's control token where the server
+accepted one, and otherwise takes the apply to its end and, once no job is at work, reviews and
+confirms the undo through the REST API unless the apply's summary says that it is undone. The
+two-installation test uses a second real WordPress, database, URL and content directory,
+created for that test from the same package. Where the database exchange is
 expected, its review must say what the exchange keeps from the site and that roles, plugins
 and scheduled events come from the backup, or with the undo from the earlier database.
 
@@ -530,10 +558,10 @@ counted as killed that way. The gate runs that test again.
 | Gate (Composer script, configuration) | Mutated code | Runs in | MSI floor | Covered MSI |
 | --- | --- | --- | ---: | ---: |
 | Core (`mutation`, `infection.json5.dist`) | `Crypto`, `Format`, `Engine\Forget` and `Database\Restore` without the ten classes whose tests need the database server | `ci.yml` | 89 % | 92 % |
-| Planner (`mutation:planner`) | `Restore\ApplyPlan`, `Restore\SiteLayout` | `ci.yml` | 96 % | 97 % |
-| File restore (`mutation:restore`) | the rest of `src/Restore` | `ci.yml` | 89 % | 91 % |
-| File apply jobs (`mutation:apply`) | `src/Jobs/Apply` without its database half: the three `Database*` classes and `ExchangeSite` | `ci.yml` | 94 % | 95 % |
-| ZIP downloads (`mutation:zip`) | `src/Storage/Zip` | `ci.yml` | 83 % | 84 % |
+| Planner (`mutation:planner`) | `Restore\ApplyPlan`, `Restore\SiteLayout` | `ci.yml` | 96 % | 96 % |
+| File restore (`mutation:restore`) | the rest of `src/Restore` | `ci.yml` | 93 % | 94 % |
+| File apply jobs (`mutation:apply`) | `src/Jobs/Apply` without its database half: the three `Database*` classes and `ExchangeSite` | `ci.yml` | 94 % | 94 % |
+| ZIP downloads (`mutation:zip`) | `src/Storage/Zip` and, since 2026-12-01, `Storage\Files`: the atomic and durable writes, the markers and the removal of trees in the private directory | `ci.yml` | 83 % | 85 % |
 | Database (`mutation:database`) | all of `Database\Restore` and the database half of `src/Jobs/Apply`, killed by `tests/Unit/Database`, the unit tests of `DatabaseChanges` and `DatabaseReview`, and `tests/Database` against MySQL | `database-mutation.yml` | 80 % | 84 % |
 
 Every script passes `--with-uncovered`. Without it Infection mutates only lines that a test
@@ -543,12 +571,26 @@ the database suite, created no mutant at all. The MSI counts such code as not ki
 Every threshold is a floor: the score measured on 2026-11-23 with `main` at `e40ab18` (below),
 or for the database gate on 2026-11-26 with one server per process on the same code, rounded
 down, and never above the score over the mutants that every run of the gate killed.
+Since 2026-12-01 a pull request that raises a floor sets it to the whole percent below the
+measured score that leaves at least five mutants to spare, or to the percent below that where it
+would leave fewer: one mutant that flips between runs must not fail a required check of a pull
+request that changed nothing of the gate's. The file restore floor of 89 % left one mutant
+(3,370 detected, 3,369 needed). On 2026-12-02 the floors set before that rule were aligned to it
+once, with the figures of CI's runs of `main` at `8b77cfd` and, for file restore and ZIP
+downloads, whose floors the tests of 2026-12-01 raised, of #83's head: the core's 89 % and 92 %
+leave 92 and 43 mutants to spare; the planner's 96 % leaves 6, and its covered floor went from
+97 %, which left none (731 detected of 753 covered mutants, 731 needed), to 96 %, which leaves
+8; file restore's 93 % and 94 % leave 14 and 31; the apply gate's 94 % leaves 14, and its
+covered floor went from 95 %, which left four (1,708 of 1,793, 1,704 needed), to 94 %, which
+leaves 22; ZIP downloads' 83 % and 85 % leave 8 and 14; and the database gate's 80 % and 84 %
+leave 263 and 193 of its 5,052 mutants. From then on floors only rise, each by the rule.
 Pull requests merged after that keep them: a floor may only rise, and the pull request that adds
-the tests raises it, as for the apply jobs on 2026-11-27 and the planner and file restore on
-2026-11-30 (below). ADR 0024's 90 % is the minimum that the core's covered MSI may never fall
-below, and the goal for the other gates; the core's covered floor is its measured 92 %. The
-planner had a covered threshold of 90 % as well; it scored 88.99 % on 2026-11-23 and got a floor
-like the others, and with its tests of 2026-11-30 it scores 97.08 %. Each gate's suite in
+the tests raises it, as for the apply jobs on 2026-11-27, the planner and file restore on
+2026-11-30 and file restore and the ZIP downloads on 2026-12-01 (below). ADR 0024's 90 % is the
+minimum that the core's covered MSI may never fall below, and the goal for the other gates; the
+core's covered floor is its measured 92 %. The planner had a covered threshold of 90 % as well;
+it scored 88.99 % on 2026-11-23 and got a floor like the others, and with its tests of
+2026-11-30 it scores 97.08 %. Each gate's suite in
 `tests/Mutation` holds the unit tests of the classes it mutates, and a new one belongs there
 too: on 2026-11-23 three that `main` had gained since the gates were set up were missing
 (`PlanBuildTest`, `DatabaseChangesTest`, `DatabaseReviewTest`). Tests that reach the code from
@@ -659,43 +701,52 @@ four cores; its minutes are those of the Infection step.
 | Gate | Runs | Mutants | Not covered | Escaped | Timed out | MSI | Covered MSI | Minutes | CI: covered MSI, minutes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Core | 2 | 4,748 | 118 | 360 | 65 | 89.93 % | 92.22 % | 15.4, 15.7 | 92.22 %, 62.9 |
-| Planner | 1 | 755 | 2 | 22 | 2 | 96.82 % | 97.08 % | 1.9 | – |
-| File restore | 1 | 3,785 | 87 | 328 | 22 | 89.04 % | 91.13 % | 56.5 | – |
+| Planner | 1 | 755 | 2 | 22 | 2 | 96.82 % | 97.08 % | 1.9 | 97.08 %, 3.3 |
+| File restore | 1 | 3,785 | 59 | 192 | 21 | 93.37 % | 94.85 % | 47.8 | – |
 | File apply jobs | 1 | 1,798 | 9 | 85 | 3 | 94.77 % | 95.25 % | 14.0 | 95.25 %, 15.6 |
-| ZIP downloads | 1 | 794 | 15 | 117 | 14 | 83.38 % | 84.98 % | 0.5 | 84.98 %, 1.7 |
+| ZIP downloads | 1 | 957 | 29 | 125 | 14 | 83.91 % | 86.53 % | 1.3 | – |
 | Database | 2 | 4,278 | 197 | 566, 567 | 9 | 82.16 %, 82.14 % | 86.13 %, 86.11 % | 52.5, 48.5 | 85.98 %, 107.3 |
 
 The file apply jobs were measured again on 2026-11-27, with `main` at `3651682` and the tests of
 `tests/Unit/Jobs/Apply`, on three threads instead of eight: their row gives that run, and its
 last column CI's run of the same tests (`799b180`), which left the same mutants escaped, not
-covered and timed out. The floors are those scores rounded down. Before those tests, the same
-code had 1,798 mutants, 75 of them not covered, 274 escaped and 3 timed out: 80.59 % and
-84.10 % covered in 27.8 minutes on three threads, and 80.65 % and 84.16 % in CI's run of
-`5308b0b` (27 minutes). The gate takes less time with the tests: a mutant that a test kills
-stops at that test, while an escaped one runs every test that covers it.
+covered and timed out. The floors were those scores rounded down, the covered one until the
+alignment of 2026-12-02 (above). Before those tests, the same code had 1,798 mutants, 75 of them
+not covered, 274 escaped and 3 timed out: 80.59 % and 84.10 % covered in 27.8 minutes on three
+threads, and 80.65 % and 84.16 % in CI's run of `5308b0b` (27 minutes). The gate takes less time
+with the tests: a mutant that a test kills stops at that test, while an escaped one runs every
+test that covers it.
 
 The planner gate was measured again on 2026-11-30, with `main` at `177d10d` and the tests of
 `PlannerAdmissionTest`, `PlannerFreshReadingTest`, `PlannerHostTest`, `PlannerSpellingIndexTest`
-and `PlannerSpoolTest`, on three threads: its row gives that run, which CI has not repeated yet.
-The floors are those scores rounded down. Before those tests the same code had 755 mutants, 13
-of them not covered, 81 escaped and 2 timed out: 87.55 % and 89.08 % covered in 2.4 minutes on
-three threads. Ten of the new tests need a second process. Five run in a process of their own,
-where `tests/Fixtures/restore-host.php` stands in for `function_exists()`, `defined()` and
+and `PlannerSpoolTest`, on three threads: its row gives that run. CI's run on `main` at
+`328bd5e` (2026-11-30, three threads, the job "Mutation testing (file apply planner)") left the
+same mutants escaped, not covered and timed out: 755 mutants, 728 killed, one syntax error, 2
+timed out, 22 escaped and 2 not covered, none skipped, 96.82 % and 97.08 % covered, in 3.3
+minutes. The floors were those scores rounded down, the covered one until the alignment of
+2026-12-02 (above). Before those tests the same code had 755 mutants, 13 of them not covered, 81
+escaped and 2 timed out: 87.55 % and 89.08 % covered in 2.4 minutes on three threads. Ten of the
+new tests need a second process. Five run in a process of their own, where
+`tests/Fixtures/restore-host.php` stands in for `function_exists()`, `defined()` and
 `posix_geteuid()` as the classes of `BackupsForRestic\Restore` call them, since PHP looks up a
-function of the caller's namespace first: a host that disables a POSIX function, a PHP that
-runs as root, and an intl without NFKC_Casefold. Five make a change in another process, as a
-deploy script or another request would: for two minutes PHP keeps what `realpath()` found for
-every folder on the way, and only `clearstatcache()` and PHP's own `rename()`, `unlink()` and
-`rmdir()` make the process that looked forget it. The gate's suite takes 7.0 s instead of
-4.6 s: one test waits for two seconds to pass, as a review keeps the names of a folder only
-after the second of its last change, and the bounds of 2,048 and 16,384 entries and of 32,768
-names take up to 37,000 files.
+function of the caller's namespace first: a host that disables a POSIX function, a PHP that runs
+as root, and an intl without NFKC_Casefold. Five make a change in another process, as a deploy
+script or another request would: for two minutes PHP keeps what `realpath()` found for every
+folder on the way, and only `clearstatcache()` and PHP's own `rename()`, `unlink()` and
+`rmdir()` make the process that looked forget it. The gate's suite takes 7.0 s instead of 4.6 s:
+one test waits for two seconds to pass, as a review keeps the names of a folder only after the
+second of its last change, and the bounds of 2,048 and 16,384 entries and of 32,768 names take
+up to 37,000 files.
 
 The file restore gate was measured again on 2026-11-30, with `main` at `ed09a55` and the tests
 of the code that changes live files (`FileChange`, `DiskFilePlan`, `ApplyManifest`, `KeptList`,
 `FileVerification`, `ChunkDigest` and `FileSpace`), fifteen test classes in `tests/Unit/Restore`
-whose names begin with those of the classes, on three threads: its row gives that run, which CI
-has not repeated yet. The floors are those scores rounded down. Before those tests, CI's run of
+whose names begin with those of the classes, on three threads: 3,785 mutants, 87 of them not
+covered, 328 escaped and 22 timed out, 89.04 % and 91.13 % covered in 56.5 minutes. CI's run of
+that pull request's head (#78, 2026-11-30, three threads) gave the same figures: 3,345 killed,
+one errored, two syntax errors and 22 timed out (3,370 detected), 328 escaped and 87 not
+covered, none skipped, in 64 minutes; its run on `main` at `328bd5e`, the same code, gave them
+again in 76 minutes. The floors were those scores rounded down. Before those tests, CI's run of
 the same code with the planner tests of 2026-11-30 had 3,785 mutants, 171 of them not covered,
 607 escaped and 23 timed out: 79.44 % and 83.20 % covered in 85.9 minutes; locally, on `50269dd`
 without the planner tests, 608 escaped, 79.42 % and 83.18 % covered in 100.6 minutes on three
@@ -724,6 +775,53 @@ tests reach no class of `src/Jobs/Apply`, so they add only to its initial run: J
 1.9 s of the 142.8 s that the suite took with the coverage of that folder (143.1 s without
 them).
 
+The file restore gate was measured again on 2026-12-01, with `main` at `8b77cfd` and the tests of
+the code that stages a restore and reads a folder's names (`Staging`, `StagedRestore`,
+`DirectorySpellings`, `LiveSpellings` and `SnapshotBrowser`), nine test classes in
+`tests/Unit/Restore` whose names begin with those of the classes, on three threads: its row gives
+that run, and the floors follow the rule above. Before those tests it scored the 89.04 % and
+91.13 % above. In the five classes 187 mutants had escaped and 33 were not covered in CI's run of
+`main`; 51 and 5 are left, and one that no test had covered times out now. Two mutants had come out
+differently from run to run. The `Plus` mutant of `DirectorySpellings::slot()` (line 386) gives a
+negative offset only for a name whose keyed digest begins with a zero byte and goes on with
+another, about one name in 257, and the salt of that digest is new for every reading of a folder;
+the apply into one wide folder of `FileChangesTest` looks up 300 names, so that it met none in
+about one run of three. A test now reads the salt from the index's checkpoint and looks up such
+names. The `Plus` mutant of `LiveSpellings::settled()` (line 267) came out by the real clock
+against a folder's change time; a test in a process of its own now sets the worker's clock to the
+microsecond. The `break` of `Staging::expire()` once its deadline has passed (line 417), which only
+some runs covered, is killed by a pass whose clock runs out at its second file job. Nine of the new
+tests run in a process of their own, where `tests/Fixtures/restore-file-host.php` now stands in for
+`microtime()` and `random_bytes()` too. Two let another process change a path after this one looked
+at it: PHP keeps the status of the last path that it looked at and the real paths that it resolved,
+and forgets the status when it reads a pipe or opens a file, so the other process writes to the
+test's own output instead of a pipe. Seven act at the moment that matters through the test wrapper
+of `tests/Support/UserSpaceFiles.php`, which can now also run a callback right before a file is
+opened and right after a path was looked at, and one lists a folder's names through it in an order
+of the test's. The gate took 47.8 minutes on three threads instead of the 56.5 of 2026-11-30, as a
+killed mutant stops at its first failing test and an escaped one runs every test that covers it;
+the mutants of the other classes came out as in CI's run of `main`, mutant for mutant. Without
+coverage the gate's suite took 92.9 s instead of 89.9 s, 3.5 s of it in the new classes. The apply
+gate's suite holds `tests/Unit/Restore` as well; the new tests reach no line of `src/Jobs/Apply`,
+so they add only to its initial run, 5.9 s by JUnit with the coverage of that folder.
+
+`src/Storage/Files.php`, the atomic and durable writes, the markers and the removal of trees in the
+private directory, was mutated by no gate until 2026-12-01. The ZIP downloads gate mutates it since
+then, beside `src/Storage/Zip`: `composer mutation:zip` selects both from the source root
+`src/Storage`, `MutationProcess` preloads that folder, and `MutationGatesTest` checks that each
+path that a gate's script selects exists in the source of its configuration and outside what it
+excludes. The ZIP gate's suite is fast and the ZIP writer's checkpoint goes through `Files`, while
+in the file restore gate, whose every test writes a journal record through it, each mutant of
+`Files` that escapes would run hundreds of tests. With `Files` the gate had 957 mutants, 163 of
+them of `Files`: its old tests, `FilesTest` and `FilesRemovalTest`, left 17 of those escaped and 18
+not covered, 82.55 % and 85.50 % covered, below the floor of 83 %. With `FilesWriteTest`,
+`FilesMarkerTest` and a test of a folder that cannot be listed in `FilesRemovalTest`, 8 escape, all
+equivalent, and 14 are not covered: failures of system calls on a file that this process has just
+created, which no test can cause, and the parent of `/`. The row of the table gives that run. Four
+of the new tests let another process change a path after `Files` looked at it, and one adds a name
+through the wrapper's callback after a look. The gate took 1.3 minutes on three threads instead of
+1.1.
+
 The database gate's figures in this table come from one server that all its processes shared;
 with a server per process the same code scores 80.69 % and 84.59 % ("One server per process",
 below). Under Infection's wrapper the gates had reported 90.39 % covered for the core and
@@ -745,7 +843,7 @@ two links that a fresh site maps in the other order kills it in every run) and o
 the apply gate and 77.88 % and 81.81 % for file restore, which are also the scores over the
 mutants that every run on the same code killed. On `662c8b1` CI scored the same for the planner,
 ZIP and core gates, 79.37 % and 83.58 % for the apply gate and 77.93 % and 81.86 % for file
-restore. The floors are the final figures rounded down, and none is above those.
+restore. The floors were the final figures rounded down, and none was above those.
 
 **One server per process.** Until 2026-11-26 Infection ran the database gate's processes against
 one MySQL server and account, and the exchange's tests look at the whole server: `SwapCatalog`
@@ -921,19 +1019,24 @@ The escaped mutants by class with `main` at `e40ab18`, the work of a later packa
 - Planner, with `main` at `177d10d` and the tests of 2026-11-30: `ApplyPlan` 21, `SiteLayout` 1,
   and 2 of `ApplyPlan` that no test covers. The pull request that added those tests names each
   with the reason why no test can kill it, or with what a test would need.
-- File restore, with `main` at `ed09a55` and the tests of 2026-11-30: `Staging` 80,
-  `FileMaintenance` 51, `LiveSpellings` 43, `FileChange` 37, `DirectorySpellings` 36,
-  `SnapshotBrowser` 26, `DiskFilePlan` 20, `KeptList` 10, `ApplyManifest` 8,
-  `FileVerification` 7, `ChunkDigest` 5, `FileSpace` 3, `StagedRestore` 2; no test covers 87
-  more, 23 of them in `FileChange`, `DiskFilePlan`, `ApplyManifest` and `ChunkDigest`. The pull
-  request that added those tests names each mutant of its seven classes that is left with the
-  reason why no test can kill it, or with what a test would need.
+- File restore, with `main` at `8b77cfd` and the tests of 2026-12-01: `FileMaintenance` 51,
+  `FileChange` 37, `Staging` 21, `DiskFilePlan` 20, `DirectorySpellings` 10, `KeptList` 10,
+  `LiveSpellings` 9, `SnapshotBrowser` 9, `ApplyManifest` 8, `FileVerification` 7,
+  `ChunkDigest` 5, `FileSpace` 3, `StagedRestore` 2; no test covers 59 more, 31 of them in
+  `FileMaintenance`, 23 in `FileChange`, `DiskFilePlan`, `ApplyManifest` and `ChunkDigest`, and
+  5 in `DirectorySpellings` and `SnapshotBrowser`. The pull requests that added the tests of
+  2026-11-30 and 2026-12-01 name each mutant of their classes that is left with the reason why
+  no test can kill it, or with what a test would need; `FileMaintenance` is the work of a later
+  package.
 - File apply jobs, with `main` at `3651682` and the tests of `tests/Unit/Jobs/Apply`
   (2026-11-27): `FileChanges` 40, `FilePlans` 22, `PlanBuild` 18, `ApplyJournal` 5. The pull
   request that added those tests names each with the reason why no test can kill it, or with
   what a test would need.
-- ZIP downloads: `ZipWriter` 87, `ZipRecords` 29, `Crc32` 1. The last is equivalent: a 33rd
-  row of the matrix in `Crc32::power()`, which no 32-bit vector reads.
+- ZIP downloads, with `main` at `8b77cfd` and `Storage\Files` (2026-12-01): `ZipWriter` 87,
+  `ZipRecords` 29, `Files` 8, `Crc32` 1; no test covers 29 more, 15 of `ZipWriter` and 14 of
+  `Files`. The one of `Crc32` is equivalent: a 33rd row of the matrix in `Crc32::power()`, which
+  no 32-bit vector reads. The pull request that brought `Files` into the gate names each of its
+  22 with the reason why no test can kill it.
 - Database, with one server per process (2026-11-26, the same code): `Jobs\Apply\DatabaseChanges`
   100, `Jobs\Apply\DatabaseGeneration` 54, `Jobs\Apply\DatabaseReview` 47, and in
   `Database\Restore` `CreateStatement` 67, `SwapCatalog` 46, `RehearsalReport` 40,
@@ -1068,7 +1171,7 @@ copy would only go stale.
 
 | Workflow | Trigger | Jobs |
 | --- | --- | --- |
-| `ci.yml` | push to `main`, pull request | PHPCS and `node --check assets/js/admin.js`; ESLint for `assets/js` and the browser tests; PHPStan with the project's three rules; Plugin Check on the built package with the release rehearsal and the tests of the release gate, and the translation template built from the package (§5.8); on pull requests the check that the commits are signed off; unit tests on PHP 8.3, 8.4, 8.5 and 8.6 with CLI OPcache and JIT disabled, and once more on PHP 8.3 with ext-zstd; the database suite against MySQL and MariaDB; the core mutation gate and the four restore gates (§5.6) |
+| `ci.yml` | push to `main`, pull request | PHPCS and `node --check assets/js/admin.js`; ESLint for `assets/js` and the browser tests; PHPStan with the project's three rules; Plugin Check on the built package with the release rehearsal and the tests of the release gate, and the translation template built from the package (§5.8); on pull requests the check that the commits are signed off; unit tests on PHP 8.3, 8.4, 8.5 and 8.6 with CLI OPcache and JIT disabled, and twice more on PHP 8.3 with ext-zstd: with the version that setup-php provides and with 0.15.2, pinned and built from PECL, whose decoder copies its output once more ([ADR 0019](adr/0019-repository-format-and-chunker.md), As built 2026-12); each prints the version it loaded; the database suite against MySQL and MariaDB; the core mutation gate and the four restore gates (§5.6) |
 | `conformance.yml` | push to `main` and pull requests that change `src/`, `tests/`, `bin/install-test-tools.sh`, `bin/bench.php`, `composer.lock` or the workflow; nightly; manual dispatch | oracle suite with the restic CLI and rest-server; the format 2 tests again with `ext-zstd`; benchmarks with gates |
 | `database-mutation.yml` | push to `main`, pull requests that change `src/`, `tests/` or a file the job reads, manual dispatch | the database mutation gate against one MySQL server per thread (§5.6) |
 | `fuzz.yml` | nightly, manual dispatch | fuzzing per parser, two minutes each unless the dispatch says otherwise; the job's name states the seconds; findings uploaded as an artifact |
@@ -1086,9 +1189,9 @@ refused the release.
 **A skip cannot turn a job green.** Every PHPUnit configuration fails a run that selected no
 test (`failOnEmptyTestSuite`). After each PHPUnit run CI compares the skipped tests of its
 JUnit log with a list in `tests/Skips` (`bin/check-skipped-tests.php`): the unit tests without
-ext-zstd (`unit.txt`) and with it (`unit-zstd.txt`), the database suite on MySQL
-(`database-mysql.txt`, empty) and on MariaDB (`database-mariadb.txt`), the two conformance
-jobs, and the integration suite (`integration.txt`, empty). A skip that is not listed fails the
+ext-zstd (`unit.txt`) and with it (`unit-zstd.txt`, for both of its versions), the database
+suite on MySQL (`database-mysql.txt`, empty) and on MariaDB (`database-mariadb.txt`), the two
+conformance jobs, and the integration suite (`integration.txt`, empty). A skip that is not listed fails the
 job, and so does a listed test that ran or no longer exists. A class that skips in
 `setUpBeforeClass()`, as the database and integration classes do without their server or site,
 runs none of its tests and fails the job whatever the list says; PHPUnit's own

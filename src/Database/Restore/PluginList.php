@@ -134,6 +134,16 @@ final readonly class PluginList {
 	}
 
 	/**
+	 * The list without some plugins, in its order. Renumbering never lengthens it.
+	 *
+	 * @param list<string> $plugins Paths to leave out.
+	 * @return self List.
+	 */
+	public function except( array $plugins ): self {
+		return new self( array_values( array_diff( $this->entries, $plugins ) ) );
+	}
+
+	/**
 	 * The plugins of this list that another one lacks.
 	 *
 	 * @param self $other List to compare with.

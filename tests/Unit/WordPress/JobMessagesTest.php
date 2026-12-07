@@ -120,8 +120,8 @@ final class JobMessagesTest extends TestCase {
 		'undo_review'    => [ 'file_preview_failed', 'file_staging_gone', 'file_plan_too_large', 'protected_path_invalid', 'undo_unavailable', 'undo_records_unreadable', 'internal' ],
 		'apply'          => [ 'file_apply_failed', 'file_changed_after_review', 'file_staging_gone', 'file_plan_too_large', 'file_folder_changing', 'file_space', 'file_writes_refused', 'maintenance_opcache', 'maintenance_busy', 'maintenance_failed', 'maintenance_stuck', 'protected_path_invalid', 'internal' ],
 		'undo'           => [ 'file_undo_failed', 'file_staging_gone', 'file_writes_refused', 'maintenance_opcache', 'maintenance_busy', 'maintenance_failed', 'maintenance_stuck', 'protected_path_invalid', 'undo_unavailable', 'undo_records_unreadable', 'undo_review_required', 'internal' ],
-		'database_apply' => [ 'database_exchange_failed', 'database_exchange_cleanup', 'database_exchange_changed', 'database_exchange_sessions', 'performance_schema', 'database_exchange_foreign', 'database_review_required', 'database_restore_packet', 'database_restore_busy', 'database_restore_too_large', 'database_restore_packet_limit', 'database_restore_duplicate', 'database_restore_name', 'database_restore_prefix', 'database_preview_missing', 'database_admin_collision', 'database_admin_capabilities', 'database_admin_capabilities_unreadable', 'database_roles_invalid', 'database_roles_too_large', 'database_plugins_invalid', 'database_plugins_too_large', 'database_wordpress_version', 'environment', 'configuration', 'database_restore_notes', 'internal' ],
-		'database_undo'  => [ 'database_exchange_failed', 'database_exchange_cleanup', 'database_exchange_changed', 'database_exchange_sessions', 'performance_schema', 'database_exchange_foreign', 'database_restore_busy', 'database_admin_collision', 'database_admin_capabilities', 'database_admin_capabilities_unreadable', 'database_roles_invalid', 'database_roles_too_large', 'database_plugins_invalid', 'database_plugins_too_large', 'environment', 'configuration', 'internal' ],
+		'database_apply' => [ 'database_exchange_failed', 'database_exchange_cleanup', 'database_exchange_changed', 'database_exchange_sessions', 'performance_schema', 'database_exchange_foreign', 'database_review_required', 'database_restore_packet', 'database_restore_busy', 'database_restore_too_large', 'database_restore_packet_limit', 'database_restore_duplicate', 'database_restore_name', 'database_restore_prefix', 'database_preview_missing', 'database_admin_collision', 'database_admin_capabilities', 'database_admin_capabilities_unreadable', 'database_roles_invalid', 'database_roles_too_large', 'database_plugins_invalid', 'database_plugins_too_large', 'database_wordpress_version', 'environment', 'configuration', 'database_restore_notes', 'database_exchange_unadmitted', 'database_exchange_lapsed', 'internal' ],
+		'database_undo'  => [ 'database_exchange_failed', 'database_exchange_cleanup', 'database_exchange_changed', 'database_exchange_sessions', 'database_exchange_unadmitted', 'database_exchange_lapsed', 'performance_schema', 'database_exchange_foreign', 'database_restore_busy', 'database_admin_collision', 'database_admin_capabilities', 'database_admin_capabilities_unreadable', 'database_roles_invalid', 'database_roles_too_large', 'database_plugins_invalid', 'database_plugins_too_large', 'environment', 'configuration', 'internal' ],
 	];
 
 	/**
@@ -334,6 +334,20 @@ final class JobMessagesTest extends TestCase {
 	}
 
 	/**
+	 * A sampled pack whose header does not fit into the memory left is read for its hash alone: its
+	 * label says that the pack matches its name and that its blobs were not verified, and what to
+	 * do, as the label of blobs not opened does.
+	 */
+	#[RunInSeparateProcess]
+	public function test_a_pack_whose_header_a_check_could_not_read_in_the_memory_left_has_a_label_of_its_own(): void {
+		self::text( 'internal' );
+		$label = Messages::check_finding( 'pack_header_memory' );
+		self::assertNotSame( Messages::check_finding( 'some_other_finding' ), $label );
+		self::assertNotSame( Messages::check_finding( 'pack_memory' ), $label );
+		self::assertSame( 'The header of a sampled pack does not fit into the memory that PHP has left, so its blobs were not verified. The pack matches its name, but its blobs may still be damaged. Raise PHP\'s memory limit and check again, or verify it with "restic check --read-data" on another computer.', $label );
+	}
+
+	/**
 	 * The findings of a check that have a label have one of their own, not the one of an unknown
 	 * code, and no two share one.
 	 */
@@ -342,7 +356,7 @@ final class JobMessagesTest extends TestCase {
 		self::text( 'internal' );
 		$unknown = Messages::check_finding( 'some_other_finding' );
 		$labels  = [];
-		foreach ( [ 'index_unreadable', 'pack_in_several_indexes', 'pack_missing', 'pack_size', 'pack_unindexed', 'snapshot_unreadable', 'blob_missing', 'tree_unreadable', 'pack_hash', 'pack_header', 'blob_corrupt', 'compressed_unverified', 'pack_memory' ] as $code ) {
+		foreach ( [ 'index_unreadable', 'pack_in_several_indexes', 'pack_missing', 'pack_size', 'pack_unindexed', 'snapshot_unreadable', 'blob_missing', 'tree_unreadable', 'pack_hash', 'pack_header', 'blob_corrupt', 'compressed_unverified', 'pack_memory', 'pack_header_memory' ] as $code ) {
 			$labels[ $code ] = Messages::check_finding( $code );
 			self::assertNotSame( $unknown, $labels[ $code ], $code );
 		}

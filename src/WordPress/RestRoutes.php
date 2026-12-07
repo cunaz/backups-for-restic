@@ -449,10 +449,14 @@ final class RestRoutes {
 		if ( null === $job ) {
 			return $this->missing_job( $id );
 		}
-		if ( ! $job->state->is_terminal() && false === get_transient( 'backups_for_restic_poll' ) ) {
+		// A request that this job's maintenance admitted runs its database exchange: it ticks at
+		// once, with a whole tick for the wait for earlier requests, which the page sends as soon
+		// as its tick put the site into maintenance.
+		$admitted = FileMaintenanceGate::admitted_for() === $id;
+		if ( ! $job->state->is_terminal() && ( $admitted || false === get_transient( 'backups_for_restic_poll' ) ) ) {
 			set_transient( 'backups_for_restic_poll', 1, 5 );
 			// The cron chain and the heartbeat keep the job going; polling only adds speed.
-			Cron::tick( $this->container, 5.0, false );
+			Cron::tick( $this->container, $admitted ? null : 5.0, false );
 			$job = $this->container->jobs()->get( $id ) ?? $job;
 		}
 		return $this->respond( [ 'job' => $this->job_summary( $job ) ] );
@@ -868,11 +872,20 @@ final class RestRoutes {
 		try {
 			$service = $this->container->database_changes();
 			$plan    = $undo ? $service->preview_undo( $id, get_current_user_id() ) : $service->preview( $id, get_current_user_id() );
+			// Where nothing is known of the site's requests to itself, an applicable review sends a
+			// probe and looks for it once it is made (Cron::asked()); a review that refuses the
+			// change leads to no exchange, and sends none. Nor does one whose jobs cannot be read,
+			// which the preview has read before.
+			$asked = true === $plan['applicable'] ? Cron::ask( $this->container ) : null;
 		} catch ( InvalidArgument | JobConflict $refused ) {
 			return $this->plan_error( $refused );
 		} catch ( PluginException $failure ) {
 			return $this->database_failure( $failure );
 		}
+		// Where the site is not known to request itself, only the page that confirms it, kept
+		// open, or the command at a terminal brings the request that runs the exchange: the
+		// review says so, and whether it is known not to.
+		$plan['requests_itself'] = Cron::asked( $this->container, $asked );
 		return $this->reviewed_response( $plan, $id, $undo ? 'undo' : 'apply', false, true );
 	}
 
@@ -906,19 +919,71 @@ final class RestRoutes {
 	private function start_database_change( \WP_REST_Request $request, bool $undo ): \WP_REST_Response|\WP_Error {
 		$review = $this->confirmed_plan( $request, $undo ? 'undo' : 'apply', true );
 		if ( $review instanceof \WP_Error ) {
-			return $review;
+			// A confirmation without the digest and token of a review: a restore that the review
+			// refuses, such as the rehearsal of a snapshot that holds no database dump, is answered
+			// with that refusal, not as a review that changed.
+			return ! $undo && 'backups_for_restic_database_exchange_changed' === $review->get_error_code() ? ( $this->unreviewable( $request ) ?? $review ) : $review;
 		}
 		[ $id, $digest ] = $review;
+		// The exchange runs in a request that WordPress starts in maintenance; the page's tick is
+		// one with this job's control token, as for a file change (FileMaintenanceGate).
+		$control = bin2hex( $this->container->random()->bytes( 32 ) );
 		try {
 			$service = $this->container->database_changes();
-			$job     = $undo ? $service->start_undo( $id, get_current_user_id(), $digest ) : $service->start_apply( $id, get_current_user_id(), $digest );
+			$job     = $undo ? $service->start_undo( $id, get_current_user_id(), $digest, hash( 'sha256', $control ) ) : $service->start_apply( $id, get_current_user_id(), $digest, hash( 'sha256', $control ) );
 		} catch ( InvalidArgument | JobConflict $refused ) {
 			return $this->plan_error( $refused );
 		} catch ( PluginException $failure ) {
 			return $this->database_failure( $failure );
 		}
 		Cron::chain( $this->container );
-		return $this->respond( [ 'job' => $this->job_summary( $job ) ], 201, true );
+		return self::controlled(
+			$this->respond(
+				[
+					'job'           => $this->job_summary( $job ),
+					'control_token' => $control,
+				],
+				201,
+				true
+			),
+			$control
+		);
+	}
+
+	/**
+	 * Gives the client that confirmed a live change the control token of its job, which
+	 * maintenance admits to the job's routes before WordPress performs its ordinary
+	 * authentication and capability checks: as a cookie for the admin page, and in the answer
+	 * for a client that sends it as a header. Only the initiating client gets it.
+	 *
+	 * @param \WP_REST_Response $response Answer.
+	 * @param string            $control Control token.
+	 * @return \WP_REST_Response The answer with the cookie.
+	 */
+	private static function controlled( \WP_REST_Response $response, string $control ): \WP_REST_Response {
+		$response->header( 'Set-Cookie', 'bfr_file_control=' . $control . '; Path=/; Max-Age=' . DAY_IN_SECONDS . '; HttpOnly; SameSite=Strict' . ( is_ssl() ? '; Secure' : '' ) );
+		return $response;
+	}
+
+	/**
+	 * What the review of a database apply answers for the restore that a refused confirmation
+	 * names, where it refuses that restore: the confirmation of a restore that cannot be reviewed
+	 * says what is the case, as the review route does. A review that fails is answered as the
+	 * review route answers it (database_failure()); until 2026-11-30 such a failure was answered
+	 * with the code of its class, as the review route was until 2026-11-28.
+	 *
+	 * @param \WP_REST_Request<array<string, mixed>> $request Request.
+	 * @return \WP_Error|null The review's refusal or failure, or null where the review accepts the restore.
+	 */
+	private function unreviewable( \WP_REST_Request $request ): ?\WP_Error {
+		try {
+			$this->container->database_changes()->preview( Decoded::string( $request->get_url_params()['id'] ?? null ), get_current_user_id() );
+		} catch ( InvalidArgument | JobConflict $refused ) {
+			return $this->plan_error( $refused );
+		} catch ( PluginException $failure ) {
+			return $this->database_failure( $failure );
+		}
+		return null;
 	}
 
 	/**
@@ -1133,7 +1198,8 @@ final class RestRoutes {
 		$plan['write_allowed'] = $database ? self::database_writes_allowed() : self::live_writes_allowed();
 		$plan['review_token']  = $plan['applicable'] && $plan['write_allowed'] ? wp_create_nonce( self::review_action( $operation, $id, $include_config, $plan['digest'], $plan['plan_job'] ?? null, $database ) ) : null;
 		// A job that a confirmation of this review starts is created at this time or later: the
-		// page looks for it by its type and this time when the answer to the confirmation is lost.
+		// page looks for it by its type, the review's digest and this time when the answer to the
+		// confirmation is lost.
 		$plan['reviewed_at'] = time();
 		return $this->respond( $database ? self::utf8( $plan ) : $plan, 200, true );
 	}
@@ -1202,18 +1268,17 @@ final class RestRoutes {
 			return $this->file_error( $refused );
 		}
 		Cron::chain( $this->container );
-		// Maintenance permits this job's control requests before WordPress performs its
-		// ordinary authentication and capability checks. Only the initiating client gets the token.
-		$response = $this->respond(
-			[
-				'job'           => $this->job_summary( $job ),
-				'control_token' => $control,
-			],
-			201,
-			true
+		return self::controlled(
+			$this->respond(
+				[
+					'job'           => $this->job_summary( $job ),
+					'control_token' => $control,
+				],
+				201,
+				true
+			),
+			$control
 		);
-		$response->header( 'Set-Cookie', 'bfr_file_control=' . $control . '; Path=/; Max-Age=' . DAY_IN_SECONDS . '; HttpOnly; SameSite=Strict' . ( is_ssl() ? '; Secure' : '' ) );
-		return $response;
 	}
 
 	/**
@@ -1984,7 +2049,8 @@ final class RestRoutes {
 	 * @return array<string, mixed> Fields.
 	 */
 	private function job_summary( Job $job ): array {
-		$error = null;
+		$database = in_array( $job->type, [ JobType::DatabaseApply, JobType::DatabaseUndo ], true );
+		$error    = null;
 		if ( null !== $job->error ) {
 			$error = [ 'code' => $job->error->code ] + Messages::job_failure( $job );
 		}
@@ -1996,7 +2062,16 @@ final class RestRoutes {
 			'state'            => $job->state->value,
 			'state_label'      => Messages::state( $job->state->value ),
 			'step'             => $job->step,
-			'step_label'       => Messages::step( $job->step, $job->type->value ),
+			'step_label'       => Messages::job_step( $job ),
+			// For the page: waiting, with the site up, for a request that can run the exchange, or
+			// in maintenance while it is on its way, which the page's next tick is where it holds
+			// the job's control token.
+			'exchange'         => DatabaseChanges::exchange( $job ),
+			// For the page's advice on a database change: whether a request that the site sent to
+			// itself arrived during the job (null where none did and none went missing), and
+			// whether this request carries the job's control token, whose tab can run its exchange.
+			'requests_itself'  => $database ? Cron::requests_itself( $this->container, DatabaseChanges::since( $job ) ) : null,
+			'control'          => $database ? $this->container->controls( $job ) : null,
 			'created_at'       => $job->created_at,
 			'started_at'       => $job->started_at,
 			'finished_at'      => $job->finished_at,
@@ -2007,12 +2082,27 @@ final class RestRoutes {
 			'warnings'         => $job->warnings,
 			'error'            => $error,
 			'user'             => self::job_user( $job ),
+			'digest'           => self::job_digest( $job ),
 		];
 	}
 
 	/**
-	 * Who started a job that records it: a restore, or a database change that its
-	 * administrator confirmed.
+	 * The digest that the confirmation of a live change carried, which its job records: a page
+	 * whose answer to the confirmation was lost tells the job of that confirmation by it. Of the
+	 * job's data the summary gives this and the user (job_user()), nothing else, such as the
+	 * hash of a maintenance grant.
+	 *
+	 * @param Job $job Job.
+	 * @return string|null SHA-256 in hex; null for a job that records none.
+	 */
+	private static function job_digest( Job $job ): ?string {
+		$digest = $job->data['digest'] ?? null;
+		return is_string( $digest ) && 1 === preg_match( '/\A[0-9a-f]{64}\z/', $digest ) ? $digest : null;
+	}
+
+	/**
+	 * Who started a job that records it: a restore, or a live change of files or the database
+	 * that its administrator confirmed.
 	 *
 	 * @param Job $job Job.
 	 * @return array{id: int, login: string}|null User ID and login, '' for a deleted account; null if the job records none.
@@ -2046,7 +2136,9 @@ final class RestRoutes {
 	/**
 	 * The answer to a refused request: its code with the code's texts, and for a stored job
 	 * that cannot be read (JobStore::refuse_unreadable()) the texts that name that job, with
-	 * its ID as `job`.
+	 * its ID as `job`. Where another job is active and is a database apply or undo at its
+	 * exchange, which may wait for minutes, the texts say what it is and what it waits for
+	 * (Messages::job_conflict()).
 	 *
 	 * @param JobConflict $conflict Refusal.
 	 * @return \WP_Error Error.
@@ -2054,7 +2146,21 @@ final class RestRoutes {
 	private function conflict( JobConflict $conflict ): \WP_Error {
 		$code = JobError::from_throwable( $conflict )->code;
 		$job  = $conflict->context()['job'] ?? null;
-		return in_array( $code, self::STORED_JOB_CODES, true ) && is_string( $job ) ? $this->stored_job_error( $code, $job ) : $this->error( $code, 409 );
+		if ( in_array( $code, self::STORED_JOB_CODES, true ) && is_string( $job ) ) {
+			return $this->stored_job_error( $code, $job );
+		}
+		if ( 'job_conflict' !== $code || ! is_string( $job ) ) {
+			return $this->error( $code, 409 );
+		}
+		$texts = Messages::job_conflict( $this->container->jobs()->get( $job ) );
+		return new \WP_Error(
+			'backups_for_restic_job_conflict',
+			$texts['message'],
+			[
+				'status' => 409,
+				'hint'   => $texts['hint'],
+			]
+		);
 	}
 
 	/**

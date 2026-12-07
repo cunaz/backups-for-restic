@@ -36,6 +36,13 @@ final readonly class WordPressState {
 	/** Prefixes of this plugin's own options and transients, which the other generation receives. */
 	public const array PLUGIN_OPTIONS = [ 'backups_for_restic_', '_transient_backups_for_restic_', '_transient_timeout_backups_for_restic_' ];
 
+	/**
+	 * MariaDB's warning for a character that a character set lacks, which it gives where it
+	 * converts a value into that set (ER_CANNOT_CONVERT_CHARACTER); MySQL gives the question mark
+	 * without one.
+	 */
+	private const int LOSSY = 1977;
+
 	private const array COLUMNS = [
 		'options'  => [ 'option_id', 'option_name', 'option_value', 'autoload' ],
 		'users'    => [ 'ID', 'user_login', 'user_pass', 'user_nicename', 'user_email', 'user_url', 'user_registered', 'user_activation_key', 'user_status', 'display_name' ],
@@ -45,9 +52,100 @@ final readonly class WordPressState {
 	/**
 	 * Creates a state preserver on the exchange connection.
 	 *
-	 * @param Connection $connection Non-reconnecting SQL session.
+	 * @param Connection  $connection Non-reconnecting SQL session.
+	 * @param string|null $charset The character set in which WordPress receives results on this
+	 *                             site (charset(), read before a Session sets its own), in which
+	 *                             the serialized values are read and written; null for what this
+	 *                             session receives now, which is the same outside a Session.
 	 */
-	public function __construct( private Connection $connection ) {
+	public function __construct( private Connection $connection, private ?string $charset = null ) {
+	}
+
+	/**
+	 * The character set in which WordPress receives the results of its own connection, which
+	 * wpdb sets from DB_CHARSET. A Session reads in utf8mb4: on a site in latin1 the server would
+	 * turn each byte above 0x7F of a stored value into two, and the lengths that serialize()
+	 * wrote would no longer match. Call it on the site's connection outside a Session. Results
+	 * that the server does not convert are the stored bytes (binary). The server's utf8 and
+	 * utf8mb3 are named utf8mb3: they are read through utf8mb4, which encodes every character of
+	 * utf8mb3 alike and whose name raises no deprecation warning, and a value with a character
+	 * of four bytes, which the server sends such a connection as a question mark, is one that
+	 * WordPress does not read as stored (option()). The one row is asked for with a limit of its
+	 * own, which a row limit left on the session does not cut.
+	 *
+	 * @param Connection $connection The site's connection, outside a Session.
+	 * @return string A character set name, utf8mb3 for both of its names, or binary for the stored bytes.
+	 * @throws DatabaseFailed If the server reports no row, or a name that is not one.
+	 */
+	public static function charset( Connection $connection ): string {
+		$rows = $connection->rows( 'SELECT @@SESSION.character_set_results AS results LIMIT 1' );
+		if ( ! isset( $rows[0] ) || ! array_key_exists( 'results', $rows[0] ) ) {
+			throw new DatabaseFailed( 'The database connection of the site did not say in which character set it receives results.' );
+		}
+		$name = $rows[0]['results'];
+		if ( null === $name ) {
+			return 'binary';
+		}
+		if ( 1 !== preg_match( '/\A[a-z0-9_]{1,32}\z/', $name ) ) {
+			throw new DatabaseFailed( 'The database connection of the site uses a character set that the restore cannot name.' );
+		}
+		return 'utf8' === $name ? 'utf8mb3' : $name;
+	}
+
+	/**
+	 * The character set in which the server converts a value for this site: utf8mb4 for utf8mb3.
+	 *
+	 * @return string Character set name.
+	 */
+	private function converted(): string {
+		return 'utf8mb3' === $this->charset ? 'utf8mb4' : (string) $this->charset;
+	}
+
+	/**
+	 * A column's value in the bytes that WordPress receives on this site; binary converts
+	 * nothing.
+	 *
+	 * @param string $column Quoted or plain column name.
+	 * @return string SQL expression.
+	 */
+	private function read( string $column ): string {
+		return null === $this->charset ? $column : 'CAST(CONVERT(' . $column . ' USING ' . $this->converted() . ') AS BINARY)';
+	}
+
+	/**
+	 * A value for a column, given in the bytes that WordPress sends on this site, so that the
+	 * server stores it as it stores what WordPress writes.
+	 *
+	 * @param string $value Bytes.
+	 * @return string SQL expression.
+	 */
+	private function written( string $value ): string {
+		return null === $this->charset ? Session::literal( $value ) : 'CONVERT(' . Session::literal( $value ) . ' USING ' . $this->converted() . ')';
+	}
+
+	/**
+	 * One stored value, as bounded() gives it, in the bytes that WordPress receives on this site.
+	 * A value that this site's connection cannot receive as stored is given as an empty one,
+	 * which no reader accepts, so that it is refused with the code of the value: WordPress
+	 * receives it with a question mark for each character that the character set lacks, its
+	 * lengths no longer match, and it cannot read it either. Such a value holds a character of
+	 * four bytes for a connection in utf8mb3, or one that MariaDB does not convert into the
+	 * site's character set and warns about.
+	 *
+	 * @param string $sql Query of stored_bytes and stored_value.
+	 * @return string|int|null Value, its length if too long, or null.
+	 * @throws DatabaseFailed If the query fails otherwise.
+	 */
+	private function received( string $sql ): string|int|null {
+		try {
+			$value = self::bounded( $this->connection->rows( $sql ) );
+		} catch ( DatabaseFailed $refused ) {
+			if ( null !== $this->charset && self::LOSSY === ( $refused->context()['warning'] ?? null ) ) {
+				return '';
+			}
+			throw $refused;
+		}
+		return 'utf8mb3' === $this->charset && is_string( $value ) && 1 === preg_match( '/[\xF0-\xF7]/', $value ) ? '' : $value;
 	}
 
 	/**
@@ -190,7 +288,8 @@ final readonly class WordPressState {
 	 * @return string|int|null Stored value; its length in bytes if longer than the limit; null if the table holds no such option or more than one.
 	 */
 	public function option( string $table, string $name, int $limit ): string|int|null {
-		return self::bounded( $this->connection->rows( 'SELECT LENGTH(option_value) AS stored_bytes,IF(LENGTH(option_value)<=' . $limit . ',option_value,NULL) AS stored_value FROM ' . SqlFormatter::identifier( $table ) . ' WHERE option_name=' . Session::literal( $name ) . ' LIMIT 2' ) );
+		$value = $this->read( 'option_value' );
+		return $this->received( 'SELECT LENGTH(' . $value . ') AS stored_bytes,IF(LENGTH(' . $value . ')<=' . $limit . ',' . $value . ',NULL) AS stored_value FROM ' . SqlFormatter::identifier( $table ) . ' WHERE option_name=' . Session::literal( $name ) . ' LIMIT 2' );
 	}
 
 	/**
@@ -202,7 +301,8 @@ final readonly class WordPressState {
 	 * @return string|int|null Stored value; its length in bytes if longer than RoleMap reads; null if absent or stored more than once.
 	 */
 	public function capabilities( string $prefix, int $admin ): string|int|null {
-		return self::bounded( $this->connection->rows( 'SELECT LENGTH(meta_value) AS stored_bytes,IF(LENGTH(meta_value)<=' . RoleMap::MAX_OWN_BYTES . ',meta_value,NULL) AS stored_value FROM ' . SqlFormatter::identifier( $prefix . 'usermeta' ) . ' WHERE user_id=' . $admin . ' AND meta_key=' . Session::literal( $prefix . 'capabilities' ) . ' LIMIT 2' ) );
+		$value = $this->read( 'meta_value' );
+		return $this->received( 'SELECT LENGTH(' . $value . ') AS stored_bytes,IF(LENGTH(' . $value . ')<=' . RoleMap::MAX_OWN_BYTES . ',' . $value . ',NULL) AS stored_value FROM ' . SqlFormatter::identifier( $prefix . 'usermeta' ) . ' WHERE user_id=' . $admin . ' AND meta_key=' . Session::literal( $prefix . 'capabilities' ) . ' LIMIT 2' );
 	}
 
 	/**
@@ -237,22 +337,33 @@ final readonly class WordPressState {
 
 	/**
 	 * Adds this plugin at the end of the list of active plugins in a private options table, if
-	 * the list lacks it, and commits. The caller holds a write lock on that one private table and
-	 * has verified its identity; the live tables stay unlocked. A list that the entry would take
-	 * beyond what PluginList reads is left as it is, so that nothing is written that the exchange
-	 * could not read back.
+	 * the list lacks it, leaves out the other copies of this plugin that the review found in it,
+	 * and commits. The caller holds a write lock on that one private table and has verified its
+	 * identity; the live tables stay unlocked. A list that the entry would take beyond what
+	 * PluginList reads is left as it is, so that nothing is written that the exchange could not
+	 * read back. So is a list that names a copy that the review did not find: one whose file
+	 * appeared since, or whose header changed, was not reviewed. A reviewed copy that the list
+	 * no longer names, as after an earlier activation of the same job, is no change.
 	 *
-	 * @param string $table Verified private options table.
-	 * @param string $plugin This plugin's path, one that PluginList::entry() accepts.
-	 * @return bool Whether the entry was added.
-	 * @throws DatabaseFailed With the code database_plugins_invalid if the list is not one that WordPress writes, database_plugins_too_large if it is or would become longer than PluginList reads; without one if the write fails.
+	 * @param string                              $table Verified private options table.
+	 * @param Continuity                          $continuity This plugin's path, null where WordPress loads it otherwise, and the reviewed copies.
+	 * @param \Closure(list<string>):list<string> $copies The entries of a list that name another copy of this plugin now.
+	 * @return bool Whether the list was written.
+	 * @throws DatabaseFailed With the code database_plugins_invalid if the list is not one that WordPress writes, database_plugins_too_large if it is or would become longer than PluginList reads, database_exchange_changed if it names a copy that the review did not find; without one if the write fails.
 	 */
-	public function activate( string $table, string $plugin ): bool {
+	public function activate( string $table, Continuity $continuity, \Closure $copies ): bool {
 		$list = PluginList::parse( $this->option( $table, 'active_plugins', PluginList::MAX_BYTES ) );
-		if ( $list->has( $plugin ) ) {
+		// Each reviewed copy may be listed or not: an earlier activation of the same job left them
+		// out already, and a retry of the exchange activates again.
+		if ( [] !== array_diff( $copies( $list->entries ), $continuity->copies ) ) {
+			DatabaseFailed::raise( 'The list of active plugins of the generation that the exchange brings live names a copy of this plugin that the review did not find.', [ 'code' => 'database_exchange_changed' ] );
+		}
+		$target = $list->except( $continuity->copies );
+		$target = null === $continuity->plugin ? $target : $target->with( $continuity->plugin );
+		if ( $target->entries === $list->entries ) {
 			return false;
 		}
-		$changed = $this->connection->execute( 'UPDATE ' . SqlFormatter::identifier( $table ) . ' SET option_value=' . Session::literal( $list->with( $plugin )->stored() ) . ' WHERE option_name=' . Session::literal( 'active_plugins' ) );
+		$changed = $this->connection->execute( 'UPDATE ' . SqlFormatter::identifier( $table ) . ' SET option_value=' . $this->written( $target->stored() ) . ' WHERE option_name=' . Session::literal( 'active_plugins' ) );
 		if ( 1 !== $changed ) {
 			throw new DatabaseFailed( 'This plugin could not be added to the active plugins of the private generation.' );
 		}
@@ -265,22 +376,29 @@ final readonly class WordPressState {
 	 * fresh option/meta row IDs, and preserve the administrator's primary user ID. The roles,
 	 * the active plugins and the scheduled events of the generation that becomes live stay.
 	 * Under its roles the approving administrator must keep every capability that a database
-	 * restore needs, and its list of active plugins must hold this plugin.
+	 * restore needs, and its list of active plugins must hold this plugin and no other copy of
+	 * it: neither one that the review found nor one that the list names now, as where the
+	 * folder of an entry received this plugin's header after the review.
 	 *
-	 * @param string               $prefix Current WordPress table prefix.
-	 * @param array<string,string> $targets Logical names mapped to private destination tables.
-	 * @param int                  $admin Confirmed WordPress user ID.
-	 * @param Continuity           $continuity Capabilities the administrator keeps and this plugin's path.
+	 * @param string                              $prefix Current WordPress table prefix.
+	 * @param array<string,string>                $targets Logical names mapped to private destination tables.
+	 * @param int                                 $admin Confirmed WordPress user ID.
+	 * @param Continuity                          $continuity Capabilities the administrator keeps and this plugin's path.
+	 * @param \Closure(list<string>):list<string> $copies The entries of a list that name another copy of this plugin now.
 	 * @throws DatabaseFailed If a required source row is missing, the generation would leave the administrator or this plugin without what they need, or the whole copy fails.
 	 */
-	public function copy( string $prefix, array $targets, int $admin, Continuity $continuity ): void {
+	public function copy( string $prefix, array $targets, int $admin, Continuity $continuity, \Closure $copies ): void {
 		$this->check( $prefix, $targets, $admin );
 		$target = $targets[ $prefix . 'options' ];
 		if ( [] !== $this->missing( $prefix, $target, $admin, $continuity->capabilities ) ) {
 			DatabaseFailed::raise( 'Under the roles of the generation that the exchange brings live, the approving administrator would lack a capability that a database restore needs.', [ 'code' => 'database_admin_capabilities' ] );
 		}
-		if ( null !== $continuity->plugin && ! PluginList::parse( $this->option( $target, 'active_plugins', PluginList::MAX_BYTES ) )->has( $continuity->plugin ) ) {
+		$plugins = PluginList::parse( $this->option( $target, 'active_plugins', PluginList::MAX_BYTES ) );
+		if ( null !== $continuity->plugin && ! $plugins->has( $continuity->plugin ) ) {
 			DatabaseFailed::raise( 'The active plugins of the generation that the exchange brings live lack this plugin.', [ 'code' => 'database_plugins_invalid' ] );
+		}
+		if ( [] !== array_filter( $continuity->copies, $plugins->has( ... ) ) || [] !== $copies( $plugins->entries ) ) {
+			DatabaseFailed::raise( 'The active plugins of the generation that the exchange brings live name another copy of this plugin.', [ 'code' => 'database_plugins_invalid' ] );
 		}
 		$names   = array_map( Session::literal( ... ), self::OPTIONS );
 		$options = 'option_name IN (' . implode( ',', $names ) . ')';

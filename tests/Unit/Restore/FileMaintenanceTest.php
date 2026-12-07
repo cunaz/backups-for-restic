@@ -163,6 +163,7 @@ final class FileMaintenanceTest extends TestCase {
 					self::assertSame( [], $boot['hooks'], $name );
 					self::assertSame( self::ACTIVE, $boot['plugins'], $name );
 					self::assertNull( $boot['ready'], $name );
+					self::assertNull( $boot['admitted'], $name );
 				}
 			}
 		} finally {
@@ -204,6 +205,7 @@ final class FileMaintenanceTest extends TestCase {
 			foreach ( $requests as $name => $request ) {
 				$boot = self::boot( $root, $request );
 				self::assertSame( 0.0, $boot['upgrading'], $name );
+				self::assertSame( self::ID, $boot['admitted'], $name . ': the request knows that the job admitted it.' );
 				self::assertSame( [ self::PLUGIN ], $boot['plugins'], $name );
 				self::assertSame( dirname( __DIR__, 3 ) . '/src/WordPress', $boot['theme'], $name );
 				self::assertSame(
@@ -259,10 +261,186 @@ final class FileMaintenanceTest extends TestCase {
 				$boot = self::boot( $root, $request );
 				self::assertSame( (float) filemtime( $root . '/.maintenance' ), $boot['upgrading'], $name );
 				self::assertSame( [], $boot['hooks'], $name );
+				self::assertNull( $boot['admitted'], $name );
 				self::assertSame( self::ACTIVE, $boot['plugins'], $name );
 				self::assertSame( '/themes/site', $boot['theme'], $name );
 				self::assertTrue( $boot['stores']['update_option'], $name );
 			}
+		} finally {
+			TempDir::remove( $root );
+		}
+	}
+
+	public function test_a_marker_that_expires_sooner_admits_until_then_and_hands_core_a_time_ten_minutes_old(): void {
+		$root = TempDir::create( 'maintenance' );
+		try {
+			$this->enter( $root, '', 120 );
+			$marker = $root . '/.maintenance';
+			self::assertStringContainsString( ',(int) $upgrading,120);', (string) file_get_contents( $marker ) );
+			$boot = self::boot( $root, [ 'doing_cron' => true ] );
+			self::assertSame( 0.0, $boot['upgrading'] );
+			self::assertSame( self::ID, $boot['admitted'] );
+			self::assertTrue( touch( $marker, time() - 120 ) );
+			foreach ( [
+				[ 'doing_cron' => true ],
+				[ 'server' => [ 'REQUEST_URI' => '/' ] ],
+				[
+					'cli'  => true,
+					'argv' => [ 'wp', 'backups-for-restic', 'tick' ],
+				],
+			] as $request ) {
+				$boot = self::boot( $root, $request );
+				// Core's own check, ten minutes after this time, ends maintenance for every request.
+				self::assertLessThanOrEqual( time() - 600, $boot['upgrading'] );
+				self::assertSame( [], $boot['hooks'] );
+				self::assertNull( $boot['admitted'] );
+				self::assertSame( self::ACTIVE, $boot['plugins'] );
+			}
+			// A marker of core's ten minutes, and one rendered by an earlier version, keep them.
+			$dir = $root . '/jobs/' . self::ID;
+			( new FileMaintenance( $root ) )->release( self::ID, $dir );
+			$this->enter( $root . '/again' );
+			self::assertStringContainsString( ',(int) $upgrading);', (string) file_get_contents( $root . '/again/.maintenance' ) );
+			self::assertTrue( touch( $root . '/again/.maintenance', time() - 120 ) );
+			self::assertSame( 0.0, self::boot( $root . '/again', [ 'doing_cron' => true ] )['upgrading'] );
+		} finally {
+			TempDir::remove( $root );
+		}
+	}
+
+	public function test_the_gate_decides_once_when_wordpress_boots_the_request(): void {
+		$root = TempDir::create( 'maintenance' );
+		try {
+			$token = bin2hex( random_bytes( 32 ) );
+			$this->enter( $root, hash( 'sha256', $token ), 60 );
+			$page = [
+				'server'  => [
+					'REQUEST_URI'    => '/wp-json/backups-for-restic/v1/jobs/' . self::ID,
+					'REQUEST_METHOD' => 'GET',
+				],
+				'cookies' => [ 'bfr_file_control' => $token ],
+			];
+			// A request that booted before the marker existed, with every plugin, meets it when
+			// WordPress's fatal error handler requires it at the end. Before, the gate admitted
+			// it then and filtered the plugin list and the cron events of its shutdown hooks.
+			foreach ( [ [ 'doing_cron' => true ], $page ] as $request ) {
+				$late = self::boot(
+					$root,
+					$request + [
+						'booted' => false,
+						'again'  => true,
+					]
+				);
+				self::assertNull( $late['admitted'] );
+				self::assertSame( [], $late['hooks'] );
+				self::assertSame( self::ACTIVE, $late['plugins'] );
+				self::assertIsFloat( $late['again'] );
+				self::assertGreaterThan( 0.0, $late['again'], 'Core sees the marker that holds the site.' );
+			}
+			// A request that the gate admitted at its boot keeps that answer, and no filter is
+			// added twice.
+			$admitted = self::boot(
+				$root,
+				[
+					'doing_cron' => true,
+					'again'      => true,
+				]
+			);
+			self::assertSame( 0.0, $admitted['upgrading'] );
+			self::assertSame( 0.0, $admitted['again'] );
+			self::assertSame( self::ID, $admitted['admitted'] );
+			self::assertSame( [ self::PLUGIN ], $admitted['plugins'] );
+			self::assertSame( 1, $admitted['filters']['pre_option_active_plugins'] );
+			self::assertSame( 1, $admitted['filters']['pre_get_ready_cron_jobs'] );
+		} finally {
+			TempDir::remove( $root );
+		}
+	}
+
+	public function test_a_marker_holds_the_site_until_it_expires_and_another_in_its_place_is_refused(): void {
+		$root = TempDir::create( 'maintenance' );
+		try {
+			$dir     = $this->enter( $root, '', 60 );
+			$marker  = $root . '/.maintenance';
+			$service = new FileMaintenance( $root );
+			self::assertTrue( $service->holds( self::ID, $dir, 60 ) );
+			// As the gate finds it for a request that boots now: shortly before the expiry it still
+			// holds, at the expiry it holds no more.
+			self::assertTrue( touch( $marker, time() - 55 ) );
+			self::assertTrue( $service->holds( self::ID, $dir, 60 ) );
+			self::assertSame( 0.0, self::boot( $root, [ 'doing_cron' => true ] )['upgrading'] );
+			self::assertTrue( touch( $marker, time() - 60 ) );
+			self::assertFalse( $service->holds( self::ID, $dir, 60 ) );
+			self::assertNull( self::boot( $root, [ 'doing_cron' => true ] )['admitted'] );
+			// Another marker in its place is not this job's maintenance, and not an expired one.
+			self::assertTrue( unlink( $marker ) );
+			self::assertFalse( $service->holds( self::ID, $dir, 60 ), 'Without a marker the site is not in maintenance.' );
+			self::assertNotFalse( file_put_contents( $marker, '<?php $upgrading = ' . time() . ';' ) );
+			try {
+				$service->holds( self::ID, $dir, 60 );
+				self::fail( 'Another updater\'s marker was taken for this job\'s.' );
+			} catch ( StorageFailed $refused ) {
+				self::assertSame( 'maintenance_failed', $refused->context()['code'] ?? null );
+			}
+			self::assertTrue( unlink( $marker ) );
+			$service->release( self::ID, $dir );
+			self::assertFalse( $service->holds( self::ID, $dir, 60 ), 'A released marker holds nothing.' );
+		} finally {
+			TempDir::remove( $root );
+		}
+	}
+
+	public function test_a_renewal_holds_only_where_the_marker_held_until_it_and_never_renews_a_lapsed_one(): void {
+		$root = TempDir::create( 'maintenance' );
+		try {
+			$dir    = $this->enter( $root, '', 60 );
+			$marker = $root . '/.maintenance';
+			$offset = new \ArrayObject( [ 'readings' => 0 ] );
+			// The clock of a process that is held up between its look at the marker and the renewal:
+			// the reading that the test names comes at the time it says.
+			$clock   = static function () use ( $offset ): int {
+				$offset['readings'] = $offset['readings'] + 1;
+				return $offset['readings'] === ( $offset['late'] ?? 0 ) ? (int) $offset['then'] : time();
+			};
+			$service = new FileMaintenance( $root, clock: $clock );
+			self::assertTrue( touch( $marker, time() - 55 ) );
+			self::assertTrue( $service->renews( self::ID, $dir, 60 ), 'The marker held until the renewal.' );
+			clearstatcache( true );
+			self::assertGreaterThanOrEqual( time() - 1, filemtime( $marker ), 'And it is renewed.' );
+			// Held up between the look and the renewal for longer than the expiry: renewed, but the
+			// renewal came too late, and the call says so.
+			$offset['late'] = $offset['readings'] + 2;
+			$offset['then'] = time() + 70;
+			self::assertFalse( $service->renews( self::ID, $dir, 60 ) );
+			// Renewed exactly as the window ends: a request that boots then found the marker lapsed.
+			self::assertTrue( touch( $marker, time() - 55 ) );
+			clearstatcache( true );
+			$offset['late'] = $offset['readings'] + 2;
+			$offset['then'] = (int) filemtime( $marker ) + 60;
+			self::assertFalse( $service->renews( self::ID, $dir, 60 ) );
+			clearstatcache( true );
+			$offset['then'] = (int) filemtime( $marker ) + 59;
+			$offset['late'] = $offset['readings'] + 2;
+			self::assertTrue( $service->renews( self::ID, $dir, 60 ), 'A second before, it held.' );
+			unset( $offset['late'] );
+			// A marker that has lapsed already is not renewed.
+			self::assertTrue( touch( $marker, time() - 60 ) );
+			self::assertFalse( $service->renews( self::ID, $dir, 60 ) );
+			clearstatcache( true );
+			self::assertLessThanOrEqual( time() - 60, filemtime( $marker ), 'The lapsed marker was not renewed.' );
+			self::assertFalse( $service->holds( self::ID, $dir, 60 ) );
+			// Another marker in its place is refused, and without a marker nothing is renewed.
+			self::assertTrue( unlink( $marker ) );
+			self::assertFalse( $service->renews( self::ID, $dir, 60 ) );
+			self::assertNotFalse( file_put_contents( $marker, '<?php $upgrading = ' . time() . ';' ) );
+			try {
+				$service->renews( self::ID, $dir, 60 );
+				self::fail( 'Another updater\'s marker was renewed for this job.' );
+			} catch ( StorageFailed $refused ) {
+				self::assertSame( 'maintenance_failed', $refused->context()['code'] ?? null );
+			}
+			self::assertTrue( unlink( $marker ) );
+			$service->release( self::ID, $dir );
 		} finally {
 			TempDir::remove( $root );
 		}
@@ -523,10 +701,10 @@ final class FileMaintenanceTest extends TestCase {
 	 * @param string $grant Control grant, empty for a job from the command line.
 	 * @return string Private job directory.
 	 */
-	private function enter( string $root, string $grant = '' ): string {
+	private function enter( string $root, string $grant = '', int $expiry = FileMaintenanceGate::CORE_EXPIRY ): string {
 		$dir = $root . '/jobs/' . self::ID;
 		mkdir( $dir, 0700, true );
-		( new FileMaintenance( $root, self::PLUGIN, self::API, self::ADMIN ) )->enter( self::ID, $dir, $grant );
+		( new FileMaintenance( $root, self::PLUGIN, self::API, self::ADMIN ) )->enter( self::ID, $dir, $grant, $expiry );
 		return $dir;
 	}
 

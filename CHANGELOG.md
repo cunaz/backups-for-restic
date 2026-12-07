@@ -239,6 +239,81 @@ All notable changes are documented here. The format follows
   and so does `wp backups-for-restic database-discard` for the typed site address: with the
   output redirected into a file, the review and the prompt went into the file unseen, and a `y`
   or the site address typed on the terminal still undid the apply or discarded the binding.
+- A live database exchange runs only in a request that WordPress started in its maintenance
+  and that the maintenance gate admitted, which loads this plugin as its only regular plugin
+  (must-use plugins, drop-ins and `wp-config.php` load as in every request): the job's WP-Cron
+  tick, a tick of the admin page with the job's control token, which a database apply and undo
+  now get as a file change does, or the plugin's WP-CLI command. Before, the request that
+  entered maintenance ran the exchange and went on with the code of every plugin that was
+  active when it started: WP-Cron ran the other due events of its list against the restored
+  database and rescheduled them into its cron array, and every request ran its plugins'
+  shutdown hooks there. The tick that enters maintenance now ends there, and enters it only
+  where the plugin brings that request at once: on a site whose request to itself arrived during
+  the job, the entry sends that request itself, whatever request entered and once; the Restores
+  tab with the job's control token sends its next tick at once; and the plugin's WP-CLI command
+  at a terminal says to run it again. A request that the maintenance admitted waits for the
+  runner as long as no attempt has begun and the marker holds the site, and ends at once when
+  another one has begun, a second run of the command too; a heartbeat whose tick put the site
+  into maintenance leaves its notifier and cleanup for the next heartbeat. Whether the site
+  requests itself rests on the plugin's own requests to itself that arrived after the job was
+  confirmed: not on a probe that waits for its answer, which hosts that drop the site's requests
+  that do not wait pass, nor on WordPress's own spawn; on such a host the job waits with the site
+  up. The plugin's requests to the site itself go through WordPress's `cron_request` filter, so
+  that they take the route that a filter gives WordPress's spawn, such as the credentials of HTTP
+  authentication; a request that the filter points away from the site's `wp-cron.php` is not
+  sent, and none follows a redirect. A request counts from the moment at which it began, and
+  only where `wp-cron.php` ran its tick or heartbeat, which needs WordPress's lock of WP-Cron to
+  hold its key; a review's probe, which runs nothing, counts by its own key without that lock,
+  once and within a minute of its sending. The entry into maintenance asks once whether the site requests itself,
+  saves the key of the request that it sends with the job before the request goes, so that a
+  tick that dies after the sending is counted and tried again, keeps that key in a record of its
+  own, whatever the plugin sends or what arrives after it, and where that request could not be
+  sent and the entry counted on it alone, the site leaves maintenance at once (where the tab with
+  the job's token or the command entered maintenance, their next request runs the exchange);
+  while the site is in maintenance for an exchange the
+  plugin sends no other request to the site itself. Any other tick, such as a cron
+  service's request to a site that does not request itself while the tab is closed, leaves the
+  site up: the job waits, says what for, and once it has waited for 15 minutes its next tick
+  stops it with `database_exchange_unadmitted`, after which the next review says that the site
+  does not request itself. Where the
+  site is not known to request itself, the review says before the confirmation that the tab has
+  to stay open until the exchange has run, or that `wp backups-for-restic tick --until-idle` has
+  to run at a terminal and `wp backups-for-restic tick` again when it says so, and the tab with
+  the job's token says so while the job runs, until the site is known to request itself; where
+  nothing is known, an applicable review sends a probe to the site itself, which runs nothing and
+  leaves WordPress's lock of WP-Cron alone and counts once, within a minute; where none comes, the
+  reviews of the next hour send none. A database marker stops
+  holding the site a minute after its last renewal; the request that runs the exchange renews it,
+  every second while it waits for earlier requests, once more before it accepts a quiet interval
+  and under the write barrier before the RENAME, each time in one step with a look that answers
+  whether the marker held until the renewal, and only while the job's maintenance is still the
+  entry that its attempt began in: no ordinary request boots before the last look, and one that
+  boots after it waits for the write barrier and reads the restored generation, since no exchange
+  runs where a persistent object cache is in use. Where the marker lapsed while that request was
+  held up before its last look at it, under the write barrier right before the RENAME, or the
+  request stopped in its attempt before its RENAME, or came and began none, the site leaves
+  maintenance without the exchange and the job tries again (`database_exchange_lapsed`, whose hint
+  points to the job's log for the cause); so does a request that finds an attempt begun in its
+  maintenance, which is the only attempt of it, also one that stopped in its first renewal, since
+  an attempt is recorded before it, and one that cannot read the job when it is to renew the
+  marker; an attempt whose RENAME committed and whose reply was lost changed the tables, and the
+  next tick recognises that exchange and completes the job (below); where no
+  request comes, the next tick leaves maintenance and stops the job before it changes a table. While a database apply or
+  undo waits for its exchange, another job is refused with a text that names it and what it
+  waits for, not as if a backup were running; that text and the job's step say that it waits for
+  the request that WordPress starts in maintenance until that request began the exchange. The
+  maintenance gate decides when WordPress boots a
+  request: a later look at the marker, as WordPress's fatal error handler takes at the end of
+  every request, admits nothing. A session that stays still ends the job after its first
+  attempt and five more, each in a maintenance of its own after a back-off of 30 seconds,
+  doubling. The wait for earlier requests begins in the request that WordPress started in
+  maintenance, however late in the window it comes. It is over once the site's database
+  account has had no other session for a second, and it gives up after what is left of that
+  request's tick (20 seconds by default), at least five seconds and at most a minute. A
+  request whose exchange may have committed and failed afterwards, as after a lost reply,
+  drops what it cached of the options, so that it writes no cron array of the earlier
+  database back. A capability that only a regular plugin or the theme grants the confirming
+  administrator now stops the job at the exchange, as for a file change.
 - The discard of a database restore binding whose private tables are on another database
   server or in another database is reviewed and confirmed as an undo is. Before, the REST
   route forgot the binding, and with it the undo of that restore, after the WordPress password
@@ -439,12 +514,90 @@ All notable changes are documented here. The format follows
   said that the repository contained data that the plugin could not read.
 
 ### Fixed
+- A database restore and its undo no longer leave active another copy of Backups for restic that
+  they can recognise. A list of active plugins that named a copy in another folder started it
+  next to the running one, and the copy first in the list gave every class to both. Every such
+  entry now stays inactive: a file on the site whose plugin header has this plugin's text
+  domain, also in a renamed folder or under a renamed main file, or, without a file, a main file
+  named as this plugin's. One copy cannot be recognised: a main file under another name that is
+  not on the site is not told from another plugin's, so its entry stays in the list, and the
+  copy starts beside this one once the file is put back; the recovery guide says what to do
+  before that (docs/06). The review lists the recognised copies apart, with whether each file is
+  on the site, before the administrator confirms, its digest binds every one of them, and the
+  exchange stops where the list names a copy that the review did not find, also under its write
+  barrier, where a folder could have received this plugin's header while the site waited in
+  maintenance.
+- On a site whose database tables and connection use latin1, the review, the exchange and the
+  undo read the backup's and the earlier database's roles, active plugins and the
+  administrator's record as WordPress reads them. Before, they were read in utf8mb4, and a
+  role or capability whose name is not ASCII refused the restore as a role map that WordPress
+  does not write; where the connection converts into latin1 tables, the list of active plugins
+  that the exchange wrote held bytes that WordPress read as others. A value that the site's
+  connection cannot receive as stored, a character of four bytes for a connection in utf8mb3 or
+  on MariaDB one that the site's character set lacks, is refused with the code of the value, as
+  WordPress cannot read it either.
+- The review of a database undo that the site's policy blocks answers with its blockers, as the
+  review of the restore does. Before, it compared the two generations first, and another request
+  working on the private tables ended it with an error that hid the blockers.
+- The confirmation of a live database restore without the digest and token of a review, for the
+  rehearsal of a snapshot that holds no database dump, is answered with what the review answers
+  for that restore. Before, it was answered as a review that changed
+  (`database_exchange_changed`).
+- The review's note on plugins that start says what the check of the confirming account reads:
+  the roles as stored, without the filters of any plugin, so that a capability that only a filter
+  grants counts as missing, while a filter of an active plugin that takes one away refuses the
+  account; and what to do where the account can no longer open the Plugins screen.
+- Decoding compressed data counts what the version of PHP's zstd extension takes. Version 0.15
+  holds three copies of the decoded content at once, where the decoder, the check of a
+  compressed index file and the count of a blob before a restore or a check opened it counted
+  two: with it, a compressed index file, snapshot or tree, or a blob of a megabyte or more,
+  could end the request in PHP's fatal error at the memory the decoder had asked for. Where
+  PHP's blocks of 2 MiB have no free page left, the decoder now also counts the new blocks that
+  its buffers take, so that content of 1,044,481 to 1,048,575 bytes no longer ends a request
+  there with later versions either. Under 128 MiB, an index file of 150,000 blobs, as restic 0.14
+  to 0.16 write it, loads with version 0.15 while up to 52 MiB are in use and is
+  `index_too_large` above, where it ended in the fatal error from 56 MiB; with later versions
+  nothing changes (up to 74 MiB).
+- With less than 2 MiB of memory left beside the block that a read keeps free, a restore and a
+  check have PHP give back what it keeps before they ask PHP about the blocks it holds. Where other
+  code had made small strings and let them go, the asking took their pages for a free block, and
+  in a heap with no free slot and no free page left, the count's own small allocations took the
+  block kept free first: PHP ended the request with its fatal error. Such a heap was built on
+  purpose; no measured history of the reviews reached it.
+- A check no longer reads a pack's header outside its memory budget. The header and its
+  entries take about 330 bytes an entry while they are read, and a pack of many small files
+  that the plugin writes holds tens of thousands of them: with less memory left than they take,
+  PHP ended the request, and after three requests the pack was the warning `pack_unverified`.
+  Now a header that does not fit is not read, the pack is still read for its hash, so that
+  damage is still `pack_hash`, and a sound pack is the warning `pack_header_memory`, which says
+  that its blobs were not verified and what to do. Under 128 MiB a pack of 50,000 small blobs is
+  verified while up to 104 MiB are in use and is the warning above that, where PHP ended the
+  request from 112 MiB.
+- A check compares a pack's header with all of the index's entries for that pack, from both
+  sides, as restic does: a header that listed a blob that the index has in another pack, while
+  the index listed another blob at its place, passed the check, and a blob in two packs was
+  compared in one of them. Such a pack is now the error `pack_header`.
 - An entry whose staged files went away while an undo or its review ran is kept with the reason
   `staging_unavailable` ("Staging is unavailable"). Before, it was kept with
   `destination_changed` ("The site now maps this snapshot path to another live path"), although
   the site still mapped its snapshot path to the same live path: every entry of a job names its
   snapshot path, and the check took the refusal of a staging that is gone, which names no
   destination, for a path that the site maps to none. The entry stayed as it was either way.
+- The checks that read or compare the real path of a folder see a parent folder that another
+  process replaced with a link. PHP keeps the real path of every folder that it resolved for
+  two minutes, in a PHP-FPM worker across requests, and 23 checks answered from that cache:
+  seven cleared it for their own path only, sixteen not at all. A parent replaced in the
+  meantime still counted as a folder, so that a file below it counted as there and a name as
+  missing in the markers of an undo window and of a stored job; the file plan, the kept entries
+  of an undo, the spelling index of a wide folder, the verification of live files, the restore
+  engine's directories and the tables of a database import read their files through the link; a
+  preview's removal deleted through it, an undo review could remove a created folder through
+  it, and maintenance could put its marker into another root; the private directory kept its
+  old real path, so that a backup could take in the directory it should leave out, a check of
+  its exposure could miss it below a web root and a probe's observation stayed with the old
+  path; and the zip writer could put an archive into the tree it reads. They now read the real
+  path with the whole cache cleared and refuse such a path. A site whose PHP starts with
+  `open_basedir` set (in `php.ini`) was not affected: PHP keeps no such cache there.
 - A restore and a check no longer hold a range of a pack in memory. A restore downloads each
   group of blobs of a file, up to 16 MiB and 128 blobs of one pack, into a private file in its
   working directory in one request, a check each piece of a sampled pack, and both open one blob
@@ -480,25 +633,26 @@ All notable changes are documented here. The format follows
   check the pack. The header is read value by value, as a header sent twice arrives with its
   values joined by commas, and one value in the form of RFC 9110 that names other bytes refuses
   the answer; a value in no such form tells nothing, and the answer is judged by its length as
-  before. A request for the rest of an object from an offset takes only a partial answer, a 200
-  being the whole object there, and a value there names an interval that does not end before it
-  starts, as long as the body, and ending at the object's last byte where it gives the object's
-  length (no part of the plugin asks for such a rest today). Nothing else changed for answers
+  before. A range from an offset other than 0 gives its length: for the rest of an object from an
+  offset no length tells whether an answer holds all of it, and an answer without
+  `Content-Range`, with a value in no form of RFC 9110 or with `*` for the object's length took a
+  short rest for whole. No part of the plugin asked for such a rest; `Backend::load()` now
+  refuses the call before any request as a programming error. Nothing else changed for answers
   that the version before read: an answer that names
   the part asked for, in any case and form of the RFC, one without the header, and a 200 that holds
   exactly the part are read as before. An answer that names the part asked for and holds other
   bytes is still told when a restore opens its blobs, and by a check also by the pack's hash.
-- A check reads every sampled pack whole once the pack's header is read, whatever memory is
-  left, and so reports damage to the pack's bytes at any memory. It downloads the pack into its
+- A check reads every sampled pack whole, whatever memory is left, and so reports damage to the
+  pack's bytes at any memory. It downloads the pack into its
   private file in pieces of 8 MiB, compares the content with the pack's name from that file, and
   leaves only the blobs that cannot be opened in the memory left unopened: a pack whose name and
   header are right reports them as the warning `pack_memory`, which says how many blobs were not
   verified (they may still be damaged: a blob stored under an ID that is not its content's is
   found only when it is opened), and to raise PHP's memory limit and check again or to verify
-  the pack with restic on another computer. The header of a pack and its entries are still read
-  outside the memory budget, before the pieces: a header that the memory left does not take ends
-  the request with PHP's fatal error, and after three such requests the pack is the warning
-  `pack_unverified`. A pack header that gives a compressed blob another content length than the
+  the pack with restic on another computer. What reading the pack's header takes is counted
+  before it is read: a header that does not fit into the memory left is not read, the pack is
+  read for its hash alone, and a sound pack is the warning `pack_header_memory`, whose blobs were
+  not verified. A pack header that gives a compressed blob another content length than the
   index is the error `pack_header`, as restic reports it; the check compared offset and stored
   length only.
 - What the memory budget lets a restore or a check open is no longer refused for memory once it
@@ -523,6 +677,20 @@ All notable changes are documented here. The format follows
   space of the entries again to what the document had counted so far, so that it refused the
   apply for lack of space on a volume with the room that its review found needed. Only a
   damaged document has that shape.
+- After a confirmation of a live file change or a database exchange whose answer was lost, as
+  behind a proxy that timed out, the Restores tab looks for the job that it may have started
+  again while it gets no list of jobs, every three seconds for up to eleven minutes: while that
+  job keeps the site in maintenance, WordPress answers each request of the page with its
+  maintenance page, since the page's control token came with the lost answer. A lookup that has
+  not answered within thirty seconds is given up and the next one sent, also where the renewal
+  of the page's REST nonce does not answer. The tab follows the job once the site answers, and
+  only a job with the digest of the confirmed review, which job summaries in the REST API now
+  give as `digest`: before, it took any job of the same type created since the review, also one
+  that another session had started from another review. Where no lookup gets the list before
+  the end, it says that it could not read the list of jobs and that the change may have been
+  started, and an answer that comes after it said so changes nothing. A search whose review
+  "Inspect again" replaced ends without a word. Before, the tab looked once and then said that
+  no job of the confirmation was listed, although the job was running.
 - The review and the discard of a database binding answer what is the case: a binding that was
   discarded already, one whose job or undo has not ended, a server that reports no server UUID,
   a damaged record and an unreadable job document each have a code and text of their own, and a
@@ -548,7 +716,10 @@ All notable changes are documented here. The format follows
   such as `database_binding_unasked`, keeps them. A staged dump that names a table or view that
   the plugin does not restore (`database_restore_name`) is answered with that name, escaped, and
   with what changed since the rehearsal; before, its texts said that the job log named the
-  table, which a review does not have.
+  table, which a review does not have. So is a failure of the review that a confirmation without
+  a review's digest and token makes to say what is the case, and one of the request that a review
+  sends to the site itself, which reads the jobs; before, both got the code of the failure's
+  class, `repository_damaged` or `environment`.
 - A time in a job document so late that a span no longer fits into an integer after it, which
   only a change outside the plugin leaves, gives no end wherever the plugin adds a span to it:
   the end of a staging, of an apply's undo window in what keeps its staging and in the list of
@@ -1047,8 +1218,11 @@ All notable changes are documented here. The format follows
   99.87 % for ZIP downloads; they killed 81.84 %, 83.58 % and 84.98 %, and the database gate
   about 86 %, which varies between runs. With the tests that this release adds for the code that
   changes live files, file restore kills 91.13 %, and 89.04 % counting code that no test
-  reaches. The tests of a mutant now run with PHP's own wrapper, a canary fails a gate whose
-  mutant processes cannot write durably, and the floors are the measured scores. Section 5.6 of
+  reaches; with those for the code that stages a restore and reads a folder's names, 94.85 %
+  and 93.37 %. The ZIP gate now mutates the private directory's writes, markers and removals
+  too and kills 86.53 %, and 83.91 % counting code that no test reaches. The tests of a mutant
+  now run with PHP's own wrapper, a canary fails a gate whose mutant processes cannot write
+  durably, and the floors follow the measured scores. Section 5.6 of
   `docs/04-development-and-quality.md` lists the escaped mutants by class.
 - The database mutation gate counted mutants as killed that its tests did not kill. Its
   processes shared one database server, and the tests of the database exchange, which look at

@@ -141,26 +141,31 @@ final class RestBackend implements Backend {
 	}
 
 	/**
-	 * Loads an object or a range of it.
+	 * Loads an object or a range of it (Backend::load()). The rest of an object from an offset
+	 * other than 0 is refused before any request: no length would tell whether an answer holds all
+	 * of it.
 	 *
 	 * @param ObjectType $type   Object type.
 	 * @param string     $name   Object name.
-	 * @param int        $offset First byte.
-	 * @param int|null   $length Number of bytes.
+	 * @param int        $offset First byte; other than 0 only with a length.
+	 * @param int|null   $length Number of bytes, or null for the whole object.
 	 * @return string Bytes.
+	 * @throws InvalidArgument If an offset other than 0 comes without a length.
+	 * @throws BackendException If the request fails, the object does not exist (NotFound), or the answer is not the range asked for.
+	 * @throws FormatException If the server sends more than a repository file of this kind can hold.
 	 */
 	public function load( ObjectType $type, string $name, int $offset = 0, ?int $length = null ): string {
-		$headers = [];
-		if ( $offset > 0 || null !== $length ) {
-			$headers['Range'] = 'bytes=' . $offset . '-' . ( null === $length ? '' : (string) ( $offset + $length - 1 ) );
+		if ( null === $length && 0 !== $offset ) {
+			throw new InvalidArgument( 'A range that does not start at the first byte of the object must give its length.' );
 		}
+		$headers = null === $length ? [] : [ 'Range' => 'bytes=' . $offset . '-' . ( $offset + $length - 1 ) ];
 
 		// A range is as long as it was asked for; a whole file as long as its kind may be.
 		$limit    = $length ?? self::MAX_BYTES[ $type->value ];
 		$response = $this->send( 'GET', $this->url( $type, $name ), $headers, '', true, $limit );
 		$this->expect_success( $response, 'load' );
-		if ( [] !== $headers ) {
-			self::expect_range( $response, $offset, $length, strlen( $response->body ) );
+		if ( null !== $length ) {
+			self::expect_range( $response, $offset, $length );
 		}
 		if ( null === $length && strlen( $response->body ) > $limit ) {
 			FormatException::raise(
@@ -205,7 +210,7 @@ final class RestBackend implements Backend {
 		}
 		$response = $this->send( 'GET', $this->url( $type, $name ), [ 'Range' => 'bytes=' . $offset . '-' . ( $offset + $length - 1 ) ], '', true, $length, $file );
 		$this->expect_success( $response, 'load' );
-		self::expect_range( $response, $offset, $length, $length );
+		self::expect_range( $response, $offset, $length );
 		$download = new WorkFile( $file );
 		$size     = $download->size();
 		$download->close();
@@ -221,47 +226,29 @@ final class RestBackend implements Backend {
 	}
 
 	/**
-	 * Refuses an answer whose status or Content-Range says that it holds other bytes of the object
-	 * than were asked for: a server or a proxy that served another part, which a restore would
-	 * report as damage of the repository. The header is read value by value, as a header sent more
-	 * than once arrives with its values joined by commas, and each value in the form of RFC 9110
+	 * Refuses an answer whose Content-Range says that it holds other bytes of the object than the
+	 * range asked for: a server or a proxy that served another part, which a restore would report
+	 * as damage of the repository. The header is read value by value, as a header sent more than
+	 * once arrives with its values joined by commas, and each value in the form of RFC 9110
 	 * (bytes first-last/length, the length or *) is compared: one that names other bytes refuses
 	 * the answer. A value in no such form tells nothing, and an answer whose values all are so is
-	 * judged as one without the header, by its length. For the rest of an object from an offset,
-	 * where no length tells, only a partial answer (206) is one, as a 200 is the whole object, and
-	 * a value names an interval that does not end before it starts, as long as the body, and that,
-	 * where it gives the object's length, ends at its last byte: a server may send less than the
-	 * rest. An answer that names the range and
-	 * holds other bytes is told by a restore when its blobs are opened, and by a check by the
-	 * pack's hash.
+	 * judged as one without the header, by its length. An answer that names the range and holds
+	 * other bytes is told by a restore when its blobs are opened, and by a check by the pack's
+	 * hash. Every range asked for has a length (Backend::load()).
 	 *
 	 * @param HttpResponse $response The answer.
 	 * @param int          $offset   First byte asked for.
-	 * @param int|null     $length   Bytes asked for; null for the rest of the object.
-	 * @param int          $received Bytes of the answer's body.
-	 * @throws BackendException If the status or a value of the header says that the bytes are others.
+	 * @param int          $length   Bytes asked for.
+	 * @throws BackendException If a value of the header says that the bytes are others.
 	 */
-	private static function expect_range( HttpResponse $response, int $offset, ?int $length, int $received ): void {
-		$expected = 'bytes ' . $offset . '-' . ( null === $length ? '' : (string) ( $offset + $length - 1 ) );
-		if ( null === $length && 206 !== $response->status ) {
-			BackendException::raise(
-				'The server returned the whole object where the rest of it from an offset was requested.',
-				[
-					'expected' => $expected,
-					'status'   => $response->status,
-				]
-			);
-		}
-		$named = $response->header( 'Content-Range' );
+	private static function expect_range( HttpResponse $response, int $offset, int $length ): void {
+		$expected = 'bytes ' . $offset . '-' . ( $offset + $length - 1 );
+		$named    = $response->header( 'Content-Range' );
 		foreach ( explode( ',', $named ) as $value ) {
 			if ( 1 !== preg_match( '/\Abytes (\d{1,18})-(\d{1,18})\/(\d{1,18}|\*)\z/i', trim( $value ), $parts ) ) {
 				continue;
 			}
-			$first = (int) $parts[1];
-			$last  = (int) $parts[2];
-			$right = $first === $offset && $last >= $first && ( null === $length
-				? $last - $first + 1 === $received && ( '*' === $parts[3] || $last === (int) $parts[3] - 1 )
-				: $last === $offset + $length - 1 );
+			$right = (int) $parts[1] === $offset && (int) $parts[2] === $offset + $length - 1;
 			if ( ! $right ) {
 				BackendException::raise(
 					'The server returned another part of the object than was requested.',

@@ -17,7 +17,7 @@ use BackupsForRestic\Engine\Check\CheckRun;
 use BackupsForRestic\Engine\Identity;
 use BackupsForRestic\Engine\IndexCache;
 use BackupsForRestic\Engine\MemoryBudget;
-use BackupsForRestic\Engine\PageSpace;
+use BackupsForRestic\Support\PageSpace;
 use BackupsForRestic\Engine\Repository;
 use BackupsForRestic\Exception\FormatException;
 use BackupsForRestic\Exception\IndexTooLarge;
@@ -142,12 +142,26 @@ final class MemoryBudgetTest extends TestCase {
 		}
 	}
 
+	/**
+	 * In a process of its own: PHP reserves an allocation above a block by the page, so that one
+	 * that another test of the run still holds leaves the reserved memory off a whole number of
+	 * blocks. Run after 2,051 other tests of the unit suite, it found 512 KiB more and failed,
+	 * although the budget measured what PHP had reserved. The figure of the refusal is compared
+	 * with an independent reading taken right before the budget's own, and with the memory in use,
+	 * which differs from it; before, the test asked for whole blocks, which holds only while no
+	 * allocation above a block is alive.
+	 */
+	#[RunInSeparateProcess]
 	public function test_a_loaded_index_is_measured_by_the_memory_php_has_reserved(): void {
 		( new MemoryBudget( self::reserved() + self::SMALLEST_JOB + 2 * self::BLOCK ) )->check_loaded_index();
 
-		$limit = self::reserved() + self::SMALLEST_JOB - 2 * self::BLOCK;
+		$limit  = self::reserved() + self::SMALLEST_JOB - 2 * self::BLOCK;
+		$budget = new MemoryBudget( $limit );
+		// Read as the budget reads it, right before: nothing between the two takes a block.
+		$reserved = self::reserved();
+		$in_use   = memory_get_usage();
 		try {
-			( new MemoryBudget( $limit ) )->check_loaded_index();
+			$budget->check_loaded_index();
 			self::fail( 'Two blocks are missing.' );
 		} catch ( IndexTooLarge $e ) {
 			self::assertSame( 'The index of the repository does not fit into the memory this host allows.', $e->getMessage() );
@@ -155,7 +169,8 @@ final class MemoryBudgetTest extends TestCase {
 			self::assertSame( $limit, $e->context()['memory_limit'] );
 			self::assertSame( $limit - self::SMALLEST_JOB, $e->context()['room'] );
 			self::assertGreaterThan( $e->context()['room'], $e->context()['reserved'] );
-			self::assertSame( 0, $e->context()['reserved'] % self::BLOCK, 'Reserved memory, which comes in blocks, not the memory in use.' );
+			self::assertSame( $reserved, $e->context()['reserved'], 'What PHP has reserved, as an independent reading gives it.' );
+			self::assertNotSame( $in_use, $e->context()['reserved'], 'Not the memory in use, which differs from it.' );
 		}
 	}
 
@@ -318,9 +333,10 @@ final class MemoryBudgetTest extends TestCase {
 		$index  = $repository->load_index();
 		$peak   = memory_get_peak_usage() - $before;
 		self::assertSame( ResticIndexFile::COMPRESSED_BLOBS, $index->count() );
-		// The decoder's two buffers beside one copy of the stored file: the sealed bytes and the
-		// plaintext are let go before decoding starts.
-		self::assertLessThan( 2 * $json + 1.5 * $stored, $peak );
+		// The decoder's copies of the JSON, two or with ext-zstd 0.15 three (Compression::copies()),
+		// beside one copy of the stored file: the sealed bytes and the plaintext are let go before
+		// decoding starts.
+		self::assertLessThan( Compression::copies() * $json + 1.5 * $stored, $peak );
 	}
 
 	public function test_a_compressed_index_file_that_cannot_be_decoded_beside_the_memory_in_use_is_an_index_too_large(): void {
@@ -337,10 +353,43 @@ final class MemoryBudgetTest extends TestCase {
 
 		try {
 			$repository->load_index();
-			self::fail( 'Decoding the file takes twice its JSON.' );
+			self::fail( 'Decoding the file takes the copies of its JSON.' );
 		} catch ( IndexTooLarge $error ) {
 			self::assertSame( 'The next index file does not fit beside the memory already in use.', $error->getMessage() );
-			self::assertSame( 2 * $json, $error->context()['decoding_bytes'] );
+			// What the decoder asks for its one frame: the copies of the JSON at their length.
+			self::assertSame( Compression::decoding( $json ), $error->context()['decoding_bytes'] );
+			self::assertGreaterThanOrEqual( Compression::copies() * $json, $error->context()['decoding_bytes'] );
+		}
+	}
+
+	/**
+	 * In a process of its own, with version 0.15 of the zstd extension as the repository format
+	 * sees it, the budget's check of a compressed index file hears what the decoder asks for:
+	 * three copies of the JSON. Under a limit that leaves room for two copies, the stored file and
+	 * the memory in use, the file is an index too large for this host before decoding starts,
+	 * where with the later versions it loads. What 0.15 itself takes shows only on a build of PHP
+	 * with it: there the same file loaded under this limit ran into PHP's limit (ADR 0019).
+	 */
+	#[RunInSeparateProcess]
+	public function test_with_ext_zstd_015_a_compressed_index_file_needs_room_for_three_copies_of_its_json(): void {
+		require dirname( __DIR__, 2 ) . '/Fixtures/zstd-0.15.php';
+		if ( ! Compression::available() ) {
+			self::markTestSkipped( 'Needs the zstd extension.' );
+		}
+		set_time_limit( 10 );
+		self::limit_memory( self::reserved() + 128 * self::MIB );
+		[ $repository, $json, $stored ] = $this->compressed_index_repository();
+		self::assertSame( 3, Compression::copies() );
+		$limit = self::reserved() + Compression::decoding( $json, '0.18.0' ) + 2 * $stored + 4 * self::MIB;
+		self::limit_memory( $limit );
+		$repository->limit_memory( new MemoryBudget( $limit ) );
+
+		try {
+			$repository->load_index();
+			self::fail( 'Decoding the file takes three copies of its JSON with ext-zstd 0.15.' );
+		} catch ( IndexTooLarge $error ) {
+			self::assertSame( 'The next index file does not fit beside the memory already in use.', $error->getMessage() );
+			self::assertSame( Compression::decoding( $json, '0.15.2' ), $error->context()['decoding_bytes'] );
 		}
 	}
 
@@ -686,6 +735,40 @@ final class MemoryBudgetTest extends TestCase {
 	}
 
 	/**
+	 * Pages that need not be one run, such as many small allocations, take what the new blocks
+	 * have left, in any of them, and the space gives those that do not fit there without taking a
+	 * block for them.
+	 */
+	public function test_a_space_of_new_blocks_takes_pages_that_need_not_be_one_run_where_it_has_them_left(): void {
+		$space = new PageSpace();
+		self::assertSame( 10, $space->fill( 10 ), 'Without a block, every page is left over.' );
+		self::assertSame( 0, $space->blocks() );
+		self::assertSame( 0, $space->put( 400 ) );
+		self::assertSame( 0, $space->fill( 100 ), 'The block has 103 pages left.' );
+		self::assertSame( 0, $space->put( 3 ), 'And then 3.' );
+		self::assertSame( 1, $space->put( 1 ) );
+		self::assertSame( 2, $space->fill( 504 ), 'The second block has 502 pages left, the first none.' );
+		self::assertSame( 2, $space->blocks() );
+		self::assertSame( 2, $space->put( 1 ), 'Both blocks are taken.' );
+	}
+
+	/**
+	 * What a caller makes beside a blob's strings in small allocations, such as the entries of a
+	 * pack's header (Check\CheckRun), takes the pages that the strings leave in their new block and
+	 * counts page by page beyond them: the sealed header of three entries takes a page for its
+	 * stored bytes, its ciphertext and its plaintext each and Poly1305's 20 pages, so that 480 of
+	 * the 503 pages that strings share in the block are left.
+	 */
+	public function test_what_lies_beside_a_blobs_strings_takes_the_pages_that_they_leave_and_counts_by_the_page_beyond(): void {
+		$header = new PackEntry( BlobType::Tree, Id::of( 'header' ), 0, 3 * 37 + Cipher::OVERHEAD, 0 );
+		self::assertSame( MemoryBudget::BLOCK, MemoryBudget::blob( $header ) );
+		self::assertSame( MemoryBudget::BLOCK, MemoryBudget::blob( $header, PHP_INT_MAX, 0, 3 * 352 ), 'The entries of the three in the block.' );
+		self::assertSame( MemoryBudget::BLOCK, MemoryBudget::blob( $header, PHP_INT_MAX, 0, 480 * MemoryBudget::BLOCK_PAGE ) );
+		self::assertSame( MemoryBudget::BLOCK + MemoryBudget::BLOCK_PAGE, MemoryBudget::blob( $header, PHP_INT_MAX, 0, 480 * MemoryBudget::BLOCK_PAGE + 1 ), 'A byte more takes a page more.' );
+		self::assertSame( MemoryBudget::BLOCK + 100 * MemoryBudget::BLOCK_PAGE, MemoryBudget::blob( $header, PHP_INT_MAX, 0, 580 * MemoryBudget::BLOCK_PAGE ) );
+	}
+
+	/**
 	 * In a process of its own, whose blocks hold no strings that other tests let go. One block has
 	 * 495 free pages in a run, no other a run of 16: a compressed blob of 150 pages counts its
 	 * strings in a new block, and the decoder's first buffer in the run that its stored bytes
@@ -735,8 +818,8 @@ final class MemoryBudgetTest extends TestCase {
 	 * In a process of its own, as above: the run of 495 free pages takes the four strings of a
 	 * blob of 10,000 stored bytes and 1 MB of content, 29 pages, and the decoder's first two
 	 * buffers, of 32 and 245 pages, but not its third: that one alone counts in a new block, and
-	 * decoding takes what the decoder requires, twice the content and 2 MiB, not the two blocks
-	 * that its three buffers would take.
+	 * decoding takes what the decoder requires, the copies of the content (two, or three with
+	 * ext-zstd 0.15) and 2 MiB, not the two blocks that its three buffers would take.
 	 */
 	#[RunInSeparateProcess]
 	public function test_php_is_asked_whether_its_free_pages_take_the_decoders_buffers(): void {
@@ -744,9 +827,9 @@ final class MemoryBudgetTest extends TestCase {
 		$entry = new PackEntry( BlobType::Data, Id::of( 'buffers' ), 0, 10000, 1000000 );
 		$fill  = array_fill( 0, 4096, '' );
 		$new   = self::fill_runs( $fill );
-		self::assertSame( self::BLOCK + 2 * self::BLOCK, MemoryBudget::blob( $entry ), 'Counted in new blocks: one for the strings, two for the buffers.' );
+		self::assertSame( self::BLOCK + max( 2 * self::BLOCK, Compression::requires( 1000000 ) + Compression::RESERVE ), MemoryBudget::blob( $entry ), 'Counted in new blocks: one for the strings, two for the buffers, or with ext-zstd 0.15 its three copies of the content.' );
 		$before = memory_get_usage( true );
-		self::assertSame( 2 * 1000000 + Compression::RESERVE, MemoryBudget::blob( $entry, self::BLOCK ) );
+		self::assertSame( Compression::requires( 1000000 ) + Compression::RESERVE, MemoryBudget::blob( $entry, self::BLOCK ) );
 		self::assertSame( $before, memory_get_usage( true ), 'Asking took no block.' );
 		self::assertTrue( $new, 'PHP reserved a new block before the room for the strings ran out.' );
 	}
@@ -784,8 +867,9 @@ final class MemoryBudgetTest extends TestCase {
 		// Before the buffers, asking lets the stored bytes, the ciphertext and Poly1305's pages go,
 		// as opening does, and the first buffer takes the 54 pages they leave. In a run of 103 pages
 		// the second, of 245, does not fit: it and the third take one new block, and decoding takes
-		// what the decoder requires (with ext-zstd 0.15 its three buffers take two blocks).
-		yield 'the strings and the first buffer in a run of 103 pages' => [ 69600, 1000000, 103, 2 * 1000000 + Compression::RESERVE, 2 * $block ];
+		// what the decoder requires (with ext-zstd 0.15 its three buffers take two blocks, and what it
+		// requires, three copies of the content and its reserve, is more).
+		yield 'the strings and the first buffer in a run of 103 pages' => [ 69600, 1000000, 103, 2 * 1000000 + Compression::RESERVE, 3 * 1000000 + Compression::RESERVE ];
 		// In a run of 71 pages the same for content of 252 pages: the second buffer of 252 and the
 		// third of 253 take two new blocks, more than the decoder requires; with ext-zstd 0.15 its
 		// fourth, of 252 pages, takes a third, as no two of them share the 503 pages of a block.
@@ -828,7 +912,8 @@ final class MemoryBudgetTest extends TestCase {
 	 * and a plaintext of 17 the second. Once the strings but the plaintext are let go, the first
 	 * run takes the decoder's first buffer of exactly 32 pages, and no run takes one more: the
 	 * other two buffers, of 245 pages each, take one new block, and decoding takes what the
-	 * decoder requires (with ext-zstd 0.15 its three buffers take two blocks).
+	 * decoder requires (with ext-zstd 0.15 its three buffers take two blocks, and what it requires,
+	 * three copies of the content and its reserve, is more).
 	 */
 	#[RunInSeparateProcess]
 	public function test_asking_php_makes_the_decoders_first_buffer_as_long_as_the_decoder_makes_it(): void {
@@ -841,7 +926,7 @@ final class MemoryBudgetTest extends TestCase {
 		$second  = str_repeat( 'b', self::filling( 37 ) );
 		$rest    = str_repeat( 'y', self::filling( 410 ) );
 		unset( $first, $second );
-		self::assertSame( str_starts_with( (string) phpversion( 'zstd' ), '0.15.' ) ? 2 * self::BLOCK : 2 * 1000000 + Compression::RESERVE, MemoryBudget::blob( $entry, self::BLOCK - 1, self::BLOCK ) );
+		self::assertSame( str_starts_with( (string) phpversion( 'zstd' ), '0.15.' ) ? 3 * 1000000 + Compression::RESERVE : 2 * 1000000 + Compression::RESERVE, MemoryBudget::blob( $entry, self::BLOCK - 1, self::BLOCK ) );
 		self::assertSame( self::filling( 16 ) + self::filling( 410 ), strlen( $between ) + strlen( $rest ) );
 	}
 
@@ -934,18 +1019,19 @@ final class MemoryBudgetTest extends TestCase {
 	/**
 	 * Compressed blobs whose plaintext lies at the edge of what PHP puts into a block, and what
 	 * they count when PHP is asked with a block of room in the heap of cached_block_heap(), with
-	 * a free run of 300 pages: whichever version of ext-zstd PHP has loaded, or none.
+	 * a free run of 300 pages: whichever version of ext-zstd PHP has loaded, or none, but that with
+	 * ext-zstd 0.15 the decoder requires a third copy of the content.
 	 *
-	 * @return iterable<string, array{int, int, int}>
+	 * @return iterable<string, array{int, int, int, int}>
 	 */
 	public static function plaintexts_at_the_edge_of_a_block(): iterable {
 		// The plaintext, 2,093,024 bytes, is the largest string of a block: asking makes it, and
 		// PHP's free pages and the cached block take it with the other strings.
-		yield 'the largest plaintext in a block' => [ 2093055, 131073, 4456450 ];
+		yield 'the largest plaintext in a block' => [ 2093055, 131073, 4456450, 4456450 + 131073 ];
 		// The plaintext, a byte longer, has memory of its own: asking does not make it, which
 		// would reserve that memory and end the asking before the decoder's buffers.
-		yield 'a plaintext a byte beyond, with memory of its own' => [ 2093056, 1040000, 6274304 ];
-		yield 'a plaintext two bytes beyond' => [ 2093057, 2093056, 8380416 ];
+		yield 'a plaintext a byte beyond, with memory of its own' => [ 2093056, 1040000, 6274304, 6274304 + 1040000 ];
+		yield 'a plaintext two bytes beyond' => [ 2093057, 2093056, 8380416, 8380416 + 2093056 ];
 	}
 
 	/**
@@ -955,11 +1041,11 @@ final class MemoryBudgetTest extends TestCase {
 	 */
 	#[RunInSeparateProcess]
 	#[DataProvider( 'plaintexts_at_the_edge_of_a_block' )]
-	public function test_asking_php_makes_the_plaintext_only_where_it_goes_into_a_block( int $stored, int $content, int $expected ): void {
+	public function test_asking_php_makes_the_plaintext_only_where_it_goes_into_a_block( int $stored, int $content, int $expected, int $expected_015 ): void {
 		self::warm();
 		$entry = new PackEntry( BlobType::Data, Id::of( 'edge' ), 0, $stored, $content );
 		$heap  = self::cached_block_heap( 300 );
-		self::assertSame( $expected, MemoryBudget::blob( $entry, self::BLOCK, self::BLOCK ) );
+		self::assertSame( str_starts_with( (string) phpversion( 'zstd' ), '0.15.' ) ? $expected_015 : $expected, MemoryBudget::blob( $entry, self::BLOCK, self::BLOCK ) );
 		self::assertCount( 3, $heap );
 	}
 
@@ -967,16 +1053,35 @@ final class MemoryBudgetTest extends TestCase {
 	 * In a process of its own, with version 0.15 of the zstd extension as the engine sees it: its
 	 * decoder's second buffer for content of 2,093,056 bytes is the largest string of a block,
 	 * which asking makes, so that PHP's free pages and the cached block are asked about it too.
+	 * Since 2026-12 what the decoder requires with 0.15, three copies of the content and its
+	 * reserve (8,376,320 bytes), is more than the buffers take once PHP's pages take one of them,
+	 * so that the count is that whatever the asking finds; until then the count took the decoder's
+	 * two copies for every version (6,283,264 bytes), below what 0.15 takes.
 	 */
 	#[RunInSeparateProcess]
 	public function test_asking_php_makes_a_decoders_buffer_that_is_the_largest_string_of_a_block(): void {
 		require dirname( __DIR__, 2 ) . '/Fixtures/zstd-0.15.php';
 		self::warm();
-		self::assertContains( 2093056, MemoryBudget::decoder_buffers( 2093056 ), 'The content, the largest string of a block.' );
+		self::assertContains( 2093056, Compression::buffers( 2093056 ), 'The content, the largest string of a block.' );
 		$entry = new PackEntry( BlobType::Data, Id::of( 'buffer' ), 0, 10000, 2093056 );
 		$heap  = self::cached_block_heap( 300 );
-		self::assertSame( 6283264, MemoryBudget::blob( $entry, self::BLOCK, self::BLOCK ) );
+		self::assertSame( 3 * 2093056 + Compression::RESERVE, MemoryBudget::blob( $entry, self::BLOCK, self::BLOCK ) );
 		self::assertCount( 3, $heap );
+	}
+
+	/**
+	 * What decoding a compressed blob takes counts what the decoder requires for the zstd extension
+	 * of the given version, or of the one PHP has loaded: the copies of the content, two, or three
+	 * with ext-zstd 0.15, and the decoder's reserve, where its buffers in new blocks take less. Until
+	 * 2026-12 the count took two copies for every version, one copy less than 0.15 holds at once, so
+	 * that the decoder's own guard, which now asks for three, could refuse what the count let through.
+	 */
+	public function test_what_the_decoder_requires_follows_the_version_of_the_zstd_extension(): void {
+		self::assertSame( 2 * 40000 + Compression::RESERVE, MemoryBudget::decoding( 40000, '0.18.0' ) );
+		self::assertSame( 3 * 40000 + Compression::RESERVE, MemoryBudget::decoding( 40000, '0.15.2' ) );
+		self::assertSame( 2 * 600000 + Compression::RESERVE, MemoryBudget::decoding( 600000, '0.18.0', false ) );
+		self::assertSame( 3 * 600000 + Compression::RESERVE, MemoryBudget::decoding( 600000, '0.15.2', false ), 'Also where PHP\'s free pages take the buffers.' );
+		self::assertSame( MemoryBudget::decoding( 40000, (string) phpversion( 'zstd' ) ), MemoryBudget::decoding( 40000 ), 'Without a version, the one PHP has loaded.' );
 	}
 
 	/**
@@ -1021,14 +1126,14 @@ final class MemoryBudgetTest extends TestCase {
 		$raw = static fn ( int $bytes ): int => intdiv( $bytes + MemoryBudget::page() - 1, MemoryBudget::page() ) * MemoryBudget::page();
 		// ext-zstd 0.16 to 0.18: the first output buffer in a block, the output of the content and the
 		// smart_str of whole pages, each with memory of its own; a little more than twice the content.
-		self::assertSame( [ MemoryBudget::DECODER_BUFFER, 8 * self::MIB, 8 * self::MIB + 4096 ], MemoryBudget::decoder_buffers( 8 * self::MIB, '0.18.0' ) );
+		self::assertSame( [ MemoryBudget::DECODER_BUFFER, 8 * self::MIB, 8 * self::MIB + 4096 ], Compression::buffers( 8 * self::MIB, '0.18.0' ) );
 		self::assertSame( self::BLOCK + $raw( 8 * self::MIB ) + $raw( 8 * self::MIB + 4096 ), MemoryBudget::decoding( 8 * self::MIB, '0.18.0' ) );
 		self::assertSame( 2 * 8 * self::MIB + Compression::RESERVE, MemoryBudget::decoding( 8 * self::MIB, '0.18.0', false ), 'Where PHP has the block: what the decoder requires.' );
-		self::assertSame( [ MemoryBudget::DECODER_BUFFER, 256 ], MemoryBudget::decoder_buffers( 231, '0.17.0' ), 'A smart_str of a few bytes.' );
-		self::assertSame( [ MemoryBudget::DECODER_BUFFER, 4096 ], MemoryBudget::decoder_buffers( 232, '0.16.0' ) );
-		self::assertSame( [ MemoryBudget::DECODER_BUFFER, 8192 ], MemoryBudget::decoder_buffers( 4072, '0.18.0' ) );
-		self::assertSame( [ MemoryBudget::DECODER_BUFFER, 135168 ], MemoryBudget::decoder_buffers( MemoryBudget::DECODER_BUFFER, '0.18.0' ), 'Content that the first buffer holds: it is not grown.' );
-		self::assertSame( [ MemoryBudget::DECODER_BUFFER, MemoryBudget::DECODER_BUFFER + 1, 135168 ], MemoryBudget::decoder_buffers( MemoryBudget::DECODER_BUFFER + 1, '0.18.0' ) );
+		self::assertSame( [ MemoryBudget::DECODER_BUFFER, 256 ], Compression::buffers( 231, '0.17.0' ), 'A smart_str of a few bytes.' );
+		self::assertSame( [ MemoryBudget::DECODER_BUFFER, 4096 ], Compression::buffers( 232, '0.16.0' ) );
+		self::assertSame( [ MemoryBudget::DECODER_BUFFER, 8192 ], Compression::buffers( 4072, '0.18.0' ) );
+		self::assertSame( [ MemoryBudget::DECODER_BUFFER, 135168 ], Compression::buffers( MemoryBudget::DECODER_BUFFER, '0.18.0' ), 'Content that the first buffer holds: it is not grown.' );
+		self::assertSame( [ MemoryBudget::DECODER_BUFFER, MemoryBudget::DECODER_BUFFER + 1, 135168 ], Compression::buffers( MemoryBudget::DECODER_BUFFER + 1, '0.18.0' ) );
 		// The first buffer of 32 pages and the content of 471 fill the 503 pages that a block leaves
 		// to them; one byte more of content takes a page more, and the buffers then take three
 		// blocks, more than the decoder requires.
@@ -1038,11 +1143,11 @@ final class MemoryBudgetTest extends TestCase {
 		// memory of its own.
 		self::assertSame( 2 * self::BLOCK + $raw( self::BLOCK ), MemoryBudget::decoding( self::BLOCK - 4096, '0.18.0' ) );
 		// ext-zstd 0.15 copies its output once more out of a smart_string: three times the content.
-		self::assertSame( [ MemoryBudget::DECODER_BUFFER, 8 * self::MIB, 8 * self::MIB + 4096, 8 * self::MIB + 32 ], MemoryBudget::decoder_buffers( 8 * self::MIB, '0.15.2' ) );
+		self::assertSame( [ MemoryBudget::DECODER_BUFFER, 8 * self::MIB, 8 * self::MIB + 4096, 8 * self::MIB + 32 ], Compression::buffers( 8 * self::MIB, '0.15.2' ) );
 		self::assertSame( self::BLOCK + $raw( 8 * self::MIB ) + $raw( 8 * self::MIB + 4096 ) + $raw( 8 * self::MIB + 32 ), MemoryBudget::decoding( 8 * self::MIB, '0.15.2' ) );
-		self::assertSame( [ MemoryBudget::DECODER_BUFFER, 4096, 4120 ], MemoryBudget::decoder_buffers( 4095, '0.15.0' ) );
-		self::assertSame( [ MemoryBudget::DECODER_BUFFER, 8192, 4128 ], MemoryBudget::decoder_buffers( 4096, '0.15.2' ), 'One page more for the smart_string.' );
-		self::assertSame( [ MemoryBudget::DECODER_BUFFER, 256, 280 ], MemoryBudget::decoder_buffers( 255, '0.15.2' ) );
+		self::assertSame( [ MemoryBudget::DECODER_BUFFER, 4096, 4120 ], Compression::buffers( 4095, '0.15.0' ) );
+		self::assertSame( [ MemoryBudget::DECODER_BUFFER, 8192, 4128 ], Compression::buffers( 4096, '0.15.2' ), 'One page more for the smart_string.' );
+		self::assertSame( [ MemoryBudget::DECODER_BUFFER, 256, 280 ], Compression::buffers( 255, '0.15.2' ) );
 		// Content of about 1 MiB: the first buffer and the content share a new block, the smart_str
 		// takes another; more than twice the content and the reserve.
 		self::assertSame( 2 * self::BLOCK, MemoryBudget::decoding( 1044500, '0.18.0' ) );
@@ -1051,7 +1156,7 @@ final class MemoryBudgetTest extends TestCase {
 		self::assertSame( 4096 + Compression::RESERVE, MemoryBudget::decoding( 200, '0.18.0' ) );
 		self::assertSame( 4096 + Compression::RESERVE, MemoryBudget::decoding( 2048, '0.18.0' ) );
 		self::assertSame( 4098 + Compression::RESERVE, MemoryBudget::decoding( 2049, '0.18.0' ) );
-		self::assertSame( MemoryBudget::decoder_buffers( 40000, (string) phpversion( 'zstd' ) ), MemoryBudget::decoder_buffers( 40000 ), 'Without a version, the one PHP has loaded.' );
+		self::assertSame( Compression::buffers( 40000, (string) phpversion( 'zstd' ) ), Compression::buffers( 40000 ), 'Without a version, the one PHP has loaded.' );
 	}
 
 	/**
@@ -1071,7 +1176,7 @@ final class MemoryBudgetTest extends TestCase {
 			$decoded = Compression::decompress( $frame );
 			$peak    = memory_get_peak_usage() - $used;
 			self::assertSame( $content, strlen( $decoded ) );
-			$counted = array_sum( array_map( static fn ( int $bytes ): int => intdiv( $bytes + MemoryBudget::BLOCK_PAGE - 1, MemoryBudget::BLOCK_PAGE ) * MemoryBudget::BLOCK_PAGE, MemoryBudget::decoder_buffers( $content ) ) );
+			$counted = array_sum( array_map( static fn ( int $bytes ): int => intdiv( $bytes + MemoryBudget::BLOCK_PAGE - 1, MemoryBudget::BLOCK_PAGE ) * MemoryBudget::BLOCK_PAGE, Compression::buffers( $content ) ) );
 			self::assertLessThanOrEqual( $counted, $peak, 'What decoding ' . $content . ' bytes took at most, ext-zstd ' . phpversion( 'zstd' ) . '.' );
 			unset( $decoded, $frame );
 		}
@@ -1121,12 +1226,14 @@ final class MemoryBudgetTest extends TestCase {
 		// A blob of 1 MiB that restic stored in raw zstd blocks: the decoder's first buffer takes
 		// the run that the stored bytes left, its second the ciphertext's, and its third a new
 		// block, so that decoding takes what the decoder requires, beside the three blocks of the
-		// strings (ext-zstd 0.15 has a fourth buffer, which takes a second new block).
-		yield 'decoder buffers in the runs of the stored bytes and the ciphertext' => [ new PackEntry( BlobType::Data, $id, 0, 1048506, 1048461 ), static fn (): int => str_starts_with( (string) phpversion( 'zstd' ), '0.15.' ) ? 5 * $block : 3 * $block + 2 * 1048461 + Compression::RESERVE ];
+		// strings (ext-zstd 0.15 has a fourth buffer, which takes a second new block, and requires
+		// three copies of the content and its reserve, more than the two blocks).
+		yield 'decoder buffers in the runs of the stored bytes and the ciphertext' => [ new PackEntry( BlobType::Data, $id, 0, 1048506, 1048461 ), static fn (): int => str_starts_with( (string) phpversion( 'zstd' ), '0.15.' ) ? 3 * $block + 3 * 1048461 + Compression::RESERVE : 3 * $block + 2 * 1048461 + Compression::RESERVE ];
 		// Stored bytes of 252 pages and a ciphertext of 251: the decoder's first buffer takes the
 		// shorter run, so that its second, of 252 pages, takes the longer one, and only its third a
-		// new block (ext-zstd 0.15's fourth buffer takes a second one).
-		yield 'decoder buffers in the shorter run first' => [ new PackEntry( BlobType::Data, $id, 0, 1028065, 1028097 ), static fn (): int => str_starts_with( (string) phpversion( 'zstd' ), '0.15.' ) ? 4 * $block : 2 * $block + 2 * 1028097 + Compression::RESERVE ];
+		// new block (ext-zstd 0.15's fourth buffer takes a second one, and what 0.15 requires, three
+		// copies of the content and its reserve, is more than the two blocks).
+		yield 'decoder buffers in the shorter run first' => [ new PackEntry( BlobType::Data, $id, 0, 1028065, 1028097 ), static fn (): int => str_starts_with( (string) phpversion( 'zstd' ), '0.15.' ) ? 2 * $block + 3 * 1028097 + Compression::RESERVE : 2 * $block + 2 * 1028097 + Compression::RESERVE ];
 		yield 'a blob that claims more than Compression decodes' => [ new PackEntry( BlobType::Tree, $id, 0, 1000, Compression::MAX_DECOMPRESSED_SIZE + 1 ), static fn (): int => $block ];
 		yield 'a blob that claims exactly what Compression decodes' => [ new PackEntry( BlobType::Tree, $id, 0, 1000, Compression::MAX_DECOMPRESSED_SIZE ), static fn (): int => $block + MemoryBudget::decoding( Compression::MAX_DECOMPRESSED_SIZE ) ];
 	}
@@ -1151,14 +1258,16 @@ final class MemoryBudgetTest extends TestCase {
 		// pages and the decoder's first buffer in PHP's free pages, the plaintext still counts,
 		// beside what the decoder requires for 4 KiB of content.
 		$edge = new PackEntry( BlobType::Data, $id, 0, 2093056, 4096 );
-		self::assertSame( MemoryBudget::own( 2093025 ) + 2 * 4096 + Compression::RESERVE, $with->invoke( null, $edge, 3 ) );
+		self::assertSame( MemoryBudget::own( 2093025 ) + Compression::requires( 4096 ) + Compression::RESERVE, $with->invoke( null, $edge, 3 ) );
 		// A small blob of 1 MB of content: with the stored bytes, the ciphertext, Poly1305's pages
 		// and the plaintext in PHP's free pages, the decoder's three buffers, of 32, 245 and 245
 		// pages, still take two new blocks, more than the decoder requires; with the plaintext
-		// not in them, it takes a third.
-		$small = new PackEntry( BlobType::Data, $id, 0, 10000, 1000000 );
-		self::assertSame( 2 * self::BLOCK, $with->invoke( null, $small, 4 ) );
-		self::assertSame( 3 * self::BLOCK, $with->invoke( null, $small, 3 ) );
+		// not in them, it takes a third. With ext-zstd 0.15 the decoder requires three copies of
+		// the content and its reserve, more than the blocks of its buffers.
+		$small   = new PackEntry( BlobType::Data, $id, 0, 10000, 1000000 );
+		$decoder = max( 2 * self::BLOCK, Compression::requires( 1000000 ) + Compression::RESERVE );
+		self::assertSame( $decoder, $with->invoke( null, $small, 4 ) );
+		self::assertSame( self::BLOCK + $decoder, $with->invoke( null, $small, 3 ) );
 		// With the stored bytes and the ciphertext in PHP's free pages, Poly1305's 20 pages and a
 		// plaintext of 483 share the 503 pages of a new block; a plaintext of 484 takes a second.
 		self::assertSame( self::BLOCK, $with->invoke( null, new PackEntry( BlobType::Tree, $id, 0, 1978367 ), 2 ) );

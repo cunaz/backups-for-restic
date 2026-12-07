@@ -106,10 +106,23 @@ final readonly class MysqliConnection implements Connection {
 			DatabaseFailed::raise( 'The database refused a restore statement.', [ 'code' => $this->mysqli->errno ] );
 		}
 		if ( $this->mysqli->warning_count > 0 ) {
+			$count = $this->mysqli->warning_count;
 			if ( $result instanceof \mysqli_result ) {
 				$result->free();
 			}
-			DatabaseFailed::raise( 'The database reported a warning while restoring; the batch was refused.', [ 'warnings' => $this->mysqli->warning_count ] );
+			// The first warning's number, for a caller that answers one of them with a code.
+			try {
+				$warning = $this->mysqli->get_warnings();
+			} catch ( \mysqli_sql_exception ) {
+				$warning = false;
+			}
+			DatabaseFailed::raise(
+				'The database reported a warning while restoring; the batch was refused.',
+				[
+					'warnings' => $count,
+					'warning'  => false === $warning ? null : $warning->errno,
+				]
+			);
 		}
 		return $result;
 	}

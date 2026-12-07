@@ -100,7 +100,10 @@ ends the same way.
   failure while opening the next normal index file. An unusually large decoded pack still
   needs a separate allocation bound; the input check does not establish it. A compressed
   index file is checked once more before it is decoded. The decoder says what decoding
-  takes, which is twice the declared size for the frames restic writes. A file that does
+  takes: for the frames restic writes the copies of the declared size that the loaded zstd
+  extension holds at once, two, or three with ext-zstd 0.15, or the new blocks of 2 MiB that
+  its buffers take where that is more (since 2026-12, `Format\Compression::decoding()`; until
+  then twice the size for every version). A file that does
   not fit beside the memory in use is refused with `index_too_large`
   (`MemoryBudget::check_index_decoding()`). The sealed file and its plaintext are let go
   before decoding starts, so the decoder works beside one copy of the compressed bytes.
@@ -134,16 +137,23 @@ ends the same way.
   count is that of a blob as restic writes it, one frame that declares its size, and a frame
   without a declared size and with a large window, or a blob of several frames, is the
   decoder's own guard's to decide. A check hashes such a blob with its piece of the pack but
-  does not open it (`pack_memory`). For a blob that the index lists in more than one pack, the
-  check compares the place and lengths of its header entry only in the pack of the location
-  that the index keeps for it; the number of a pack's entries is compared for every pack. From 2026-11-26 to
+  does not open it (`pack_memory`). A pack's header and the index's entries for that pack must
+  be the same set (2026-12): the check takes, while it walks the index file by file, the number
+  of each pack's entries and a digest of them that does not depend on their order, and compares
+  both with its header, so that a blob that the index lists in more than one pack is compared in
+  each; until then the header's entry of such a blob was compared only in the pack of the
+  location that the index keeps, and an index entry was compared only by the number of the
+  pack's entries. From 2026-11-26 to
   2026-11-28 the budget counted a whole range instead, three copies of the response and every
-  blob before the last beside it (`RangePlan`); ADR 0036 says why that was given up. What
-  decodes outside the reads of blobs does not count ext-zstd 0.15's third copy yet: the
-  decoding check of the index budget and `Compression`'s own check of a frame count twice the
-  content, where 0.15 takes three times. With that version a compressed index file of 150,000
-  blobs takes 72.6 MiB where `MemoryBudgetTest` allows 54.7 MiB beside WordPress, and
-  `CompressionTest`'s measures of the decoder's peak fail, as before this change.
+  blob before the last beside it (`RangePlan`); ADR 0036 says why that was given up. Until
+  2026-12 what decoded outside the reads of blobs did not count ext-zstd 0.15's third copy:
+  the decoding check of the index budget and `Compression`'s own check of a frame counted
+  twice the content, where 0.15 takes three times, and a compressed index file of 150,000
+  blobs that the budget let through ended in PHP's fatal error from a baseline of 56 MiB under
+  128 MiB. Since then one place knows what the loaded version takes
+  (`Format\Compression::buffers()`, `copies()`), which the guard, the index budget's check and
+  the count of a blob read; with 0.15 such a file loads up to a baseline of 52 MiB and is
+  `index_too_large` above (ADR 0019, As built 2026-12).
 - The cache file has a new layout. A cache of the old layout is not recognised and is built
   again, once.
 - Prune and check now examine and rewrite index files pack by pack. Per-file summaries are

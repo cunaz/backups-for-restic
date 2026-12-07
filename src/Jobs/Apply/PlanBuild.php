@@ -19,6 +19,7 @@ use BackupsForRestic\Restore\DirectorySpellings;
 use BackupsForRestic\Restore\FileChange;
 use BackupsForRestic\Restore\FileSpace;
 use BackupsForRestic\Restore\FileWorkPending;
+use BackupsForRestic\Storage\Files;
 use BackupsForRestic\Support\Bytes;
 
 defined( 'ABSPATH' ) || exit;
@@ -316,7 +317,7 @@ final class PlanBuild {
 			return 'changed_since_apply';
 		}
 		$offset = $cursor['offset'] ?? 0;
-		if ( ! is_int( $offset ) || $offset < 0 || $identity !== ( $cursor['identity'] ?? $identity ) || realpath( $target ) !== $target || ! is_dir( $target ) ) {
+		if ( ! is_int( $offset ) || $offset < 0 || $identity !== ( $cursor['identity'] ?? $identity ) || Files::real_path( $target ) !== $target || ! is_dir( $target ) ) {
 			return 'new_children';
 		}
 		$ctime = filectime( $target );

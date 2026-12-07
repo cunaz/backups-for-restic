@@ -377,7 +377,7 @@ final class Staging {
 		if ( ! self::exists( $parent ) ) {
 			return true;
 		}
-		if ( realpath( $parent ) !== $parent || ! is_dir( $parent ) ) {
+		if ( Files::real_path( $parent ) !== $parent || ! is_dir( $parent ) ) {
 			throw new StorageFailed( 'The preview storage parent is not canonical.' );
 		}
 		return $this->delete( $parent . '/' . $plan, $deadline );

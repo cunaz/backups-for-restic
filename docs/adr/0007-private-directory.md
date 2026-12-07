@@ -134,4 +134,11 @@ roots (a web server that follows a link serves the directory under the root that
 configured path names), the containment in the document root, the protected paths of a
 file apply, and the uninstall, which does not remove a directory that the configuration
 names through a link of its own. The probe's observations are bound to the real path as
-before.
+before. Since 2026-12-02 the canonical path is resolved with PHP's whole cache of real paths
+cleared, and so is every real path below the directory that a check compares with its
+spelling, the directory's place below a web root, the key of a probe's observation and what
+a backup leaves out (`Files::real_path()`): PHP keeps the real path of every folder that it
+resolved for two minutes, in a PHP-FPM worker across requests, and clearing the cache for
+one path leaves those of its parents, so that a parent that another process replaced with a
+link after this one resolved it went unseen. Only a PHP that starts with `open_basedir` set
+keeps no such cache.
