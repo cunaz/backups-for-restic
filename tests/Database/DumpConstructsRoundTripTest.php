@@ -3,13 +3,16 @@ declare( strict_types=1 );
 
 namespace BackupsForRestic\Tests\Database;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use BackupsForRestic\Database\Dump\DatabaseDump;
 use BackupsForRestic\Database\Dump\SqlFormatter;
 use BackupsForRestic\Database\Dump\TableSource;
+use BackupsForRestic\Database\Restore\Connection;
 use BackupsForRestic\Database\Restore\Manifest;
 use BackupsForRestic\Database\Restore\MysqliConnection as RestoreConnection;
 use BackupsForRestic\Database\Restore\TableImporter;
+use BackupsForRestic\Exception\DatabaseFailed;
 use BackupsForRestic\Exception\FormatException;
 use BackupsForRestic\Jobs\Restore\DatabasePreview;
 use BackupsForRestic\Tests\Support\MysqliConnection;
@@ -61,6 +64,156 @@ final class DumpConstructsRoundTripTest extends TestCase {
 	protected function tearDown(): void {
 		self::$admin?->execute( 'DROP DATABASE IF EXISTS `' . $this->source_name . '`' );
 		TempDir::remove( $this->directory );
+	}
+
+	/**
+	 * MySQL 8 writes a BOOLEAN as tinyint(1) and keeps the display width of a ZEROFILL integer,
+	 * and warns when a table is created with either, with utf8mb3, with a second index on the
+	 * same columns or with a spatial index on a column without an SRID, which its optimizer does
+	 * not use; MariaDB notes the second index. The table is created as written. Before, the
+	 * import refused each such shadow for the warning, with database_restore_failed: on MySQL 8
+	 * every table with a BOOLEAN column.
+	 */
+	public function test_a_table_that_the_server_creates_as_written_with_warnings_is_restored(): void {
+		$this->source->execute( 'CREATE TABLE kinds_written (id INT NOT NULL PRIMARY KEY, flag BOOLEAN NOT NULL DEFAULT FALSE, z INT(5) UNSIGNED ZEROFILL, legacy VARCHAR(20) CHARACTER SET utf8mb3 COLLATE utf8mb3_general_ci, place GEOMETRY NOT NULL, KEY by_flag (flag), KEY by_flag_again (flag), SPATIAL KEY by_place (place)) ENGINE=InnoDB' );
+		$this->source->execute( "INSERT INTO kinds_written VALUES (1, TRUE, 42, 'äö', ST_GeomFromText('POINT(1 2)')), (2, FALSE, NULL, NULL, ST_GeomFromText('POINT(0 0)'))" );
+
+		$this->dump();
+		$shadow = $this->restore()->tables->shadow( 0 );
+
+		self::assertSame( self::definition( $this->source, 'kinds_written' ), self::definition( $this->source, $shadow ) );
+		self::assertSame( self::rows( $this->source, 'kinds_written' ), self::rows( $this->source, $shadow ) );
+		self::assertSame( [], $this->warnings );
+	}
+
+	/**
+	 * The warnings are accepted only as the session lists them: with none listed, as under
+	 * max_error_count = 0, the shadow is refused, though the server only said that a second index
+	 * on the same column is deprecated.
+	 */
+	public function test_warnings_that_the_session_does_not_list_refuse_the_table(): void {
+		$this->source->execute( 'CREATE TABLE kinds_unlisted (id INT NOT NULL PRIMARY KEY, a INT, KEY by_a (a), KEY by_a_again (a)) ENGINE=InnoDB' );
+
+		$this->dump();
+		$this->source->execute( 'SET SESSION max_error_count = 0' );
+		try {
+			$this->restore();
+			self::fail( 'A shadow whose warnings the session did not list was imported.' );
+		} catch ( DatabaseFailed $refused ) {
+			self::assertSame( 1, $refused->context()['warnings'] ?? null, $refused->getMessage() );
+			self::assertSame( 'database_restore_failed', DatabasePreview::classified( $refused )->context()['code'] ?? null );
+		}
+	}
+
+	/**
+	 * How the server's CREATE of a shadow fails, what the session then lists, and whether the
+	 * import goes on: only if each warning is one of TableImporter::AS_WRITTEN and the session
+	 * lists each. Null lists nothing: the server is gone after the failure.
+	 *
+	 * @return iterable<string, array{array<string, int>, list<int>|null, bool}> Context, listed numbers, accepted.
+	 */
+	public static function failures(): iterable {
+		yield 'each warning of a table created as written' => [
+			[
+				'warnings' => 6,
+				'warning'  => 1681,
+			],
+			[ 1681, 1287, 1831, 3674, 3719, 3778 ],
+			true,
+		];
+		yield 'an option that the engine ignored' => [
+			[
+				'warnings' => 1,
+				'warning'  => 1478,
+			],
+			[ 1478 ],
+			false,
+		];
+		yield 'a deprecation and an option that the engine ignored' => [
+			[
+				'warnings' => 2,
+				'warning'  => 1681,
+			],
+			[ 1681, 1478 ],
+			false,
+		];
+		yield 'fewer listed than counted' => [
+			[
+				'warnings' => 2,
+				'warning'  => 1681,
+			],
+			[ 1681 ],
+			false,
+		];
+		yield 'an error, after which the server is gone' => [ [ 'code' => 1142 ], null, false ];
+	}
+
+	/**
+	 * A server that says more than that it created the shadow as written, as InnoDB does when it
+	 * ignores an option, refuses the shadow, as every warning refuses a statement of the import,
+	 * with the failure as it came; so does an error, after which the import asks the server
+	 * nothing. The shadow is created on the server; how its CREATE fails is the case's.
+	 *
+	 * @param array<string, int> $context  Context of the failure.
+	 * @param list<int>|null     $listed   Numbers that the session lists, or null if it is gone.
+	 * @param bool               $accepted Whether the import goes on.
+	 */
+	#[DataProvider( 'failures' )]
+	public function test_a_shadow_is_refused_unless_each_warning_says_that_it_was_created_as_written( array $context, ?array $listed, bool $accepted ): void {
+		$this->source->execute( 'CREATE TABLE kinds_warned (id INT NOT NULL PRIMARY KEY) ENGINE=InnoDB' );
+		$this->source->execute( 'INSERT INTO kinds_warned VALUES (1)' );
+
+		$this->dump();
+		$connection = new class( new RestoreConnection( $this->source->mysqli ), $context, $listed ) implements Connection {
+			public string $shadow = '';
+
+			private bool $created = false;
+
+			/**
+			 * @param array<string, int> $context
+			 * @param list<int>|null     $listed
+			 */
+			public function __construct( private readonly Connection $site, private readonly array $context, private readonly ?array $listed ) {
+			}
+
+			public function rows( string $sql ): array {
+				if ( $this->created && 'SHOW WARNINGS' === $sql ) {
+					if ( null === $this->listed ) {
+						DatabaseFailed::raise( 'The database connection was lost.', [ 'code' => 2006 ] );
+					}
+					return array_map(
+						static fn ( int $code ): array => [
+							'Level'   => 'Warning',
+							'Code'    => (string) $code,
+							'Message' => 'A warning of the case.',
+						],
+						$this->listed
+					);
+				}
+				return $this->site->rows( $sql );
+			}
+
+			public function execute( string $sql ): int {
+				$affected = $this->site->execute( $sql );
+				if ( ! $this->created && str_starts_with( $sql, 'CREATE TABLE `' . $this->shadow . '` ' ) ) {
+					$this->created = true;
+					DatabaseFailed::raise( isset( $this->context['warnings'] ) ? 'The database reported a warning while restoring; the batch was refused.' : 'The database refused a restore statement.', $this->context );
+				}
+				return $affected;
+			}
+		};
+
+		$named = static function ( TableImporter $importer ) use ( $connection ): void {
+			$connection->shadow = $importer->tables->shadow( 0 );
+		};
+		try {
+			$shadow = $this->restore( $connection, $named )->tables->shadow( 0 );
+			self::assertTrue( $accepted, 'The shadow was imported.' );
+			self::assertSame( self::rows( $this->source, 'kinds_warned' ), self::rows( $this->source, $shadow ) );
+		} catch ( DatabaseFailed $refused ) {
+			self::assertFalse( $accepted, $refused->getMessage() );
+			self::assertSame( $context, $refused->context() );
+		}
 	}
 
 	/**
@@ -289,10 +442,19 @@ final class DumpConstructsRoundTripTest extends TestCase {
 		}
 	}
 
-	/** Imports the dump's tables into shadow tables of the source database, as a rehearsal does. */
-	private function restore(): TableImporter {
+	/**
+	 * Imports the dump's tables into shadow tables of the source database, as a rehearsal does,
+	 * through the restore's connection to the source database or another.
+	 *
+	 * @param Connection|null                $connection Connection of the import.
+	 * @param \Closure(TableImporter):void|null $before     Called with the importer before its first tick.
+	 */
+	private function restore( ?Connection $connection = null, ?\Closure $before = null ): TableImporter {
 		$this->manifest = Manifest::parse( (string) file_get_contents( $this->directory . '/manifest.json' ), self::PREFIX );
-		$importer       = new TableImporter( new RestoreConnection( $this->source->mysqli ), $this->manifest, $this->directory, bin2hex( random_bytes( 16 ) ) );
+		$importer       = new TableImporter( $connection ?? new RestoreConnection( $this->source->mysqli ), $this->manifest, $this->directory, bin2hex( random_bytes( 16 ) ) );
+		if ( null !== $before ) {
+			$before( $importer );
+		}
 		for ( $tick = 0; $tick < 100; ++$tick ) {
 			if ( $importer->tick( 1 )['done'] ) {
 				return $importer;

@@ -25,6 +25,17 @@ defined( 'ABSPATH' ) || exit;
 final readonly class TableImporter {
 
 	/**
+	 * The warnings with which a server creates a table as it is written, as it created the table
+	 * that the dump was taken from. They say that what the table uses is deprecated: the display
+	 * width of an integer, which MySQL 8's SHOW CREATE TABLE writes for tinyint(1), a BOOLEAN, and
+	 * with ZEROFILL, and the digits or UNSIGNED of a floating point type (1681), utf8mb3 and other
+	 * syntax (1287), the utf8 alias that MySQL 8.0 wrote before 8.0.30 (3719), a collation of
+	 * utf8mb3 (3778) and a second index on the same columns (1831); or that the optimizer does
+	 * not use a spatial index on a column without an SRID (3674).
+	 */
+	private const array AS_WRITTEN = [ 1287, 1681, 1831, 3674, 3719, 3778 ];
+
+	/**
 	 * Generated table names and ownership marker.
 	 *
 	 * @var OwnedTables
@@ -227,7 +238,7 @@ final readonly class TableImporter {
 				if ( $exists ) {
 					$this->connection->execute( 'DROP TABLE ' . SqlFormatter::identifier( $shadow ) );
 				}
-				$this->connection->execute( $file->create->sql );
+				$this->create( $file->create->sql );
 				if ( ! $this->tables->exists( $shadow ) ) {
 					throw new DatabaseFailed( 'The database shadow table was not created.' );
 				}
@@ -253,6 +264,30 @@ final readonly class TableImporter {
 			$this->connection->execute( 'COMMIT' );
 		} finally {
 			$file->close();
+		}
+	}
+
+	/**
+	 * Creates a shadow table. A server that warns only of what AS_WRITTEN lists has created it as
+	 * written; any other warning, or one that the session does not list, refuses the CREATE, as a
+	 * warning refuses every statement of the import. A failure that is no warning is passed on as
+	 * it came, without a further question to a server that may be gone.
+	 *
+	 * @param string $sql The shadow's CREATE.
+	 * @throws DatabaseFailed If the server refuses the CREATE or warns of anything else.
+	 */
+	private function create( string $sql ): void {
+		try {
+			$this->connection->execute( $sql );
+		} catch ( DatabaseFailed $failure ) {
+			$count = $failure->context()['warnings'] ?? null;
+			if ( null === $count ) {
+				throw $failure;
+			}
+			$codes = array_map( static fn ( array $warning ): int => (int) $warning['Code'], $this->connection->rows( 'SHOW WARNINGS' ) );
+			if ( count( $codes ) !== $count || [] !== array_diff( $codes, self::AS_WRITTEN ) ) {
+				throw $failure;
+			}
 		}
 	}
 
