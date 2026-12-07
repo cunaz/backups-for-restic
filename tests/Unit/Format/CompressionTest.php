@@ -103,14 +103,16 @@ final class CompressionTest extends TestCase {
 
 	/** @return iterable<string, array{string, int}> */
 	public static function streamed_frame_limits(): iterable {
-		// A 2 KiB window plus one eighth, carrying just five raw bytes.
-		yield 'fractional window' => [ "\x28\xb5\x2f\xfd\x00\x09\x29\x00\x00books", 2304 ];
+		// A 2 KiB window plus one eighth, carrying just five raw bytes: the window takes memory,
+		// which Compression counts for a frame without a declared size (decoding_needs()), not
+		// output.
+		yield 'fractional window' => [ "\x28\xb5\x2f\xfd\x00\x09\x29\x00\x00books", 5 ];
 		// A 1 KiB window and two RLE blocks producing 600 and 700 bytes.
 		yield 'sum across blocks' => [ "\x28\xb5\x2f\xfd\x00\x00\xc2\x12\x00a\xe3\x15\x00b", 1300 ];
 	}
 
 	#[DataProvider( 'streamed_frame_limits' )]
-	public function test_streaming_preflight_accepts_the_exact_window_and_output_budget( string $data, int $budget ): void {
+	public function test_streaming_preflight_accepts_the_exact_output_budget( string $data, int $budget ): void {
 		$frame = ZstdFrame::read( $data, 0, $budget );
 		self::assertNull( $frame->size );
 		self::assertSame( strlen( $data ), $frame->end );
@@ -344,6 +346,55 @@ final class CompressionTest extends TestCase {
 		$this->expectException( FormatException::class );
 		$this->expectExceptionMessage( 'Compressed repository data is invalid.' );
 		Compression::decompress( $longer );
+	}
+
+	/**
+	 * A window takes memory for a frame without a declared size only: libzstd decodes a frame
+	 * that declares its size in one pass into the extension's buffer of that size, and keeps no
+	 * window of its own (measured with ext-zstd 0.18.0 and libzstd 1.5.7: decoding five bytes
+	 * under a window of 128 MiB grew the process by less than 1 MiB).
+	 */
+	public function test_a_last_frame_whose_window_exceeds_what_is_left_of_128_mib_decodes(): void {
+		if ( ! Compression::available() ) {
+			self::markTestSkipped( 'Needs the zstd extension.' );
+		}
+		$first = BuiltFrame::header( self::MIB, BuiltFrame::WINDOW_512_KIB ) . str_repeat( BuiltFrame::rle( 'x', 131072, false ), 7 ) . BuiltFrame::rle( 'x', 131072, true );
+		$last  = BuiltFrame::header( 5, BuiltFrame::WINDOW_128_MIB ) . BuiltFrame::raw( 'books', true );
+		$told  = [];
+		$tell  = static function ( int $bytes ) use ( &$told ): void {
+			$told[] = $bytes;
+		};
+		self::assertSame( str_repeat( 'x', self::MIB ) . 'books', Compression::decompress( $first . $last, null, $tell ) );
+		self::assertSame( [ strlen( $first ) + Compression::decoding( self::MIB ), strlen( $last ) + self::MIB + Compression::copies() * 5 ], $told );
+	}
+
+	/**
+	 * Without a declared size, libzstd keeps a window of its own, outside PHP's limit, which the
+	 * decoder counts four times: a capacity refusal where the memory left is short, not damage.
+	 */
+	public function test_a_last_frame_without_a_declared_size_counts_its_window_against_the_memory_left(): void {
+		if ( ! Compression::available() ) {
+			self::markTestSkipped( 'Needs the zstd extension.' );
+		}
+		$first = BuiltFrame::header( self::MIB, BuiltFrame::WINDOW_512_KIB ) . str_repeat( BuiltFrame::rle( 'x', 131072, false ), 7 ) . BuiltFrame::rle( 'x', 131072, true );
+		$last  = BuiltFrame::header( null, BuiltFrame::WINDOW_128_MIB ) . BuiltFrame::raw( 'books', true );
+		$told  = [];
+		$tell  = static function ( int $bytes ) use ( &$told ): void {
+			$told[] = $bytes;
+			if ( 2 === count( $told ) ) {
+				self::leave_free( $bytes - 1 );
+			}
+		};
+		try {
+			Compression::decompress( $first . $last, null, $tell );
+			self::fail( 'The window of 128 MiB was decoded with a byte less than four times its size free.' );
+		} catch ( InsufficientDecodingMemory $error ) {
+			self::assertSame( 'decompression_limit', $error->context()['code'] ?? null );
+		}
+		self::assertSame( strlen( $last ) + self::MIB + 4 * 128 * self::MIB, $told[1] );
+
+		self::limit_memory( -1 );
+		self::assertSame( str_repeat( 'x', self::MIB ) . 'books', Compression::decompress( $first . $last ) );
 	}
 
 	/**

@@ -18,6 +18,12 @@ final class BuiltFrame {
 	public const int WINDOW_512_KIB = 0x48;
 
 	/**
+	 * Window_Descriptor of a window of 128 MiB, the largest that libzstd decodes by default in a
+	 * frame without a declared size.
+	 */
+	public const int WINDOW_128_MIB = 0x88;
+
+	/**
 	 * A frame header without a dictionary or a checksum.
 	 *
 	 * @param int|null $size       Content size to declare in four bytes, or null for none.

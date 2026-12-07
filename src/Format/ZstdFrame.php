@@ -66,7 +66,11 @@ final readonly class ZstdFrame {
 			self::require_capacity( $descriptor >> 3, 17 );
 			$base   = 1 << ( 10 + ( $descriptor >> 3 ) );
 			$window = $base + intdiv( $base, 8 ) * ( $descriptor & 7 );
-			self::require_capacity( $window, $capacity );
+			// A window takes memory, not output. Compression counts it for a frame without a
+			// declared size, which libzstd streams, refusing a window beyond 128 MiB by default.
+			// No object needs a larger one, so a frame that declares its size, which libzstd
+			// decodes in one pass whatever its window, is held to the same limit.
+			self::require_capacity( $window, Compression::MAX_DECOMPRESSED_SIZE );
 		}
 		$cursor += [ 0, 1, 2, 4 ][ $flags & 3 ];
 		$width   = [ $single ? 1 : 0, 2, 4, 8 ][ $flags >> 6 ];
