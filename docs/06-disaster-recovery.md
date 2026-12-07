@@ -1206,7 +1206,12 @@ verified. A pack of 50,000 small blobs takes about 17 MB while its header is rea
 counts about 23 MB for it before it reads the header: under 128 MiB its header is read while up to
 104 MiB are in use. Raise the memory limit for WordPress or
 PHP's `memory_limit` and check again; or verify such a pack with `restic check --read-data` on
-another computer ([ADR 0036](adr/0036-selected-file-staging.md)). A pack whose reading ends the
+another computer ([ADR 0036](adr/0036-selected-file-staging.md)). Such a check does not pass
+(since 2026-12): its log line, the dashboard's check card, Site Health (recommended) and `wp
+backups-for-restic check`, which ends with a warning, say how many sampled packs, and blobs where
+known, could not be verified, and one e-mail goes out; none goes out again until a check has
+verified everything it sampled. Until then the plugin has not verified those packs: treat them as
+unchecked, not as sound ([ADR 0022](adr/0022-maintenance-scope.md)). A pack whose reading ends the
 request three times is the warning `pack_unverified`. An index file, a snapshot or a tree that the
 check cannot decode in the memory left stops the check with `decompression_limit`, since it cannot
 go on without them; the same guidance applies: raise the memory limit, or check the repository
