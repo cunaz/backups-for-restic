@@ -18,6 +18,7 @@ use BackupsForRestic\Exception\StorageFailed;
 use BackupsForRestic\Format\BlobType;
 use BackupsForRestic\Format\Id;
 use BackupsForRestic\Format\Pack\PackReader;
+use BackupsForRestic\Format\Snapshot;
 use BackupsForRestic\Jobs\JobError;
 use BackupsForRestic\Support\Decoded;
 use BackupsForRestic\Support\GoQuote;
@@ -32,7 +33,9 @@ use PHPUnit\Framework\TestCase;
  * A backup writes the listing of each folder, its tree, from the entries it saved for the folder,
  * a line each, once the folder's files are saved. A folder whose listing is longer than the plugin
  * reads, or whose writing does not fit into the memory left, is refused with its path before the
- * entries are read, so that a folder too wide for the host never ends in PHP's fatal error.
+ * entries are read, so that a folder too wide for the host never ends in PHP's fatal error. The
+ * folder's entries in the parent snapshot are found by name in the parent's listing of the
+ * folder, which the backup reads only where the packs of the folder's files still fit beside it.
  */
 final class BackupFolderListingTest extends TestCase {
 
@@ -62,8 +65,8 @@ final class BackupFolderListingTest extends TestCase {
 		TempDir::remove( $this->directory );
 	}
 
-	private function start(): BackupRun {
-		return BackupRun::start( $this->repository, new BackupPlan( [ $this->site ] ), $this->work, $this->identity, $this->clock );
+	private function start( ?Id $parent_id = null, string $work = '' ): BackupRun {
+		return BackupRun::start( $this->repository, new BackupPlan( [ $this->site ] ), '' === $work ? $this->work : $work, $this->identity, $this->clock, $parent_id );
 	}
 
 	private function resume(): BackupRun {
@@ -287,5 +290,54 @@ final class BackupFolderListingTest extends TestCase {
 			self::assertSame( 'The saved backup entries could not be read completely.', $refused->getMessage() );
 			self::assertSame( [ 'file' => 'nodes-' . $frame['sequence'] . '.jsonl' ], $refused->context() );
 		}
+	}
+
+	/**
+	 * A backup finds the entries of its parent snapshot by name in the parent's listing: those
+	 * before, between and after the parent's names are new, changed ones are read again, and the
+	 * others are taken as they were.
+	 */
+	public function test_entries_are_found_by_name_in_the_parent_listing(): void {
+		$many = $this->site . '/many';
+		mkdir( $many );
+		for ( $number = 1; $number <= 20; $number++ ) {
+			file_put_contents( sprintf( '%s/f%02d', $many, $number ), 'content ' . $number );
+		}
+		$first = self::finish( $this->start() );
+		file_put_contents( $many . '/f07', 'changed content' );
+		file_put_contents( $many . '/f20', 'changed content' );
+		foreach ( [ 'a00', 'f10b', 'z99' ] as $name ) {
+			file_put_contents( $many . '/' . $name, 'new' );
+		}
+		$second  = self::finish( $this->start( $first, $this->directory . '/second' ) );
+		$summary = Snapshot::from_json( $this->repository->load_unpacked( ObjectType::Snapshots, $second ) )->summary;
+		self::assertNotNull( $summary );
+		self::assertSame( 3, $summary->files_new );
+		self::assertSame( 2, $summary->files_changed );
+		self::assertSame( 18 + 3, $summary->files_unmodified, 'The other files of many, and those of wide.' );
+	}
+
+	/**
+	 * A backup holds a folder's listing of the parent snapshot while it reads the folder's files and
+	 * uploads their packs, so the listing is read only where it leaves room for that beside it
+	 * (three packs); otherwise the run reads the files of the folder and of those below it again,
+	 * and says so. Once the folder is written, its listing of the parent is let go.
+	 */
+	public function test_a_parent_listing_leaves_room_for_the_packs_and_is_let_go_with_its_folder(): void {
+		$first = self::finish( $this->start() );
+		$run   = $this->start( $first, $this->directory . '/second' );
+		self::assertFalse( $run->advance( 0 ) );
+		// Room for the listings, but not for three packs of 16 MiB beside them.
+		$this->repository->limit_memory( ( new GiveBacks() )->budget( memory_get_usage( true ) + MemoryBudget::MARGIN + 32 * 1048576 ) );
+		self::finish( $run );
+		// The first folder below the root: the folders below it have no listing of the parent then.
+		$top = '/' . strstr( ltrim( $this->site, '/' ), '/', true );
+		self::assertSame( [ 'The listing of a folder in the parent snapshot does not fit into the memory that PHP has left; its files are read again: ' . $top ], $run->warnings() );
+
+		$this->repository->limit_memory( null );
+		$third = $this->start( $first, $this->directory . '/third' );
+		self::finish( $third );
+		self::assertSame( [], $third->warnings() );
+		self::assertSame( [], ( new \ReflectionProperty( BackupRun::class, 'parent_trees' ) )->getValue( $third ), 'Each folder let its parent listing go.' );
 	}
 }

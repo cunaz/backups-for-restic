@@ -144,6 +144,46 @@ final class TreeGuardTest extends TestCase {
 	}
 
 	/**
+	 * What the caller keeps free beside the tree counts with each node: a node may take the room
+	 * left beside it, and not a byte more, and the refusal counts both.
+	 */
+	public function test_what_the_caller_keeps_free_counts_with_each_node(): void {
+		$budget = ( new GiveBacks() )->budget( memory_get_usage( true ) + MemoryBudget::MARGIN + 8388608 );
+		$this->repository->limit_memory( $budget );
+		$beside = 3 * 1048576;
+		$guard  = $this->repository->tree_guard( Id::of( 'a tree' ), $beside );
+		self::assertNotNull( $guard );
+		$budget->measure( true );
+		$room = $budget->measure();
+		$guard( $room - $beside );
+		try {
+			$guard( $room - $beside + 1 );
+			self::fail( 'A byte more than the room beside what the caller keeps was taken.' );
+		} catch ( IndexTooLarge $refused ) {
+			self::assertSame( $room, $refused->context()['available'] ?? null );
+			self::assertSame( $room + 1, $refused->context()['parsing_bytes'] ?? null );
+		}
+	}
+
+	/**
+	 * A tree that fits by itself is refused where the caller keeps more free beside it than is
+	 * left, before its first node is decoded.
+	 */
+	public function test_a_tree_is_refused_where_what_the_caller_keeps_free_leaves_no_room(): void {
+		[ $index, $id ] = $this->tree( [ 100 ] );
+		$this->repository->limit_memory( self::budget( new GiveBacks(), 4194304 ) );
+		self::assertCount( 1, $this->repository->load_tree( $index, $id ) );
+		try {
+			$this->repository->load_tree( $index, $id, 8388608 );
+			self::fail( 'The tree was decoded beside more than the room left.' );
+		} catch ( IndexTooLarge $refused ) {
+			self::assertSame( 'tree_memory', $refused->context()['code'] ?? null );
+			self::assertSame( $id->hex(), $refused->context()['tree'] ?? null );
+			self::assertGreaterThan( 8388608, $refused->context()['parsing_bytes'] ?? 0 );
+		}
+	}
+
+	/**
 	 * Without a budget, nothing is measured.
 	 */
 	public function test_without_a_budget_nothing_is_measured(): void {

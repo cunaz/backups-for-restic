@@ -119,9 +119,9 @@ final class BackupRun {
 	private Locking $locking;
 
 	/**
-	 * Parent trees by tree ID: nodes by name.
+	 * Parent trees by tree ID: their nodes, sorted by name.
 	 *
-	 * @var array<string, array<string, Node>>
+	 * @var array<string, list<Node>>
 	 */
 	private array $parent_trees = [];
 
@@ -614,7 +614,8 @@ final class BackupRun {
 	}
 
 	/**
-	 * Builds the tree of the top frame, pops it and adds the directory node to its parent.
+	 * Builds the tree of the top frame, pops it and adds the directory node to its parent. The
+	 * folder's listing in the parent snapshot is let go first: its entries were compared.
 	 *
 	 * @param int $depth Frame depth.
 	 * @throws FormatException With the code backup_folder_too_large if the folder's listing is longer than the plugin reads.
@@ -623,7 +624,10 @@ final class BackupRun {
 	private function finish_frame( int $depth ): void {
 		$frame  = $this->frames()[ $depth ];
 		$folder = GoQuote::unquote( Decoded::string( $frame['path'] ) );
-		$tree   = $this->save_tree( Decoded::int( $frame['sequence'] ), Decoded::count( $frame['nodes_bytes'] ), $folder );
+		if ( is_string( $frame['parent_tree'] ) ) {
+			unset( $this->parent_trees[ $frame['parent_tree'] ] );
+		}
+		$tree = $this->save_tree( Decoded::int( $frame['sequence'] ), Decoded::count( $frame['nodes_bytes'] ), $folder );
 
 		$stack = $this->frames();
 		array_pop( $stack );
@@ -1012,7 +1016,10 @@ final class BackupRun {
 	/**
 	 * Finds an entry of the parent snapshot for the directory at a depth. A listing of the parent
 	 * that is damaged, or that does not fit into the memory PHP has left (tree_memory), is no
-	 * listing: the run warns, naming the folder for the latter, and reads its files again.
+	 * listing: the run warns, naming the folder for the latter, and reads its files again. A
+	 * listing is held while the folder's files are read and their packs uploaded, so its nodes
+	 * must leave room for that (MemoryBudget::PACK_COPIES packs, as pack_size() counts them), and
+	 * it is searched in its order, without a second table of its nodes.
 	 *
 	 * @param int    $depth Frame depth.
 	 * @param string $name  Entry name.
@@ -1028,9 +1035,7 @@ final class BackupRun {
 			$nodes = [];
 			$index = $this->index();
 			try {
-				foreach ( $this->repository->load_tree( $index, Id::from_hex( $tree ) ) as $node ) {
-					$nodes[ $node->name ] = $node;
-				}
+				$nodes = $this->repository->load_tree( $index, Id::from_hex( $tree ), MemoryBudget::PACK_COPIES * $this->store()->pack_size() );
 			} catch ( IndexTooLarge $refused ) {
 				if ( 'tree_memory' !== ( $refused->context()['code'] ?? null ) ) {
 					throw $refused;
@@ -1046,7 +1051,32 @@ final class BackupRun {
 			}
 			$this->parent_trees[ $tree ] = $nodes;
 		}
-		return $this->parent_trees[ $tree ][ $name ] ?? null;
+		return self::named( $this->parent_trees[ $tree ], $name );
+	}
+
+	/**
+	 * Finds the node of a name in nodes sorted by name, as a tree holds them (TreeCodec::decode()
+	 * refuses any other order), by halving the range.
+	 *
+	 * @param list<Node> $nodes Nodes, sorted by name.
+	 * @param string     $name  Name.
+	 * @return Node|null The node, or null if none has the name.
+	 */
+	private static function named( array $nodes, string $name ): ?Node {
+		$low  = 0;
+		$high = count( $nodes ) - 1;
+		while ( $low <= $high ) {
+			$middle = intdiv( $low + $high, 2 );
+			$order  = strcmp( $nodes[ $middle ]->name, $name );
+			if ( $order < 0 ) {
+				$low = $middle + 1;
+			} elseif ( $order > 0 ) {
+				$high = $middle - 1;
+			} else {
+				return $nodes[ $middle ];
+			}
+		}
+		return null;
 	}
 
 	/**
