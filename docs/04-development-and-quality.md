@@ -359,6 +359,12 @@ warning or deprecation reaches neither a response nor a test, only these logs. T
   refusal counts only with the plugin's stylesheet requested beside it; a setup
   that is not completed, and a backup that does not run, while the private directory is
   served.
+- **`ControlBeforeTheAnswerTest`**: a browser logged in through the login form
+  (`tests/Support/BrowserSession`) reviews a live apply and an undo, sends the confirmation and
+  drops its answer; with only what it held before, it finds the job in its maintenance, cancels
+  it and follows it to its end, while only the test ticks jobs. A credential of a review of
+  another restore, of a review in another login session and of a review by another
+  administrator admits nothing (GitHub issue #93).
 - **`RestoreJobTest`**: after a backup of its own, a restore job started with `POST /jobs`
   stages one directory with bytes identical to the source, leaves no lock in the repository
   and nothing that the web server hands out; invalid snapshot IDs and paths are refused
@@ -506,10 +512,14 @@ The restore tests download the selected file, ZIP and report, and a restore of a
 that another client forgot after the page listed it says so in the restore's own words. On a
 disposable site they
 exercise rejected and accepted live-file confirmations, a stale preview, undo and staged
-deletion. After a confirmation whose answer is lost, the page looks for the job again while
-its lookups get no list of jobs: once while the apply keeps the site in maintenance, which a
-process of the test holds there with the runner lock from the moment the marker appears, until
-the page follows the job when the maintenance has ended; and on the page's clock, where every
+deletion. After a confirmation whose answer is lost, where the review gave the browser the
+control of the job, the page follows the job at once while the apply keeps the site in
+maintenance, which a process of the test holds there with the runner lock from the moment the
+marker appears: on the page's clock, without a timer, and it cancels the job there; the route
+that loses the answer gives the browser back the cookies that it held before. Where the review
+gave none, the page looks for the job again while its lookups get no list of jobs: once while
+the apply keeps the site in maintenance, held in the same way, until the page follows the job
+when the maintenance has ended; and on the page's clock, where every
 lookup gets WordPress's maintenance page, until the page says after eleven minutes that it
 could not read the list of jobs and asks no more, also where the last lookup before that fails
 only a second before it. On the page's clock too: where no lookup ever answers, each is given

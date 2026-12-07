@@ -142,7 +142,7 @@ src/
 ├── Exception/                     PluginException and one subclass per failure the UI explains
 ├── Settings/                      Schema (every field once), Field, Settings (immutable), SettingsStore (option + wp-config.php overrides)
 ├── Secrets/                       Secret (value hidden in a closure), SecretName, SecretStore, EncryptedOptionStore (HKDF over the salts + secretbox), ConstantOverrideStore
-├── Storage/                       Options port, PrivateDirectory, SiteState, SchemaVersion (layout number of the options, §18), Files, CacheDirectory, ExposureCheck port, BrowserProbe, ConfirmationThrottle (counts wrong WordPress passwords per user, §13.2), DownloadTokens (one-time tokens for downloads, hashed in a file; ADR 0038), Zip/ (ZipWriter: a stored zip of a directory tree in resumable calls; ZipRecords; Crc32)
+├── Storage/                       Options port, PrivateDirectory, SiteState, SchemaVersion (layout number of the options, §18), Files, CacheDirectory, ExposureCheck port, BrowserProbe, ConfirmationThrottle (counts wrong WordPress passwords per user, §13.2), DownloadTokens (one-time tokens for downloads, hashed in a file; ADR 0038), ControlCredentials (the control of a live job that a review gives the browser before it confirms, hashed in a file; §13.2, ADR 0041), Zip/ (ZipWriter: a stored zip of a directory tree in resumable calls; ZipRecords; Crc32)
 ├── Crypto/                        restic primitives
 │   ├── Cipher.php                 seal()/open(): nonce ‖ AES-256-CTR ‖ Poly1305-AES tag
 │   ├── Poly1305.php               pure-PHP Poly1305 (ADR 0027)
@@ -975,7 +975,8 @@ a request left behind is removed once it is a minute old.
 ├── jobs/create.lock                       flock target while a job is created, and while the setup changes the server or a password (§4.4)
 ├── jobs/<job-id>/                         job.json (atomic and synchronised), events.log (redacted, capped at 1 MiB), cancel-requested (marker of a cancel request, §4.4), backup/ (backup checkpoint), database.json (dump state), maintenance/ (checkpoint of forget, prune or check), restore/ (checkpoint, local lock and growing report of a restore run; deleted when the job ends)
 ├── spool/, spool/database/                empty directories the backup walks into; their content is virtual
-├── tmp/, logs/                            reserved, empty
+├── tmp/                                   download-tokens.json and control-credentials.json with their .lock files (SHA-256 of one-time download tokens, and of the control credential of each login session's latest review, §13.2), and a CA certificate under test
+├── logs/                                  reserved, empty
 ├── restores/.htaccess, web.config, index.php   the deny files and empty index of the root, so that a server that lists directories does not list the job IDs
 ├── restores/<job-id>/                     staging of a restore job that succeeded (ADR 0037); a failed or cancelled job leaves none
 │   ├── .htaccess, web.config, index.php   the same, written when the job creates the directory and by every later request that finds them missing
@@ -1325,9 +1326,12 @@ confirmation starts is created then or later, and the admin page looks for it by
 the review's `digest`, which the job summary gives, and that time when the answer to the
 confirmation is lost or is not JSON. A job that another session started from another review
 is not taken for it, and the time stays, since the same review of the same state can have
-been confirmed and undone before. A lookup that gets no list of jobs is no answer about the
-job: while the job keeps the site in maintenance, WordPress answers each request of that page
-with its maintenance page, since the control token came with the lost answer. The page then
+been confirmed and undone before. The review gave the browser the control of the job that its
+confirmation starts (below), so that the lookups get through the job's maintenance and find it
+at once, and the page follows it and can cancel it. A lookup that gets no list of jobs is no
+answer about the job: where the browser holds no control of the job that keeps the site in
+maintenance, as after a review that gave none or another review in this browser since,
+WordPress answers each request of that page with its maintenance page. The page then
 looks again every three seconds, for at most eleven minutes: WordPress honours a file job's
 marker for ten minutes after its last renewal, a database exchange keeps the site in
 maintenance for about two, and one is to spare. A lookup that has not answered within thirty
@@ -1349,21 +1353,34 @@ confirming user. Preview reports list actions and their reasons.
 Confirmation uses the preview digest, a review token bound to the authenticated session,
 source job, site URL and configuration choice, explicit acknowledgment, the site's exact
 home URL and the account's WordPress password. Send those fields in a JSON POST body.
-The initiating response returns a short-lived `control_token` and sets it in an HttpOnly,
-SameSite=Strict cookie. HTTPS adds Secure. During the job's maintenance window the
-initiating client can poll or cancel the job using the cookie or the
-`X-Backups-For-Restic-Control` header. The normal WordPress capability and nonce checks
-also apply. Such a request cannot name a `rest_route` in a form body. It boots, like the
-job's workers, with only this plugin and without the theme.
+The review that hands out a review token gives the browser that asked for it, in a user's login
+session, the control of the job that a confirmation of this review starts, before the
+confirmation is sent: a credential of 64 hexadecimal digits as the cookie `bfr_file_control`,
+HttpOnly and SameSite=Strict, for the whole site; HTTPS adds Secure. The private directory keeps
+its SHA-256 only (`tmp/control-credentials.json`, `Storage\ControlCredentials`), bound to the
+review (its action, the digest among it), to the user and to the login session: one per session,
+which a later review replaces, valid for a day, as long as the review token, and given only while
+no job is at work. It admits nothing by itself. A confirmation that presents it as the cookie for
+its very review, from the same user and session, starts the job with it as the job's grant, and
+the credential is forgotten; the answer then carries no `control_token`, where a script of the
+page could read it. Otherwise the confirmation makes the job's token, sets it as the cookie and
+returns it as `control_token`, for a client that sends it as the `X-Backups-For-Restic-Control`
+header: after a review that gave no credential, as one made before 2026-12-07 or one of a client
+without a login session, such as one with an application password, or where the request presents
+the credential of another review, user or session, which is no credential. During the job's
+maintenance window the client that holds its control can poll or cancel the job using the cookie
+or the header. The normal WordPress capability and nonce checks also apply. Such a request
+cannot name a `rest_route` in a form body. It boots, like the job's workers, with only this
+plugin and without the theme.
 
 Live database apply and undo require the configured backup capability plus
 `manage_options`, `edit_users`, `promote_users` and `update_core`. The worker checks the
 confirming user again before exchanging the tables, in a request that WordPress started in the
 job's maintenance, where only filters of `wp-config.php` and must-use plugins apply: a
 capability that only a regular plugin or the theme grants stops the job there with
-`database_exchange_changed`, as for a file change. The confirmation returns a `control_token`
-and sets the cookie of a file change, so that the page's polls are admitted while the job
-holds maintenance; the page's tick with the token is one that may put the site into
+`database_exchange_changed`, as for a file change. The job gets the control of a file change,
+the review's credential or the confirmation's token, so that the page's polls are admitted while
+the job holds maintenance; the page's tick with the token is one that may put the site into
 maintenance, and the job's answer says so (`exchange`: `waiting`, `maintenance` or
 `exchanging`), after which the page sends its next tick at once. The review answers
 `requests_itself`, and the job's answer of a database change too: where the site is not known

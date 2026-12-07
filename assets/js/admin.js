@@ -20,14 +20,17 @@
 	const FAILED_READINGS = 10;
 	// How long a confirmation whose answer was lost goes on looking for the job that it may have
 	// started while its lookups get no answer about the job, POLL_MS after each (reviewConfirmation()).
-	// While a live job keeps the site in maintenance, WordPress answers every request of a browser
-	// without the job's control token, which came with the lost answer, with its maintenance page.
-	// Ten minutes and one to spare: a database exchange keeps the site in maintenance for about two
-	// minutes at most (the request that runs the exchange begins within a minute of the entry and
-	// waits up to a minute for the requests from before maintenance, SessionDrain), and a file apply
-	// or undo renews its marker in every tick, which WordPress honours until ten minutes after the
-	// last renewal (FileMaintenanceGate::stamp()). A file change that keeps working for longer
-	// outlasts the bound; the page then says that it could not read the list of jobs.
+	// The review gave this browser the control of the job that its confirmation starts, as a cookie,
+	// so its lookups get through that job's maintenance. While a live job keeps the site in
+	// maintenance, WordPress answers every request of a browser without that job's control with its
+	// maintenance page: after a review that gave none, as one of an earlier version, or another
+	// review in this browser since. Ten minutes and one to spare: a database exchange keeps the
+	// site in maintenance for about two minutes at most (the request that runs the exchange begins
+	// within a minute of the entry and waits up to a minute for the requests from before
+	// maintenance, SessionDrain), and a file apply or undo renews its marker in every tick, which
+	// WordPress honours until ten minutes after the last renewal (FileMaintenanceGate::stamp()). A
+	// file change that keeps working for longer outlasts the bound; the page then says that it could
+	// not read the list of jobs.
 	const LOOKUP_MS = 11 * 60 * 1000;
 	const JOB_ID = /^\d{8}T\d{6}Z-[0-9a-f]{6}$/;
 	// Refusals of a review or discard that say that a binding is gone, or not as the lists showed
@@ -1714,9 +1717,11 @@
 	 * Confirms a reviewed live change without retaining a password or exposing it in a URL.
 	 * When the server's answer is lost or is not one of the REST API, as behind a proxy that
 	 * timed out, the job may have started all the same: the form looks for it and follows it,
-	 * and otherwise says that the request may have been accepted. It looks again while it gets
-	 * no list of jobs, as while that job keeps the site in maintenance, for up to LOOKUP_MS, and
-	 * then says that it could not read the list. A confirmation that starts no
+	 * and otherwise says that the request may have been accepted. The review gave this browser
+	 * the job's control, so the lookups get through the job's maintenance. It looks again while
+	 * it gets no list of jobs, as while a job whose control this browser does not hold keeps the
+	 * site in maintenance, for up to LOOKUP_MS, and then says that it could not read the list. A
+	 * confirmation that starts no
 	 * job, as the discard of a database binding, passes `done`, which gets the answer, and
 	 * `lost`, the text for an answer that did not arrive.
 	 *

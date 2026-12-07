@@ -77,8 +77,11 @@ The site records each delivery. Store the file with the other offline recovery m
    enter their WordPress password to apply the files. The site's file modification policy
    must permit this operation. If the answer to the confirmation does not arrive, for example
    because a proxy timed out, the page looks for the job that it may have started and follows
-   it; while that job keeps the site in maintenance, the page asks again every few seconds, for
-   up to eleven minutes. If the page then says that it could not read the list of jobs, the
+   it, also while that job keeps the site in maintenance: the review gave this browser the
+   control of the job, so the page shows its progress and its **Cancel** button. Where the page
+   cannot read the list of jobs, as after a review made before an update of the plugin or
+   another review in this browser since, it asks again every few seconds, for up to eleven
+   minutes. If the page then says that it could not read the list of jobs, the
    change may have run: once the site answers again (until then it shows WordPress's
    maintenance page), load the page again or look at the **Logs** tab, where every job is
    listed, and confirm again only if no job of that confirmation is listed. The same holds for

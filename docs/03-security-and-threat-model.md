@@ -513,7 +513,13 @@ password and is recorded (§5.5). It uses POST, streams the verified descriptor 
 caching. The maintenance of a live file change or database exchange admits the initiating
 control cookie or header to the ordinary WordPress authorization checks for that job; a
 `rest_route` in a form body, by which WordPress would route the request elsewhere, is
-refused. It also admits `wp-cron.php` and the plugin's own WP-CLI command. Any other WP-CLI
+refused. The browser gets that cookie with the review, before it confirms (ADR 0041): 256
+random bits, HttpOnly and SameSite=Strict, of which the server keeps the SHA-256 only, bound
+to the review, the user and the login session, one per session and for a day at most. It
+admits nothing by itself and becomes the job's grant only where the confirmation of that very
+review, from that user and session, starts the job; a credential of another review, user or
+session is no credential, and the confirmation then makes a token of its own, which only its
+answer carries. It also admits `wp-cron.php` and the plugin's own WP-CLI command. Any other WP-CLI
 command runs with the site's plugins, as during core's maintenance. An admitted request loads
 only this plugin, releases only its cron events and cannot store the plugin list it booted
 with. The gate decides when WordPress boots the request, before the must-use plugins load; an
@@ -605,7 +611,8 @@ when the admitted request begins), from which such a request could read the earl
 instead. Accepted: clocks that differ between web servers that share the site's files, and a
 filesystem whose clock runs behind PHP's by more than the minute, which fails closed. Where no such
 request comes, the job stops before it changes a table (ADR 0043). The control token of a database
-apply and undo is issued and scoped as that of a file change: to the confirming client only, and
+apply and undo is issued and scoped as that of a file change: to the reviewing and confirming
+client only, and
 the gate admits a request that carries it while the job's marker holds the site to two kinds of
 route only, the job's own, which carry its ID (`GET /jobs/{id}`, `GET /jobs/{id}/log`,
 `POST /jobs/{id}/cancel`), and the plugin's own screen with the shared reading routes that it

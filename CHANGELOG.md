@@ -514,6 +514,15 @@ All notable changes are documented here. The format follows
   said that the repository contained data that the plugin could not read.
 
 ### Fixed
+- The browser that confirms a live file change or database exchange holds the control of its
+  job before the answer arrives: the review gives it as an HttpOnly cookie, bound to that review,
+  the user and the login session, and the confirmation of that review starts the job with it.
+  Where a proxy lost the answer while the job held the site in maintenance, the Restores tab
+  finds the job at once, shows its progress and can cancel it, and on a site that does not
+  request itself its ticks run the database exchange. Before, the control came only with the
+  answer to the confirmation: the tab got WordPress's maintenance page until the maintenance
+  ended, could neither follow nor cancel the job, and such an exchange waited until it ended
+  without changing a table (GitHub issue #93).
 - A database restore and its undo no longer leave active another copy of Backups for restic that
   they can recognise. A list of active plugins that named a copy in another folder started it
   next to the running one, and the copy first in the list gave every class to both. Every such
