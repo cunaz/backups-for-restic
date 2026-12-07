@@ -514,6 +514,16 @@ All notable changes are documented here. The format follows
   said that the repository contained data that the plugin could not read.
 
 ### Fixed
+- A range of a repository file is read only from an answer that shows that it holds the range:
+  a partial answer (206) whose `Content-Range` names it, or, for a range from the first byte,
+  the whole object (200). A server or a proxy that ignores ranges answers with the whole
+  object, and where the object was exactly as long as the range, a restore or a check took its
+  first bytes for the range and reported the blobs in them as damaged. Such an answer, a partial
+  one that names no part and any other success now end the job as a fault of the transport,
+  `range_unverified`, which the runner tries again as a network error; rest-server and rclone
+  serve restic answer as required. The connection test of the setup wizard refuses such a
+  server as not supporting partial downloads, as it refused a server that ignores ranges
+  (#95).
 - A database restore and its undo no longer leave active another copy of Backups for restic that
   they can recognise. A list of active plugins that named a copy in another folder started it
   next to the running one, and the copy first in the list gave every class to both. Every such

@@ -579,7 +579,7 @@ gives the run up. Locks are deletable even in append-only mode.
 | --- | --- |
 | Create repository layout | `POST {path}?create=true` → 200 |
 | Exists / size | `HEAD {path}/{type}/{name}` → 200 with `Content-Length`, or 404 |
-| Load | `GET {path}/{type}/{name}`; partial: `Range: bytes=a-b` → 206 |
+| Load | `GET {path}/{type}/{name}`; partial: `Range: bytes=a-b` → 206 with `Content-Range: bytes a-b/size`. A range is read only from a 206 whose `Content-Range` names it, and from offset 0 also from a 200, the whole object (RFC 9110 §14.2, §15.3.7.1); every other answer is refused with `range_unverified` |
 | Save | `POST {path}/{type}/{name}` with `Content-Type: binary/octet-stream`; the server verifies that SHA-256(body) equals the name (400 otherwise); 403 if the object exists |
 | Delete | `DELETE {path}/{type}/{name}` → 200; 403 in append-only mode for all types except `locks` |
 | List | `GET {path}/{type}/` with `Accept: application/vnd.x.restic.rest.v2` → `[{"name":…,"size":…}]` |
@@ -1226,10 +1226,10 @@ page shows the setup wizard instead
 repository is connected → Recovery kit → Schedule → First backup). The repository step
 offers an own restic REST server, which is preselected, and the BorgBase preset as the
 second option, takes the credentials and, for an own server, an optional CA certificate,
-tests authentication, listing and a ranged read, and detects append-only
-([ADR 0010](adr/0010-retention-and-append-only.md)). The dashboard shows how much
-the repository holds, as measured after the last backup or prune; how that grows over time
-is not shown yet and is planned for Milestone 3.
+tests authentication, listing and a ranged read, whose answer must show that it holds the
+range (§5.10), and detects append-only ([ADR 0010](adr/0010-retention-and-append-only.md)).
+The dashboard shows how much the repository holds, as measured after the last backup or
+prune; how that grows over time is not shown yet and is planned for Milestone 3.
 
 The whole UI is one classic script, `assets/js/admin.js`, on core's `wp-api-fetch`,
 `wp-i18n` and `wp-dom-ready`. The server renders only the frame of the page, and every view
@@ -1657,6 +1657,7 @@ translated message and a hint. The codes:
 | `restore_blob_memory` | a restore cannot open the next blob of a file in the memory that PHP has left beside the index: its stored bytes, its ciphertext and its plaintext at once while it is decrypted, and for a compressed blob its frame beside twice its decoded size and the decoder's 2 MiB, or the decoder's buffers where they take more (three times the decoded size with ext-zstd 0.15), counted as PHP reserves them at most, with the strings smaller than a block in new blocks of 2 MiB (26.0 MiB for a full chunk stored uncompressed; 22.5 MiB for a full chunk that restic stored compressed in 2.5 MiB; about 4 MiB for a small compressed one, 2 MiB for a small one stored uncompressed), and one block of 2 MiB that a read keeps free beyond that. The group of blobs is downloaded into a private file, never into memory. Refused before the group is downloaded when its first blob does not fit, or after it when the memory left no longer takes what opening a blob takes, or the decoder finds that decoding takes more, as for a frame without a declared size and with a large window ([ADR 0036](adr/0036-selected-file-staging.md)) |
 | `decompression_limit` | a compressed object that would decode to more than 128 MiB, or whose decoding does not fit into the memory PHP has left, such as a tree or a snapshot read beside a large index. No data blob reaches the 128 MiB: one that claims more than restic's chunks of 8 MiB is damage, `repository_damaged` in a restore and `blob_corrupt` in a check. A data blob whose decoding does not fit is `restore_blob_memory` in a restore, and a check leaves it unverified, the warning `pack_memory` ([ADR 0019](adr/0019-repository-format-and-chunker.md)) |
 | `repository_unreachable` | a network error or an unexpected status; retryable |
+| `range_unverified` | an answer to a range that does not show that it holds the range: a 200 from an offset other than 0, which holds the object from its first byte, a 206 without a `Content-Range` value that names the range, or another status of success (§5.10). A fault of the transport, such as a proxy that ignores ranges, not of the repository; retryable ([ADR 0025](adr/0025-repository-servers.md)) |
 | `repository_missing`, `repository_exists` | HTTP 404; a `config` that is already there |
 | `unauthorized` | HTTP 401, or 403 on anything but a deletion or an upload |
 | `quota_exceeded`, `upload_rejected` | HTTP 507; HTTP 400 (hash mismatch) |
@@ -1751,8 +1752,9 @@ password), `password_too_short` (a chosen repository password of fewer than 12 c
 `ca_certificate_missing` (the settings name an uploaded CA certificate that is not there, so
 a recovery kit would be incomplete), `environment_blocked` (the setup cannot be completed
 while the Doctor has a critical finding), `invalid_settings` (with one message per field) and
-`invalid_url` for the connection test, which also covers a server without ranged reads
-(`server_incompatible`). The snapshot routes and the `ls` command add `invalid_snapshot_id`,
+`invalid_url` for the connection test, which also covers a server without ranged reads, or
+whose answer to a range does not show that it holds the range (`server_incompatible`). The
+snapshot routes and the `ls` command add `invalid_snapshot_id`,
 `invalid_snapshot_path`, `invalid_snapshot_query`, `snapshot_not_found` and
 `snapshot_path_not_found` (§13.2); `Restore\SnapshotBrowser::failure()` assigns them and
 their HTTP status. The messages of `invalid_settings` come from the validation codes
