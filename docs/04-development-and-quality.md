@@ -574,16 +574,21 @@ down, and never above the score over the mutants that every run of the gate kill
 Since 2026-12-01 a pull request that raises a floor sets it to the whole percent below the
 measured score that leaves at least five mutants to spare, or to the percent below that where it
 would leave fewer: one mutant that flips between runs must not fail a required check of a pull
-request that changed nothing of the gate's. The file restore floor of 89 % left one mutant
-(3,370 detected, 3,369 needed). On 2026-12-02 the floors set before that rule were aligned to it
-once, with the figures of CI's runs of `main` at `8b77cfd` and, for file restore and ZIP
-downloads, whose floors the tests of 2026-12-01 raised, of #83's head: the core's 89 % and 92 %
-leave 92 and 43 mutants to spare; the planner's 96 % leaves 6, and its covered floor went from
-97 %, which left none (731 detected of 753 covered mutants, 731 needed), to 96 %, which leaves
-8; file restore's 93 % and 94 % leave 14 and 31; the apply gate's 94 % leaves 14, and its
-covered floor went from 95 %, which left four (1,708 of 1,793, 1,704 needed), to 94 %, which
-leaves 22; ZIP downloads' 83 % and 85 % leave 8 and 14; and the database gate's 80 % and 84 %
-leave 263 and 193 of its 5,052 mutants. From then on floors only rise, each by the rule.
+request that changed nothing of the gate's. A detected mutant is to spare when the gate would
+meet its floor without it; Infection 0.35.10 rounds a score half up to hundredths before it
+compares it with the floor, so that 3,520 detected of 3,785 mutants, 92.9987 %, meet 93 %, and
+file restore's 3,534 leave 14 (`ceil()` of the floor's share would ask for 3,521). The file
+restore floor of 89 % left one mutant (3,370 detected, 3,369 needed). On 2026-12-02 the floors
+set before that rule were aligned to it once, with the figures of CI's runs of `main` at
+`8b77cfd` and, for file restore and ZIP downloads, whose floors the tests of 2026-12-01 raised,
+of #83's head: the core's 89 % and 92 % leave 92 and 43 mutants to spare; the planner's 96 %
+leaves 6, and its covered floor went from 97 %, which left none (731 detected of 753 covered
+mutants, 731 needed), to 96 %, which leaves 8; file restore's 93 % and 94 % leave 14 and 31; the
+apply gate's 94 % leaves 14, and its covered floor went from 95 %, which left four (1,708 of
+1,793, 1,704 needed), to 94 %, which leaves 22; ZIP downloads' 83 % and 85 % leave 8 and 14; and
+the database gate's 80 % and 84 % leave 263 and 193 of its 5,052 mutants. From then on floors
+only rise, each by the rule, but for the one way down that ADR 0024 names: a change of its own
+that measures the same commit again and shows that the measurement was at fault.
 Pull requests merged after that keep them: a floor may only rise, and the pull request that adds
 the tests raises it, as for the apply jobs on 2026-11-27, the planner and file restore on
 2026-11-30 and file restore and the ZIP downloads on 2026-12-01 (below). ADR 0024's 90 % is the

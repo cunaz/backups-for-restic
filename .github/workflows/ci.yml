@@ -333,7 +333,8 @@ jobs:
           retention-days: 14
 
   # The restore code that the unit tests reach, in four gates with their own scores
-  # (docs/04 §5.6), each at floors in its configuration that may only rise; 90 % is the goal.
+  # (docs/04 §5.6), each at floors in its configuration that may only rise, but for the one
+  # correction that ADR 0024 names; 90 % is the goal.
   # The database half of restore needs a server and runs in database-mutation.yml. The file
   # restore gate took 71 minutes on the runner on 2026-11-23, the others at most 15.
   restore-mutation:

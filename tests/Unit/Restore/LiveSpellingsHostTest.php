@@ -258,8 +258,10 @@ final class LiveSpellingsHostTest extends TestCase {
 		$index->changed( $folder . '/n4', true );
 		self::assertTrue( $index->unique( $folder, 'n4' ) );
 		self::assertSame( 2, $index->listings( $folder ) );
+	}
 
-		// A second spelling of a name that the writer adds refuses both.
+	#[RunInSeparateProcess]
+	public function test_a_second_spelling_of_a_name_that_the_writer_adds_refuses_both(): void {
 		$other = $this->folder( 'other', 3 );
 		$index = new LiveSpellings( 100, 2 );
 		self::now( self::settled( $other ) );
