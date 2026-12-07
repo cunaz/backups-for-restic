@@ -2111,6 +2111,33 @@ final class DatabaseExchangeTest extends TestCase {
 		);
 	}
 
+	public function test_an_administrator_whom_the_site_turned_away_during_the_wait_for_earlier_requests_does_not_exchange(): void {
+		$this->mysql_only();
+		// The request that the maintenance admitted checks the confirming administrator after the
+		// wait for the requests from before maintenance, right before the exchange's own check under
+		// the table locks (GitHub issue #94): what the site's policy says once the wait is over,
+		// here that the account may no longer, stops the exchange. Before, the check came before
+		// the wait, up to a minute before the RENAME, and the exchange ran.
+		$waited   = new \ArrayObject( [ 'over' => false ] );
+		$drain    = new SessionDrain(
+			0.05,
+			10.0,
+			5.0,
+			0.02,
+			0.1,
+			sleep: static function ( float $seconds ) use ( $waited ): void {
+				usleep( (int) ( $seconds * 1e6 ) );
+				$waited['over'] = true;
+			}
+		);
+		$services = $this->services( $drain, policy: static fn ( int $id ): array => 1 === $id && ! $waited['over'] ? [] : [ 'database_account' ] );
+		$job      = self::before_swap( $services );
+		$failed   = self::advance( $services['runner'], $job );
+		self::assertTrue( $waited['over'], 'The exchange waited for earlier requests.' );
+		self::assertSame( 'database_exchange_changed', $failed->error?->code );
+		self::assertSame( 'live-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
+	}
+
 	public function test_a_backup_capability_configured_after_the_review_stops_the_exchange(): void {
 		$this->mysql_only();
 		$capability = 'manage_options';
