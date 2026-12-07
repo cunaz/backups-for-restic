@@ -106,6 +106,20 @@ final class ControlCredentialsTest extends TestCase {
 		self::assertTrue( $controls->holds( $credential, self::ADMIN, self::REVIEW . 'later' ) );
 	}
 
+	public function test_unbinding_a_review_keeps_the_credentials_of_other_holders(): void {
+		$controls = $this->controls();
+		$another  = $controls->issue( '2|session-of-an-editor', self::REVIEW );
+		$this->clock->advance( 1 );
+		$credential = $controls->issue( self::ADMIN, self::REVIEW );
+		$controls->bind( $credential, self::ADMIN, self::REVIEW . 'second' );
+
+		$controls->unbind( $credential, self::ADMIN, self::REVIEW );
+		self::assertFalse( $controls->holds( $credential, self::ADMIN, self::REVIEW ) );
+		self::assertTrue( $controls->holds( $credential, self::ADMIN, self::REVIEW . 'second' ) );
+		self::assertTrue( $controls->holds( $another, '2|session-of-an-editor', self::REVIEW ), 'The credential of another holder stays, with its review.' );
+		self::assertCount( 2, $this->stored() );
+	}
+
 	public function test_each_review_that_binds_itself_gives_the_credential_a_lifetime_from_then(): void {
 		$controls   = $this->controls();
 		$credential = $controls->issue( self::ADMIN, self::REVIEW );
@@ -170,6 +184,34 @@ final class ControlCredentialsTest extends TestCase {
 			self::assertFalse( $controls->holds( $wrong, self::ADMIN, self::REVIEW ), 'wrong ' . $number );
 		}
 		self::assertTrue( $controls->holds( $credential, self::ADMIN, self::REVIEW ) );
+	}
+
+	public function test_a_value_of_another_form_is_no_credential_even_where_the_store_holds_its_hash(): void {
+		$controls   = $this->controls();
+		$credential = $controls->issue( self::ADMIN, self::REVIEW );
+		$record     = $this->stored()[0];
+		$file       = $this->directory . '/control-credentials.json';
+		// Beside the credential, records of values that no review issues, as only whoever writes
+		// the file could add them: a cookie of such a value is refused before any comparison.
+		$values = [ 'short', strtoupper( $credential ), $credential . 'g' ];
+		file_put_contents(
+			$file,
+			(string) json_encode(
+				[
+					'version'     => 1,
+					'credentials' => [ $record, ...array_map( static fn ( string $value ): array => [ 'hash' => hash( 'sha256', $value ) ] + $record, $values ) ],
+				]
+			)
+		);
+		$before = (string) file_get_contents( $file );
+
+		foreach ( $values as $value ) {
+			self::assertFalse( $controls->holds( $value, self::ADMIN, self::REVIEW ), $value );
+			self::assertFalse( $controls->bind( $value, self::ADMIN, self::REVIEW . 'later' ), $value );
+			$controls->unbind( $value, self::ADMIN, self::REVIEW );
+		}
+		self::assertSame( $before, (string) file_get_contents( $file ), 'Nothing was bound or unbound.' );
+		self::assertTrue( $controls->holds( $credential, self::ADMIN, self::REVIEW ), 'The store was read: the credential of the form holds.' );
 	}
 
 	public function test_a_new_credential_replaces_the_holders_earlier_one_with_its_reviews_and_no_other(): void {
