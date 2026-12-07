@@ -595,7 +595,8 @@ final class ApplyPlan {
 	 * name of NTFS can. The refusal names that spelling where a reading of the folder finds
 	 * the entry by its device and inode (spelled()). A folder whose names a background review
 	 * indexes on disk, one of more than DISK_THRESHOLD names, is read for this only until the
-	 * deadline of the review's tick, which the reading keeps as the index's own reading does.
+	 * deadline of the review's tick, which the reading keeps as the index's own reading does,
+	 * and only for the names that share the name's key.
 	 *
 	 * @param string                  $path   Snapshot path.
 	 * @param string                  $target Live destination.
@@ -616,11 +617,14 @@ final class ApplyPlan {
 	 * inode; in a folder of up to DISK_THRESHOLD other names every one of them is compared too,
 	 * for a file system that equates still more than the key does. The folder is read once more
 	 * for this, only when an entry is refused; where it changed since its names were read, the
-	 * name itself can be found. A reading with a deadline stops there and names nothing.
+	 * name itself can be found. A reading with a deadline stops there and names nothing. It reads
+	 * a folder that a background review found wide, and compares only the names that share the
+	 * key, also where the folder has fewer names since: no comparison runs after the deadline.
 	 *
 	 * @param string     $folder Folder.
 	 * @param string     $name   A name that the folder did not list.
-	 * @param float|null $until  Deadline of the reading, null for none.
+	 * @param float|null $until  Deadline of the reading, null for none; a reading with one
+	 *                           compares only the names that share the name's key.
 	 * @return string|null The spelling that the folder lists, or null where none is found.
 	 */
 	private function spelled( string $folder, string $name, ?float $until ): ?string {
@@ -631,7 +635,7 @@ final class ApplyPlan {
 			return null;
 		}
 		[ $key, $decided ] = $this->key( $name );
-		$others            = [];
+		$others            = null === $until ? [] : null;
 		try {
 			for ( $entry = readdir( $handle ); false !== $entry; $entry = readdir( $handle ) ) {
 				if ( null !== $until && microtime( true ) >= $until ) {

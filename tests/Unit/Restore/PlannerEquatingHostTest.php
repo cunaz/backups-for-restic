@@ -19,8 +19,9 @@ use PHPUnit\Framework\TestCase;
  * The review never guesses a rule: it refuses a name that the folder does not list while the file
  * system finds an entry under it, and names the entry that has the same device and inode, first
  * among the names that compare alike with protected paths, then among the others of a folder of
- * up to 2048 names; a wider folder, which a background review indexes, only until the deadline of
- * its tick. Each test runs in a process of its own, which stands in for the functions by which the
+ * up to 2048 names; in a wider folder, which a background review indexes, only among the names
+ * that compare alike and only until the deadline of its tick, also where the folder shrank since.
+ * Each test runs in a process of its own, which stands in for the functions by which the
  * review finds an entry, and in one test also for the worker's clock
  * (tests/Fixtures/restore-file-host.php).
  */
@@ -66,6 +67,25 @@ final class PlannerEquatingHostTest extends TestCase {
 		] + ( null === $held ? [] : [ 'spelling' => $this->live . '/' . $held ] );
 	}
 
+	/**
+	 * The decision of a background review on a path, over as many of its ticks as it takes to
+	 * index the folders on the way: a reading waits for the second of a folder's last change to
+	 * pass.
+	 *
+	 * @return array<string, string|null>
+	 */
+	private function reviewed( ApplyPlan $plan, string $path ): array {
+		$until = microtime( true ) + 10.0;
+		while ( true ) {
+			try {
+				return $plan->inspect( $this->files, $path, new DirectorySpellings( $this->host . '/review', microtime( true ) + 2.0 ) );
+			} catch ( FileWorkPending ) {
+				self::assertLessThan( $until, microtime( true ), 'The review did not index the folder within 10 seconds.' );
+				usleep( 50000 );
+			}
+		}
+	}
+
 	public function test_ntfs_takes_a_dotless_i_for_an_i_and_the_review_names_the_entry(): void {
 		$this->host( EquatingHost::ntfs() );
 		file_put_contents( $this->live . '/info.txt', 'live' );
@@ -98,6 +118,28 @@ final class PlannerEquatingHostTest extends TestCase {
 		// One name fewer, and the review compares each of them.
 		unlink( $this->live . '/photo-0.jpg' );
 		self::assertSame( $this->refused( 'PHOTOG~1.JPG', 'Photograph.jpeg' ), $plan->inspect( $this->files, $this->live . '/PHOTOG~1.JPG' ) );
+	}
+
+	public function test_a_short_name_in_a_folder_that_a_background_review_found_wide_is_refused_unnamed_also_after_it_shrank(): void {
+		$this->host( EquatingHost::ntfs(), [ 'PHOTOG~1.JPG' => 'Photograph.jpeg' ] );
+		for ( $number = 0; $number < 2100; ++$number ) {
+			touch( $this->live . '/photo-' . $number . '.jpg' );
+		}
+		file_put_contents( $this->live . '/Photograph.jpeg', 'live' );
+		file_put_contents( $this->staged . '/PHOTOG~1.JPG', 'snapshot' );
+		mkdir( $this->host . '/review' );
+		$plan = new ApplyPlan( [ $this->live ], [] );
+		$path = $this->live . '/PHOTOG~1.JPG';
+		self::assertSame( $this->refused( 'PHOTOG~1.JPG', null ), $this->reviewed( $plan, $path ) );
+		// The folder shrinks to fewer names than a reading compares each of. The review still
+		// knows it as wide, and its reading, which has the deadline of the tick, compares only the
+		// names that share the key: no comparison runs after that deadline.
+		for ( $number = 0; $number < 2100; ++$number ) {
+			unlink( $this->live . '/photo-' . $number . '.jpg' );
+		}
+		self::assertSame( $this->refused( 'PHOTOG~1.JPG', null ), $this->reviewed( $plan, $path ) );
+		// A review without an index of the folder compares each of its names.
+		self::assertSame( $this->refused( 'PHOTOG~1.JPG', 'Photograph.jpeg' ), $plan->inspect( $this->files, $path ) );
 	}
 
 	/**
@@ -215,19 +257,7 @@ final class PlannerEquatingHostTest extends TestCase {
 		mkdir( $this->host . '/review' );
 		$plan = new ApplyPlan( [ $this->live ], [] );
 		$path = $this->live . '/album/straße.jpg';
-		// Ticks of a review until its index of the folder is complete: a reading waits for the
-		// second of the folder's last change to pass.
-		$until = microtime( true ) + 10.0;
-		while ( true ) {
-			try {
-				$decision = $plan->inspect( $this->files, $path, new DirectorySpellings( $this->host . '/review', microtime( true ) + 2.0 ) );
-				break;
-			} catch ( FileWorkPending ) {
-				self::assertLessThan( $until, microtime( true ), 'The review did not index the folder within 10 seconds.' );
-				usleep( 50000 );
-			}
-		}
-		self::assertSame( $this->refused( 'album/straße.jpg', 'album/strasse.jpg' ), $decision );
+		self::assertSame( $this->refused( 'album/straße.jpg', 'album/strasse.jpg' ), $this->reviewed( $plan, $path ) );
 		// A tick whose clock shows its deadline has no time left: it refuses the name from the
 		// index that it holds and reads the folder for no spelling.
 		$deadline = microtime( true ) + 60.0;
