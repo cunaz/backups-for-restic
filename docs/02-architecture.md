@@ -787,9 +787,10 @@ is not on the site is not told from another plugin's, and docs/06 says what to d
 goes back); under the backup's roles the administrator must keep the
 capabilities of a database restore. The role map, the list of active plugins and the
 administrator's own record are read in the character set of the site's connection, the bytes
-that WordPress reads; a value that this connection cannot receive as stored, a character of four
-bytes for utf8mb3 or one that MariaDB does not convert into the site's character set, is refused
-with the code of the value, as WordPress cannot read it either.
+that WordPress reads; a value that this connection cannot carry as stored, a character of four
+bytes for utf8mb3, one that MariaDB does not convert into the site's character set, or one that
+MySQL turns into a question mark without a warning, which the read counts in the same statement,
+is refused with `database_charset_lossy`, as WordPress would read it changed.
 The previous generation remains available for undo for 24 hours. Undo retains the entire
 post-apply generation for another 24 hours and supports manual recovery of later edits.
 MariaDB sites and sites with unsupported grants or table dependencies can export the SQL

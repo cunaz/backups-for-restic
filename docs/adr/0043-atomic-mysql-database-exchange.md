@@ -1525,10 +1525,29 @@ encodes every character of utf8mb3 alike. The server sends such a connection a c
 four bytes as a question mark, though, so a value with one is one that WordPress cannot read
 as stored, and so is a value with a character that the site's character set lacks, which
 MariaDB refuses to convert with warning 1977 where MySQL gives the question mark without one.
-Both reach the readers as empty values, which they refuse with the code of the value
-(`database_roles_invalid`, `database_plugins_invalid`, `database_admin_capabilities_unreadable`),
-as WordPress could not read them either. Until 2026-11-28 the first was accepted and the
-second ended MariaDB's rehearsal without a code.
+The read tells MySQL's in the same statement, without reading the value a second time in another
+character set: it counts the question marks of the value as converted and as stored
+(`CHAR_LENGTH()` less that of the value without them, `WordPressState::lost()`), and each one that
+the conversion added stands for a character that it lost. Since 2026-12-07 a value of any of the
+three is one that the site's connection cannot carry: the rehearsal's report records it as such
+(false), and the review of a restore or an undo refuses it with a code of its own,
+`database_charset_lossy`, as a value of the backup or of the earlier database; so do the
+exchange's reads of the generation that it brings live, its list of active plugins, which the
+activation and the check under the write barrier read, and its role map and the administrator's
+record, under which the administrator's capabilities are checked (`WordPressState::carried()`). A
+value that the connection carries reads as before. Until then the first two reached the readers as
+empty values, which they refused with the code of the value (`database_roles_invalid`,
+`database_plugins_invalid`, `database_admin_capabilities_unreadable`), and MySQL's question marks
+were read as the value: in a character set of one byte for each character the lengths that
+`serialize()` wrote still matched, so the review accepted a changed path, and the exchange wrote
+it. On MySQL 8.0.46 and 8.4.11 a path with `à` in a latin1 table came through ascii, cp1251 and
+latin2 as `x/?.php` without a warning, and the list parsed; on 8.4.11 the exchange stored
+`plügin/plügin.php` of a latin1 site, read through cp1251, as `pl??gin/pl??gin.php`. MariaDB
+10.6.23, 11.4.13 and 11.8.9 warned (1977) at the plugin's conversion; the site's own connection
+received the question marks from every one of these servers without a warning. Until 2026-11-28
+the first was accepted and the second ended MariaDB's rehearsal without a code. The review's reads
+of the running site, through WordPress's own connection, receive what WordPress receives and are
+compared only; the exchange never writes them back.
 
 The reads are bounded: a role map at 1 MiB, a list of active plugins at 256 KiB, an account's
 capabilities at 64 KiB. A longer value is not transferred from the database; its length is,
