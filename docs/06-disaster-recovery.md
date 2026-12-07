@@ -100,6 +100,21 @@ The site records each delivery. Store the file with the other offline recovery m
    owner and group, and the apply stops before it replaces such a file. Without the PHP
    intl extension the preview also refuses a name that might match a protected path once
    Unicode is normalized.
+   Some file systems take several spellings for one name: NTFS and APFS, and folders with
+   case folding on Linux, compare names without their case; APFS and those folders also take
+   an accent written as one character or as two for one, and those folders also ignore a
+   character that does not print. The preview refuses an entry whose name the live folder
+   holds in another spelling ("The file system takes this path for one that the live site
+   holds in another spelling") and shows both paths with every character outside ASCII
+   escaped, so that `stra\u00dfe.jpg` and `strasse.jpg` differ on screen. Nothing changes:
+   rename or remove the live entry if the snapshot's spelling is the one to keep, or
+   download the snapshot's file instead, and open a new preview. Two new entries that differ
+   only in such a way are refused, each naming the other ("Another new path of this restore
+   differs only in a way that some file systems ignore"), on any file system, since no folder
+   can be asked about a name before the first is created. Restore one of them in a restore of
+   its own, apply it, and then the other: its preview asks the file system about the first.
+   Without the intl extension this also refuses two new names that differ only in letters
+   outside ASCII, such as `Müller.pdf` and `Möller.pdf`.
 5. The **Restores** tab lists available undo jobs and their expiry times. Choose
    **Preview undo** and review the actions: the undo decides for every entry on its own.
    An entry that is still as the apply left it is reverted: a replaced file gets its
@@ -920,6 +935,17 @@ space the host does not report. Check free disk space, the quota and the directo
 permissions, or restore fewer files; the repository is not damaged and needs no check.
 Where the host does not report the free space at all, the restore goes on with a warning
 and stops only if a write fails. A failed restore removes what it staged.
+
+A restore that stops with "The restore stopped because the file system of the working
+directory takes two paths of the snapshot for one" (`staging_names_equated`) met two entries
+of one snapshot folder that differ only in case, in an accent written as one character or
+as two, or in a character that does not print, on a file system that holds such names to
+be the same, such as a folder with case folding on Linux. The job's log names both paths,
+with every character outside ASCII escaped. Nothing was written over the first of them, and
+the repository is not damaged and needs no check. Restore each path in a restore of its
+own, or set `BACKUPS_FOR_RESTIC_PRIVATE_DIR` to a directory on a file system that keeps
+such names apart. Until 2026-12 such a restore stopped as damage in the repository
+(`repository_damaged`).
 
 ### Local backup working-file failures
 

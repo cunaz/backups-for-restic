@@ -227,6 +227,27 @@ All notable changes are documented here. The format follows
   removed it.
 
 ### Security
+- On a file system that takes several spellings for one name (a folder with case folding on
+  Linux, NTFS, APFS), the review of live file changes asks the file system whether a name is
+  the entry it claims to be: an entry whose name the live folder holds only in another
+  spelling is refused (`equated_destination`) and the preview shows both paths with every
+  character outside ASCII escaped. Two new paths of one restore that differ only in a way
+  that some file systems ignore are refused (`equatable_destinations`), on every file system,
+  each naming the other. A restore whose working directory takes two paths of the snapshot
+  for one stops with `staging_names_equated`, names both paths in the job's log, and writes
+  over neither (issue #90). Before, a preview of `straße.jpg` into a casefolded folder that
+  held `strasse.jpg` planned a replacement, and the apply wrote the snapshot's file over
+  `strasse.jpg`; two new names such as `café.jpg` composed and decomposed were both planned,
+  and the apply stopped under maintenance at the second with `file_changed_after_review`;
+  and such a restore stopped as `repository_damaged`. Where an earlier version applied files
+  to such a file system, look for live files whose name is another spelling of a path that
+  the apply restored, such as `strasse.jpg` where the snapshot held `straße.jpg`: such a file
+  may hold the snapshot's content. Within 24 hours the undo of that apply restores it; later,
+  take it from a backup made before the apply. An apply that stopped with
+  `file_changed_after_review` left the entries that it had changed, which its undo reverts. The
+  cost: on a file system that keeps such names apart, two new names in one folder that only such
+  a difference separates, and without the intl extension also two new names that differ only in
+  letters outside ASCII, such as `Müller.pdf` and `Möller.pdf`, now need a restore of each.
 - The undo of live file changes through WP-CLI is bound to a review that the command printed,
   on a terminal or by its digest: on a terminal, `wp backups-for-restic undo` prints the review
   and asks; without one it undoes only with `--digest` and the digest of a review that an
