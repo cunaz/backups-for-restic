@@ -229,11 +229,11 @@ All notable changes are documented here. The format follows
   pass the checks of their settings, as a value saved on the settings page does: a text of at
   most 2,048 or 255 bytes, valid UTF-8 without a line break or another control character. One
   that fails them still wins over the stored setting, which then stays empty: until the
-  constant is corrected or removed, no job that needs the repository starts (a backup, forget,
-  prune, check, restore to staging or unlock; entering the repository password is refused
-  before anything is stored), a job that reaches the repository stops with "A constant in
-  wp-config.php is not valid.", the recovery kit is not shown and the setup cannot be
-  completed. The preview, the apply and the undo of the live changes of a staged restore need
+  constant is corrected or removed, a job that needs the repository is refused (a backup,
+  forget, prune, check, restore to staging or unlock; entering the repository password is
+  refused before anything is stored), a job that the schedule starts stops at its first step
+  with "A constant in wp-config.php is not valid.", as does a job that reaches the repository,
+  the recovery kit is not shown and the setup cannot be completed. The preview, the apply and the undo of the live changes of a staged restore need
   neither setting and still run. The Environment tab, `wp backups-for-restic doctor` and Site
   Health name the constant and what is wrong with it, never its value. Before, the value was
   used as it was, and one that is neither a text nor a number counted as not defined, so the
