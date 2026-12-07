@@ -45,6 +45,15 @@ final class ReviewBlockerLabelsTest extends TestCase {
 		self::assertSame( [], array_values( array_diff( $codes, self::labelled( '/function databaseFindings\(\) \{\s*return \{(.*?)\n\t\t\};/s' ) ) ) );
 	}
 
+	public function test_the_label_of_a_server_that_cannot_swap_tables_safely_names_what_the_exchange_needs(): void {
+		self::assertSame( 1, preg_match( "/^\t\t\tserver_configuration: __\( '((?:[^'\\\\]|\\\\.)*)'/m", self::source( 'assets/js/admin.js' ), $label ) );
+		// What SwapCatalog::facts() and inspect() ask of the server before they give this code, with
+		// the release that the texts of the oldest supported servers name (ServerFloor).
+		foreach ( [ 'MySQL 8.0.22 or later', 'TiDB', 'lower_case_table_names set to 0', 'server_uuid', 'read_only switched off' ] as $needed ) {
+			self::assertStringContainsString( $needed, $label[1] );
+		}
+	}
+
 	public function test_every_other_blocker_and_finding_of_a_database_review_has_a_label(): void {
 		$codes = [];
 		// Blockers that the reviews of an apply and an undo add themselves.
