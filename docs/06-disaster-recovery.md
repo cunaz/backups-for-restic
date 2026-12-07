@@ -40,6 +40,12 @@ certificate: save it as `ca.pem` and add `--cacert ca.pem` to every restic comma
 kit's recipe does. The kit carries the certificate of the saved server; one that was only
 used for a connection test is not in it until that server is saved.
 
+The kit's import command is for a dump as the plugin writes it since 2026-12-07. In an earlier
+one, a table's name with a line break runs as SQL at the import: before you import such a
+dump, with the kit's command as with any other, run the check of the table names in step 5 of
+Scenario B in the directory of the files, and do what that step says for each file that it
+lists.
+
 After setup, a shell operator can display another copy with
 `wp backups-for-restic recovery-kit`. Use a private terminal. To export a new file,
 choose a previously unused path outside the website, on storage you control:
@@ -478,7 +484,10 @@ Check the table file names against the manifest, then import in name order using
 database connection. Replace `recovery_user` and `recovery_database` with the account
 and new database you created. A table that you reconciled after a duplicate key (step 5 of
 Scenario B) is imported from its export in `reconciled/` instead of its original file; every
-original file must still end with its trailer.
+original file must still end with its trailer. Before you import a dump written before
+2026-12-07, run the check of the table names in step 5 of Scenario B here first, and do what
+that step says for each file that it lists: a table's name with a line break runs as SQL
+otherwise.
 
 ```bash
 set -euo pipefail
@@ -502,12 +511,12 @@ cat -- 000-header.sql "${files[@]}" 900-views.sql |
     mariadb --binary-mode --user=recovery_user --password recovery_database
 ```
 
-Use the `mysql` client for MySQL. The notes in step 5 of Scenario B on large statements
-and duplicate keys apply here as well. Check the imported table counts against the rehearsal
-or dump manifest, and start a private WordPress copy against the recovered database with
-the snapshot's table prefix. Confirm its home URL, administrator login and content
-before switching production. A manual SQL import restores the source accounts and
-options. Use the destination's recovery kit to reconnect backups if its salts differ.
+Use the `mysql` client for MySQL. The notes in step 5 of Scenario B on large statements, on
+duplicate keys and on a dump written before 2026-12-07 apply here as well. Check the imported
+table counts against the rehearsal or dump manifest, and start a private WordPress copy against
+the recovered database with the snapshot's table prefix. Confirm its home URL, administrator
+login and content before switching production. A manual SQL import restores the source accounts
+and options. Use the destination's recovery kit to reconnect backups if its salts differ.
 
 ### When a rehearsal refuses the dump
 
