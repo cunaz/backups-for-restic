@@ -708,11 +708,13 @@ All notable changes are documented here. The format follows
   `backup_folder_memory`. A backup reads a folder's listing in the parent snapshot only where
   three packs of its size still fit beside it, and lets it go once the folder is written; before,
   it kept up to 65 listings at once. A parent listing that does not fit is no listing: the
-  folder's files are read again and the warning names the folder. With a parent snapshot, a
-  folder of 20,000 files is backed up with up to 70 MiB in use (before: 46 MiB, 36 MiB in a
-  compressed repository), one of 30,000 files up to 64 MiB (60 MiB in a compressed repository)
-  and one of 50,000 files up to 36 MiB, where both ended in the fatal error with WordPress
-  alone.
+  folder's files are read again and the warning names the folder. Such a listing, or a damaged
+  one, is read once for its folder: the next slices of the run neither download it again nor
+  warn again, where before a damaged one was downloaded and warned of in each slice of the
+  folder. With a parent snapshot, a folder of 20,000 files is backed up with up to 70 MiB in use
+  (before: 46 MiB, 36 MiB in a compressed repository), one of 30,000 files up to 64 MiB (60 MiB
+  in a compressed repository) and one of 50,000 files up to 36 MiB, where both ended in the fatal
+  error with WordPress alone.
 - The check that an apply reviewed in the background makes before maintenance counts the space
   of each entry once when its job document no longer says how far the check went, or says that
   it is at the first entry. It begins again with the first entry, and before, it added the

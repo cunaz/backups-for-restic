@@ -652,8 +652,10 @@ Steps of a `backup` job (`Jobs\Backup\BackupSteps`):
    job ends with `backup_folder_memory`; both name the folder. The folder's listing in the parent
    snapshot is read only where three packs of the run's size still fit beside its nodes, and let
    go once the folder is written; a listing that is damaged or does not fit is no listing, and the
-   folder's files are read again with a warning that names the folder. The lock is refreshed every
-   five minutes and released at the end.
+   folder's files are read again with one warning, which names the folder where the listing does
+   not fit. The checkpoint then keeps no listing of the parent for the folder, so that the next
+   slices neither download it again nor warn again. The lock is refreshed every five minutes and
+   released at the end.
 4. **Recording**: last result in `backups_for_restic_state` for the dashboard and Site Health.
 5. **Releasing** and **cleaning up** run on every path to the end: an unfinished run releases
    its lock, the scrypt files and the checkpoint are deleted, old jobs are pruned to

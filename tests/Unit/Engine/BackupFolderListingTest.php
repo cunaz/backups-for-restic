@@ -9,6 +9,7 @@ use BackupsForRestic\Crypto\ScryptParameters;
 use BackupsForRestic\Crypto\SystemRandom;
 use BackupsForRestic\Engine\Backup\BackupPlan;
 use BackupsForRestic\Engine\Backup\BackupRun;
+use BackupsForRestic\Engine\BlobStore;
 use BackupsForRestic\Engine\Identity;
 use BackupsForRestic\Engine\MemoryBudget;
 use BackupsForRestic\Engine\Repository;
@@ -19,6 +20,7 @@ use BackupsForRestic\Format\BlobType;
 use BackupsForRestic\Format\Id;
 use BackupsForRestic\Format\Pack\PackReader;
 use BackupsForRestic\Format\Snapshot;
+use BackupsForRestic\Format\Tree\Node;
 use BackupsForRestic\Jobs\JobError;
 use BackupsForRestic\Support\Decoded;
 use BackupsForRestic\Support\GoQuote;
@@ -350,5 +352,88 @@ final class BackupFolderListingTest extends TestCase {
 		self::finish( $third );
 		self::assertSame( [], $third->warnings() );
 		self::assertSame( [], ( new \ReflectionProperty( BackupRun::class, 'parent_trees' ) )->getValue( $third ), 'Each folder let its parent listing go.' );
+	}
+
+	/**
+	 * A copy of a snapshot in which the site's folder has the given listing: the listings from the
+	 * root down to the folder that holds the site are written again, each with the new listing of
+	 * the folder below it.
+	 *
+	 * @param Id     $snapshot The snapshot.
+	 * @param string $listing  Text of the site's listing.
+	 * @return Id The copy.
+	 */
+	private function with_listing_of_the_site( Id $snapshot, string $listing ): Id {
+		$index = $this->repository->load_index();
+		$tree  = Snapshot::from_json( $this->repository->load_unpacked( ObjectType::Snapshots, $snapshot ) )->tree;
+		$above = [];
+		foreach ( explode( '/', ltrim( $this->site, '/' ) ) as $name ) {
+			$above[] = $tree;
+			$nodes   = array_values( array_filter( $this->repository->load_tree( $index, $tree ), static fn ( Node $node ): bool => $name === $node->name ) );
+			self::assertCount( 1, $nodes );
+			self::assertNotNull( $nodes[0]->subtree );
+			$tree = $nodes[0]->subtree;
+		}
+		$store = new BlobStore( $this->repository, $index );
+		$new   = $store->save( BlobType::Tree, $listing );
+		foreach ( array_reverse( $above ) as $parent ) {
+			$text = str_replace( '"' . $tree->hex() . '"', '"' . $new->hex() . '"', $this->repository->load_blob( $index, BlobType::Tree, $parent ) );
+			$tree = $parent;
+			$new  = $store->save( BlobType::Tree, $text );
+		}
+		$store->flush();
+		$store->write_index();
+		return $this->repository->save_unpacked( ObjectType::Snapshots, ( new Snapshot( '2026-01-02T00:00:00Z', $new, [ $this->site ] ) )->to_json() );
+	}
+
+	/**
+	 * Listings of the parent that a backup cannot use: one whose node would take about 90 MB once
+	 * decoded, more than a slice has beside the packs, and one that is damaged.
+	 *
+	 * @return iterable<string, array{string}>
+	 */
+	public static function unusable_listings(): iterable {
+		yield 'a listing that does not fit into the memory left' => [ 'memory' ];
+		yield 'a damaged listing' => [ 'damage' ];
+	}
+
+	/**
+	 * A listing of the parent that cannot be used is read once for its folder, with one warning:
+	 * the folder's frame has none from then on, in the checkpoint as well, so that the next slice,
+	 * which a site runs in a request of its own, neither downloads it nor warns again. The site's
+	 * folder holds empty and wide; the listing is read for empty, its first entry, and the next
+	 * slice begins between the two.
+	 */
+	#[DataProvider( 'unusable_listings' )]
+	public function test_a_parent_listing_that_cannot_be_used_is_not_read_again_in_the_next_slices( string $kind ): void {
+		$first  = self::finish( $this->start( null, $this->directory . '/first' ) );
+		$wide   = '{"nodes":[{"name":"empty","type":"dir","x":[' . str_repeat( '0,', 999999 ) . '0]}]}';
+		$parent = $this->with_listing_of_the_site( $first, 'memory' === $kind ? $wide : '{"nodes":{"a":1}}' );
+		if ( 'memory' === $kind ) {
+			// Room for the index and the packs in each slice, not for the node of about 90 MB.
+			$this->repository->limit_memory( ( new GiveBacks() )->budget( GiveBacks::reserved() + MemoryBudget::MARGIN + 40 * 1048576 ) );
+		}
+		$warning = 'memory' === $kind
+			? 'The listing of a folder in the parent snapshot does not fit into the memory that PHP has left; its files are read again: ' . $this->site
+			: 'The parent snapshot is incomplete; files are read again.';
+
+		$run = $this->start( $parent );
+		$this->before_entry( $run, $this->site, 0 );
+		self::assertFalse( $run->advance( 0 ) );
+		self::assertSame( [ $warning ], $run->warnings() );
+		$stack = $this->state()['stack'];
+		self::assertIsArray( $stack );
+		$site = array_values( array_filter( $stack, fn ( mixed $frame ): bool => is_array( $frame ) && $this->site === ( $frame['path'] ?? null ) ) );
+		self::assertCount( 1, $site );
+		self::assertIsArray( $site[0] );
+		self::assertArrayHasKey( 'parent_tree', $site[0] );
+		self::assertNull( $site[0]['parent_tree'], 'The checkpoint keeps no listing of the parent for the folder.' );
+
+		$next = $this->resume();
+		$id   = self::finish( $next );
+		self::assertSame( [ $warning ], $next->warnings(), 'One warning for the folder, not one in each slice.' );
+		$summary = Snapshot::from_json( $this->repository->load_unpacked( ObjectType::Snapshots, $id ) )->summary;
+		self::assertNotNull( $summary );
+		self::assertSame( [ 3, 0 ], [ $summary->files_new, $summary->files_unmodified ], 'The files of wide are read again.' );
 	}
 }

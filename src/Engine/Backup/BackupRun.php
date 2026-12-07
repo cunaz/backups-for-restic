@@ -1016,10 +1016,13 @@ final class BackupRun {
 	/**
 	 * Finds an entry of the parent snapshot for the directory at a depth. A listing of the parent
 	 * that is damaged, or that does not fit into the memory PHP has left (tree_memory), is no
-	 * listing: the run warns, naming the folder for the latter, and reads its files again. A
-	 * listing is held while the folder's files are read and their packs uploaded, so its nodes
-	 * must leave room for that (MemoryBudget::PACK_COPIES packs, as pack_size() counts them), and
-	 * it is searched in its order, without a second table of its nodes.
+	 * listing: the run warns, naming the folder for the latter, and reads its files again. From
+	 * then on the folder's frame has no listing of the parent, in the checkpoint as well, so that
+	 * the next slices neither download it nor warn again: each slice has the same room, the limit
+	 * less WordPress and the index. A listing is held while the folder's files are read and their
+	 * packs uploaded, so its nodes must leave room for that (MemoryBudget::PACK_COPIES packs, as
+	 * pack_size() counts them), and it is searched in its order, without a second table of its
+	 * nodes.
 	 *
 	 * @param int    $depth Frame depth.
 	 * @param string $name  Entry name.
@@ -1032,7 +1035,7 @@ final class BackupRun {
 			return null;
 		}
 		if ( ! isset( $this->parent_trees[ $tree ] ) ) {
-			$nodes = [];
+			$nodes = null;
 			$index = $this->index();
 			try {
 				$nodes = $this->repository->load_tree( $index, Id::from_hex( $tree ), MemoryBudget::PACK_COPIES * $this->store()->pack_size() );
@@ -1045,6 +1048,12 @@ final class BackupRun {
 				$this->warn( 'The listing of a folder in the parent snapshot does not fit into the memory that PHP has left; its files are read again: ' . ( '' === $folder ? '/' : $folder ) );
 			} catch ( FormatException ) {
 				$this->warn( 'The parent snapshot is incomplete; files are read again.' );
+			}
+			if ( null === $nodes ) {
+				$stack                          = $this->frames();
+				$stack[ $depth ]['parent_tree'] = null;
+				$this->state['stack']           = $stack;
+				return null;
 			}
 			if ( count( $this->parent_trees ) > 64 ) {
 				$this->parent_trees = [];
