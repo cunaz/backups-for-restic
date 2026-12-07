@@ -56,6 +56,14 @@
  * wp-content/bfr-hold.log, each with the time and the process's ID. A test holds the process there
  * so that it can stop it within the quiet interval without a race.
  *
+ * While wp-content/bfr-drop-witness-session exists, a request that WordPress boots while the site
+ * is in maintenance runs on a connection of its own, which the server drops right before the
+ * plugin's first statement that takes a restore's named lock: in a request that the maintenance
+ * of a database exchange admitted, that is the first statement of the read that tells whether
+ * the exchange ran, so that the read fails as a lost connection does (MySQL's 2006). Once, in
+ * the request that removes the flag; the drop is written to wp-content/bfr-witness.log, with the
+ * time and the process's ID.
+ *
  * @package BackupsForRestic
  */
 
@@ -253,6 +261,64 @@ if ( is_file( WP_CONTENT_DIR . '/bfr-hold-after-quiet-listing' ) && 'cli' === PH
 		$bfr_wpdb->set_sql_mode();
 		// WordPress's first connection of the process would count as another session of the site's
 		// account, which the wait of the exchange waits for.
+		$bfr_previous->close();
+	}
+}
+
+if ( is_file( WP_CONTENT_DIR . '/bfr-drop-witness-session' ) && is_file( ABSPATH . '.maintenance' ) && isset( $GLOBALS['wpdb'] ) && $GLOBALS['wpdb']->dbh instanceof mysqli ) {
+	$bfr_wpdb                                        = $GLOBALS['wpdb'];
+	$bfr_previous                                    = $bfr_wpdb->dbh;
+	$bfr_parsed                                      = $bfr_wpdb->parse_db_host( DB_HOST );
+	[ $bfr_host, $bfr_port, $bfr_socket, $bfr_ipv6 ] = false === $bfr_parsed ? [ DB_HOST, null, null, false ] : $bfr_parsed;
+	// The connection of a request that WordPress booted in maintenance, which the server drops right
+	// before the plugin's first statement that takes a restore's named lock.
+	// phpcs:disable WordPress.DB.RestrictedClasses.mysql__mysqli -- Development tooling of the test site: WordPress's own connection, of a class that the server drops once.
+	$bfr_handle         = new class() extends mysqli {
+		// phpcs:enable
+
+		/**
+		 * Where to connect for the session that ends this one: host, port and socket.
+		 *
+		 * @var array{0:string,1:int|null,2:string|null}
+		 */
+		public array $server = [ '', null, null ];
+
+		/**
+		 * Runs a statement; the first of the plugin's that takes a restore's named lock, in a request
+		 * that the maintenance admitted, while the flag exists, finds this session ended by the
+		 * server, as another session of the site's account ends it.
+		 *
+		 * @param string $query       Statement.
+		 * @param int    $result_mode Result mode.
+		 * @return mysqli_result|bool The statement's result.
+		 */
+		public function query( string $query, int $result_mode = MYSQLI_STORE_RESULT ): mysqli_result|bool {
+			// The lock's name is a literal in hex (BackupsForRestic\Database\Restore\Session::literal()).
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink, WordPress.PHP.NoSilencedErrors.Discouraged -- Development tooling of the test site; the loser of the race gets no warning.
+			if ( str_starts_with( $query, 'SELECT GET_LOCK(0x' . bin2hex( 'bfr-restore-' ) ) && class_exists( BackupsForRestic\WordPress\FileMaintenanceGate::class ) && null !== BackupsForRestic\WordPress\FileMaintenanceGate::admitted_for() && @unlink( WP_CONTENT_DIR . '/bfr-drop-witness-session' ) ) {
+				$session = (int) $this->thread_id;
+				// phpcs:ignore WordPress.DB.RestrictedClasses.mysql__mysqli -- Development tooling of the test site.
+				$other = new mysqli( $this->server[0], DB_USER, DB_PASSWORD, DB_NAME, $this->server[1], $this->server[2] );
+				$other->query( 'KILL CONNECTION ' . $session );
+				// The statement goes only once the server let the session go.
+				$until = microtime( true ) + 5;
+				do {
+					$left = $other->query( 'SELECT COUNT(*) AS n FROM information_schema.PROCESSLIST WHERE ID=' . $session );
+					$gone = $left instanceof mysqli_result && '0' === (string) ( $left->fetch_assoc()['n'] ?? '' );
+					usleep( 10000 );
+				} while ( ! $gone && microtime( true ) < $until );
+				$other->close();
+				// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents -- Development tooling of the test site.
+				file_put_contents( WP_CONTENT_DIR . '/bfr-witness.log', sprintf( "%.6F dropped %d\n", microtime( true ), getmypid() ), FILE_APPEND | LOCK_EX );
+			}
+			return parent::query( $query, $result_mode );
+		}
+	};
+	$bfr_handle->server = [ $bfr_ipv6 ? '[' . $bfr_host . ']' : $bfr_host, null === $bfr_port ? null : (int) $bfr_port, $bfr_socket ];
+	if ( $bfr_handle->real_connect( $bfr_handle->server[0], DB_USER, DB_PASSWORD, DB_NAME, $bfr_handle->server[1], $bfr_handle->server[2], defined( 'MYSQL_CLIENT_FLAGS' ) ? MYSQL_CLIENT_FLAGS : 0 ) ) {
+		$bfr_wpdb->dbh = $bfr_handle;
+		$bfr_wpdb->set_charset( $bfr_handle );
+		$bfr_wpdb->set_sql_mode();
 		$bfr_previous->close();
 	}
 }

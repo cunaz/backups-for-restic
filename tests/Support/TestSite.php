@@ -486,6 +486,38 @@ final class TestSite {
 		self::flag( 'bfr-die-after-sending', $active );
 	}
 
+	/**
+	 * Lets the test site drop the session of the next request that the maintenance of a database
+	 * exchange admitted, right before the plugin's first statement that takes a restore's named
+	 * lock, the first of the read that tells whether the exchange ran, once
+	 * (bin/test-site-hostile-filters.php). Or stops doing so. Switching it on starts an empty
+	 * record of the drops (witness_drops()).
+	 */
+	public static function drop_witness_session( bool $active ): void {
+		$log = self::root() . '/wp-content/bfr-witness.log';
+		if ( $active && is_file( $log ) ) {
+			unlink( $log );
+		}
+		self::flag( 'bfr-drop-witness-session', $active );
+	}
+
+	/**
+	 * Whether the flag of drop_witness_session() is still there, as before the request that it
+	 * waits for came.
+	 */
+	public static function witness_session_awaited(): bool {
+		clearstatcache( true );
+		return is_file( self::root() . '/wp-content/bfr-drop-witness-session' );
+	}
+
+	/**
+	 * How often the test site dropped a session for drop_witness_session() since it was switched on.
+	 */
+	public static function witness_drops(): int {
+		$lines = @file( self::root() . '/wp-content/bfr-witness.log', FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES );
+		return false === $lines ? 0 : count( $lines );
+	}
+
 	/** Creates or removes a flag file of the test site's must-use plugin. */
 	private static function flag( string $name, bool $active ): void {
 		$flag = self::root() . '/wp-content/' . $name;

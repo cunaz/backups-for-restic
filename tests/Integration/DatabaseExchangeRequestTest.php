@@ -1678,6 +1678,148 @@ final class DatabaseExchangeRequestTest extends TestCase {
 		}
 	}
 
+	/**
+	 * Waits until the request that the maintenance admitted lost its session at the read of whether
+	 * the exchange ran, and its tick ended: the given failure of the job's exchange is counted.
+	 *
+	 * @return array<mixed> The job document then.
+	 */
+	private static function failed_before_attempt( string $apply, int $failures ): array {
+		$deadline = time() + 60;
+		do {
+			$document = TestSite::job_document( $apply );
+			if ( ( $document['data']['database_exchange_failures'] ?? null ) === $failures && '' === ( $document['lease_owner'] ?? '' ) ) {
+				break;
+			}
+			usleep( 200000 );
+		} while ( time() < $deadline );
+		self::assertSame( 1, TestSite::witness_drops(), 'The request that the maintenance admitted lost its session at the witness read.' );
+		self::assertSame( $failures, $document['data']['database_exchange_failures'] ?? null, self::messages( $apply ) );
+		return $document;
+	}
+
+	/**
+	 * What a failure of the request that the maintenance admitted, before its attempt began, leaves:
+	 * the site out of maintenance at once, the attempt counted, and the runner's back-off.
+	 *
+	 * @param array<mixed> $document The job document after the failure.
+	 */
+	private static function left_at_failure( string $apply, array $document, int $failures ): void {
+		self::assertFileDoesNotExist( TestSite::root() . '/.maintenance', 'The site left maintenance at the failure.' );
+		self::assertSame( 'running', $document['state'] ?? null );
+		self::assertSame( 'swapping_database', $document['step'] ?? null );
+		self::assertArrayNotHasKey( 'database_maintenance', $document['data'] ?? [] );
+		self::assertArrayNotHasKey( 'database_swapping_at', $document['data'] ?? [] );
+		self::assertSame( $failures, $document['consecutive_failures'] ?? null );
+		$wait = (int) ( $document['not_before'] ?? 0 ) - time();
+		self::assertGreaterThan( 0, $wait );
+		self::assertLessThanOrEqual( 30 * 2 ** ( $failures - 1 ), $wait );
+		self::assertSame( $failures, substr_count( self::messages( $apply ), '"code":"database_restore_busy"' ) );
+		self::assertStringNotContainsString( 'database_exchange_unadmitted', self::messages( $apply ) );
+	}
+
+	/** Waits until the job's back-off is over. */
+	private static function backed_off( string $apply ): void {
+		$deadline = time() + 120;
+		while ( (int) ( TestSite::job_document( $apply )['not_before'] ?? 0 ) >= time() && time() < $deadline ) {
+			sleep( 1 );
+		}
+	}
+
+	/**
+	 * With chaining off, at a terminal: the run that WordPress started in the maintenance loses its
+	 * session at the read of whether the exchange ran, before its attempt began, twice in a row. Each
+	 * time the site leaves maintenance at once, the attempt is counted, and the run that follows the
+	 * back-off enters again; the back-off of the second failure, a minute, outlasts the window, and
+	 * the job still exchanges. A run during the back-off finds the site up, and the runner tells it
+	 * to wait. Before, the entry stood through the back-off, and the run after the second ended the
+	 * job as if no request had come (database_exchange_unadmitted).
+	 *
+	 * @param array{snapshot:string,restore:string} $setup Backup and rehearsal.
+	 */
+	#[Depends( 'test_a_backup_and_its_rehearsal_without_the_plugin_of_the_earlier_site' )]
+	public function test_a_run_in_the_maintenance_that_loses_its_session_before_its_attempt_ends_the_maintenance_and_the_job_tries_again( array $setup ): void {
+		$apply  = null;
+		$marker = TestSite::root() . '/.maintenance';
+		try {
+			self::entered_by_terminal( $setup['restore'], $apply );
+			for ( $failure = 1; $failure <= 2; ++$failure ) {
+				TestSite::drop_witness_session( true );
+				[ $exit, $printed ] = TestSite::wp( [ 'backups-for-restic', 'tick' ] );
+				self::assertSame( 0, $exit, $printed );
+				self::left_at_failure( $apply, self::failed_before_attempt( $apply, $failure ), $failure );
+				// A run in the back-off: the site is up, nothing admits the run, and the runner says wait.
+				[ $exit, $printed ] = TestSite::wp( [ 'backups-for-restic', 'tick' ] );
+				self::assertSame( 0, $exit, $printed );
+				self::assertStringStartsWith( 'waiting ' . $apply, trim( $printed ) );
+				self::assertFileDoesNotExist( $marker );
+				// The command at a terminal waits out the back-off and enters again.
+				[ $exit, $printed ] = TestSite::wp_terminal( [ 'backups-for-restic', 'tick', '--until-idle' ], '' );
+				self::assertSame( 0, $exit, $printed );
+				self::assertStringContainsString( 'Run "wp backups-for-restic tick" now', $printed );
+				self::assertFileExists( $marker );
+			}
+			[ $exit, $printed ] = TestSite::wp( [ 'backups-for-restic', 'tick', '--until-idle' ] );
+			self::assertSame( 0, $exit, $printed );
+			self::assertSame( 'succeeded', TestSite::job_document( $apply )['state'] ?? null, $printed . self::messages( $apply ) );
+			self::assertFileDoesNotExist( $marker );
+			self::assertSame( 3, substr_count( self::messages( $apply ), 'The site is in maintenance; the database exchange waits for a request that WordPress starts in it, which loads only this plugin.' ) );
+		} finally {
+			TestSite::drop_witness_session( false );
+			self::recover( $apply );
+			self::settings( self::$chaining );
+		}
+	}
+
+	/**
+	 * With chaining on: the request that the entry sends to the site itself, which the maintenance
+	 * admits, loses its session at the read of whether the exchange ran, twice in a row. Each time
+	 * the site leaves maintenance at once and the attempt is counted; the run after the back-off
+	 * enters again under loopback, and the request that it sends exchanges. Before, the entry stood
+	 * through the back-off, with the site in maintenance for a minute for a request that had come.
+	 *
+	 * @param array{snapshot:string,restore:string} $setup Backup and rehearsal.
+	 */
+	#[Depends( 'test_a_backup_and_its_rehearsal_without_the_plugin_of_the_earlier_site' )]
+	public function test_the_sites_request_in_the_maintenance_that_loses_its_session_before_its_attempt_ends_the_maintenance_and_the_job_tries_again( array $setup ): void {
+		self::settings( 'auto' );
+		self::heartbeat_away();
+		$apply  = null;
+		$marker = TestSite::root() . '/.maintenance';
+		try {
+			self::confirmed_with_the_runner_held( $setup['restore'], $apply );
+			// The import in ticks of the command, without a chain, up to the exchange, where it waits.
+			self::settings( 'off' );
+			[ $exit, $printed ] = TestSite::wp( [ 'backups-for-restic', 'tick', '--until-idle' ] );
+			self::assertSame( 0, $exit, $printed );
+			self::assertArrayHasKey( 'database_waiting_since', TestSite::job_document( $apply )['data'] ?? [], $printed );
+			self::settings( 'auto' );
+			for ( $failure = 1; $failure <= 2; ++$failure ) {
+				TestSite::drop_witness_session( true );
+				// The command without a terminal enters under loopback and sends the request.
+				[ $exit, $printed ] = TestSite::wp( [ 'backups-for-restic', 'tick' ] );
+				self::assertSame( 0, $exit, $printed );
+				self::left_at_failure( $apply, self::failed_before_attempt( $apply, $failure ), $failure );
+				self::assertFalse( TestSite::witness_session_awaited() );
+				self::backed_off( $apply );
+			}
+			[ $exit, $printed ] = TestSite::wp( [ 'backups-for-restic', 'tick' ] );
+			self::assertSame( 0, $exit, $printed );
+			$deadline = time() + 90;
+			while ( in_array( TestSite::job_document( $apply )['state'] ?? 'running', [ 'queued', 'running' ], true ) && time() < $deadline ) {
+				sleep( 1 );
+			}
+			$log = self::messages( $apply );
+			self::assertSame( 'succeeded', TestSite::job_document( $apply )['state'] ?? null, $log );
+			self::assertFileDoesNotExist( $marker );
+			self::assertSame( 3, substr_count( $log, '"driver":"loopback","chained":true' ), $log );
+		} finally {
+			TestSite::drop_witness_session( false );
+			self::recover( $apply );
+			self::settings( self::$chaining );
+		}
+	}
+
 	/** WordPress's lock as WordPress's spawn takes it once the lock is older than a minute and an event is due. */
 	private static function lock_moved_on(): void {
 		TestSite::php( 'set_transient( "doing_cron", sprintf( "%.22F", microtime( true ) ) );' );
