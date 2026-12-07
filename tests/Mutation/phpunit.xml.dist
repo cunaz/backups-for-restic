@@ -53,9 +53,15 @@
             <file>../Unit/Jobs/PlanBuildTest.php</file>
             <directory>../Unit/Jobs/Apply</directory>
         </testsuite>
+        <!-- infection-zip.json5.dist: the ZIP writer of downloads and Storage\Files, which
+             composer mutation:zip selects from src/Storage. -->
         <testsuite name="zip">
             <file>../Unit/Storage/FilesStaleParentPathTest.php</file>
             <directory>../Unit/Storage/Zip</directory>
+            <file>../Unit/Storage/FilesTest.php</file>
+            <file>../Unit/Storage/FilesRemovalTest.php</file>
+            <file>../Unit/Storage/FilesWriteTest.php</file>
+            <file>../Unit/Storage/FilesMarkerTest.php</file>
         </testsuite>
     </testsuites>
     <groups>

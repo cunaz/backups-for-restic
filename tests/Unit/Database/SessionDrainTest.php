@@ -167,6 +167,115 @@ final class SessionDrainTest extends TestCase {
 		self::assertSame( 1001.0, $this->now );
 	}
 
+	public function test_a_wait_that_begins_long_after_the_grace_has_its_whole_bound_from_then(): void {
+		// A request that WordPress started in maintenance 70 seconds after the entry, with the
+		// production bounds; the session from before maintenance ends after 30 seconds. Before,
+		// the bound ran from the end of the grace, and the wait was over at its first look.
+		$server = $this->server( [ ...array_fill( 0, 150, [ '10' ] ), [] ] );
+		self::assertNull( $this->wait( $this->drain( 2.0, 60.0, 5.0, 0.2, 1.0 ), $server, 930.0, 1100.0 ) );
+		self::assertSame( 1000.0, $server->listed[0], 'The grace from the entry is over; the first look comes at once.' );
+		self::assertEqualsWithDelta( 1031.0, $this->now, 0.001 );
+		$this->now   = 2000.0;
+		$this->slept = [];
+		$stays       = $this->server( [ [ '10' ] ] );
+		self::assertSame( 'database_exchange_sessions', $this->wait( $this->drain( 2.0, 60.0, 5.0, 0.2, 1.0 ), $stays, 1930.0, 2100.0 ) );
+		self::assertEqualsWithDelta( 2060.0, $this->now, 0.001, 'A session that stays is waited for during the bound from the beginning of the wait.' );
+	}
+
+	public function test_the_keeper_of_the_maintenance_is_called_about_once_a_second_while_the_wait_lasts(): void {
+		$kept   = [];
+		$server = $this->server( [ ...array_fill( 0, 14, [ '10' ] ), [] ] );
+		self::assertNull(
+			$this->drain( 0.0, 60.0, 5.0, 0.25, 1.0 )->wait(
+				$server,
+				'site',
+				1000.0,
+				1100.0,
+				function () use ( &$kept ): bool {
+					$kept[] = $this->now;
+					return true;
+				}
+			)
+		);
+		// The session ends at 1003.5, the quiet second ends the wait at 1004.5, once the keeper
+		// found the marker holding then as well.
+		self::assertSame( [ 1001.0, 1002.0, 1003.0, 1004.0, 1004.5 ], $kept );
+		$this->now = 2000.0;
+		$kept      = [];
+		self::assertNull(
+			$this->drain( 0.0, 60.0, 5.0, 0.25, 0.5 )->wait(
+				$this->server( [ [] ] ),
+				'site',
+				2000.0,
+				2100.0,
+				function () use ( &$kept ): bool {
+					$kept[] = $this->now;
+					return true;
+				}
+			)
+		);
+		self::assertSame( [ 2000.5 ], $kept, 'A wait shorter than a second asks the keeper once, before its quiet interval counts.' );
+	}
+
+	public function test_a_quiet_interval_counts_only_where_the_keeper_finds_the_maintenance_still_holding(): void {
+		// The exchange's process is held up inside the quiet interval for 70 seconds: its clock
+		// jumps at the second pause, and the marker's last renewal is as old. Before, the wait
+		// accepted the quiet interval at once and the exchange ran after the lapse.
+		$renewed = 1000.0;
+		$asked   = [];
+		$jumped  = false;
+		$drain   = new SessionDrain(
+			0.0,
+			60.0,
+			5.0,
+			0.25,
+			1.0,
+			fn (): float => $this->now,
+			function ( float $seconds ) use ( &$jumped ): void {
+				$this->now += $seconds + ( $jumped ? 0.0 : 70.0 );
+				$jumped     = true;
+			}
+		);
+		$keeper  = function () use ( &$renewed, &$asked ): bool {
+			$asked[] = $this->now;
+			if ( $this->now - $renewed >= 60.0 ) {
+				return false;
+			}
+			$renewed = $this->now;
+			return true;
+		};
+		try {
+			$drain->wait( $this->server( [ [] ] ), 'site', 1000.0, 1100.0, $keeper );
+			self::fail( 'A quiet interval counted after the maintenance had ended.' );
+		} catch ( DatabaseFailed $refused ) {
+			self::assertSame( 'database_exchange_lapsed', $refused->context()['code'] ?? null );
+		}
+		self::assertSame( [ 1070.25 ], $asked );
+		self::assertSame( 1000.0, $renewed, 'A marker that no longer held the site was not renewed.' );
+	}
+
+	public function test_a_keeper_that_finds_the_maintenance_ended_ends_the_wait_there(): void {
+		$asked  = [];
+		$server = $this->server( [ [ '10' ] ] );
+		try {
+			$this->drain( 0.0, 60.0, 5.0, 0.25, 1.0 )->wait(
+				$server,
+				'site',
+				1000.0,
+				1100.0,
+				function () use ( &$asked ): bool {
+					$asked[] = $this->now;
+					return count( $asked ) < 3;
+				}
+			);
+			self::fail( 'The wait went on after the maintenance had ended.' );
+		} catch ( DatabaseFailed $refused ) {
+			self::assertSame( 'database_exchange_lapsed', $refused->context()['code'] ?? null );
+		}
+		self::assertSame( [ 1001.0, 1002.0, 1003.0 ], $asked );
+		self::assertSame( 1003.0, end( $server->listed ), 'No session was listed after the end of the maintenance.' );
+	}
+
 	public function test_the_last_pause_ends_at_the_bound(): void {
 		$server = $this->server( [ [ '10' ] ] );
 		self::assertSame( 'database_exchange_sessions', $this->wait( $this->drain( 0.0, 0.75, 0.0, 0.5, 0.0 ), $server, 1000.0, 2000.0 ) );
@@ -225,11 +334,6 @@ final class SessionDrainTest extends TestCase {
 		self::assertLessThan( 1003.3, $this->now );
 		self::assertSame( [ 2.0 ], array_values( array_unique( array_slice( $this->slept, 0, 1 ) ) ) );
 		self::assertSame( [ 0.2 ], array_values( array_unique( array_slice( $this->slept, 1 ) ) ), 'The drain polls five times a second.' );
-	}
-
-	public function test_the_budget_covers_the_grace_period_and_the_minimum_wait(): void {
-		self::assertSame( 7.0, ( new SessionDrain() )->budget() );
-		self::assertSame( 0.75, ( new SessionDrain( 0.25, 9.0, 0.5 ) )->budget() );
 	}
 
 	public function test_completeness_tolerates_two_spoiled_readings_but_not_three(): void {

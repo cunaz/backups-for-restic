@@ -81,9 +81,13 @@ final class DatabaseChangesTest extends TestCase {
 		};
 	}
 
-	/** The service on one connection. */
-	private function changes( Connection $server ): DatabaseChanges {
-		return $this->changes_through( static fn (): Connection => $server );
+	/**
+	 * The service on one connection.
+	 *
+	 * @param \Closure(string):bool|null $admitted Whether the maintenance of a job admitted this request; by default it did.
+	 */
+	private function changes( Connection $server, ?\Closure $admitted = null ): DatabaseChanges {
+		return $this->changes_through( static fn (): Connection => $server, $admitted );
 	}
 
 	/**
@@ -120,23 +124,82 @@ final class DatabaseChangesTest extends TestCase {
 		return $job;
 	}
 
-	/** A MySQL server that answers who it is and refuses every other statement, as one without the DROP privilege. */
-	private function refusing(): Connection {
-		$identity = $this->server();
-		return new class( $identity ) implements Connection {
-			public function __construct( private Connection $identity ) {}
-
-			public function rows( string $sql ): array {
-				if ( str_starts_with( $sql, 'SELECT DATABASE() AS db' ) || "SHOW VARIABLES LIKE 'server_uuid'" === $sql ) {
-					return $this->identity->rows( $sql );
-				}
-				throw new DatabaseFailed( 'Access denied.', [ 'code' => 1142 ] );
-			}
-
-			public function execute( string $sql ): int {
-				throw new DatabaseFailed( 'Access denied.', [ 'code' => 1142 ] );
-			}
+	public function test_only_a_database_job_whose_exchange_waits_in_its_maintenance_waits_for_a_request_that_it_admitted(): void {
+		$admitted = new \ArrayObject( [ 'job' => null ] );
+		$changes  = $this->changes( $this->server(), static fn ( string $job ): bool => $admitted['job'] === $job );
+		$job      = static function ( JobType $type, JobState $state = JobState::Running, string $step = 'swapping_database', bool $maintenance = true ): Job {
+			$job        = new Job( '20260101T000000Z-' . substr( hash( 'sha256', $type->value . $state->value . $step . ( $maintenance ? '1' : '0' ) ), 0, 6 ), $type, 'manual', 1 );
+			$job->state = $state;
+			$job->step  = $step;
+			$job->data  = $maintenance ? [ 'database_maintenance' => 1767225600.5 ] : [];
+			return $job;
 		};
+		self::assertTrue( $changes->awaits_admission( $job( JobType::DatabaseApply ) ) );
+		self::assertTrue( $changes->awaits_admission( $job( JobType::DatabaseUndo ) ) );
+		self::assertFalse( $changes->awaits_admission( $job( JobType::Apply ) ), 'A file apply has its own maintenance.' );
+		self::assertFalse( $changes->awaits_admission( $job( JobType::DatabaseApply, JobState::Failed ) ) );
+		self::assertFalse( $changes->awaits_admission( $job( JobType::DatabaseApply, JobState::Running, 'preparing_database' ) ) );
+		self::assertFalse( $changes->awaits_admission( $job( JobType::DatabaseApply, JobState::Running, 'swapping_database', false ) ), 'The exchange has not put the site into maintenance yet.' );
+		$waiting         = $job( JobType::DatabaseApply );
+		$admitted['job'] = $waiting->id;
+		self::assertFalse( $changes->awaits_admission( $waiting ), 'This request runs the exchange.' );
+		self::assertTrue( $changes->awaits_admission( $job( JobType::DatabaseUndo ) ), 'The maintenance of another job admitted this request.' );
+	}
+
+	public function test_only_a_database_job_at_its_exchange_says_whether_it_waits_or_holds_the_site(): void {
+		$job         = static function ( JobType $type, array $data, JobState $state = JobState::Running, string $step = 'swapping_database' ): Job {
+			$job        = new Job( '20260101T000000Z-' . substr( hash( 'sha256', $type->value . $state->value . $step . json_encode( $data ) ), 0, 6 ), $type, 'manual', 1 );
+			$job->state = $state;
+			$job->step  = $step;
+			$job->data  = $data;
+			return $job;
+		};
+		$waiting     = [ 'database_waiting_since' => 1767225600 ];
+		$maintenance = [ 'database_maintenance' => 1767225600.5 ];
+		self::assertSame( 'waiting', DatabaseChanges::exchange( $job( JobType::DatabaseApply, $waiting ) ) );
+		self::assertSame( 'maintenance', DatabaseChanges::exchange( $job( JobType::DatabaseUndo, $maintenance ) ) );
+		self::assertSame( 'maintenance', DatabaseChanges::exchange( $job( JobType::DatabaseApply, $waiting + $maintenance ) ), 'Maintenance comes first.' );
+		self::assertNull( DatabaseChanges::exchange( $job( JobType::DatabaseApply, [] ) ) );
+		self::assertNull( DatabaseChanges::exchange( $job( JobType::Apply, $maintenance ) ), 'A file apply has its own maintenance.' );
+		self::assertNull( DatabaseChanges::exchange( $job( JobType::DatabaseApply, $maintenance, JobState::Failed ) ) );
+		self::assertNull( DatabaseChanges::exchange( $job( JobType::DatabaseUndo, $waiting, JobState::Running, 'recording' ) ) );
+	}
+
+	public function test_a_request_that_the_site_sent_to_itself_counts_for_a_job_from_its_confirmation_on(): void {
+		$job = new Job( '20260101T000000Z-abcdef', JobType::DatabaseApply, 'manual', 1767225600 );
+		// A job that an earlier version confirmed: from the second after its creation.
+		self::assertSame( 1767225601.0, DatabaseChanges::since( $job ) );
+		$job->data['database_since'] = 1767225600.731248;
+		self::assertSame( 1767225600.731248, DatabaseChanges::since( $job ) );
+		$job->data['database_since'] = 1767225600;
+		self::assertSame( 1767225600.0, DatabaseChanges::since( $job ) );
+		$job->data['database_since'] = '1767225600.5';
+		self::assertSame( 1767225601.0, DatabaseChanges::since( $job ), 'A value that is no number counts as none.' );
+	}
+
+	public function test_a_database_job_whose_admitted_request_began_the_attempt_of_its_maintenance_is_exchanging(): void {
+		$job         = static function ( JobType $type, array $data, JobState $state = JobState::Running, string $step = 'swapping_database' ): Job {
+			$job        = new Job( '20260101T000000Z-' . substr( hash( 'sha256', $type->value . $state->value . $step . json_encode( $data ) ), 0, 6 ), $type, 'manual', 1 );
+			$job->state = $state;
+			$job->step  = $step;
+			$job->data  = $data;
+			return $job;
+		};
+		$maintenance = [ 'database_maintenance' => 1767225600.5 ];
+		$begun       = $maintenance + [ 'database_admitted' => 1767225600.5 ];
+		self::assertSame( 'exchanging', DatabaseChanges::exchange( $job( JobType::DatabaseApply, $begun ) ) );
+		self::assertSame( 'exchanging', DatabaseChanges::exchange( $job( JobType::DatabaseUndo, $begun ) ) );
+		self::assertSame( 'maintenance', DatabaseChanges::exchange( $job( JobType::DatabaseApply, $maintenance + [ 'database_admitted' => 1767225540.25 ] ) ), 'An attempt of an earlier maintenance is not this one\'s.' );
+		self::assertSame( 'maintenance', DatabaseChanges::exchange( $job( JobType::DatabaseApply, $maintenance + [ 'database_admitted' => '1767225600.5' ] ) ) );
+		// A request that is admitted waits for the runner while no attempt began, also before the
+		// entry was saved, and ends once one began or the job went on.
+		self::assertTrue( DatabaseChanges::awaits_attempt( $job( JobType::DatabaseApply, $maintenance ) ) );
+		self::assertTrue( DatabaseChanges::awaits_attempt( $job( JobType::DatabaseUndo, [] ) ) );
+		self::assertFalse( DatabaseChanges::awaits_attempt( $job( JobType::DatabaseApply, $begun ) ) );
+		self::assertFalse( DatabaseChanges::awaits_attempt( $job( JobType::DatabaseApply, [], JobState::Running, 'recording' ) ) );
+		self::assertFalse( DatabaseChanges::awaits_attempt( $job( JobType::DatabaseApply, $maintenance, JobState::Failed ) ) );
+		self::assertFalse( DatabaseChanges::awaits_attempt( $job( JobType::Apply, $maintenance ) ), 'A file apply has its own maintenance.' );
+		self::assertFalse( DatabaseChanges::awaits_attempt( null ), 'A job that is gone.' );
 	}
 
 	public function test_a_stuck_generation_does_not_keep_older_ones_from_their_cleanup(): void {
@@ -415,9 +478,10 @@ final class DatabaseChangesTest extends TestCase {
 	/**
 	 * The service on a connection that a closure gives, as WordPress gives it.
 	 *
-	 * @param \Closure():Connection $connection Connection.
+	 * @param \Closure():Connection      $connection Connection.
+	 * @param \Closure(string):bool|null $admitted Whether the maintenance of a job admitted this request; by default it did.
 	 */
-	private function changes_through( \Closure $connection ): DatabaseChanges {
+	private function changes_through( \Closure $connection, ?\Closure $admitted = null ): DatabaseChanges {
 		$site = realpath( $this->directory . '/site' );
 		self::assertIsString( $site );
 		return new DatabaseChanges(
@@ -431,7 +495,7 @@ final class DatabaseChangesTest extends TestCase {
 			static fn ( int $user ): array => [],
 			new FileMaintenance( $site ),
 			static function (): void {},
-			new ExchangeSite( 'backups-for-restic/backups-for-restic.php', static fn (): array => [ 'manage_options' ], static fn ( string $plugin ): bool => true )
+			new ExchangeSite( 'backups-for-restic/backups-for-restic.php', static fn (): array => [ 'manage_options' ], static fn ( string $plugin ): bool => true, static fn ( string $path ): bool => false, $admitted ?? static fn ( string $job ): bool => true, static fn ( Job $job ): ?bool => true, static fn ( Job $job, bool $requests ): ?string => 'loopback', static fn ( Job $job, string $key ): bool => true, static fn ( ?string $key, float $since ): bool => true )
 		);
 	}
 
@@ -933,18 +997,6 @@ final class DatabaseChangesTest extends TestCase {
 		self::assertSame( $unknown, $this->changes_through( static fn (): Connection => throw new DatabaseFailed( 'The database connection could not be opened again.', [ 'code' => 'database_restore_busy' ] ) )->foreign_bindings() );
 	}
 
-	public function test_a_binding_that_names_a_database_whose_name_does_not_print_is_neither_reviewed_nor_discarded(): void {
-		// A right-to-left override would turn the warning of a discard around. The apply saves only
-		// a database name that the review takes (dictionary_names), so such a record was changed
-		// outside the plugin. Until 2026-11-28 its discard was offered, and the warning quoted it.
-		$job = $this->owner( '20260101T000001Z-aaaaaa', [ 'database_owner' => self::binding( str_repeat( 'c', 32 ), self::OTHER, "bfr_\u{202E}site" ) ] );
-		self::refused( 'database_binding_unreadable', fn () => $this->changes( $this->server() )->discard_review( $job->id, 7 ) );
-		self::refused( 'database_binding_unreadable', fn () => $this->changes( $this->server() )->discard( $job->id, 7, 'rest', str_repeat( 'd', 64 ) ) );
-		self::assertSame( [], $this->changes( $this->server() )->foreign_bindings()['jobs'] );
-		$saved = $this->jobs->get( $job->id );
-		self::assertSame( [ [], $job->data ], [ $saved?->warnings, $saved?->data ], 'Nothing is forgotten, and no warning quotes the name.' );
-	}
-
 	public function test_the_warning_of_a_discard_is_kept_in_a_job_that_holds_as_many_warnings_as_it_keeps(): void {
 		$job = $this->owner( '20260101T000001Z-aaaaaa', [ 'database_owner' => self::binding( str_repeat( 'c', 32 ), self::OTHER ) ] );
 		for ( $number = 1; $number <= Job::MAX_WARNINGS + 1; ++$number ) {
@@ -1129,6 +1181,317 @@ final class DatabaseChangesTest extends TestCase {
 		self::assertSame( [], $changes->foreign_bindings()['discarded'] );
 		self::refused( 'database_discarded_missing', fn () => $changes->discarded_done( $older->id, 9, 'rest' ) );
 		self::assertSame( 1, $this->jobs->prune( 30, $this->clock->seconds ) );
+	}
+
+	public function test_a_discard_recorded_without_its_listing_time_is_listed_from_the_time_it_records(): void {
+		// The record as a discard wrote it before the listing existed: no time of its own for the list.
+		$job                             = $this->stranded();
+		$job->data['database_discarded'] = [
+			'at'       => $this->clock->seconds - 86400,
+			'user'     => 1,
+			'via'      => 'rest',
+			'job'      => $job->id,
+			'database' => 'site',
+			'server'   => self::OTHER,
+			'tables'   => [ 'bfr_r_x', 'bfr_r_y' ],
+		];
+		unset( $job->data['database_owner'] );
+		$this->jobs->save( $job );
+		self::assertSame( [ [ $job->id, $this->clock->seconds - 86400 + JobStore::DISCARD_LISTED_DAYS * 86400, [ 'bfr_r_x', 'bfr_r_y' ] ] ], array_map( static fn ( array $entry ): array => [ $entry['job'], $entry['until'], $entry['tables'] ], $this->changes( $this->server() )->discarded_bindings() ) );
+		// A record without its time or names lists nothing and keeps nothing.
+		$job->data['database_discarded'] = [ 'tables' => [ 'bfr_r_x' ] ];
+		$this->jobs->save( $job );
+		self::assertSame( [], $this->changes( $this->server() )->discarded_bindings() );
+		self::assertNull( JobStore::discard_listed_until( $job ) );
+	}
+
+	public function test_a_discard_time_too_late_for_the_days_of_the_listing_lists_its_tables_with_no_end(): void {
+		$listed = JobStore::DISCARD_LISTED_DAYS * 86400;
+		$record = [
+			'user'     => 1,
+			'via'      => 'rest',
+			'database' => 'site',
+			'server'   => self::OTHER,
+			'tables'   => [ 'bfr_r_x' ],
+		];
+		// The older job has the time of a discard as the plugin writes it, the newer one a time
+		// that only a change outside the plugin leaves: the days no longer fit into an integer.
+		$older                             = $this->stranded( '20251201T000001Z-aaaaab' );
+		$older->data['database_discarded'] = [ 'at' => $this->clock->seconds ] + $record;
+		$job                               = $this->stranded();
+		foreach ( [ $older, $job ] as $discarded ) {
+			unset( $discarded->data['database_owner'] );
+			$this->jobs->save( $discarded );
+		}
+		$backup        = new Job( '20260102T000000Z-bbbbbb', JobType::Backup, 'schedule', $this->clock->seconds );
+		$backup->state = JobState::Succeeded;
+		$this->jobs->save( $backup );
+		$changes = $this->changes( $this->server() );
+		foreach ( [ PHP_INT_MAX - $listed, PHP_INT_MAX - $listed + 1, PHP_INT_MAX ] as $at ) {
+			$job->data['database_discarded'] = [ 'at' => $at ] + $record;
+			$this->jobs->save( $job );
+			self::assertSame( PHP_INT_MAX, JobStore::discard_listed_until( $job ), 'No end, as an integer.' );
+			// Before, the sum was a float: a TypeError ended the lists at this job, before the older one.
+			$entries = $changes->discarded_bindings();
+			self::assertSame( [ [ $job->id, $at, PHP_INT_MAX ], [ $older->id, $this->clock->seconds, $this->clock->seconds + $listed ] ], array_map( static fn ( array $entry ): array => [ $entry['job'], $entry['at'], $entry['until'] ], $entries ) );
+			self::assertSame( $entries, $changes->foreign_bindings()['discarded'] );
+			// Nor did the cleanup of the job history get past it; it keeps both records.
+			self::assertSame( 0, $this->jobs->prune( 1, $this->clock->seconds ) );
+		}
+		// The listing ends as any other: the administrator says that the tables are taken care of.
+		self::assertSame( [ $job->id, PHP_INT_MAX ], array_values( array_intersect_key( $changes->discarded_done( $job->id, 9, 'rest' ), array_flip( [ 'job', 'until' ] ) ) ) );
+		self::assertSame( [ $older->id ], array_column( $changes->discarded_bindings(), 'job' ) );
+		self::assertSame( 1, $this->jobs->prune( 1, $this->clock->seconds ), 'Then the job history prunes it, and keeps the one still listed.' );
+		self::assertNull( $this->jobs->get( $job->id ) );
+		self::assertNotNull( $this->jobs->get( $older->id ) );
+	}
+
+	public function test_a_discarded_binding_whose_record_does_not_name_its_tables_is_not_listed_and_cannot_be_marked(): void {
+		$record = [
+			'at'       => $this->clock->seconds,
+			'user'     => 1,
+			'via'      => 'rest',
+			'database' => 'site',
+			'server'   => self::OTHER,
+			'tables'   => [ 'bfr_r_x', 5, 'bfr_r_y' ],
+		];
+		$broken = [];
+		foreach ( [
+			[ 'database', 7 ],
+			[ 'server', null ],
+			[ 'tables', 'bfr_r_x' ],
+			// Before, a list of entries that are no table names was listed empty, and could be marked.
+			[ 'tables', [ null, 5 ] ],
+			[ 'tables', [ '' ] ],
+		] as [ $field, $value ] ) {
+			$job = $this->stranded( sprintf( '20260101T00000%dZ-cccccc', count( $broken ) + 2 ) );
+			unset( $job->data['database_owner'] );
+			$job->data['database_discarded'] = [ $field => $value ] + $record;
+			$this->jobs->save( $job );
+			$broken[] = $job->id;
+		}
+		// A record without the way it was confirmed, and with a table entry that is no name.
+		$job = $this->stranded();
+		unset( $job->data['database_owner'] );
+		$job->data['database_discarded'] = array_diff_key( $record, [ 'via' => true ] );
+		$this->jobs->save( $job );
+		$changes = $this->changes( $this->server() );
+		self::assertSame( [ [ $job->id, '', [ 'bfr_r_x', 'bfr_r_y' ] ] ], array_map( static fn ( array $entry ): array => [ $entry['job'], $entry['via'], $entry['tables'] ], $changes->discarded_bindings() ) );
+		foreach ( $broken as $id ) {
+			self::refused( 'database_discarded_missing', fn () => $changes->discarded_done( $id, 9, 'rest' ) );
+		}
+		self::assertSame( [ 'bfr_r_x', 'bfr_r_y' ], $changes->discarded_done( $job->id, 9, 'rest' )['tables'] );
+	}
+
+	public function test_the_end_of_a_listing_that_cannot_be_recorded_keeps_it_listed_and_says_so(): void {
+		if ( function_exists( 'posix_geteuid' ) && 0 === posix_geteuid() ) {
+			self::markTestSkipped( 'Directory permissions do not bind root.' );
+		}
+		$job     = $this->stranded();
+		$changes = $this->changes( $this->server() );
+		$changes->discard( $job->id, 7, 'rest', $changes->discard_review( $job->id, 7 )['digest'] );
+		$directory = $this->jobs->directory( $job );
+		chmod( $directory, 0500 );
+		try {
+			$changes->discarded_done( $job->id, 9, 'rest' );
+			self::fail( 'The end of a listing was recorded in a read-only directory.' );
+		} catch ( StorageFailed $unsaved ) {
+			self::assertSame( 'database_discard_storage', $unsaved->context()['code'] ?? null );
+		} finally {
+			chmod( $directory, 0700 );
+		}
+		self::assertSame( [ $job->id ], array_column( $changes->discarded_bindings(), 'job' ), 'It is still listed.' );
+	}
+
+	public function test_a_binding_is_neither_reviewed_nor_discarded_while_a_stored_job_cannot_be_read(): void {
+		$job    = $this->stranded();
+		$review = $this->changes( $this->server() )->discard_review( $job->id, 7 );
+		// A queued undo of this apply, whose document can no longer be read after the review.
+		$undo       = new Job( '20260101T000002Z-bbbbbb', JobType::DatabaseUndo, 'manual', $this->clock->seconds );
+		$undo->data = [ 'apply' => $job->id ];
+		$this->jobs->save( $undo );
+		$document = $this->jobs->directory( $undo ) . '/job.json';
+		$readable = (string) file_get_contents( $document );
+		file_put_contents( $document, '{"schema":9999}' );
+		$refusal = function ( \Closure $work ): array {
+			try {
+				$work();
+			} catch ( JobConflict $refused ) {
+				return [ $refused->context()['code'] ?? null, $refused->context()['job'] ?? null ];
+			}
+			return [];
+		};
+		// Before, JobStore::active() did not see the undo, and the discard forgot the binding that it needs.
+		foreach ( [ fn () => $this->changes( $this->server() )->discard_review( $job->id, 7 ), fn () => $this->changes( $this->server() )->discard( $job->id, 7, 'rest', $review['digest'] ) ] as $work ) {
+			self::assertSame( [ 'job_unreadable', $undo->id ], $refusal( $work ) );
+		}
+		self::assertArrayHasKey( 'database_owner', $this->jobs->get( $job->id )?->data ?? [] );
+		if ( ! function_exists( 'posix_geteuid' ) || 0 !== posix_geteuid() ) {
+			// A document that the PHP user cannot open is refused the same way, with its own code.
+			file_put_contents( $document, $readable );
+			chmod( $document, 0000 );
+			set_error_handler( static fn (): bool => true, E_WARNING );
+			try {
+				self::assertSame( [ 'job_inaccessible', $undo->id ], $refusal( fn () => $this->changes( $this->server() )->discard( $job->id, 7, 'rest', $review['digest'] ) ) );
+			} finally {
+				restore_error_handler();
+				chmod( $document, 0600 );
+			}
+		}
+		// Once it can be read again, the undo of this binding is what keeps it.
+		file_put_contents( $document, $readable );
+		self::refused( 'database_binding_busy', fn () => $this->changes( $this->server() )->discard( $job->id, 7, 'rest', $review['digest'] ) );
+		self::assertArrayHasKey( 'database_owner', $this->jobs->get( $job->id )?->data ?? [] );
+	}
+
+	public function test_a_binding_without_a_complete_saved_identity_is_never_foreign(): void {
+		$number = 2;
+		foreach ( [
+			'no server UUID'                    => [ 'uuid' => null ],
+			'a server UUID that is no string'   => [ 'uuid' => 5 ],
+			'a malformed server UUID'           => [ 'uuid' => 'not-a-uuid' ],
+			'no database name'                  => [ 'database' => null ],
+			'an empty database name'            => [ 'database' => '' ],
+			'a database name that is no string' => [ 'database' => 5 ],
+		] as $case => $change ) {
+			$binding = array_filter( $change + self::binding( str_repeat( 'c', 32 ) ), static fn ( mixed $value ): bool => null !== $value );
+			$job     = $this->owner( sprintf( '20260101T00000%dZ-aaaaaa', $number++ ), [ 'database_owner' => $binding ] );
+			// The server and the database that made it are connected; another server would be no different.
+			foreach ( [ self::UUID, self::OTHER ] as $uuid ) {
+				self::refused( 'database_binding_unreadable', fn () => $this->changes( $this->server( $uuid ) )->discard_review( $job->id, 7 ) );
+				self::assertSame( [], $this->changes( $this->server( $uuid ) )->foreign_bindings()['jobs'], $case );
+				self::assertSame( 'unknown', DatabaseGeneration::place( ( new SwapCatalog( $this->server( $uuid ) ) )->facts(), $job ), $case );
+			}
+			self::assertFalse( DatabaseGeneration::readable( $job ), $case );
+			TempDir::remove( $this->jobs->directory( $job ) );
+		}
+		// A complete identity of another server is foreign, and one of this server is here.
+		$foreign = $this->stranded();
+		self::assertTrue( DatabaseGeneration::readable( $foreign ) );
+		self::assertSame( [ $foreign->id ], array_column( $this->changes( $this->server() )->foreign_bindings()['jobs'], 'job' ) );
+		self::assertSame( [], $this->changes( $this->server( self::OTHER ) )->foreign_bindings()['jobs'] );
+	}
+
+	public function test_only_mariadb_another_database_or_another_valid_server_uuid_place_a_binding_elsewhere(): void {
+		$job = $this->owner( '20260101T000001Z-aaaaaa', [ 'database_owner' => self::binding( str_repeat( 'c', 32 ) ) ] );
+		foreach ( [
+			'its server and database'                    => [ self::UUID, 'site', false, 'here' ],
+			'another database on its server'             => [ self::UUID, 'other', false, 'foreign' ],
+			'another server'                             => [ self::OTHER, 'site', false, 'foreign' ],
+			'a server that does not say which one it is' => [ '', 'site', false, 'unknown' ],
+			'another database on such a server'          => [ '', 'other', false, 'foreign' ],
+			'MariaDB'                                    => [ '', 'site', true, 'foreign' ],
+			'another database on MariaDB'                => [ '', 'other', true, 'foreign' ],
+		] as $case => [ $uuid, $database, $mariadb, $place ] ) {
+			$facts            = ( new SwapCatalog( $this->server( $uuid, $database ) ) )->facts();
+			$facts['mariadb'] = $mariadb;
+			self::assertSame( $place, DatabaseGeneration::place( $facts, $job ), $case );
+		}
+	}
+
+	public function test_a_new_database_apply_waits_with_a_refusal_of_its_own_while_the_server_cannot_be_asked_about_a_binding(): void {
+		$this->stranded();
+		foreach ( [
+			'a lost connection'                       => $this->lost( new \ArrayObject() ),
+			'a server that names no current database' => $this->server( self::UUID, '' ),
+		] as $case => $server ) {
+			try {
+				$this->changes( $server )->preview( '20251231T000000Z-000000', 1 );
+				self::fail( 'A new database apply was reviewed without asking the server about the binding.' );
+			} catch ( DatabaseFailed $refused ) {
+				// Before, the failure had no code of its own, and the review was answered with the
+				// text of a failed dump, which points to the log of a job that a review does not have.
+				self::assertSame( 'database_binding_unasked', JobError::from_throwable( $refused )->code, $case );
+			}
+		}
+	}
+
+	public function test_a_binding_whose_record_cannot_name_its_tables_is_not_offered_for_a_discard(): void {
+		$number = 2;
+		foreach ( [
+			'a token of another form'       => [ 'token' => 'not-a-token' ],
+			'a fingerprint of another form' => [ 'fingerprint' => 'not-a-fingerprint' ],
+			'another layout'                => [ 'version' => 2 ],
+		] as $case => $change ) {
+			$job = $this->owner( sprintf( '20260101T00000%dZ-aaaaaa', $number++ ), [ 'database_owner' => array_replace( self::binding( str_repeat( 'c', 32 ), self::OTHER ), $change ) ] );
+			// Before, the list offered a record of another server whose token or fingerprint its review refuses.
+			self::assertSame( [], $this->changes( $this->server() )->foreign_bindings()['jobs'], $case );
+			self::refused( 'database_binding_unreadable', fn () => $this->changes( $this->server() )->discard_review( $job->id, 7 ) );
+			self::assertFalse( DatabaseGeneration::readable( $job ), $case );
+			TempDir::remove( $this->jobs->directory( $job ) );
+		}
+	}
+
+	public function test_both_lists_of_bindings_come_from_one_reading_of_the_jobs(): void {
+		$job                                   = $this->stranded();
+		$discarded                             = clone $job;
+		$discarded->data['database_discarded'] = [
+			'at'       => $this->clock->seconds,
+			'user'     => 1,
+			'via'      => 'rest',
+			'job'      => $job->id,
+			'database' => 'site',
+			'server'   => self::OTHER,
+			'tables'   => [ '_bfr_r_' . str_repeat( 'c', 32 ) . '_p' ],
+		];
+		unset( $discarded->data['database_owner'] );
+		$inner = $this->server();
+		$jobs  = $this->jobs;
+		// Another request records the discard while the list asks the server who it is.
+		$server = new class( $inner, static fn () => $jobs->save( $discarded ) ) implements Connection {
+			private bool $asked = false;
+
+			public function __construct( private Connection $inner, private \Closure $meanwhile ) {}
+
+			public function rows( string $sql ): array {
+				if ( ! $this->asked ) {
+					$this->asked = true;
+					( $this->meanwhile )();
+				}
+				return $this->inner->rows( $sql );
+			}
+
+			public function execute( string $sql ): int {
+				return $this->inner->execute( $sql );
+			}
+		};
+		$lists  = $this->changes( $server )->foreign_bindings();
+		// Read before the discard: still to discard, not yet discarded. The route read the two
+		// lists in two passes before, so that a discard between them could leave it in neither.
+		self::assertSame( [ [ $job->id ], [] ], [ array_column( $lists['jobs'], 'job' ), array_column( $lists['discarded'], 'job' ) ] );
+		$next = $this->changes( $this->server() )->foreign_bindings();
+		self::assertSame( [ [], [ $job->id ] ], [ array_column( $next['jobs'], 'job' ), array_column( $next['discarded'], 'job' ) ] );
+	}
+
+	/** A MySQL server that answers who it is and refuses every other statement, as one without the DROP privilege. */
+	private function refusing(): Connection {
+		$identity = $this->server();
+		return new class( $identity ) implements Connection {
+			public function __construct( private Connection $identity ) {}
+
+			public function rows( string $sql ): array {
+				if ( str_starts_with( $sql, 'SELECT DATABASE() AS db' ) || "SHOW VARIABLES LIKE 'server_uuid'" === $sql ) {
+					return $this->identity->rows( $sql );
+				}
+				throw new DatabaseFailed( 'Access denied.', [ 'code' => 1142 ] );
+			}
+
+			public function execute( string $sql ): int {
+				throw new DatabaseFailed( 'Access denied.', [ 'code' => 1142 ] );
+			}
+		};
+	}
+
+	public function test_a_binding_that_names_a_database_whose_name_does_not_print_is_neither_reviewed_nor_discarded(): void {
+		// A right-to-left override would turn the warning of a discard around. The apply saves only
+		// a database name that the review takes (dictionary_names), so such a record was changed
+		// outside the plugin. Until 2026-11-28 its discard was offered, and the warning quoted it.
+		$job = $this->owner( '20260101T000001Z-aaaaaa', [ 'database_owner' => self::binding( str_repeat( 'c', 32 ), self::OTHER, "bfr_\u{202E}site" ) ] );
+		self::refused( 'database_binding_unreadable', fn () => $this->changes( $this->server() )->discard_review( $job->id, 7 ) );
+		self::refused( 'database_binding_unreadable', fn () => $this->changes( $this->server() )->discard( $job->id, 7, 'rest', str_repeat( 'd', 64 ) ) );
+		self::assertSame( [], $this->changes( $this->server() )->foreign_bindings()['jobs'] );
+		$saved = $this->jobs->get( $job->id );
+		self::assertSame( [ [], $job->data ], [ $saved?->warnings, $saved?->data ], 'Nothing is forgotten, and no warning quotes the name.' );
 	}
 
 	/**
@@ -1645,7 +2008,10 @@ final class DatabaseChangesTest extends TestCase {
 		self::assertSame( [ $name( 'a', 't0' ), $name( 'b', 't0' ), $name( '9', 'p' ), $name( 'c', 't0' ), $name( 'e', 't0' ) ], $asked->getArrayCopy() );
 		$released = [];
 		foreach ( array_keys( $jobs ) as $id ) {
-			$released[ $id ] = isset( $this->jobs->get( $id )?->data['database_left_done'] );
+			// A record that expiry deleted would read as one without the mark: each is still there.
+			$kept = $this->jobs->get( $id );
+			self::assertNotNull( $kept, $id );
+			$released[ $id ] = isset( $kept->data['database_left_done'] );
 		}
 		self::assertSame(
 			[
@@ -1673,10 +2039,12 @@ final class DatabaseChangesTest extends TestCase {
 			restore_error_handler();
 			chmod( $this->directory . '/jobs', 0700 );
 		}
+		// The digest is read first: with the job's folder read-only only the mark's write is refused.
+		$digest    = $changes->left_listed()[0]['digest'];
 		$directory = $this->jobs->directory( $job );
 		chmod( $directory, 0500 );
 		try {
-			self::refused_storage( fn () => $changes->left_done( $job->id, 9, 'rest', $changes->left_listed()[0]['digest'] ) );
+			self::refused_storage( fn () => $changes->left_done( $job->id, 9, 'rest', $digest ) );
 		} finally {
 			chmod( $directory, 0700 );
 		}
@@ -1706,7 +2074,20 @@ final class DatabaseChangesTest extends TestCase {
 		$asked = new \ArrayObject();
 		self::assertTrue( $this->changes( $this->holding( [], $asked ) )->expire( false, microtime( true ) + 5 ) );
 		self::assertSame( [], $asked->getArrayCopy(), 'Nothing says where they are, so nothing is asked.' );
-		self::assertArrayNotHasKey( 'database_left_done', $this->jobs->get( $job->id )?->data ?? [] );
+		// The job is still there, without the mark; before, a job that expire() removed passed too.
+		$kept = $this->jobs->get( $job->id );
+		self::assertNotNull( $kept, 'The job that names the tables is still there.' );
+		self::assertArrayNotHasKey( 'database_left_done', $kept->data );
+		// An administrator lets them go with the mark, by the digest that the list shows, although
+		// nothing says where they are; then they are listed no more. Before, the test showed only
+		// that the expiry kept them.
+		$changes = $this->changes( $this->server() );
+		$listed  = $changes->left_listed();
+		self::assertCount( 1, $listed );
+		self::assertSame( [ $job->id, '', '', [ $table ] ], [ $listed[0]['job'], $listed[0]['database'], $listed[0]['server'], $listed[0]['tables'] ] );
+		self::assertSame( $listed[0], $changes->left_done( $job->id, 9, 'rest', $listed[0]['digest'] ) );
+		self::assertSame( [ 9, 'rest' ], [ $this->jobs->get( $job->id )?->data['database_left_done']['user'] ?? null, $this->jobs->get( $job->id )?->data['database_left_done']['via'] ?? null ] );
+		self::assertSame( [], $changes->left_listed() );
 		// While the binding is still there, its place is the binding's.
 		$job->data['database_owner'] = self::binding( str_repeat( 'a', 32 ) );
 		self::assertSame(
@@ -1737,293 +2118,15 @@ final class DatabaseChangesTest extends TestCase {
 			]
 		);
 		self::assertTrue( $this->changes( $this->refusing() )->expire( false, microtime( true ) + 5 ) );
-		self::assertArrayNotHasKey( 'database_left_done', $this->jobs->get( $recorded->id )?->data ?? [] );
+		$kept = $this->jobs->get( $recorded->id );
+		self::assertNotNull( $kept, 'The job that names the tables is still there.' );
+		self::assertArrayNotHasKey( 'database_left_done', $kept->data );
 		try {
 			$this->changes( $this->refusing() )->expire( true, microtime( true ) + 5 );
 			self::fail( 'Uninstall went on although the server could not say whether the tables are there.' );
 		} catch ( DatabaseFailed $failed ) {
 			self::assertSame( 1142, $failed->context()['code'] ?? null );
 		}
-	}
-
-	public function test_a_discard_recorded_without_its_listing_time_is_listed_from_the_time_it_records(): void {
-		// The record as a discard wrote it before the listing existed: no time of its own for the list.
-		$job                             = $this->stranded();
-		$job->data['database_discarded'] = [
-			'at'       => $this->clock->seconds - 86400,
-			'user'     => 1,
-			'via'      => 'rest',
-			'job'      => $job->id,
-			'database' => 'site',
-			'server'   => self::OTHER,
-			'tables'   => [ 'bfr_r_x', 'bfr_r_y' ],
-		];
-		unset( $job->data['database_owner'] );
-		$this->jobs->save( $job );
-		self::assertSame( [ [ $job->id, $this->clock->seconds - 86400 + JobStore::DISCARD_LISTED_DAYS * 86400, [ 'bfr_r_x', 'bfr_r_y' ] ] ], array_map( static fn ( array $entry ): array => [ $entry['job'], $entry['until'], $entry['tables'] ], $this->changes( $this->server() )->discarded_bindings() ) );
-		// A record without its time or names lists nothing and keeps nothing.
-		$job->data['database_discarded'] = [ 'tables' => [ 'bfr_r_x' ] ];
-		$this->jobs->save( $job );
-		self::assertSame( [], $this->changes( $this->server() )->discarded_bindings() );
-		self::assertNull( JobStore::discard_listed_until( $job ) );
-	}
-
-	public function test_a_discard_time_too_late_for_the_days_of_the_listing_lists_its_tables_with_no_end(): void {
-		$listed = JobStore::DISCARD_LISTED_DAYS * 86400;
-		$record = [
-			'user'     => 1,
-			'via'      => 'rest',
-			'database' => 'site',
-			'server'   => self::OTHER,
-			'tables'   => [ 'bfr_r_x' ],
-		];
-		// The older job has the time of a discard as the plugin writes it, the newer one a time
-		// that only a change outside the plugin leaves: the days no longer fit into an integer.
-		$older                             = $this->stranded( '20251201T000001Z-aaaaab' );
-		$older->data['database_discarded'] = [ 'at' => $this->clock->seconds ] + $record;
-		$job                               = $this->stranded();
-		foreach ( [ $older, $job ] as $discarded ) {
-			unset( $discarded->data['database_owner'] );
-			$this->jobs->save( $discarded );
-		}
-		$backup        = new Job( '20260102T000000Z-bbbbbb', JobType::Backup, 'schedule', $this->clock->seconds );
-		$backup->state = JobState::Succeeded;
-		$this->jobs->save( $backup );
-		$changes = $this->changes( $this->server() );
-		foreach ( [ PHP_INT_MAX - $listed, PHP_INT_MAX - $listed + 1, PHP_INT_MAX ] as $at ) {
-			$job->data['database_discarded'] = [ 'at' => $at ] + $record;
-			$this->jobs->save( $job );
-			self::assertSame( PHP_INT_MAX, JobStore::discard_listed_until( $job ), 'No end, as an integer.' );
-			// Before, the sum was a float: a TypeError ended the lists at this job, before the older one.
-			$entries = $changes->discarded_bindings();
-			self::assertSame( [ [ $job->id, $at, PHP_INT_MAX ], [ $older->id, $this->clock->seconds, $this->clock->seconds + $listed ] ], array_map( static fn ( array $entry ): array => [ $entry['job'], $entry['at'], $entry['until'] ], $entries ) );
-			self::assertSame( $entries, $changes->foreign_bindings()['discarded'] );
-			// Nor did the cleanup of the job history get past it; it keeps both records.
-			self::assertSame( 0, $this->jobs->prune( 1, $this->clock->seconds ) );
-		}
-		// The listing ends as any other: the administrator says that the tables are taken care of.
-		self::assertSame( [ $job->id, PHP_INT_MAX ], array_values( array_intersect_key( $changes->discarded_done( $job->id, 9, 'rest' ), array_flip( [ 'job', 'until' ] ) ) ) );
-		self::assertSame( [ $older->id ], array_column( $changes->discarded_bindings(), 'job' ) );
-		self::assertSame( 1, $this->jobs->prune( 1, $this->clock->seconds ), 'Then the job history prunes it, and keeps the one still listed.' );
-		self::assertNull( $this->jobs->get( $job->id ) );
-		self::assertNotNull( $this->jobs->get( $older->id ) );
-	}
-
-	public function test_a_discarded_binding_whose_record_does_not_name_its_tables_is_not_listed_and_cannot_be_marked(): void {
-		$record = [
-			'at'       => $this->clock->seconds,
-			'user'     => 1,
-			'via'      => 'rest',
-			'database' => 'site',
-			'server'   => self::OTHER,
-			'tables'   => [ 'bfr_r_x', 5, 'bfr_r_y' ],
-		];
-		$broken = [];
-		foreach ( [
-			[ 'database', 7 ],
-			[ 'server', null ],
-			[ 'tables', 'bfr_r_x' ],
-			// Before, a list of entries that are no table names was listed empty, and could be marked.
-			[ 'tables', [ null, 5 ] ],
-			[ 'tables', [ '' ] ],
-		] as [ $field, $value ] ) {
-			$job = $this->stranded( sprintf( '20260101T00000%dZ-cccccc', count( $broken ) + 2 ) );
-			unset( $job->data['database_owner'] );
-			$job->data['database_discarded'] = [ $field => $value ] + $record;
-			$this->jobs->save( $job );
-			$broken[] = $job->id;
-		}
-		// A record without the way it was confirmed, and with a table entry that is no name.
-		$job = $this->stranded();
-		unset( $job->data['database_owner'] );
-		$job->data['database_discarded'] = array_diff_key( $record, [ 'via' => true ] );
-		$this->jobs->save( $job );
-		$changes = $this->changes( $this->server() );
-		self::assertSame( [ [ $job->id, '', [ 'bfr_r_x', 'bfr_r_y' ] ] ], array_map( static fn ( array $entry ): array => [ $entry['job'], $entry['via'], $entry['tables'] ], $changes->discarded_bindings() ) );
-		foreach ( $broken as $id ) {
-			self::refused( 'database_discarded_missing', fn () => $changes->discarded_done( $id, 9, 'rest' ) );
-		}
-		self::assertSame( [ 'bfr_r_x', 'bfr_r_y' ], $changes->discarded_done( $job->id, 9, 'rest' )['tables'] );
-	}
-
-	public function test_the_end_of_a_listing_that_cannot_be_recorded_keeps_it_listed_and_says_so(): void {
-		if ( function_exists( 'posix_geteuid' ) && 0 === posix_geteuid() ) {
-			self::markTestSkipped( 'Directory permissions do not bind root.' );
-		}
-		$job     = $this->stranded();
-		$changes = $this->changes( $this->server() );
-		$changes->discard( $job->id, 7, 'rest', $changes->discard_review( $job->id, 7 )['digest'] );
-		$directory = $this->jobs->directory( $job );
-		chmod( $directory, 0500 );
-		try {
-			$changes->discarded_done( $job->id, 9, 'rest' );
-			self::fail( 'The end of a listing was recorded in a read-only directory.' );
-		} catch ( StorageFailed $unsaved ) {
-			self::assertSame( 'database_discard_storage', $unsaved->context()['code'] ?? null );
-		} finally {
-			chmod( $directory, 0700 );
-		}
-		self::assertSame( [ $job->id ], array_column( $changes->discarded_bindings(), 'job' ), 'It is still listed.' );
-	}
-
-	public function test_a_binding_is_neither_reviewed_nor_discarded_while_a_stored_job_cannot_be_read(): void {
-		$job    = $this->stranded();
-		$review = $this->changes( $this->server() )->discard_review( $job->id, 7 );
-		// A queued undo of this apply, whose document can no longer be read after the review.
-		$undo       = new Job( '20260101T000002Z-bbbbbb', JobType::DatabaseUndo, 'manual', $this->clock->seconds );
-		$undo->data = [ 'apply' => $job->id ];
-		$this->jobs->save( $undo );
-		$document = $this->jobs->directory( $undo ) . '/job.json';
-		$readable = (string) file_get_contents( $document );
-		file_put_contents( $document, '{"schema":9999}' );
-		$refusal = function ( \Closure $work ): array {
-			try {
-				$work();
-			} catch ( JobConflict $refused ) {
-				return [ $refused->context()['code'] ?? null, $refused->context()['job'] ?? null ];
-			}
-			return [];
-		};
-		// Before, JobStore::active() did not see the undo, and the discard forgot the binding that it needs.
-		foreach ( [ fn () => $this->changes( $this->server() )->discard_review( $job->id, 7 ), fn () => $this->changes( $this->server() )->discard( $job->id, 7, 'rest', $review['digest'] ) ] as $work ) {
-			self::assertSame( [ 'job_unreadable', $undo->id ], $refusal( $work ) );
-		}
-		self::assertArrayHasKey( 'database_owner', $this->jobs->get( $job->id )?->data ?? [] );
-		if ( ! function_exists( 'posix_geteuid' ) || 0 !== posix_geteuid() ) {
-			// A document that the PHP user cannot open is refused the same way, with its own code.
-			file_put_contents( $document, $readable );
-			chmod( $document, 0000 );
-			set_error_handler( static fn (): bool => true, E_WARNING );
-			try {
-				self::assertSame( [ 'job_inaccessible', $undo->id ], $refusal( fn () => $this->changes( $this->server() )->discard( $job->id, 7, 'rest', $review['digest'] ) ) );
-			} finally {
-				restore_error_handler();
-				chmod( $document, 0600 );
-			}
-		}
-		// Once it can be read again, the undo of this binding is what keeps it.
-		file_put_contents( $document, $readable );
-		self::refused( 'database_binding_busy', fn () => $this->changes( $this->server() )->discard( $job->id, 7, 'rest', $review['digest'] ) );
-		self::assertArrayHasKey( 'database_owner', $this->jobs->get( $job->id )?->data ?? [] );
-	}
-
-	public function test_a_binding_without_a_complete_saved_identity_is_never_foreign(): void {
-		$number = 2;
-		foreach ( [
-			'no server UUID'                    => [ 'uuid' => null ],
-			'a server UUID that is no string'   => [ 'uuid' => 5 ],
-			'a malformed server UUID'           => [ 'uuid' => 'not-a-uuid' ],
-			'no database name'                  => [ 'database' => null ],
-			'an empty database name'            => [ 'database' => '' ],
-			'a database name that is no string' => [ 'database' => 5 ],
-		] as $case => $change ) {
-			$binding = array_filter( $change + self::binding( str_repeat( 'c', 32 ) ), static fn ( mixed $value ): bool => null !== $value );
-			$job     = $this->owner( sprintf( '20260101T00000%dZ-aaaaaa', $number++ ), [ 'database_owner' => $binding ] );
-			// The server and the database that made it are connected; another server would be no different.
-			foreach ( [ self::UUID, self::OTHER ] as $uuid ) {
-				self::refused( 'database_binding_unreadable', fn () => $this->changes( $this->server( $uuid ) )->discard_review( $job->id, 7 ) );
-				self::assertSame( [], $this->changes( $this->server( $uuid ) )->foreign_bindings()['jobs'], $case );
-				self::assertSame( 'unknown', DatabaseGeneration::place( ( new SwapCatalog( $this->server( $uuid ) ) )->facts(), $job ), $case );
-			}
-			self::assertFalse( DatabaseGeneration::readable( $job ), $case );
-			TempDir::remove( $this->jobs->directory( $job ) );
-		}
-		// A complete identity of another server is foreign, and one of this server is here.
-		$foreign = $this->stranded();
-		self::assertTrue( DatabaseGeneration::readable( $foreign ) );
-		self::assertSame( [ $foreign->id ], array_column( $this->changes( $this->server() )->foreign_bindings()['jobs'], 'job' ) );
-		self::assertSame( [], $this->changes( $this->server( self::OTHER ) )->foreign_bindings()['jobs'] );
-	}
-
-	public function test_only_mariadb_another_database_or_another_valid_server_uuid_place_a_binding_elsewhere(): void {
-		$job = $this->owner( '20260101T000001Z-aaaaaa', [ 'database_owner' => self::binding( str_repeat( 'c', 32 ) ) ] );
-		foreach ( [
-			'its server and database'                    => [ self::UUID, 'site', false, 'here' ],
-			'another database on its server'             => [ self::UUID, 'other', false, 'foreign' ],
-			'another server'                             => [ self::OTHER, 'site', false, 'foreign' ],
-			'a server that does not say which one it is' => [ '', 'site', false, 'unknown' ],
-			'another database on such a server'          => [ '', 'other', false, 'foreign' ],
-			'MariaDB'                                    => [ '', 'site', true, 'foreign' ],
-			'another database on MariaDB'                => [ '', 'other', true, 'foreign' ],
-		] as $case => [ $uuid, $database, $mariadb, $place ] ) {
-			$facts            = ( new SwapCatalog( $this->server( $uuid, $database ) ) )->facts();
-			$facts['mariadb'] = $mariadb;
-			self::assertSame( $place, DatabaseGeneration::place( $facts, $job ), $case );
-		}
-	}
-
-	public function test_a_new_database_apply_waits_with_a_refusal_of_its_own_while_the_server_cannot_be_asked_about_a_binding(): void {
-		$this->stranded();
-		foreach ( [
-			'a lost connection'                       => $this->lost( new \ArrayObject() ),
-			'a server that names no current database' => $this->server( self::UUID, '' ),
-		] as $case => $server ) {
-			try {
-				$this->changes( $server )->preview( '20251231T000000Z-000000', 1 );
-				self::fail( 'A new database apply was reviewed without asking the server about the binding.' );
-			} catch ( DatabaseFailed $refused ) {
-				// Before, the failure had no code of its own, and the review was answered with the
-				// text of a failed dump, which points to the log of a job that a review does not have.
-				self::assertSame( 'database_binding_unasked', JobError::from_throwable( $refused )->code, $case );
-			}
-		}
-	}
-
-	public function test_a_binding_whose_record_cannot_name_its_tables_is_not_offered_for_a_discard(): void {
-		$number = 2;
-		foreach ( [
-			'a token of another form'       => [ 'token' => 'not-a-token' ],
-			'a fingerprint of another form' => [ 'fingerprint' => 'not-a-fingerprint' ],
-			'another layout'                => [ 'version' => 2 ],
-		] as $case => $change ) {
-			$job = $this->owner( sprintf( '20260101T00000%dZ-aaaaaa', $number++ ), [ 'database_owner' => array_replace( self::binding( str_repeat( 'c', 32 ), self::OTHER ), $change ) ] );
-			// Before, the list offered a record of another server whose token or fingerprint its review refuses.
-			self::assertSame( [], $this->changes( $this->server() )->foreign_bindings()['jobs'], $case );
-			self::refused( 'database_binding_unreadable', fn () => $this->changes( $this->server() )->discard_review( $job->id, 7 ) );
-			self::assertFalse( DatabaseGeneration::readable( $job ), $case );
-			TempDir::remove( $this->jobs->directory( $job ) );
-		}
-	}
-
-	public function test_both_lists_of_bindings_come_from_one_reading_of_the_jobs(): void {
-		$job                                   = $this->stranded();
-		$discarded                             = clone $job;
-		$discarded->data['database_discarded'] = [
-			'at'       => $this->clock->seconds,
-			'user'     => 1,
-			'via'      => 'rest',
-			'job'      => $job->id,
-			'database' => 'site',
-			'server'   => self::OTHER,
-			'tables'   => [ '_bfr_r_' . str_repeat( 'c', 32 ) . '_p' ],
-		];
-		unset( $discarded->data['database_owner'] );
-		$inner = $this->server();
-		$jobs  = $this->jobs;
-		// Another request records the discard while the list asks the server who it is.
-		$server = new class( $inner, static fn () => $jobs->save( $discarded ) ) implements Connection {
-			private bool $asked = false;
-
-			public function __construct( private Connection $inner, private \Closure $meanwhile ) {}
-
-			public function rows( string $sql ): array {
-				if ( ! $this->asked ) {
-					$this->asked = true;
-					( $this->meanwhile )();
-				}
-				return $this->inner->rows( $sql );
-			}
-
-			public function execute( string $sql ): int {
-				return $this->inner->execute( $sql );
-			}
-		};
-		$lists  = $this->changes( $server )->foreign_bindings();
-		// Read before the discard: still to discard, not yet discarded. The route read the two
-		// lists in two passes before, so that a discard between them could leave it in neither.
-		self::assertSame( [ [ $job->id ], [] ], [ array_column( $lists['jobs'], 'job' ), array_column( $lists['discarded'], 'job' ) ] );
-		$next = $this->changes( $this->server() )->foreign_bindings();
-		self::assertSame( [ [], [ $job->id ] ], [ array_column( $next['jobs'], 'job' ), array_column( $next['discarded'], 'job' ) ] );
 	}
 
 	/**

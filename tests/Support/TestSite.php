@@ -374,6 +374,157 @@ final class TestSite {
 	}
 
 	/**
+	 * Records every request that the site sends to its own wp-cron.php without waiting for the
+	 * answer (bin/test-site-hostile-filters.php), from an empty record on, or stops doing so.
+	 */
+	public static function record_background_loopback( bool $active ): void {
+		$flag = self::root() . '/wp-content/bfr-loopback-log';
+		if ( $active ) {
+			@unlink( self::root() . '/wp-content/bfr-loopback.log' );
+			file_put_contents( $flag, '' );
+		} elseif ( is_file( $flag ) ) {
+			unlink( $flag );
+		}
+	}
+
+	/**
+	 * Drops every request that the site sends to its own wp-cron.php without waiting for the
+	 * answer, as hosts do that answer the site's own requests only where they wait, and records
+	 * it; requests that wait go through. Or stops doing so.
+	 */
+	public static function drop_background_loopback( bool $active ): void {
+		$flag = self::root() . '/wp-content/bfr-drop-background-loopback';
+		if ( $active ) {
+			file_put_contents( $flag, '' );
+		} elseif ( is_file( $flag ) ) {
+			unlink( $flag );
+		}
+	}
+
+	/**
+	 * Lets only the requests to the site's own wp-cron.php that take the route of WordPress's
+	 * spawn arrive, which a cron_request filter of the test site marks, as the credentials of HTTP
+	 * authentication would; the others are dropped on their way. Or stops doing so.
+	 */
+	public static function spawn_route_only( bool $active ): void {
+		self::flag( 'bfr-spawn-route-only', $active );
+	}
+
+	/**
+	 * Drops every request to the site's own wp-cron.php that does not wait and that WordPress's
+	 * spawn did not send, as a host does that lets the spawn through and not the plugin's
+	 * requests. Or stops doing so.
+	 */
+	public static function drop_plugin_loopback( bool $active ): void {
+		self::flag( 'bfr-drop-plugin-loopback', $active );
+	}
+
+	/**
+	 * Lets the plugin's record of the arrival of its last request to the site itself read as gone
+	 * after its first reading in each request, as a transient that an object cache evicted. Or
+	 * stops doing so.
+	 */
+	public static function arrival_read_once( bool $active ): void {
+		self::flag( 'bfr-arrival-read-once', $active );
+	}
+
+	/**
+	 * Lets the plugin's notifier take seven seconds, once, in a WP-Cron request that the maintenance
+	 * of a database exchange did not admit while the site is in it, as a notifier with slow mail.
+	 * Or stops doing so. Returns when that happened, if it did, from the record of the test site.
+	 *
+	 * @return list<float> Times at which the notifier was slow.
+	 */
+	public static function slow_notifier( bool $active ): array {
+		$log = self::root() . '/wp-content/bfr-slow-notifier.log';
+		if ( $active && is_file( $log ) ) {
+			unlink( $log );
+		}
+		self::flag( 'bfr-slow-notifier', $active );
+		$lines = @file( $log, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES );
+		return array_map( static fn ( string $line ): float => (float) $line, false === $lines ? [] : $lines );
+	}
+
+	/**
+	 * Lets the test site hold a WP-CLI process that starts while the site is in maintenance right
+	 * after its first listing of the other sessions of the site's account that finds none, the look
+	 * with which the wait of an exchange's attempt begins its quiet interval
+	 * (bin/test-site-hostile-filters.php): once in the process, until this is switched off, and at
+	 * most 120 seconds, after which the process goes on. Or stops doing so. Switching it on starts
+	 * an empty record of the holds (quiet_listing_holds()).
+	 */
+	public static function hold_after_quiet_listing( bool $active ): void {
+		$log = self::root() . '/wp-content/bfr-hold.log';
+		if ( $active && is_file( $log ) ) {
+			unlink( $log );
+		}
+		self::flag( 'bfr-hold-after-quiet-listing', $active );
+	}
+
+	/**
+	 * What the test site recorded of the holds of hold_after_quiet_listing(): for each, when the
+	 * process was held and when it went on, with its ID.
+	 *
+	 * @return list<array{0:float,1:string,2:int}> Time; held or released; the process's ID.
+	 */
+	public static function quiet_listing_holds(): array {
+		$lines = @file( self::root() . '/wp-content/bfr-hold.log', FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES );
+		$seen  = [];
+		foreach ( false === $lines ? [] : $lines as $line ) {
+			[ $at, $what, $pid ] = array_pad( explode( ' ', $line, 3 ), 3, '' );
+			$seen[]              = [ (float) $at, $what, (int) $pid ];
+		}
+		return $seen;
+	}
+
+	/**
+	 * Lets the test site kill the next WP-CLI process that sends the plugin's request to its own
+	 * wp-cron.php while the site is in maintenance, right after a sending that went out, once
+	 * (bin/test-site-hostile-filters.php).
+	 */
+	public static function die_after_sending( bool $active ): void {
+		self::flag( 'bfr-die-after-sending', $active );
+	}
+
+	/** Creates or removes a flag file of the test site's must-use plugin. */
+	private static function flag( string $name, bool $active ): void {
+		$flag = self::root() . '/wp-content/' . $name;
+		if ( $active ) {
+			file_put_contents( $flag, '' );
+		} elseif ( is_file( $flag ) ) {
+			unlink( $flag );
+		}
+	}
+
+	/**
+	 * Lets the test site run WP-Cron as a site with DISABLE_WP_CRON in its wp-config.php does, where
+	 * WordPress never spawns and only requests to wp-cron.php, as a cron service's, run events; or
+	 * stops doing so (bin/test-site-hostile-filters.php).
+	 */
+	public static function disable_wp_cron( bool $active ): void {
+		self::flag( 'bfr-disable-wp-cron', $active );
+	}
+
+	/**
+	 * What the record of the site's requests to its own wp-cron.php holds since it began: each
+	 * that the site sent without waiting, with whether it went or was dropped on its way, and
+	 * whether WordPress's spawn or the plugin sent it; and each that arrived with a key, as it
+	 * arrived and as it ended, with whether that key was the plugin's last one, a review's probe's
+	 * or another. For each also whether the site was in maintenance then.
+	 *
+	 * @return list<array{0:float,1:string,2:string,3:string,4:string}> Time; sent, dropped, arrived or ended; maintenance or up; spawn, plugin, probe or other; the address.
+	 */
+	public static function background_loopback(): array {
+		$lines = @file( self::root() . '/wp-content/bfr-loopback.log', FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES );
+		$seen  = [];
+		foreach ( false === $lines ? [] : $lines as $line ) {
+			[ $at, $what, $site, $who, $url ] = array_pad( explode( ' ', $line, 5 ), 5, '' );
+			$seen[]                           = [ (float) $at, $what, $site, $who, $url ];
+		}
+		return $seen;
+	}
+
+	/**
 	 * Requests a URL of the site as a visitor's browser does: without credentials.
 	 *
 	 * @return array{int, string} Status and body.
@@ -454,10 +605,11 @@ final class TestSite {
 	}
 
 	/**
-	 * An individual fixture may supply its own WP-CLI. The installer normally shares
-	 * the pinned PHAR between all sites in a checkout.
+	 * The WP-CLI that runs commands on the site. An individual fixture may supply its own;
+	 * the installer normally shares the pinned PHAR between all sites in a checkout. A test
+	 * that starts WP-CLI in a process of its own finds it here too, as wp() does.
 	 */
-	private static function wp_cli(): string {
+	public static function wp_cli(): string {
 		$fixture = self::tools_dir() . '/bin/wp';
 		return is_file( $fixture ) && is_readable( $fixture ) ? $fixture : dirname( __DIR__, 2 ) . '/.tools/bin/wp';
 	}

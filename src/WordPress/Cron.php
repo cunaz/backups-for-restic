@@ -14,7 +14,9 @@ use BackupsForRestic\Backend\AppendOnlyStatus;
 use BackupsForRestic\Exception\JobConflict;
 use BackupsForRestic\Exception\PluginException;
 use BackupsForRestic\Exception\StorageFailed;
+use BackupsForRestic\Jobs\Apply\DatabaseChanges;
 use BackupsForRestic\Jobs\JobType;
+use BackupsForRestic\Jobs\SelfRequests;
 use BackupsForRestic\Jobs\TickReport;
 use BackupsForRestic\Scheduling\SchedulePolicy;
 use BackupsForRestic\Support\Decoded;
@@ -38,12 +40,21 @@ final class Cron {
 	/** Seconds a heartbeat may spend on deleting restore staging that is due (ADR 0040). */
 	private const float STAGING_SECONDS = 5.0;
 
+	/** Seconds for which a review looks, once it is made, for the request that it sent to the site itself (asked()). */
+	private const float ASKED_SECONDS = 2.0;
+
+	/** The states of a database exchange in which no request of the plugin's goes to the site itself but the entry's: the site is in maintenance for it, or its attempt has begun. */
+	private const array ENTRY_ONLY = [ 'maintenance', 'exchanging' ];
+
 	/**
 	 * Registers the hooks.
 	 *
 	 * @param Container $container Services.
 	 */
 	public static function register( Container $container ): void {
+		// A review's probe arrived: it runs no event, so it is noted as it boots (note_probe()).
+		// Every other request of the plugin's is noted when its tick or heartbeat begins.
+		self::note_probe();
 		add_filter( 'cron_schedules', [ self::class, 'schedules' ] ); // phpcs:ignore WordPress.WP.CronInterval.CronSchedulesInterval -- The heartbeat runs every five minutes on purpose (ADR 0011).
 		$workers = [
 			self::TICK      => self::tick( ... ),
@@ -114,22 +125,28 @@ final class Cron {
 	}
 
 	/**
-	 * Runs one tick and chains the next one while work remains.
+	 * Runs one tick and chains the next one while work remains. While the site is in maintenance
+	 * for a database exchange, or its attempt has begun, no tick chains (chain()): the entry into
+	 * maintenance sends the one request that WordPress starts in it for the exchange
+	 * (DatabaseChanges::swap()), whatever this caller asks. A tick of a job that waits at its
+	 * exchange with the site up chains as at any other step.
 	 *
-	 * @param Container  $container Services.
-	 * @param float|null $budget    Shorter budget, for example for admin polling.
-	 * @param bool       $chain     Whether to start the next tick with a loopback request.
+	 * @param Container              $container Services.
+	 * @param float|null             $budget    Shorter budget, for example for admin polling.
+	 * @param bool                   $chain     Whether to start the next tick with a loopback request.
+	 * @param (\Closure():void)|null $waiting   Called once where this request, which the maintenance of a database exchange admitted, waits for the runner (run()).
 	 * @return TickReport What happened.
 	 */
-	public static function tick( Container $container, ?float $budget = null, bool $chain = true ): TickReport {
+	public static function tick( Container $container, ?float $budget = null, bool $chain = true, ?\Closure $waiting = null ): TickReport {
+		self::note_chain();
 		wp_raise_memory_limit( 'backups_for_restic' );
 		ignore_user_abort( true );
 		$budget = $container->tick_budget( $budget );
 		if ( function_exists( 'set_time_limit' ) ) {
-			// phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged -- A worker needs a bounded grace period to checkpoint and release its lock after the tick budget expires.
-			set_time_limit( (int) ceil( $budget ) + 30 );
+			// phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged -- A worker needs a bounded grace period to checkpoint and release its lock after the tick budget expires; an admitted request may wait for the runner for the window of its maintenance first.
+			set_time_limit( (int) ceil( $budget ) + ( null === FileMaintenanceGate::admitted_for() ? 0 : DatabaseChanges::WINDOW ) + 30 );
 		}
-		$report = $container->runner()->tick( $budget );
+		$report = self::run( $container, $budget, $waiting );
 		if ( $chain && $report->should_chain() ) {
 			self::chain( $container );
 		}
@@ -137,34 +154,201 @@ final class Cron {
 	}
 
 	/**
+	 * Runs one tick of the runner. A request that the maintenance of a job's database exchange
+	 * admitted (FileMaintenanceGate::admitted_for()) is there to run its attempt, and it may be
+	 * the only one that comes. Another tick can hold the runner meanwhile: the tick that entered
+	 * maintenance until it ends, a tick of a request from before maintenance, which finds the job
+	 * in maintenance and ends, or work under the runner lock after a tick, as the heartbeat's
+	 * notifier and cleanup of previews (which a heartbeat whose tick left the site in maintenance
+	 * leaves for the next one). So the admitted request asks again every 50 milliseconds for as
+	 * long as the job awaits an attempt (DatabaseChanges::awaits_attempt()) and its marker holds
+	 * the site: at most the window of the maintenance, after which no attempt could begin. No
+	 * attempt runs while it waits, so its session holds nothing up; its time limit covers the
+	 * wait (tick()). Once an attempt has begun or the marker is gone, it ends within the next of
+	 * those 50 milliseconds, and its session does not keep that attempt's wait for earlier
+	 * requests going.
+	 *
+	 * @param Container              $container Services.
+	 * @param float                  $budget    Seconds of the tick.
+	 * @param (\Closure():void)|null $waiting   Called once where this request begins to wait for the runner.
+	 * @return TickReport What happened.
+	 */
+	public static function run( Container $container, float $budget, ?\Closure $waiting = null ): TickReport {
+		$runner   = $container->runner();
+		$report   = $runner->tick( $budget );
+		$admitted = FileMaintenanceGate::admitted_for();
+		if ( null === $admitted ) {
+			return $report;
+		}
+		$told = false;
+		while ( 'busy' === $report->status && self::awaited( $container, $admitted ) ) {
+			if ( ! $told && null !== $waiting ) {
+				$waiting();
+				$told = true;
+			}
+			usleep( 50000 );
+			$report = $runner->tick( $budget );
+		}
+		return $report;
+	}
+
+	/**
+	 * Whether the job that this request's maintenance admitted it for awaits an attempt of its
+	 * exchange, and its marker holds the site.
+	 *
+	 * @param Container $container Services.
+	 * @param string    $id The job.
+	 * @return bool Whether an attempt can still begin.
+	 */
+	private static function awaited( Container $container, string $id ): bool {
+		$job = $container->jobs()->get( $id );
+		if ( null === $job || ! DatabaseChanges::awaits_attempt( $job ) ) {
+			return false;
+		}
+		try {
+			return $container->maintenance_holds( $job );
+		} catch ( PluginException ) {
+			// Another marker took the place of the job's: the tick that the request runs says so.
+			return false;
+		}
+	}
+
+	/**
 	 * Starts the next tick soon: schedules the tick event and requests wp-cron.php without
 	 * waiting. Unlike spawn_cron(), this also works from inside a wp-cron.php request and more
 	 * than once a minute; the running cron request notices the new lock holder and stops
-	 * after the current event, as WordPress intends.
+	 * after the current event, as WordPress intends. The request goes through the cron_request
+	 * filter as WordPress's own spawn does, so that it reaches wp-cron.php wherever the spawn
+	 * does; where the filter points it away from this site's wp-cron.php, nothing is sent
+	 * (SelfRequests::accepted()). Nor is anything where WordPress answers with an error, as for a
+	 * request that a filter refused, or a connection that failed with the streams transport. Either
+	 * is recorded as a request that did not come: until one arrives again, no tick counts on one
+	 * (requests_itself()). The answer is never read, but with cURL, WordPress's transport where PHP
+	 * has the extension, the sending holds this request until wp-cron.php ends its answer or the
+	 * timeout passes, at least a second there and up to the five that SelfRequests takes from a
+	 * filter, and a connection that fails is not reported: such a request counts as sent, and where
+	 * an entry into maintenance counted on it, its miss is found by its key when that ends.
 	 *
 	 * With advanced.loopback_chaining off this does nothing, wherever it is called from: after
 	 * a tick, and after a job was created. The heartbeat and the polling of an open admin page
-	 * then advance the job.
+	 * then advance the job. Nor does it while the site is in maintenance for the active job's
+	 * database exchange, or the exchange's attempt has begun (DatabaseChanges::exchange(),
+	 * maintenance or exchanging), unless the request is the one that the entry into maintenance
+	 * sends, whose key the job holds: for every caller, the connect route, the file preview, the
+	 * creation of a job and a tick, and without recording anything for it. A request sent between
+	 * the entry's and that one's arrival would take WordPress's lock, and the entry's request would
+	 * then run nothing. A job that waits at its exchange with the site up has no such request on its
+	 * way: there a tick chains as at any other step, and the arrival of that request is what lets
+	 * the next tick take the site into maintenance. What is left is a sender that is already past
+	 * this check in the same milliseconds as the entry: where it takes WordPress's lock after the entry, the entry's request runs
+	 * nothing, and its own request, which boots in the maintenance, runs the attempt in its place;
+	 * where that one does not come either, the job ends as unadmitted.
 	 *
-	 * @param Container $container Services.
+	 * @param Container   $container Services.
+	 * @param string|null $key The key of the request, as WordPress makes one, where the caller made it first: the entry into a database exchange's maintenance saves it with the job before the request goes.
+	 * @return string|null The key of the request that was sent, or null if none was.
 	 */
-	public static function chain( Container $container ): void {
-		if ( 'off' === $container->settings()->string( 'advanced.loopback_chaining' ) ) {
-			return;
+	public static function chain( Container $container, ?string $key = null ): ?string {
+		if ( ! self::may_send( $container, $key, self::ENTRY_ONLY ) ) {
+			return null;
 		}
 		if ( false === wp_next_scheduled( self::TICK ) ) {
 			wp_schedule_single_event( time(), self::TICK );
 		}
-		$key = sprintf( '%.22F', microtime( true ) );
+		$entry    = null !== $key;
+		$key    ??= SelfRequests::key( microtime( true ) );
+		$request  = self::filtered( $key );
+		$requests = self::requests();
+		if ( null === $request ) {
+			$requests->unsent( null, microtime( true ) );
+			return null;
+		}
 		set_transient( 'doing_cron', $key );
-		wp_remote_post(
-			add_query_arg( 'doing_wp_cron', $key, site_url( 'wp-cron.php' ) ),
-			[
-				'timeout'   => 0.01,
-				'blocking'  => false,
-				/** This filter is documented in wp-includes/class-wp-http-streams.php */
-				'sslverify' => (bool) apply_filters( 'https_local_ssl_verify', false ), // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Core's filter for requests to the site itself.
-			]
+		if ( $entry ) {
+			$requests->entry_sent( $key );
+		}
+		$requests->sent( $key );
+		if ( is_wp_error( wp_remote_post( $request['url'], $request['args'] ) ) ) {
+			$requests->unsent( $key, microtime( true ) );
+			if ( get_transient( 'doing_cron' ) === $key ) {
+				// The lock would keep WordPress's own spawn out for a minute for a request that did not go.
+				delete_transient( 'doing_cron' );
+			}
+			return null;
+		}
+		return $key;
+	}
+
+	/**
+	 * Whether the plugin may send a request to the site itself now (chain(), ask()): not with
+	 * advanced.loopback_chaining off, and, while the active job's database exchange stands in one
+	 * of the given states (DatabaseChanges::exchange()), only the request with the key that the
+	 * entry into maintenance saved with the job. Where the jobs cannot be read, none: the active
+	 * job may be in maintenance, and the next tick that reads them advances the job.
+	 *
+	 * @param Container    $container Services.
+	 * @param string|null  $key The key of the request, where the caller made it: the entry's.
+	 * @param list<string> $held The states of the exchange in which no other request goes.
+	 * @return bool Whether it may.
+	 */
+	private static function may_send( Container $container, ?string $key, array $held ): bool {
+		if ( 'off' === $container->settings()->string( 'advanced.loopback_chaining' ) ) {
+			return false;
+		}
+		try {
+			$active = $container->jobs()->active();
+		} catch ( PluginException ) {
+			return false;
+		}
+		if ( null === $active || ! in_array( DatabaseChanges::exchange( $active ), $held, true ) ) {
+			return null === $key;
+		}
+		return null !== $key && ( $active->data['database_chain'] ?? null ) === $key;
+	}
+
+	/**
+	 * The request to the site's own wp-cron.php with the given key, as WordPress builds its own
+	 * spawn and as the cron_request filter leaves it (SelfRequests::accepted()).
+	 *
+	 * @param string $key The request's key.
+	 * @return array{url:string,args:array{timeout:float,headers?:array<mixed>|string,cookies?:array<mixed>,sslverify?:bool,user-agent?:string,blocking:false,redirection:0}}|null The address and the arguments, or null if nothing is to be sent.
+	 */
+	private static function filtered( string $key ): ?array {
+		$cron = site_url( 'wp-cron.php' );
+		return SelfRequests::accepted(
+			/** This filter is documented in wp-includes/cron.php */
+			apply_filters(
+				'cron_request', // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Core's filter for the request that starts WP-Cron.
+				[
+					'url'  => add_query_arg( 'doing_wp_cron', $key, $cron ),
+					'key'  => $key,
+					'args' => [
+						'timeout'   => 0.01,
+						'blocking'  => false,
+						/** This filter is documented in wp-includes/class-wp-http-streams.php */
+						'sslverify' => (bool) apply_filters( 'https_local_ssl_verify', false ), // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Core's filter for requests to the site itself.
+					],
+				],
+				$key
+			),
+			$key,
+			$cron
+		);
+	}
+
+	/**
+	 * What is known of the requests that the plugin sends to the site itself, kept in transients
+	 * for a day.
+	 *
+	 * @return SelfRequests Record.
+	 */
+	private static function requests(): SelfRequests {
+		return new SelfRequests(
+			static fn ( string $name ): mixed => get_transient( $name ),
+			static function ( string $name, ?string $value ): bool {
+				// A removal answers whether this request took the value away (SelfRequests::probed()).
+				return null === $value ? delete_transient( $name ) : set_transient( $name, $value, DAY_IN_SECONDS );
+			}
 		);
 	}
 
@@ -175,12 +359,24 @@ final class Cron {
 	 * @param Container $container Services.
 	 */
 	public static function heartbeat( Container $container ): void {
+		self::note_chain();
 		if ( $container->settings()->bool( 'setup.completed' ) ) {
 			self::exclusively( $container, static fn () => self::probe_append_only( $container, time() ) );
 			self::start_due( $container, time() );
 		}
-		if ( null !== $container->jobs()->active() ) {
+		$active = $container->jobs()->active();
+		if ( null !== $active ) {
 			self::tick( $container );
+			$after = $container->jobs()->get( $active->id );
+			if ( null !== $after && in_array( DatabaseChanges::exchange( $after ), [ 'maintenance', 'exchanging' ], true ) ) {
+				// The site is in maintenance for a database exchange, and the request that WordPress
+				// starts in it waits for the runner. The work below takes it again, the notifier
+				// with mail and webhooks, the previews with tables to drop, and keeps this request's
+				// session open, which the attempt waits for: it waits for the next heartbeat. Before
+				// the tick it would hold up the job instead, and the notifier would report the state
+				// from before the tick.
+				return;
+			}
 		}
 		self::exclusively( $container, static fn () => $container->notifier()->heartbeat( time() ) );
 		self::expire_staging( $container );
@@ -379,6 +575,169 @@ final class Cron {
 		} catch ( JobConflict | StorageFailed ) {
 			// Leave the slot due so a later heartbeat can retry once storage is writable.
 			return false;
+		}
+	}
+
+	/**
+	 * Whether the site's requests to itself carry its ticks: whether a request that the plugin
+	 * sends to the site itself without waiting for the answer (chain()) arrives. Known from the
+	 * plugin's own requests only (SelfRequests): not from the probe (loopback_works()), whose
+	 * request waits for its answer and is answered where a host drops one that does not wait, nor
+	 * from WordPress's own spawn, whose route a cron_request filter can give what the plugin's
+	 * request would lack. True where one of them arrived since the given time, at most a day ago,
+	 * this request among them where it is one, which note_chain() recorded when its tick began,
+	 * and none went missing since (missed()). False where chaining is switched off or the last
+	 * that went missing did so after the last arrival. Null where neither is known: none arrived
+	 * since the given time, as for a request that arrived before the job was confirmed and ticks it
+	 * now.
+	 *
+	 * @param Container $container Services.
+	 * @param float     $since Unix time from which on an arrival counts, as the start of a job; by default a day ago.
+	 * @return bool|null Whether requests that the site sends to itself carry the next tick, or null if that is not known.
+	 */
+	public static function requests_itself( Container $container, float $since = 0.0 ): ?bool {
+		if ( 'off' === $container->settings()->string( 'advanced.loopback_chaining' ) ) {
+			return false;
+		}
+		return self::requests()->requests_itself( $since );
+	}
+
+	/**
+	 * Sends a probe to the site itself for a review of a database change that says whether the
+	 * site requests itself, where nothing is known of it: as between jobs on a site that runs
+	 * WP-Cron from a cron service (DISABLE_WP_CRON), where WordPress never spawns and only the
+	 * plugin's requests during a job are seen. The probe goes to wp-cron.php by the route of every
+	 * request of the plugin's (the cron_request filter, SelfRequests::accepted()), but schedules no
+	 * event and leaves WordPress's lock alone: wp-cron.php boots WordPress and the plugin, which
+	 * notes the probe's arrival (note_probe()), and returns at its lock, running nothing: its key
+	 * has 21 decimals (SelfRequests::probe_key()), where every key of that lock has 22, so that the
+	 * lock can never hold it. It has a record of its own, apart from the key of the plugin's last
+	 * request, and counts once and only within a minute of its sending. None is sent while a job is at its exchange, waiting
+	 * with the site up, in maintenance or exchanging (may_send()): its own requests show what a
+	 * probe would, and its entry sends the one request for the exchange; nor within an hour after
+	 * the last probe (SelfRequests::asked(), noted before the probe goes), unless a request of the
+	 * plugin's arrived since: on a host that drops such requests only the first review of the hour
+	 * waits for one. A probe that is not sent counts as a request that did not come, as every
+	 * request of the plugin's that could not be sent: the site counts as one that does not request
+	 * itself, and the reviews send no probe, until a request of the plugin's arrives again
+	 * (SelfRequests::unsent()); it leaves no note that a review asked.
+	 *
+	 * @param Container $container Services.
+	 * @return string|null The key of the probe that it sent, or null where it sent none.
+	 */
+	public static function ask( Container $container ): ?string {
+		$requests = self::requests();
+		$now      = microtime( true );
+		if ( null !== self::requests_itself( $container ) || ! $requests->may_ask( $now ) || ! self::may_send( $container, null, [ 'waiting', ...self::ENTRY_ONLY ] ) ) {
+			return null;
+		}
+		$key = SelfRequests::probe_key( $now );
+		$requests->asked( $now );
+		$requests->probe( $key, $now );
+		$request = self::filtered( $key );
+		if ( null === $request || is_wp_error( wp_remote_post( $request['url'], $request['args'] ) ) ) {
+			$requests->unsent( $key, microtime( true ) );
+			return null;
+		}
+		return $key;
+	}
+
+	/**
+	 * Whether the site requests itself, as a review answers it once it is made: as
+	 * requests_itself(), and where the review sent a probe (ask()) and nothing is known yet, after
+	 * looking for its arrival for up to ASKED_SECONDS. That arrival is recorded by another request,
+	 * so each look reads the record again past this request's cache. No miss is recorded where it
+	 * was not seen within the look: the probe still counts where it comes within a minute of its
+	 * sending, and the reviews of the hour after it send none (SelfRequests::asked()).
+	 *
+	 * @param Container   $container Services.
+	 * @param string|null $key The key of the probe that the review sent, or null for none.
+	 * @return bool|null Whether requests that the site sends to itself carry the next tick, or null if that is not known.
+	 */
+	public static function asked( Container $container, ?string $key ): ?bool {
+		$known = self::requests_itself( $container );
+		$until = microtime( true ) + self::ASKED_SECONDS;
+		while ( null !== $key && null === $known && microtime( true ) < $until ) {
+			usleep( 100000 );
+			foreach ( [ SelfRequests::ARRIVED, SelfRequests::MISSED ] as $name ) {
+				wp_cache_delete( '_transient_' . $name, 'options' );
+				wp_cache_delete( '_transient_timeout_' . $name, 'options' );
+			}
+			wp_cache_delete( 'notoptions', 'options' );
+			$known = self::requests_itself( $container );
+		}
+		return $known;
+	}
+
+	/**
+	 * Records that a request that the plugin sent to the site itself for a database exchange did
+	 * not come where that is so: the one with the given key, which the entry into maintenance
+	 * sent, where the entry's own record does not show its arrival, whatever else the plugin sent
+	 * or arrived meanwhile and whatever chaining is set to now; or, without a key, those that it
+	 * sent since the given time, where none arrived since. The job ended without a request that
+	 * could run its exchange (DatabaseChanges, database_exchange_unadmitted). Until one arrives
+	 * again no tick counts on such a request (requests_itself()), and the next review says so.
+	 * Without a key nothing is recorded while chaining is off: no such request was sent. With the
+	 * entry's key its record answers also where chaining was switched off after that request
+	 * arrived, so that a request that came and began no attempt counts as one that came, and the
+	 * job counts the lapse and tries again. Until 2026-11-30 every lookup while chaining was off
+	 * answered that none came.
+	 *
+	 * @param Container   $container Services.
+	 * @param string|null $key The key of the request that the entry sent, or null for every one since the time.
+	 * @param float       $since Unix time from which on the plugin sent them.
+	 * @return bool Whether it did not come, as far as is known; true without a key while chaining is off.
+	 */
+	public static function missed( Container $container, ?string $key, float $since ): bool {
+		if ( null === $key && 'off' === $container->settings()->string( 'advanced.loopback_chaining' ) ) {
+			return true;
+		}
+		return self::requests()->missed( $key, $since, microtime( true ) );
+	}
+
+	/**
+	 * The key that this request to wp-cron.php carries, empty for none.
+	 *
+	 * @return string Key.
+	 */
+	private static function key_here(): string {
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Only compared with the keys of the plugin's last request to the site itself and of the entry's.
+		$key = isset( $_GET['doing_wp_cron'] ) && is_string( $_GET['doing_wp_cron'] ) ? sanitize_text_field( wp_unslash( $_GET['doing_wp_cron'] ) ) : '';
+		return wp_doing_cron() ? $key : '';
+	}
+
+	/**
+	 * Records the arrival of this request where it carries the key of the last request that the
+	 * plugin sent to the site itself, or of the one that the last entry into maintenance sent,
+	 * when its tick or its heartbeat begins, before anything in it sends the next one: in
+	 * wp-cron.php that is only where WordPress's lock holds the request's key. At the time at which
+	 * the request began, which is the same at its heartbeat and at its tick, and once for its key
+	 * (SelfRequests::arrived()); where that time is not known, not at all. A version of 2026-11-30
+	 * noted every request as it booted, so that one from outside that carried the key of the
+	 * plugin's last request counted whatever WordPress's lock held.
+	 */
+	private static function note_chain(): void {
+		$began = SelfRequests::began( $_SERVER );
+		if ( null !== $began ) {
+			self::requests()->arrived( self::key_here(), $began );
+		}
+	}
+
+	/**
+	 * Records the arrival of a review's probe (ask()) as its request boots, since it runs no
+	 * event: where this request is one to wp-cron.php whose doing_wp_cron is exactly the probe's
+	 * key, as it came, without unslashing or trimming, and began within a minute of the probe's
+	 * sending; once (SelfRequests::probed()). Every other request reads nothing here.
+	 */
+	private static function note_probe(): void {
+		if ( ! wp_doing_cron() ) {
+			return;
+		}
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash -- Only compared, as it came, with the key of the review's last probe.
+		$key   = $_GET['doing_wp_cron'] ?? null;
+		$began = SelfRequests::began( $_SERVER );
+		if ( is_string( $key ) && '' !== $key && null !== $began ) {
+			self::requests()->probed( $key, $began );
 		}
 	}
 

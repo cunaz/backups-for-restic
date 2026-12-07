@@ -100,7 +100,7 @@ STRIDE class in brackets. "Residual" is what remains after the control.
 | T-16 | Stale or foreign repository locks block backups [D] | locks refreshed every 5 minutes by the ticks of the job that holds them, and taken again when they are older than 25 minutes or gone; a backup or check then makes sure that no other client removed what it relies on, or starts over ([ADR 0030](adr/0030-lock-continuity.md)); own stale locks removed as restic does; a stale lock of another host blocks nothing, because stale locks are ignored when the plugin looks for conflicts, and it is never removed by the plugin: `restic unlock` from any computer removes it. An admin action for that (`unlock --yes`) is on the list without a milestone | other clients writing to the same repository |
 | T-17 | Secrets undecryptable after salt rotation [D] | detected on load (`undecryptable`); the Doctor and Site Health turn critical and jobs fail with `secrets_undecryptable`. The way back is the Settings tab, where both passwords can be entered again: the REST password is tested against the server and saved, the repository password is checked by an unlock job. A site that defines both passwords in `wp-config.php` goes on by itself, because the cached key is derived again (§5.2) | operators without a stored kit — mandatory acknowledgement |
 | T-18 | Salts not defined as constants (WordPress stores them in the DB) [I] | Doctor warning with instructions | — |
-| T-19 | Malicious data from the server exhausts memory or time (huge index/tree JSON, deep nesting) [D] | limits that exist: JSON depth 64 (`Support\GoJson`), stored blob length ≤ 64 MiB and pack header ≤ 16 MiB (`Format\Pack\PackReader`), zstd frame windows and cumulative decoded size are checked before invoking the native decoder. The decoded object is limited to 128 MiB, and what decoding it takes (twice a declared size, four times the bound of a frame without one) must fit into the remaining PHP memory (`Format\Compression`), scrypt parameters (`Crypto\ScryptParameters`), listing entries that are not object ids skipped; a parse error aborts with `repository_damaged`. The size of every answer is capped before it is read (`Backend\RestBackend`, enforced by the HTTP client): a whole file by its kind (config and key 64 KiB, lock 1 MiB, snapshot 16 MiB, index 128 MiB), a range by the length that was asked for, a listing 128 MiB, any other answer 64 KiB. A longer file is refused with `repository_damaged` | Index files are decoded one pack at a time and the accumulated index is checked against the memory budget. An index of up to 128 MiB is still read in full, and one pack may contain enough entries to exhaust a small host before the next budget check; phase 0.9, second part remains open. The cap counts bytes as they arrive: the plugin asks for uncompressed answers (`Accept-Encoding: identity`), but WordPress' HTTP library unpacks an answer that is compressed all the same, without a limit of its own. A hostile server can end a tick that way; it can also simply not answer, so it gains nothing beyond that. The library also goes on reading an answer that is longer than the cap and throws the rest away, so the cap bounds the memory for a body, not the time or traffic of such a request, and not the headers, which the library collects before any cap applies. The request's time limit ends a server that stops sending; one that keeps sending a little can hold a request open longer on the transport without cURL |
+| T-19 | Malicious data from the server exhausts memory or time (huge index/tree JSON, deep nesting) [D] | limits that exist: JSON depth 64 (`Support\GoJson`), stored blob length ≤ 64 MiB and pack header ≤ 16 MiB (`Format\Pack\PackReader`), zstd frame windows and cumulative decoded size are checked before invoking the native decoder. The decoded object is limited to 128 MiB, and what decoding it takes (the copies of a declared size that the loaded zstd extension holds at once, two with ext-zstd 0.16 to 0.18 and three with 0.15, or where that is more the new blocks that its buffers take; four times the bound of a frame without one) must fit into the remaining PHP memory (`Format\Compression`), scrypt parameters (`Crypto\ScryptParameters`), listing entries that are not object ids skipped; a parse error aborts with `repository_damaged`. The size of every answer is capped before it is read (`Backend\RestBackend`, enforced by the HTTP client): a whole file by its kind (config and key 64 KiB, lock 1 MiB, snapshot 16 MiB, index 128 MiB), a range by the length that was asked for, a listing 128 MiB, any other answer 64 KiB. A longer file is refused with `repository_damaged` | Index files are decoded one pack at a time and the accumulated index is checked against the memory budget. An index of up to 128 MiB is still read in full, and one pack may contain enough entries to exhaust a small host before the next budget check; phase 0.9, second part remains open. The cap counts bytes as they arrive: the plugin asks for uncompressed answers (`Accept-Encoding: identity`), but WordPress' HTTP library unpacks an answer that is compressed all the same, without a limit of its own. A hostile server can end a tick that way; it can also simply not answer, so it gains nothing beyond that. The library also goes on reading an answer that is longer than the cap and throws the rest away, so the cap bounds the memory for a body, not the time or traffic of such a request, and not the headers, which the library collects before any cap applies. The request's time limit ends a server that stops sending; one that keeps sending a little can hold a request open longer on the transport without cURL |
 | T-20 | Information disclosure to low-privileged users via Site Health or REST [I] | admin-only by core and by capability checks; generic errors elsewhere | — |
 | T-21 | On multisite, a site administrator backs up or restores the whole network [E] | activation refused on multisite in 1.0, network-wide and per site; runtime guard keeps the plugin inert if activated otherwise ([ADR 0026](adr/0026-multisite-deferred.md)) | — |
 | T-22 | Races: two ticks, two jobs, two uploads of the same pack [T, D] | `flock` on `runner.lock` for ticks; lease with expiry; single-active-job invariant: the check for an active job and the write of a new one happen under an exclusive `flock` on `jobs/create.lock`; after its creation only the holder of `runner.lock` writes a job's `job.json`, and a request to cancel is a marker file of its own, `jobs/<id>/cancel-requested`, which a tick reads before every step, so neither can overwrite or lose the other; content-addressed names make duplicate uploads harmless (server answers 403 for an existing object, treated as success after a `HEAD` size check) | NFS without `flock` (documented) |
@@ -508,15 +508,109 @@ wrong passwords per user, slows them down and reports them to `wp_login_failed` 
 Multisite is refused. The download handler accepts a one-time bearer grant issued through
 the authenticated REST API; the grant of a restored file or ZIP also needs the WordPress
 password and is recorded (§5.5). It uses POST, streams the verified descriptor and disables
-caching. File-change maintenance admits the initiating control cookie or header to the
-ordinary WordPress authorization checks for that job; a `rest_route` in a form body, by
-which WordPress would route the request elsewhere, is refused. It also admits
-`wp-cron.php` and the plugin's own WP-CLI command. Any other WP-CLI command runs with the
-site's plugins, as during core's maintenance. An admitted request loads only this plugin,
-releases only its cron events and cannot store the plugin list it booted with. During
-maintenance the worker sees filters only from `wp-config.php` and must-use plugins, so a
-`file_mod_allowed` or capability filter in a regular plugin or the theme applies at
-confirmation and preflight only (ADR 0041). The plugin enqueues admin assets
+caching. The maintenance of a live file change or database exchange admits the initiating
+control cookie or header to the ordinary WordPress authorization checks for that job; a
+`rest_route` in a form body, by which WordPress would route the request elsewhere, is
+refused. It also admits `wp-cron.php` and the plugin's own WP-CLI command. Any other WP-CLI
+command runs with the site's plugins, as during core's maintenance. An admitted request loads
+only this plugin, releases only its cron events and cannot store the plugin list it booted
+with. The gate decides when WordPress boots the request, before the must-use plugins load; an
+evaluation of the marker after that, as WordPress's fatal error handler makes at the end of
+every request, admits nothing and adds no filter. During maintenance the worker sees filters only from `wp-config.php` and must-use
+plugins, so a `file_mod_allowed` or capability filter in a regular plugin or the theme applies
+at confirmation and preflight only (ADR 0041); for a database exchange, a capability that only
+such code grants stops the job at the exchange. A database exchange runs only in such an
+admitted request, so that no plugin of the generation that was live goes on after the RENAME
+against the one that is live then; the tick that enters maintenance ends there, and enters it
+only where the plugin brings that request at once: one of the plugin's own requests to the site
+itself arrived after the job was confirmed, the tick is the job's tick from the admin page with
+its control token, or the plugin's command runs at a terminal; where the site requests itself, the
+entry sends that request whatever the driver, and it asks once whether it does. The plugin starts
+no process for it (principle 3). The plugin's request to the site's `wp-cron.php` goes through
+WordPress's `cron_request` filter, as WordPress's own spawn does, so that it takes the route that
+a filter gives the spawn. Of what the filter returns the plugin takes the address only where it
+names this site's `wp-cron.php` and still carries the request's key: http or https, the host of
+the site's address or a loopback address (`localhost`, 127.0.0.0/8, `::1`) with any port, the path
+of the site's `wp-cron.php` and the key as `doing_wp_cron`; and of the arguments the headers, the
+cookies, `sslverify`, `user-agent` and a timeout of at most five seconds, each of the type that
+WordPress takes (not `httpversion`, which WordPress does not pass on to the transport). It never
+reads the answer, whatever the filter says, and takes no other argument; with cURL, WordPress's
+transport where PHP has the extension, the sending still holds the tick until `wp-cron.php` ends its
+answer or the timeout passes, at least a second there, and a connection that fails is seen only with
+the streams transport: with cURL such a request counts as sent, and its miss is found by its key a
+minute later. A request that the filter points anywhere else, or whose key it changes, is not sent:
+the plugin sends its key to no other host, and the site then counts as one that does not request
+itself, so that such a site, as one whose filter names a container's web server, needs the tab or
+the command. What WordPress itself does holds as before: it sends its own spawn, with its own key,
+wherever the filter points, also to run the plugin's tick event that a refused request scheduled;
+and on a site with an HTTP proxy it sends a request to a loopback address, or to the site's host
+spelt otherwise than in the site's address, through the proxy, which then sees the key, the plugin's
+too (`WP_HTTP_Proxy::send_through_proxy()` exempts only `localhost` and the site's host as written).
+Only the plugin's own requests count as evidence that the site requests itself, and only where
+WordPress runs them: a request to `wp-cron.php` that carries the key of the last one that it sent,
+or of the one that the last entry into maintenance sent, counts when its tick or heartbeat begins,
+which `wp-cron.php` runs only while WordPress's lock holds that key; it is noted at the time at
+which the request began, and once for its key, where PHP gives that time. WordPress's spawn, whose
+key is WordPress's, does not count, nor a cron service's request, which carries none. A review
+where nothing is known sends a probe, only where it is applicable: a request to `wp-cron.php` by
+the same route, with a key and a record of its own, which schedules no event and leaves WordPress's
+lock alone, so that it runs nothing: its key has 21 decimals, a shape that no key of the lock has. It is noted as its request boots, where `doing_wp_cron` is
+exactly its key, once, and only within a minute of its sending. The review notes that it asked
+before the probe goes and looks for it for two seconds; the reviews of the next hour send none
+unless a request of the plugin's arrived since, and none while a job is at its exchange. While
+the site is in maintenance for a database exchange, or its attempt has begun, the plugin sends no
+request to the site itself but the entry's.
+
+Who can know a key: a key is the time of its sending to 22 decimals, a probe's to 21, so that a
+second of uncertainty leaves about a million values, each a WordPress boot to try. It is in no answer of the
+plugin's and not in the job's log, but it is in the site's database (the plugin's transients and
+WordPress's `doing_cron`), in the job's document, in the access log of the web server that the
+request reached, at an HTTP proxy (above), and in the hands of other plugins' `cron_request` or
+HTTP-logging filters: with whoever can read one of them. What such a one can do with requests from
+outside at most: with a probe's key, within a minute of the probe and once, make the site count as
+one that requests itself, as the next review then says; with the key of another request of the
+plugin's, only while WordPress's lock still holds it (WordPress's next spawn takes the lock over
+once it is a minute old and an event is due), the same. Where the plugin's own requests do not
+arrive, that gives a job one entry into maintenance for a minute for a request that does not come,
+after which that request is recorded as missed and the job ends as unadmitted; the key of an
+entry's own request, replayed after its maintenance lapsed while the lock still holds it, lets the
+job try again with a new entry, one more minute for each such key, up to the job's attempts.
+Nothing else changes by it: a request from outside with the entry's key, while the lock still
+holds that key and the marker the site, is admitted and runs the job's confirmed exchange, as the
+entry's own request would. Two interleavings are left, and neither gives more than the above
+(ADR 0043): where two requests with a probe's key overlap with a review that writes the next
+probe's record, the second, between its reading of the record and its removal, can take that
+record and count once more, by its own start within the first probe's minute, and that review
+learns nothing from its own probe and can take that arrival for its answer; and two arrivals
+whose notes overlap can leave the earlier one in the record, after which a job that needed the
+later one waits for a driver or for the next arrival.
+
+A database marker stops holding the site and admitting requests a minute after its last renewal.
+The admitted request saves that its attempt began, then renews it, and renews it every second while
+it waits, and once more before it accepts a quiet interval and under the write barrier right before
+the RENAME, each time in one step with a look at it: the step reads the time of the last renewal,
+renews the marker, reads the clock again, and answers that the marker held only where that reading
+is still within the window of the time read first, and only while the job's maintenance is still
+the entry that the attempt began in. Where each step answers that it held, the marker held the
+site without a gap from the entry to the last step, so no ordinary request boots between the entry
+and the last step; a hold-up of the admitted request for longer than the minute, between two steps
+or within one, ends its attempt without the exchange at its next step, and the job tries again
+with a new entry. After the last step no look follows: a request that boots in the few statements
+to the RENAME, or after it, reads the site's options first, waits for the write barrier, and reads
+the generation that the RENAME brings live. That holds because the plugin refuses an exchange where
+a persistent object cache is in use (`persistent_object_cache`, at the review, at the entry and
+when the admitted request begins), from which such a request could read the earlier generation
+instead. Accepted: clocks that differ between web servers that share the site's files, and a
+filesystem whose clock runs behind PHP's by more than the minute, which fails closed. Where no such
+request comes, the job stops before it changes a table (ADR 0043). The control token of a database
+apply and undo is issued and scoped as that of a file change: to the confirming client only, and
+the gate admits a request that carries it while the job's marker holds the site to two kinds of
+route only, the job's own, which carry its ID (`GET /jobs/{id}`, `GET /jobs/{id}/log`,
+`POST /jobs/{id}/cancel`), and the plugin's own screen with the shared reading routes that it
+needs (`GET /status`, `GET /restores`, `GET /undo`). That is the gate's admission alone:
+WordPress's authentication and the capability check of the route apply to each such request as to
+any other; one authenticated by the administrator's cookie needs the REST nonce besides, one with an
+Application Password needs none. The plugin enqueues admin assets
 only on its own screen and uses local WordPress scripts.
 
 The routes and the command that read snapshots (`GET /snapshots…`, `ls`) treat every name,

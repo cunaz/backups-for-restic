@@ -629,7 +629,15 @@ final class DatabaseImportTest extends TestCase {
 			$importer->tick( 1 );
 			self::fail( 'A value that the server changed with a note was imported.' );
 		} catch ( DatabaseFailed $refused ) {
-			self::assertSame( [ 'warnings' => 1 ], $refused->context(), $refused->getMessage() );
+			// The first warning's number as well: 1265, the value that the server changed.
+			self::assertSame(
+				[
+					'warnings' => 1,
+					'warning'  => 1265,
+				],
+				$refused->context(),
+				$refused->getMessage()
+			);
 		}
 		self::assertSame( '0', $this->db->rows( 'SELECT @@SESSION.sql_notes AS notes' )[0]['notes'] );
 		$this->assert_nothing_imported( $importer );

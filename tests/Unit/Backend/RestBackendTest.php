@@ -326,6 +326,28 @@ final class RestBackendTest extends TestCase {
 	}
 
 	/**
+	 * A value that names the last byte asked for and another first byte names another part, also
+	 * where the answer holds as many bytes as were asked for: they may be shifted. Only the first
+	 * byte tells it; the cases above name another last byte as well.
+	 */
+	public function test_a_value_with_another_first_byte_is_refused(): void {
+		$refused = [
+			'The server returned another part of the object than was requested.',
+			[
+				'expected' => 'bytes 4096-4195',
+				'received' => 'bytes 4095-4195/20000',
+			],
+		];
+		self::assertSame(
+			[
+				'into a file' => $refused,
+				'into memory' => $refused,
+			],
+			$this->both_ways( new HttpResponse( 206, [ 'content-range' => 'bytes 4095-4195/20000' ], random_bytes( 100 ) ) )
+		);
+	}
+
+	/**
 	 * The value names the range asked for: in any case of its unit, with space around it, with or
 	 * without the object's length, and twice where the header was sent twice. A length of the
 	 * object that cannot be says nothing about the bytes, which are judged by their number.
@@ -429,57 +451,26 @@ final class RestBackendTest extends TestCase {
 	}
 
 	/**
-	 * For the rest of an object from an offset no length tells what the answer holds: only a
-	 * partial answer (206) is one, a 200 is the whole object, and a value of Content-Range names an
-	 * interval that does not end before it starts, as long as the body, and that, where it gives
-	 * the object's length, ends at its last byte. A partial answer without the header is taken as
-	 * before.
+	 * The rest of an object from an offset other than 0 is refused before any request: no length
+	 * would tell whether an answer holds all of it, and an answer with no Content-Range, with a
+	 * value in no form of RFC 9110 or with * for the object's length took a short rest for whole
+	 * (Backend::load()). The whole object, from offset 0 without a length, is loaded as before,
+	 * without a Range header.
 	 */
-	public function test_the_rest_of_an_object_is_taken_only_from_a_partial_answer_that_names_it(): void {
-		$rest = str_repeat( 'r', 15904 );
-		$load = function ( HttpResponse $answer ): string|array {
-			[ $backend, $log ] = $this->backend( [ $answer ] );
+	public function test_the_rest_of_an_object_from_an_offset_is_refused_before_any_request(): void {
+		$whole             = str_repeat( 'w', 20000 );
+		[ $backend, $log ] = $this->backend( [ new HttpResponse( 200, [], $whole ) ] );
+		foreach ( [ 4096, 1, -1 ] as $offset ) {
 			try {
-				return $backend->load( ObjectType::Data, self::NAME, 4096 );
-			} catch ( BackendException $error ) {
-				return [ $error->getMessage(), $error->context() ];
-			} finally {
-				self::assertSame( 'bytes=4096-', $log[0][2]['Range'] );
+				$backend->load( ObjectType::Data, self::NAME, $offset );
+				self::fail( 'The rest from ' . $offset . ' was asked for.' );
+			} catch ( InvalidArgument $error ) {
+				self::assertSame( 'A range that does not start at the first byte of the object must give its length.', $error->getMessage() );
 			}
-		};
-		self::assertSame( $rest, $load( new HttpResponse( 206, [ 'content-range' => 'bytes 4096-19999/20000' ], $rest ) ) );
-		self::assertSame( $rest, $load( new HttpResponse( 206, [ 'content-range' => 'bytes 4096-19999/*' ], $rest ) ) );
-		self::assertSame( $rest, $load( new HttpResponse( 206, [], $rest ) ), 'Without the header, as before.' );
-		self::assertSame( $rest, $load( new HttpResponse( 206, [ 'content-range' => 'bytes=4096-19999/20000' ], $rest ) ), 'A value in no form of the RFC tells nothing.' );
-		$whole = [
-			'The server returned the whole object where the rest of it from an offset was requested.',
-			[
-				'expected' => 'bytes 4096-',
-				'status'   => 200,
-			],
-		];
-		self::assertSame( $whole, $load( new HttpResponse( 200, [], str_repeat( 'w', 20000 ) ) ) );
-		self::assertSame( $whole, $load( new HttpResponse( 200, [ 'content-range' => 'bytes 4096-19999/20000' ], $rest ) ), 'A 200 is the whole object, whatever it names.' );
-		foreach ( [
-			'bytes 4096-4195/20000'  => substr( $rest, 0, 100 ),
-			'bytes 4096-19999/30000' => $rest,
-			'bytes 4096-19999/*'     => substr( $rest, 1 ),
-			'bytes 4096-4095/20000'  => '',
-			// As long as the empty body, but ending before it starts: no interval of RFC 9110.
-			'bytes 4096-4095/*'      => '',
-		] as $named => $body ) {
-			self::assertSame(
-				[
-					'The server returned another part of the object than was requested.',
-					[
-						'expected' => 'bytes 4096-',
-						'received' => $named,
-					],
-				],
-				$load( new HttpResponse( 206, [ 'content-range' => $named ], $body ) ),
-				$named
-			);
 		}
+		self::assertCount( 0, $log, 'No request was sent.' );
+		self::assertSame( $whole, $backend->load( ObjectType::Data, self::NAME ) );
+		self::assertArrayNotHasKey( 'Range', $log[0][2] );
 	}
 
 	/**

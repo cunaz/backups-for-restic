@@ -1,11 +1,12 @@
 <?php
 /**
  * PHP functions as a host shows them to the classes of BackupsForRestic\Restore that change and
- * verify live files, for tests/Unit/Restore/FileChangeHostTest.php, ChunkDigestClockTest.php and
- * FileSpaceHostTest.php: a host whose disable_functions leaves some of them undefined, a host
+ * verify live files and read the names of folders, for tests/Unit/Restore/FileChangeHostTest.php,
+ * ChunkDigestClockTest.php, FileSpaceHostTest.php, DirectorySpellingsHostTest.php and
+ * LiveSpellingsHostTest.php: a host whose disable_functions leaves some of them undefined, a host
  * with or without an opcode cache, whose entries the apply and the undo invalidate for each
- * file they change, a host whose free-space probe reports what the test says, and a worker
- * clock that is not the file system's.
+ * file they change, a host whose free-space probe reports what the test says, a worker clock
+ * that is not the file system's, and random bytes that the test chooses.
  *
  * Namespaced code that calls a function without a leading backslash gets the function of its own
  * namespace when one exists, and PHP keeps the function that it found for each call once the call
@@ -13,8 +14,9 @@
  * of that namespace has called these functions; the class under test is then the one that process
  * loaded, a mutated one under Infection too. $GLOBALS['backups_for_restic_file_host'] describes
  * the host: 'disabled' lists the functions that it leaves undefined, 'opcache' says whether it has
- * an opcode cache, 'free' is what its free-space probe reports, and 'time' is the second that its
- * clock shows. Each path that opcache_invalidate() is asked to forget is appended to its 'steps',
+ * an opcode cache, 'free' is what its free-space probe reports, 'time' is the second that its
+ * clock shows, 'microtime' the time to the microsecond that microtime( true ) shows, and 'random'
+ * the bytes that random_bytes() gives for a request of their length. Each path that opcache_invalidate() is asked to forget is appended to its 'steps',
  * where a test's observer of the worker appends the worker's steps.
  *
  * @package BackupsForRestic\Tests
@@ -69,4 +71,26 @@ function disk_free_space( string $directory ): float|false {
  */
 function time(): int {
 	return $GLOBALS['backups_for_restic_file_host']['time'] ?? \time();
+}
+
+/**
+ * The time that the worker's clock shows to the microsecond, as microtime( true ) answers it.
+ *
+ * @param bool $as_float Whether to answer a number of seconds.
+ * @return string|float The time.
+ */
+function microtime( bool $as_float = false ): string|float {
+	$host = $GLOBALS['backups_for_restic_file_host'] ?? [];
+	return $as_float && array_key_exists( 'microtime', $host ) ? (float) $host['microtime'] : \microtime( $as_float );
+}
+
+/**
+ * Random bytes: those that the test chose, where it chose as many as are asked for.
+ *
+ * @param int $length Number of bytes.
+ * @return string Bytes.
+ */
+function random_bytes( int $length ): string {
+	$chosen = $GLOBALS['backups_for_restic_file_host']['random'] ?? null;
+	return is_string( $chosen ) && strlen( $chosen ) === $length ? $chosen : \random_bytes( $length );
 }
