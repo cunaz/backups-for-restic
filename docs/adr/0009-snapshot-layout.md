@@ -69,7 +69,9 @@ names are not meaningful.
   root, or everything in one (docs/02-architecture.md §6.1, issue #92): it fails with
   `exclude_too_broad` before it reads a file and writes no snapshot. Before, such a pattern
   gave a snapshot with the database and the manifest but without one file of the site.
-  "Every run writes a snapshot" above is about runs without changes; a run that fails has
-  never written one. The manifest's `excludes` list the folders left out by default as
+  "Every run writes a snapshot" above is about runs without changes, not about runs that
+  fail: such a run writes none, but for a tick that was ended between saving the snapshot and
+  recording it in the job, whose job can still fail at its next tick (docs/02-architecture.md
+  §6.1). The manifest's `excludes` list the folders left out by default as
   patterns that match each folder alone, with `\`, `*`, `?`, `[` and `]` escaped, and then
   the patterns of the settings and of the filter.

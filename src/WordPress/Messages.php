@@ -546,7 +546,7 @@ final class Messages {
 				'hint'    => __( 'Finish the setup wizard or check the settings.', 'backups-for-restic' ),
 			],
 			'exclude_too_broad'              => [
-				'message' => __( 'The backup wrote no snapshot: an exclude pattern would leave out a folder of the backup, or everything in it.', 'backups-for-restic' ),
+				'message' => __( 'The backup stopped: an exclude pattern would leave out a folder of the backup, or everything in it.', 'backups-for-restic' ),
 				'hint'    => __( 'The log of the job names the pattern and the folder. A pattern may leave out files and folders inside the WordPress, content and uploads folders and the additional directories, but not one of these folders, nor everything in one. Remove the pattern or make it narrower under "What to back up" in the settings; if the settings do not list it, a plugin or theme adds it with the filter backups_for_restic_backup_excludes.', 'backups-for-restic' ),
 			],
 			'setup_incomplete'               => [

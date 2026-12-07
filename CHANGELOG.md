@@ -533,7 +533,8 @@ All notable changes are documented here. The format follows
   backup succeed with the database and the site manifest but without one file of the site.
   Saving such a pattern is refused now, with a message that names the pattern and the folder;
   a backup that meets one anyway, from the filter or stored before, fails with
-  `exclude_too_broad` and writes no snapshot, and its log names the pattern and the folder
+  `exclude_too_broad`, before it reads a file and without a snapshot where the pattern is
+  there when the backup starts, and its log names the pattern and the folder
   (issue #92). Snapshots written while such a pattern was in effect hold no file of the site:
   the Snapshots tab counts for them only the files of the database dump and the site manifest,
   and lists the pattern under "Site in this snapshot". Keep an earlier snapshot for the site's

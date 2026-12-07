@@ -384,14 +384,17 @@ final class JobMessagesTest extends TestCase {
 	}
 
 	/**
-	 * A pattern that would leave out a folder of the backup (issue #92): the job says that no
-	 * snapshot was written and where the pattern comes from, and the settings page names the
-	 * pattern and the folder.
+	 * A pattern that would leave out a folder of the backup (issue #92): the job says that the
+	 * backup stopped and where the pattern comes from, and the settings page names the pattern and
+	 * the folder. The job's text does not say that no snapshot was written: a tick that was ended
+	 * after it saved the snapshot leaves one, and the job that meets the pattern at its next tick
+	 * fails with this code all the same (docs/02 §6.1).
 	 */
 	#[RunInSeparateProcess]
 	public function test_a_refused_exclude_pattern_is_named_with_its_folder_and_what_to_do(): void {
 		$job = self::text( 'exclude_too_broad' );
-		self::assertStringContainsString( 'The backup wrote no snapshot', $job );
+		self::assertStringContainsString( 'The backup stopped: an exclude pattern would leave out a folder of the backup, or everything in it.', $job );
+		self::assertStringNotContainsString( 'no snapshot', $job );
 		self::assertStringContainsString( 'The log of the job names the pattern and the folder.', $job );
 		self::assertStringContainsString( 'under "What to back up" in the settings', $job );
 		self::assertStringContainsString( 'the filter backups_for_restic_backup_excludes', $job );

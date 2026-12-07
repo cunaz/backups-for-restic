@@ -704,8 +704,12 @@ changed, which names the pattern and the folder. The check runs when the pattern
 additional directories change. A pattern that reaches the plan in another way, from the filter
 or stored before the check existed, fails the backup with the job error `exclude_too_broad`,
 and the job's log names the pattern and the folder (§14). The plan is made at every tick of the
-step *backing up*: the backup fails before it reads a file, or, where a filter brings the
-pattern in while it runs, at its next tick, and in either case writes no snapshot.
+step *backing up*: the backup fails before it reads a file and writes no snapshot, or, where a
+filter brings the pattern in while it runs, at its next tick. Then it writes no snapshot
+either, with one exception: a tick that saved the snapshot and was ended before the job
+recorded it, as when PHP is killed in that moment, has left the snapshot in the repository,
+made by the plan from before the pattern, and the job fails at its next tick all the same. So
+the job's text says that the backup stopped, not that no snapshot was written.
 
 **Compared with restic's `--exclude`.** restic also cuts a pattern into names at `/` and
 compares each name by itself, with Go's `filepath.Match`: `*` and `?` stay within a name, `?`
@@ -1748,7 +1752,7 @@ translated message and a hint. The codes:
 | `staging_write` | a file operation of a restore in the private directory failed (a write, flush, close, directory, permission or rename): a full disk, a quota or missing permissions |
 | `download_write` | a range of a pack that a restore or a check downloads could not be written to its private file in the working directory, read back from it or removed from it, or the directory has no free space for it, a little more than twice the range, which is asked for before every download because a chunked answer is decoded into a second copy: a full disk, a quota or missing permissions ([ADR 0036](adr/0036-selected-file-staging.md)) |
 | `restore_path_missing` | a path selected for a restore is not in the snapshot |
-| `exclude_too_broad` | an exclude pattern of the settings or of the filter `backups_for_restic_backup_excludes` would leave out a root of the backup, or everything in one (§6.1). The backup fails without a snapshot, and its log names the pattern and the folder. Saving such a pattern is refused with the field error of the same code |
+| `exclude_too_broad` | an exclude pattern of the settings or of the filter `backups_for_restic_backup_excludes` would leave out a root of the backup, or everything in one (§6.1). The backup fails, without a snapshot but for the one case that §6.1 names, and its log names the pattern and the folder. Saving such a pattern is refused with the field error of the same code |
 | `database_dump_failed` | a query of the dump failed |
 | `database_dump_locked` | another connection kept a table locked for longer than the dump waits, five seconds; retryable ([ADR 0021](adr/0021-database-streaming.md)) |
 | `database_restore_too_large`, `database_restore_packet_limit` | the largest statement that the manifest records for a table is beyond the 16 MiB that the importer reads, or with the shadow's name beyond the session's `max_allowed_packet`, found before the first statement of a tick where the manifest records statement sizes; or a table's CREATE beyond `max_allowed_packet` (`database_restore_packet_limit`), found just before it is sent, after the tables before it are imported ([ADR 0035](adr/0035-transactional-shadow-import.md)) |
