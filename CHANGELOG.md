@@ -231,7 +231,11 @@ All notable changes are documented here. The format follows
   Linux, NTFS, APFS), the review of live file changes asks the file system whether a name is
   the entry it claims to be: an entry whose name the live folder holds only in another
   spelling is refused (`equated_destination`) and the preview shows both paths with every
-  character outside ASCII escaped. Two new paths of one restore that differ only in a way
+  character outside ASCII escaped, or the refused path alone, with the same advice, where it
+  does not find the other: in a folder of more than 2,048 names, which it searches only among
+  the names that differ in case, in an accent or in a character that does not print, and a
+  background preview only until the end of a run of the worker, or in a folder that changed
+  since it was read. Two new paths of one restore that differ only in a way
   that some file systems ignore are refused (`equatable_destinations`), on every file system:
   a preview refuses both, each naming the other, a background preview and the listing of
   `wp backups-for-restic apply-plan` the later, naming the earlier, and neither preview can be

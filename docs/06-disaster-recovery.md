@@ -106,9 +106,15 @@ The site records each delivery. Store the file with the other offline recovery m
    character that does not print. The preview refuses an entry whose name the live folder
    holds in another spelling ("The file system takes this path for one that the live site
    holds in another spelling") and shows both paths with every character outside ASCII
-   escaped, so that `stra\u00dfe.jpg` and `strasse.jpg` differ on screen. Nothing changes:
-   rename or remove the live entry if the snapshot's spelling is the one to keep, or
-   download the snapshot's file instead, and open a new preview. Two new entries that differ
+   escaped, so that `stra\u00dfe.jpg` and `strasse.jpg` differ on screen. It shows the
+   refused path alone where it does not find the entry that the folder lists: in a folder of
+   more than 2,048 names it looks only among the names that differ from the refused one in
+   case, in an accent written as one character or as two, or in a character that does not
+   print, so not for a short name of NTFS, and a background preview reads such a folder for
+   this only until the end of a run of the worker; nor where the folder changed since it was
+   read. The advice is the same. Nothing changes: rename or remove the live entry if the
+   snapshot's spelling is the one to keep, or download the snapshot's file instead, and open a
+   new preview. Two new entries that differ
    only in such a way are refused ("Another new path of this restore differs only in a way
    that some file systems ignore"), on any file system, since no folder can be asked about a
    name before the first is created: a preview refuses both, each naming the other, and a
