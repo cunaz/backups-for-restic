@@ -535,9 +535,11 @@ All notable changes are documented here. The format follows
   engine that the server's plugins provide), is named in the backup's warnings, so that it can
   be changed on the site, or restored with a database client as the recovery guide describes
   (docs/06). The dump writes MySQL 8's geometry collections as binary, as it writes the other
-  geometries; a dump of an earlier version holds the same bytes. A review that an earlier
-  version made of a table with `CHECKSUM` or `DELAY_KEY_WRITE` no longer matches, and the
-  exchange refuses it before it changes anything: rehearse and review again.
+  geometries; a dump of an earlier version holds the same bytes. If a database restore was
+  reviewed before this update and a table of the site has the option `CHECKSUM` or
+  `DELAY_KEY_WRITE`, applying it stops before anything is changed, and its log says that a
+  table definition changed after the database review: rehearse the database restore again and
+  review it again.
 - A database table whose column, key or constraint has a line break in its name now comes back
   from the database dump as it was, through a database client. SQL has no escape for such a
   line break, so the dump writes the name as it is and the table's statements span lines.
