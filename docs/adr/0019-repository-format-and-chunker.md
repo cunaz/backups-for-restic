@@ -117,3 +117,51 @@ algorithm deduplicates against snapshots written by restic.
   before they download a blob, and such a blob is refused before its download
   (`restore_blob_memory`) or left unverified, its pack still read (`pack_memory`); ADR 0036
   has the measurements.
+
+## As built (2026-12)
+- What decoding takes follows the version of the zstd extension that PHP has loaded, and one
+  place knows it (`Format\Compression::buffers()`, `copies()`): the decoder's guard, the index
+  budget's check of a compressed index file, which hears the guard's figure, and the engine's
+  count of a blob read it. Read in the extension's sources (`zstd_uncompress()`): 0.16 to 0.18
+  grow a first output buffer of 128 KiB to the declared content and append it to a `smart_str`
+  of whole pages, which they return, two copies of the content; 0.15 appends to a
+  `smart_string` and copies the result into a string of its own, three copies; 0.13 decodes
+  into one string of the content, which the later versions' count covers. Measured at the
+  reserved peak of one frame in a process of its own: 8 MiB of content took 16,781,312 bytes
+  with ext-zstd 0.18.0 (PHP 8.3.37; the same on 8.4.28, 8.5.13 and 8.6.0) and 25,174,016 with
+  0.15.2 (PHP 8.3.31), where the guard asked for 16,777,216 beside its reserve of 2 MiB.
+- In a heap whose blocks have no free page left, the buffers that go into a block take new
+  blocks of 2 MiB, together where they fit (`Support\PageSpace`, the rule of the engine's
+  count): from 1,044,481 bytes of content the two buffers of 0.18 take two blocks, up to 8,190
+  bytes more than twice the content and the reserve, and the three of 0.15 three, up to about
+  1 MiB more than three copies. The guard asks for the copies, or for those blocks less its
+  reserve where they are more (`Compression::decoding()`; 4,194,304 bytes for 1,929,217 bytes
+  of content with 0.18, where twice the content is 3,858,434). The blob count keeps its first
+  term at what the decoder requires for the loaded version (`Compression::requires()`, the
+  copies) and places the buffers as before, where PHP's free pages and the runs that the
+  blob's strings left take them; the block that it keeps free beside its count covers the
+  difference to the guard, at most about 1 MiB.
+- Measured at the guard's exact figure, PHP's limit set so that the memory left beside the
+  reserve is what the guard asks for, in a process of each case: contents of 255 bytes to
+  21 MiB and the edges of a block, as frames that declare their size, as restic stores data
+  that does not compress (raw blocks) and as two frames, in a quiet heap, in one without a free
+  run of 16 pages, in one that keeps the next block it empties and in one that holds an emptied
+  block, 132 cases a build. Before this change PHP ended the request with its fatal error in 6
+  of them with ext-zstd 0.18.0 on PHP 8.3.37, 8.4.28, 8.5.13 and 8.6.0 (contents of 1,044,481
+  to 1,048,575 bytes without free pages) and in 65 with 0.15.2 on PHP 8.3.31 (from 1 MiB of
+  content without free pages, from 2 MiB in every heap); now none, and one byte less is
+  refused in every case on every build. With ext-zstd 0.13.3 on PHP 8.3.22 both counts held,
+  and the reserved peak of 88 measured frames stayed below the guard's figure and its reserve.
+  A frame without a declared size keeps its bound of four times the larger of its window and
+  the output its blocks allow: its peak stayed below it with every version.
+- A compressed index file under `memory_limit=128M`, loaded through `Repository::load_index()`
+  with the job's budget after PHP's reserved memory was filled with strings of 1 MiB to a
+  baseline, in steps of 2 MiB: a file of 150,000 blobs as restic 0.14 to 0.16 write (22.7 MB of
+  JSON) loads with ext-zstd 0.18 up to a baseline of 74 MiB and is `index_too_large` from
+  76 MiB, as before this change, with a peak of 84.9 MiB from a baseline of 34 MiB. With 0.15.2
+  it took 106.6 MiB from 34 MiB; before this change it loaded up to 54 MiB and ended in PHP's
+  fatal error from 56 to 74 MiB, now it loads up to 52 MiB and is `index_too_large` from
+  54 MiB, where the decoder's three copies would have left less than its reserve. A file of
+  50,000 blobs, as restic 0.17 and later write, loads with both versions at every baseline up to
+  90 MiB, where the sweep ended, before and after this change; from 34 MiB its peak was 51.0 MiB
+  with 0.18 and 58.2 MiB with 0.15.

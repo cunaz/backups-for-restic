@@ -199,7 +199,7 @@ final class ReadMemoryTest extends TestCase {
 
 	/**
 	 * Whether the loaded zstd extension copies its output once more, as 0.15 does
-	 * (MemoryBudget::decoder_buffers()).
+	 * (Format\Compression::buffers()).
 	 */
 	private static function decoder_copies(): bool {
 		return str_starts_with( (string) phpversion( 'zstd' ), '0.15.' );

@@ -1137,7 +1137,7 @@ copy would only go stale.
 
 | Workflow | Trigger | Jobs |
 | --- | --- | --- |
-| `ci.yml` | push to `main`, pull request | PHPCS and `node --check assets/js/admin.js`; ESLint for `assets/js` and the browser tests; PHPStan with the project's three rules; Plugin Check on the built package with the release rehearsal and the tests of the release gate, and the translation template built from the package (§5.8); on pull requests the check that the commits are signed off; unit tests on PHP 8.3, 8.4, 8.5 and 8.6 with CLI OPcache and JIT disabled, and once more on PHP 8.3 with ext-zstd; the database suite against MySQL and MariaDB; the core mutation gate and the four restore gates (§5.6) |
+| `ci.yml` | push to `main`, pull request | PHPCS and `node --check assets/js/admin.js`; ESLint for `assets/js` and the browser tests; PHPStan with the project's three rules; Plugin Check on the built package with the release rehearsal and the tests of the release gate, and the translation template built from the package (§5.8); on pull requests the check that the commits are signed off; unit tests on PHP 8.3, 8.4, 8.5 and 8.6 with CLI OPcache and JIT disabled, and twice more on PHP 8.3 with ext-zstd: with the version that setup-php provides and with 0.15.2, pinned and built from PECL, whose decoder copies its output once more ([ADR 0019](adr/0019-repository-format-and-chunker.md), As built 2026-12); each prints the version it loaded; the database suite against MySQL and MariaDB; the core mutation gate and the four restore gates (§5.6) |
 | `conformance.yml` | push to `main` and pull requests that change `src/`, `tests/`, `bin/install-test-tools.sh`, `bin/bench.php`, `composer.lock` or the workflow; nightly; manual dispatch | oracle suite with the restic CLI and rest-server; the format 2 tests again with `ext-zstd`; benchmarks with gates |
 | `database-mutation.yml` | push to `main`, pull requests that change `src/`, `tests/` or a file the job reads, manual dispatch | the database mutation gate against one MySQL server per thread (§5.6) |
 | `fuzz.yml` | nightly, manual dispatch | fuzzing per parser, two minutes each unless the dispatch says otherwise; the job's name states the seconds; findings uploaded as an artifact |
@@ -1155,9 +1155,9 @@ refused the release.
 **A skip cannot turn a job green.** Every PHPUnit configuration fails a run that selected no
 test (`failOnEmptyTestSuite`). After each PHPUnit run CI compares the skipped tests of its
 JUnit log with a list in `tests/Skips` (`bin/check-skipped-tests.php`): the unit tests without
-ext-zstd (`unit.txt`) and with it (`unit-zstd.txt`), the database suite on MySQL
-(`database-mysql.txt`, empty) and on MariaDB (`database-mariadb.txt`), the two conformance
-jobs, and the integration suite (`integration.txt`, empty). A skip that is not listed fails the
+ext-zstd (`unit.txt`) and with it (`unit-zstd.txt`, for both of its versions), the database
+suite on MySQL (`database-mysql.txt`, empty) and on MariaDB (`database-mariadb.txt`), the two
+conformance jobs, and the integration suite (`integration.txt`, empty). A skip that is not listed fails the
 job, and so does a listed test that ran or no longer exists. A class that skips in
 `setUpBeforeClass()`, as the database and integration classes do without their server or site,
 runs none of its tests and fails the job whatever the list says; PHPUnit's own

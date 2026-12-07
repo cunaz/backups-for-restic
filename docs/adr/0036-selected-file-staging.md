@@ -249,16 +249,22 @@ Final-head CI remains the merge gate.
     blocks stay counted while the blob is opened: PHP keeps a block that it emptied in a cache
     of its own, counted in its reserved memory, which it does not give back when asked
     (`gc_mem_caches()`) and from which it takes before its limit is checked;
-  - decoding takes the larger of what the decoder requires free (`Format\Compression`: twice
-    the content and the 2 MiB that it keeps free) and what the buffers of the zstd extension
-    that PHP has loaded take (`MemoryBudget::decoder_buffers()`, for the version that
-    `phpversion( 'zstd' )` reports): ext-zstd 0.16 to 0.18 grow a first output buffer of
-    128 KiB to the content and append it to a `smart_str` of whole pages, about twice the
+  - decoding takes the larger of what the decoder requires free (the copies of the content that
+    the loaded zstd extension holds at once, which `Format\Compression::requires()` returns,
+    and the 2 MiB that the decoder keeps free beside them, which `Engine\MemoryBudget` adds to
+    that figure) and what the buffers of the zstd extension that PHP has loaded take
+    (`Format\Compression::buffers()`, for the version that `phpversion( 'zstd' )` reports, the one
+    place that knows the versions since 2026-12): ext-zstd 0.16 to 0.18 grow a first output buffer
+    of 128 KiB to the content and append it to a `smart_str` of whole pages, about twice the
     content; 0.15 appends to a `smart_string` and copies the result into a string of its own,
-    three times the content (24.0 MiB for 8 MiB of content, where the decoder requires 18.0
-    MiB); measured with both, `MemoryBudgetTest` and the boundary cases below. A buffer that
-    goes into a block takes the run that the stored bytes or the ciphertext left where that is
-    as long, as PHP then has a free run of it;
+    three times the content (24.0 MiB for 8 MiB of content, where the decoder requires 26.0 MiB
+    with its reserve since 2026-12 and required 18.0 MiB before); measured with both,
+    `MemoryBudgetTest` and the boundary cases below. A buffer that goes into a block takes the
+    run that the stored bytes or the ciphertext left where that is as long, as PHP then has a
+    free run of it. The decoder's own guard, which cannot see those runs, counts the buffers
+    that go into blocks in new blocks where that is more than their copies
+    (`Compression::decoding()`, ADR 0019, As built 2026-12); the block that a read keeps free
+    covers that difference, at most about 1 MiB;
   - with less room than that but at least a block, PHP is asked whether the free pages of its
     blocks take the blob's strings: they are made in the order opening makes them and at
     least as long, Poly1305's three as one run of their pages, and let go again, and the asking
