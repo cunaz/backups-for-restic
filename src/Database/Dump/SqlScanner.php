@@ -51,31 +51,39 @@ final class SqlScanner {
 	private const string BLANKS = " \t\n\r\f\v";
 
 	/**
-	 * Splits a statement.
+	 * Splits a statement: where each piece starts and ends, one after another. A caller reads the
+	 * bytes it needs from the statement, so that a statement of any length is split without a copy
+	 * of its pieces; a list of them took about 90 times the bytes of a line in small tokens. Code
+	 * runs as far as it goes.
 	 *
 	 * @param string $sql Statement as the server wrote it.
-	 * @return list<array{0: string, 1: string}> Kind and bytes of each piece, in order.
+	 * @return \Generator<int, array{0: string, 1: int, 2: int}> Kind, start and end of each piece, in order.
 	 */
-	public static function pieces( string $sql ): array {
-		$pieces     = [];
+	public static function spans( string $sql ): \Generator {
 		$length     = strlen( $sql );
 		$executable = 0;
+		$code       = null;
 		for ( $offset = 0; $offset < $length; $offset = $end ) {
 			[ $kind, $end ] = self::piece( $sql, $offset, $executable > 0 );
+			if ( self::CODE === $kind ) {
+				// A byte that can start another piece but did not goes on with the code before it.
+				$code ??= $offset;
+				continue;
+			}
+			if ( null !== $code ) {
+				yield [ self::CODE, $code, $offset ];
+				$code = null;
+			}
 			if ( self::OPEN === $kind ) {
 				++$executable;
 			} elseif ( self::CLOSE === $kind ) {
 				--$executable;
 			}
-			$text = substr( $sql, $offset, $end - $offset );
-			$last = array_key_last( $pieces );
-			if ( self::CODE === $kind && null !== $last && self::CODE === $pieces[ $last ][0] ) {
-				$pieces[ $last ][1] .= $text;
-			} else {
-				$pieces[] = [ $kind, $text ];
-			}
+			yield [ $kind, $offset, $end ];
 		}
-		return $pieces;
+		if ( null !== $code ) {
+			yield [ self::CODE, $code, $length ];
+		}
 	}
 
 	/**
@@ -120,9 +128,9 @@ final class SqlScanner {
 	 * @return bool True if a name in it holds a CR or goes on past the line's end.
 	 */
 	public static function broken_name( string $line ): bool {
-		foreach ( self::pieces( $line ) as [ $kind, $text ] ) {
+		foreach ( self::spans( $line ) as [ $kind, $offset, $end ] ) {
 			// A name that the line closes has an even number of backticks: two around it and two for each one in it.
-			if ( self::NAME === $kind && ( false !== strpbrk( $text, "\r\n" ) || 1 === substr_count( $text, '`' ) % 2 ) ) {
+			if ( self::NAME === $kind && ( strcspn( $line, "\r\n", $offset, $end - $offset ) < $end - $offset || 1 === substr_count( $line, '`', $offset, $end - $offset ) % 2 ) ) {
 				return true;
 			}
 		}
@@ -137,17 +145,17 @@ final class SqlScanner {
 	 * @return \Generator<int, array{0: int, 1: string, 2: int}> Offset and bytes of each run of code, and the length of the blank before it.
 	 */
 	private static function options( string $create ): \Generator {
-		$offset     = 0;
 		$depth      = 0;
 		$closed     = false;
 		$executable = 0;
 		$blank      = 0;
-		foreach ( self::pieces( $create ) as [ $kind, $text ] ) {
+		foreach ( self::spans( $create ) as [ $kind, $offset, $end ] ) {
 			if ( self::OPEN === $kind ) {
 				++$executable;
 			} elseif ( self::CLOSE === $kind ) {
 				--$executable;
 			} elseif ( self::CODE === $kind ) {
+				$text = substr( $create, $offset, $end - $offset );
 				if ( $closed && 0 === $depth && 0 === $executable ) {
 					yield [ $offset, $text, $blank ];
 				}
@@ -157,8 +165,7 @@ final class SqlScanner {
 					$closed = $closed || 0 === $depth;
 				}
 			}
-			$blank   = self::BLANK === $kind ? strlen( $text ) : 0;
-			$offset += strlen( $text );
+			$blank = self::BLANK === $kind ? $end - $offset : 0;
 		}
 	}
 

@@ -4,8 +4,10 @@ declare( strict_types=1 );
 namespace BackupsForRestic\Tests\Unit\Database;
 
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use PHPUnit\Framework\TestCase;
 use BackupsForRestic\Database\Restore\CreateStatement;
+use BackupsForRestic\Database\Restore\SqlLexer;
 use BackupsForRestic\Database\Restore\TableFile;
 use BackupsForRestic\Exception\FormatException;
 use BackupsForRestic\Exception\StorageFailed;
@@ -204,6 +206,34 @@ final class TableFileTest extends TestCase {
 		$lines[ $index ] = str_pad( substr( $lines[ $index ], 0, 16 ), $bytes, 'x' );
 		self::assertSame( $bytes, strlen( $lines[ $index ] ) );
 		return implode( "\n", $lines );
+	}
+
+	/**
+	 * A line that the parser refused is searched for a name with a line break without a list of
+	 * its pieces. A line of the reader's 16 MiB in tokens of a few bytes made such a list of more
+	 * than a gigabyte, so that PHP stopped at its memory limit where the import refuses the line.
+	 * The line and its copy take 32 MiB; the process has 64 MiB more than it holds.
+	 */
+	#[RunInSeparateProcess]
+	public function test_a_refused_line_of_the_longest_length_is_searched_within_the_memory_limit(): void {
+		$head = 'INSERT INTO `wp_rows` (`a`,`b`) VALUES ';
+		$sql  = StagedDump::table();
+		$from = (int) strpos( $sql, "\nINSERT" ) + 1;
+		$sql  = substr( $sql, 0, $from ) . $head . str_repeat( "(1,'x'),", intdiv( SqlLexer::MAX_BYTES - strlen( $head ), 8 ) - 1 ) . "(1,'x');" . substr( $sql, (int) strpos( $sql, "\n", $from ) );
+		self::assertSame( SqlLexer::MAX_BYTES - 1, (int) strpos( $sql, "\n", $from ) - $from );
+		$manifest = StagedDump::write( $this->directory, StagedDump::with_updated_trailer( $sql ) );
+		unset( $sql );
+		$file = new TableFile( $this->directory, $manifest, 0, 'shadow', 'owner' );
+		ini_set( 'memory_limit', (string) ( memory_get_usage( true ) + 64 * 1048576 ) ); // phpcs:ignore WordPress.PHP.IniSet.memory_limit_Disallowed -- This separate process measures what searching a refused line takes.
+		try {
+			$file->batch( $file->data_offset, 0 );
+			self::fail( 'The batch was read.' );
+		} catch ( FormatException $refused ) {
+			self::assertSame( 'A database dump INSERT exceeds its row batch limit.', $refused->getMessage() );
+			self::assertSame( [], $refused->context() );
+		} finally {
+			$file->close();
+		}
 	}
 
 	/** A row's statement keeps the bound of the importer, 16 MiB, beyond that of a definition. */

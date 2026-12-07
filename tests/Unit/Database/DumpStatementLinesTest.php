@@ -51,7 +51,7 @@ final class DumpStatementLinesTest extends TestCase {
 	#[DataProvider( 'answers' )]
 	public function test_the_pieces_of_an_answer_give_it_back_byte_for_byte( string $file ): void {
 		$answer = (string) file_get_contents( $file );
-		$pieces = SqlScanner::pieces( $answer );
+		$pieces = self::pieces( $answer );
 		self::assertSame( $answer, implode( '', array_column( $pieces, 1 ) ) );
 		foreach ( $pieces as $at => [ $kind, $text ] ) {
 			self::assertNotSame( '', $text );
@@ -69,7 +69,7 @@ final class DumpStatementLinesTest extends TestCase {
 		$answer = (string) file_get_contents( $file );
 		$line   = SqlFormatter::one_line( $answer );
 		self::assertSame( self::values( $answer ), self::values( $line ) );
-		foreach ( SqlScanner::pieces( $line ) as [ $kind, $text ] ) {
+		foreach ( self::pieces( $line ) as [ $kind, $text ] ) {
 			if ( SqlScanner::NAME !== $kind ) {
 				self::assertFalse( strpbrk( $text, "\r\n" ), $kind . ': ' . $text );
 			}
@@ -182,10 +182,10 @@ final class DumpStatementLinesTest extends TestCase {
 	}
 
 	public function test_a_string_or_a_name_that_stays_open_runs_to_the_end(): void {
-		self::assertSame( [ [ SqlScanner::CODE, 'x' ], [ SqlScanner::BLANK, ' ' ], [ SqlScanner::STRING, "'a\\'" ] ], SqlScanner::pieces( "x 'a\\'" ) );
-		self::assertSame( [ [ SqlScanner::NAME, '`a``b' ] ], SqlScanner::pieces( '`a``b' ) );
-		self::assertSame( [ [ SqlScanner::STRING, "'a\\" ] ], SqlScanner::pieces( "'a\\" ) );
-		self::assertSame( [ [ SqlScanner::NAME, '`a\\`' ], [ SqlScanner::CODE, 'b' ] ], SqlScanner::pieces( '`a\\`b' ), 'A backslash is part of a name.' );
+		self::assertSame( [ [ SqlScanner::CODE, 'x' ], [ SqlScanner::BLANK, ' ' ], [ SqlScanner::STRING, "'a\\'" ] ], self::pieces( "x 'a\\'" ) );
+		self::assertSame( [ [ SqlScanner::NAME, '`a``b' ] ], self::pieces( '`a``b' ) );
+		self::assertSame( [ [ SqlScanner::STRING, "'a\\" ] ], self::pieces( "'a\\" ) );
+		self::assertSame( [ [ SqlScanner::NAME, '`a\\`' ], [ SqlScanner::CODE, 'b' ] ], self::pieces( '`a\\`b' ), 'A backslash is part of a name.' );
 	}
 
 	/**
@@ -242,7 +242,7 @@ final class DumpStatementLinesTest extends TestCase {
 	 */
 	private static function values( string $sql ): array {
 		$values = [];
-		foreach ( SqlScanner::pieces( $sql ) as [ $kind, $text ] ) {
+		foreach ( self::pieces( $sql ) as [ $kind, $text ] ) {
 			if ( SqlScanner::STRING === $kind ) {
 				$quote    = $text[0];
 				$values[] = (string) preg_replace_callback(
@@ -264,9 +264,22 @@ final class DumpStatementLinesTest extends TestCase {
 		return $values;
 	}
 
+	/**
+	 * A statement's pieces with their bytes, as SqlScanner::spans() splits it.
+	 *
+	 * @return list<array{0: string, 1: string}> Kind and bytes of each piece, in order.
+	 */
+	private static function pieces( string $sql ): array {
+		$pieces = [];
+		foreach ( SqlScanner::spans( $sql ) as [ $kind, $offset, $end ] ) {
+			$pieces[] = [ $kind, substr( $sql, $offset, $end - $offset ) ];
+		}
+		return $pieces;
+	}
+
 	/** @return list<string> The names of a statement, with their backticks. */
 	private static function names( string $sql ): array {
-		return array_values( array_column( array_filter( SqlScanner::pieces( $sql ), static fn ( array $piece ): bool => SqlScanner::NAME === $piece[0] ), 1 ) );
+		return array_values( array_column( array_filter( self::pieces( $sql ), static fn ( array $piece ): bool => SqlScanner::NAME === $piece[0] ), 1 ) );
 	}
 
 	/** A session in which SHOW CREATE gives an answer of a server, and a table has no columns or keys to list. */

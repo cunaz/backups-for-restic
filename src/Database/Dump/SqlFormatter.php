@@ -148,21 +148,22 @@ final class SqlFormatter {
 	 * @return string The statement, on one line unless a name or a comment holds a line break.
 	 */
 	public static function one_line( string $statement ): string {
-		$pieces = SqlScanner::pieces( $statement );
-		while ( [] !== $pieces && SqlScanner::BLANK === end( $pieces )[0] ) {
-			array_pop( $pieces );
-		}
 		$line    = '';
 		$comment = false;
-		foreach ( $pieces as [ $kind, $text ] ) {
+		$blank   = '';
+		foreach ( SqlScanner::spans( $statement ) as [ $kind, $offset, $end ] ) {
+			$text = substr( $statement, $offset, $end - $offset );
 			if ( SqlScanner::BLANK === $kind ) {
-				$text = match ( true ) {
+				// It stands before the next piece; the statement's last blank goes.
+				$blank = match ( true ) {
 					'' === $line                       => '',
 					$comment                           => "\n",
 					false === strpbrk( $text, "\r\n" ) => $text,
 					default                            => ' ',
 				};
-			} elseif ( SqlScanner::STRING === $kind ) {
+				continue;
+			}
+			if ( SqlScanner::STRING === $kind ) {
 				// A backslash takes the byte after it along: an escaped line break is escaped as a letter.
 				$text = (string) preg_replace_callback(
 					'/\\\\.?|[\r\n]/s',
@@ -174,7 +175,8 @@ final class SqlFormatter {
 					$text
 				);
 			}
-			$line   .= $text;
+			$line   .= $blank . $text;
+			$blank   = '';
 			$comment = SqlScanner::COMMENT === $kind && ! str_starts_with( $text, '/*' );
 		}
 		return $comment ? $line . "\n" : $line;
