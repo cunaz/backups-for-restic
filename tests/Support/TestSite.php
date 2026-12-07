@@ -468,7 +468,44 @@ final class TestSite {
 	 * @return list<array{0:float,1:string,2:int}> Time; held or released; the process's ID.
 	 */
 	public static function quiet_listing_holds(): array {
-		$lines = @file( self::root() . '/wp-content/bfr-hold.log', FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES );
+		return self::holds( 'bfr-hold.log' );
+	}
+
+	/**
+	 * Lets the test site hold a WP-CLI process that starts while the site is up right before the
+	 * plugin's first statement that takes a restore's named lock: in a tick of a job that waits at
+	 * its database exchange with the site up, the first of the read that tells whether the exchange
+	 * ran, which comes right before the tick enters maintenance (bin/test-site-hostile-filters.php).
+	 * Once in the process, until this is switched off, and at most 120 seconds, after which the
+	 * process goes on. Or stops doing so. Switching it on starts an empty record of the holds
+	 * (witness_read_holds()).
+	 */
+	public static function hold_before_witness_read( bool $active ): void {
+		$log = self::root() . '/wp-content/bfr-witness-hold.log';
+		if ( $active && is_file( $log ) ) {
+			unlink( $log );
+		}
+		self::flag( 'bfr-hold-before-witness-read', $active );
+	}
+
+	/**
+	 * What the test site recorded of the holds of hold_before_witness_read(): for each, when the
+	 * process was held and when it went on, with its ID.
+	 *
+	 * @return list<array{0:float,1:string,2:int}> Time; held or released; the process's ID.
+	 */
+	public static function witness_read_holds(): array {
+		return self::holds( 'bfr-witness-hold.log' );
+	}
+
+	/**
+	 * The holds that the test site recorded in a log of wp-content: for each, when the process was
+	 * held and when it went on, with its ID.
+	 *
+	 * @return list<array{0:float,1:string,2:int}> Time; held or released; the process's ID.
+	 */
+	private static function holds( string $name ): array {
+		$lines = @file( self::root() . '/wp-content/' . $name, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES );
 		$seen  = [];
 		foreach ( false === $lines ? [] : $lines as $line ) {
 			[ $at, $what, $pid ] = array_pad( explode( ' ', $line, 3 ), 3, '' );

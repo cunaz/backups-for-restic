@@ -64,6 +64,16 @@
  * the request that removes the flag; the drop is written to wp-content/bfr-witness.log, with the
  * time and the process's ID.
  *
+ * While wp-content/bfr-hold-before-witness-read exists, a WP-CLI process that starts while the site
+ * is up runs on a connection of its own, which holds it right before the plugin's first statement
+ * that takes a restore's named lock: in a tick of a job that waits at its database exchange with the
+ * site up, that is the first statement of the read that tells whether the exchange ran, which comes
+ * right before the tick takes the site into maintenance. Once in the process, until the flag is gone,
+ * and at most 120 seconds, after which the process goes on. The hold and its end are written to
+ * wp-content/bfr-witness-hold.log, each with the time and the process's ID. A test holds the tick
+ * there so that a request of the chain can run and end in the moment of the entry, after the tick
+ * loaded WordPress's options.
+ *
  * @package BackupsForRestic
  */
 
@@ -319,6 +329,61 @@ if ( is_file( WP_CONTENT_DIR . '/bfr-drop-witness-session' ) && is_file( ABSPATH
 		$bfr_wpdb->dbh = $bfr_handle;
 		$bfr_wpdb->set_charset( $bfr_handle );
 		$bfr_wpdb->set_sql_mode();
+		$bfr_previous->close();
+	}
+}
+
+if ( is_file( WP_CONTENT_DIR . '/bfr-hold-before-witness-read' ) && 'cli' === PHP_SAPI && ! is_file( ABSPATH . '.maintenance' ) && isset( $GLOBALS['wpdb'] ) && $GLOBALS['wpdb']->dbh instanceof mysqli ) {
+	$bfr_wpdb                                        = $GLOBALS['wpdb'];
+	$bfr_previous                                    = $bfr_wpdb->dbh;
+	$bfr_parsed                                      = $bfr_wpdb->parse_db_host( DB_HOST );
+	[ $bfr_host, $bfr_port, $bfr_socket, $bfr_ipv6 ] = false === $bfr_parsed ? [ DB_HOST, null, null, false ] : $bfr_parsed;
+	// The connection of a WP-CLI process that started with the site up, which holds it right before
+	// the plugin's first statement that takes a restore's named lock.
+	// phpcs:disable WordPress.DB.RestrictedClasses.mysql__mysqli -- Development tooling of the test site: WordPress's own connection, of a class that holds once.
+	$bfr_handle = new class() extends mysqli {
+		// phpcs:enable
+
+		/**
+		 * Whether this process was held.
+		 *
+		 * @var bool
+		 */
+		private bool $held = false;
+
+		/**
+		 * Runs a statement; before the first of the plugin's that takes a restore's named lock, it
+		 * holds the process while the flag exists, for at most 120 seconds.
+		 *
+		 * @param string $query       Statement.
+		 * @param int    $result_mode Result mode.
+		 * @return mysqli_result|bool The statement's result.
+		 */
+		public function query( string $query, int $result_mode = MYSQLI_STORE_RESULT ): mysqli_result|bool {
+			// The lock's name is a literal in hex (BackupsForRestic\Database\Restore\Session::literal()).
+			if ( ! $this->held && str_starts_with( $query, 'SELECT GET_LOCK(0x' . bin2hex( 'bfr-restore-' ) ) ) {
+				$this->held = true;
+				$flag       = WP_CONTENT_DIR . '/bfr-hold-before-witness-read';
+				$log        = WP_CONTENT_DIR . '/bfr-witness-hold.log';
+				// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents -- Development tooling of the test site.
+				file_put_contents( $log, sprintf( "%.6F held %d\n", microtime( true ), getmypid() ), FILE_APPEND | LOCK_EX );
+				$until = microtime( true ) + 120;
+				do {
+					usleep( 20000 );
+					clearstatcache( true, $flag );
+				} while ( is_file( $flag ) && microtime( true ) < $until );
+				// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents -- Development tooling of the test site.
+				file_put_contents( $log, sprintf( "%.6F released %d\n", microtime( true ), getmypid() ), FILE_APPEND | LOCK_EX );
+			}
+			return parent::query( $query, $result_mode );
+		}
+	};
+	if ( $bfr_handle->real_connect( $bfr_ipv6 ? '[' . $bfr_host . ']' : $bfr_host, DB_USER, DB_PASSWORD, DB_NAME, null === $bfr_port ? null : (int) $bfr_port, $bfr_socket, defined( 'MYSQL_CLIENT_FLAGS' ) ? MYSQL_CLIENT_FLAGS : 0 ) ) {
+		$bfr_wpdb->dbh = $bfr_handle;
+		$bfr_wpdb->set_charset( $bfr_handle );
+		$bfr_wpdb->set_sql_mode();
+		// WordPress's first connection of the process would count as another session of the site's
+		// account, which the wait of the exchange waits for.
 		$bfr_previous->close();
 	}
 }
