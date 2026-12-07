@@ -35,7 +35,7 @@ final class ChunkDigest {
 	 * @throws StorageFailed If the file or checkpoint changed.
 	 */
 	public static function advance( string $path, float $deadline, array &$cursor, int $links = 1 ): ?string {
-		clearstatcache( true, $path );
+		clearstatcache( true );
 		$before = ! is_link( $path ) && is_file( $path ) && realpath( $path ) === $path ? lstat( $path ) : false;
 		if ( false === $before || $before['nlink'] !== $links ) {
 			throw new StorageFailed( 'A file selected for verification is no longer regular.' );

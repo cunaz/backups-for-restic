@@ -65,6 +65,9 @@ follow with the rest of package 2.4.
   whose size or time changed since its header was written is reported; the tree must not
   change while it is archived.
 - The caller names the tree and the archive, and the archive must lie outside the tree.
+  The writer compares their real paths with PHP's whole cache of real paths cleared
+  (2026-12-02), so that a folder of the archive that became a link into the tree since this
+  process resolved it is refused.
   The caller also keeps two requests from working on one archive, as the runner's lock does.
 
 ### The tokens

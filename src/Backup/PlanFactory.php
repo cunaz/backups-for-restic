@@ -15,6 +15,7 @@ use BackupsForRestic\Engine\Snapshot\Manifest;
 use BackupsForRestic\Exception\InvalidArgument;
 use BackupsForRestic\Exception\StorageFailed;
 use BackupsForRestic\Settings\Settings;
+use BackupsForRestic\Storage\Files;
 use BackupsForRestic\Storage\PrivateDirectory;
 use BackupsForRestic\Support\ByteSource;
 use BackupsForRestic\Support\Rfc3339;
@@ -75,7 +76,7 @@ final class PlanFactory {
 		// the resolved private directory: a path through a link would never match, and as a
 		// root of its own it would be recorded as a link without the manifest below it. For a
 		// clean path without links the resolved path is the same string.
-		$real        = realpath( $this->private_dir->path );
+		$real        = Files::real_path( $this->private_dir->path );
 		$private_dir = false !== $real ? $real : BackupPlan::normalize( [ $this->private_dir->path ] )[0];
 		// The lexically normalized form remains for a directory that does not exist yet or that
 		// open_basedir keeps realpath() from resolving; it is the form the archiver walks.

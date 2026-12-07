@@ -13,6 +13,7 @@ use BackupsForRestic\Exception\FormatException;
 use BackupsForRestic\Exception\InvalidArgument;
 use BackupsForRestic\Exception\LockConflict;
 use BackupsForRestic\Exception\StorageFailed;
+use BackupsForRestic\Storage\Files as StorageFiles;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -40,7 +41,7 @@ final class Files {
 	 * @throws InvalidArgument If restore inputs or directories are unsuitable.
 	 */
 	public static function bind( string $path ): array {
-		$real = realpath( $path );
+		$real = StorageFiles::real_path( $path );
 		if ( false === $real || is_link( rtrim( $path, '\\' === DIRECTORY_SEPARATOR ? '/\\' : '/' ) ) || ! is_dir( $real ) ) {
 			throw new InvalidArgument( 'Restore directories must exist and must not be symbolic links.' );
 		}
@@ -60,7 +61,7 @@ final class Files {
 	 */
 	public static function verify( array $directory ): void {
 		$stat = self::stat( $directory['path'] );
-		if ( ( $stat['mode'] & 0170000 ) !== 0040000 || realpath( $directory['path'] ) !== $directory['path'] || $stat['dev'] !== $directory['dev'] || $stat['ino'] !== $directory['ino'] ) {
+		if ( ( $stat['mode'] & 0170000 ) !== 0040000 || StorageFiles::real_path( $directory['path'] ) !== $directory['path'] || $stat['dev'] !== $directory['dev'] || $stat['ino'] !== $directory['ino'] ) {
 			throw new FormatException( 'A restore directory has changed since the run started.' );
 		}
 	}

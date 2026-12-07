@@ -30,9 +30,12 @@ collisions, useful progress, and recovery after a killed request.
   selection and available space have been checked. Throttle applies during both traversals.
 - The caller supplies an empty job-owned target and a separate private work directory.
   Bind resumed work to the target's canonical path and identity; refuse symlinks and
-  unexpected replacements. All writes, seeks, truncations and checkpoint publications are
-  checked. A local nonblocking lock must serialize requests, with the checkpoint reread
-  after acquiring it so an older PHP object cannot overwrite newer progress.
+  unexpected replacements. The canonical path is read with PHP's whole cache of real paths
+  cleared (2026-12-02): each tick checks the bound directories first, and a parent that
+  another process replaced with a link went unseen before, as device and inode stay. All
+  writes, seeks, truncations and checkpoint publications are checked. A local nonblocking
+  lock must serialize requests, with the checkpoint reread after acquiring it so an older
+  PHP object cannot overwrite newer progress.
 - Before a file's first write, persist its intent. Resume truncates only that owned partial
   file to its committed byte offset. A completed file must match its declared size and
   every blob must authenticate and match its ID. Checkpoints advance only after successful
