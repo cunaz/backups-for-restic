@@ -248,9 +248,11 @@ once (`ExchangeSite::$driver`, since 2026-11-28), not where it hopes for one:
   of the last request that it sent (`SelfRequests`), and a request to `wp-cron.php` that carries
   that key records its arrival when its tick or heartbeat begins, before anything in it sends the
   next one (`Cron::note_chain()`), so an import that the chain drives shows it with every tick.
-  `wp-cron.php` runs the plugin's events only while WordPress's lock holds the request's key, so
-  a request from outside that carries a key counts only while the lock holds it; docs/03 says
-  who can know a key and what that allows. The arrival is the time at which the request began
+  `wp-cron.php` runs the plugin's events only while WordPress's lock holds the request's key, or,
+  in the maintenance, for the first request with the key of the entry's request
+  (`Cron::entry_request()`), so a request from outside that carries a key counts only then;
+  docs/03 says who can know a key and what that allows. The arrival is the time at which the
+  request began
   (`REQUEST_TIME_FLOAT`, or `REQUEST_TIME` in whole seconds, which is never later, where PHP gives
   no other; none where it gives neither, since an unknown start proves nothing), the same at the
   heartbeat and at the tick, and the first record of a key stays. The record of the last arrival
@@ -308,14 +310,24 @@ of the plugin's last request is by then and whatever arrives after it, and wheth
 known from that record alone (`Cron::missed()`). While the site is in maintenance for the
 exchange, or its attempt has begun, the plugin sends no other request to the site itself, whoever
 asks for one, the routes that send one or a tick (`Cron::chain()`), and records nothing for it:
-another request would take WordPress's lock, and the entry's request would run nothing. A job that
+another request would take WordPress's lock and boot in the maintenance as well. A job that
 waits at its exchange with the site up has no entry's request on its way; a tick there chains as at
 any other step, and the arrival of that request is what lets the next tick enter maintenance; no
-review sends a probe while a job is at its exchange. What is left: a sender that is past that check
-in the same milliseconds as the entry and takes the lock after it; the entry's request then runs
-nothing, the other one, which boots in the maintenance, runs the attempt in its place, and where
-that one does not come either, the job ends as unadmitted. The command sends none. A version of
-2026-11-30 compared the arrival of the entry's
+review sends a probe while a job is at its exchange. The entry's request depends neither on
+WordPress's queue nor on its lock (`Cron::entry_request()`). The entering tick schedules the tick
+event only where its copy of the queue, loaded as it booted, shows none, and writes the request's
+key into the lock through its copy of the options; a request of the chain from before the
+maintenance that ends in the same moment can have run that event and deleted its own lock since, so
+that the write stores nothing, and a sender past that check in the same milliseconds takes the lock
+after the entry. In the request with the entry's key that the job's marker admitted, the first with
+that key to arrive, `wp-cron.php` gets a tick due at the second in which the request booted where
+none of the plugin's is due, whose unscheduling writes nothing, and the lock reads as the request's
+key until the first of the plugin's events begins. Its looks at the lock after each event and at its
+end read the lock as stored, so the request stops after its tick where the lock is another's, and
+deletes no lock but its own. Until 2026-12-07 the entry's request then ran nothing, and where no
+other request came in the maintenance, the job ended as unadmitted after the window, as on CI on
+2026-12-07 on a site whose requests to itself take the route of WordPress's spawn. The command
+sends none. A version of 2026-11-30 compared the arrival of the entry's
 request with the plugin's last key alone: a request sent between the entry's and its arrival kept
 it from being recorded, and a later arrival of another key made it count as missing, so that a
 request that came and began nothing ended the job as unadmitted instead of being counted and tried
@@ -1421,8 +1433,8 @@ undo the exchange:
 
 - `home` and `siteurl`, so that the site answers at its address;
 - `db_version`, which both generations must already share (decision 5);
-- `_transient_doing_cron` and its timeout: the WP-Cron request that runs the exchange holds
-  this lock, and `wp-cron.php` compares it after every event;
+- `_transient_doing_cron` and its timeout: WordPress's lock of the WP-Cron request that runs the
+  exchange, which `wp-cron.php` compares after every event;
 - this plugin's options and transients: its settings, its encrypted secrets and its state;
 - the approving administrator's user row and all of their user meta, session tokens and their
   own roles and capabilities included.
@@ -1851,5 +1863,15 @@ the integration suite shows the run of the command that WordPress started in the
 chaining off, and the request that the entry sends to the site itself, with chaining on, each losing
 its session at that read twice in a row: the site leaves maintenance at once, a run in the back-off
 finds the site up, and the job enters again and exchanges.
+
+After a failure on CI on 2026-12-07, in which the entry's request arrived in the maintenance and ran
+nothing, the integration suite also shows a tick that enters maintenance in the moment in which a
+request of the chain from before ends, held right before its read of whether the exchange ran: that
+request runs the tick event and deletes WordPress's lock as it ends. Where the entering tick had
+loaded the event as it booted, it schedules none, and its write of the lock stores nothing, unless
+the lock was taken again in between; or it had not loaded the event and schedules one, and its write
+of the lock stores nothing. In each case the entry's request begins its tick in the maintenance and
+runs the exchange within seconds; before, it ended within milliseconds without a tick. A unit test
+covers the entry's record, which awaits a request with the entry's key until one with it began.
 
 The server behavior is described in the MySQL manual. [RENAME TABLE](https://dev.mysql.com/doc/refman/8.4/en/rename-table.html), [LOCK TABLES](https://dev.mysql.com/doc/refman/8.4/en/lock-tables.html), [atomic DDL](https://dev.mysql.com/doc/refman/8.4/en/atomic-ddl.html).

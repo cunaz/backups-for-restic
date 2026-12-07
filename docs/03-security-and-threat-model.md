@@ -533,8 +533,10 @@ too (`WP_HTTP_Proxy::send_through_proxy()` exempts only `localhost` and the site
 Only the plugin's own requests count as evidence that the site requests itself, and only where
 WordPress runs them: a request to `wp-cron.php` that carries the key of the last one that it sent,
 or of the one that the last entry into maintenance sent, counts when its tick or heartbeat begins,
-which `wp-cron.php` runs only while WordPress's lock holds that key; it is noted at the time at
-which the request began, and once for its key, where PHP gives that time. WordPress's spawn, whose
+which `wp-cron.php` runs only while WordPress's lock holds that key, or, for the first request with
+the key of the entry's request that the maintenance admitted, whatever the lock holds
+(`Cron::entry_request()`); it is noted at the time at which the request began, and once for its
+key, where PHP gives that time. WordPress's spawn, whose
 key is WordPress's, does not count, nor a cron service's request, which carries none. A review
 where nothing is known sends a probe, only where it is applicable: a request to `wp-cron.php` by
 the same route, with a key and a record of its own, which schedules no event and leaves WordPress's
@@ -559,9 +561,11 @@ arrive, that gives a job one entry into maintenance for a minute for a request t
 after which that request is recorded as missed and the job ends as unadmitted; the key of an
 entry's own request, replayed after its maintenance lapsed while the lock still holds it, lets the
 job try again with a new entry, one more minute for each such key, up to the job's attempts.
-Nothing else changes by it: a request from outside with the entry's key, while the lock still
-holds that key and the marker the site, is admitted and runs the job's confirmed exchange, as the
-entry's own request would. Two interleavings are left, and neither gives more than the above
+Nothing else changes by it: a request from outside with the entry's key, while the marker holds
+the site, is admitted and runs the job's confirmed exchange, as the entry's own request would,
+where it is the first with that key to arrive or the lock still holds that key; the entry's own
+request, after it, runs only where the lock holds its key. Two interleavings are left, and
+neither gives more than the above
 (ADR 0043): where two requests with a probe's key overlap with a review that writes the next
 probe's record, the second, between its reading of the record and its removal, can take that
 record and count once more, by its own start within the first probe's minute, and that review

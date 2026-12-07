@@ -514,6 +514,13 @@ All notable changes are documented here. The format follows
   said that the repository contained data that the plugin could not read.
 
 ### Fixed
+- The request that the entry into a database exchange's maintenance sends now runs the exchange
+  whatever WordPress's cron queue and lock hold when it arrives. Where a request of the chain from
+  before the maintenance ended in the same moment, it could have run the tick event that the entry
+  counted on, and it deleted WordPress's lock, so that the entry's own lock was never written: the
+  entry's request then ran nothing, visitors got the maintenance page for a minute, and the job
+  failed with `database_exchange_unadmitted`. Only the first request with the entry's key that the
+  maintenance admitted runs so.
 - A database restore and its undo no longer leave active another copy of Backups for restic that
   they can recognise. A list of active plugins that named a copy in another folder started it
   next to the running one, and the copy first in the list gave every class to both. Every such

@@ -129,3 +129,19 @@ loopback requests. The native engine needs many short slices of work (ticks) per
   entry into maintenance sends, whose key the job holds. A poll of the admin page that this
   maintenance admitted ticks at once, with a whole tick, where other polls tick at most once
   every five seconds, for five seconds.
+- Since the evening of 2026-12-07 the request that the entry into maintenance sends runs its tick
+  whatever WordPress's queue and lock hold when it arrives (`Cron::entry_request()`): the
+  request to `wp-cron.php` that the job's marker admitted, with the key that the entry saved
+  with the job, and the first with that key to arrive. `Cron::chain()` schedules the tick event
+  where its request's copy of the queue shows none and writes the lock through its copy of the
+  options, and both copies are those that the request loaded as it booted. A request of the
+  chain from before the maintenance that ends in the same moment runs the event that the copy
+  still shows and deletes its own lock, so that the entry's write stores nothing; a sender past
+  the check in the same milliseconds takes the lock after the entry. Either way `wp-cron.php`
+  ran nothing in the entry's request, and a job whose maintenance no other request came to ended
+  as unadmitted, as on CI on 2026-12-07. In that request alone `wp-cron.php` now gets a tick due
+  at the second in which the request booted where none of the plugin's is due, which it
+  unschedules without a write, and WordPress's lock reads as the request's key until the first of
+  the plugin's events begins. Its looks at the lock after each event and at its end read the
+  lock as stored, so the request stops after its tick where another holds the lock, and deletes
+  no lock but its own. [ADR 0043](0043-atomic-mysql-database-exchange.md) has the reasons.
