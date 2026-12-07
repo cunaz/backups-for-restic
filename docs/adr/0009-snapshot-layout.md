@@ -67,7 +67,9 @@ names are not meaningful.
   the configured directories, as before.
 - Since 2026-12-07 a backup does not run with an exclude pattern that would leave out a
   root, or everything in one (docs/02-architecture.md §6.1, issue #92): it fails with
-  `exclude_too_broad` before it reads a file and writes no snapshot. Before, such a pattern
+  `exclude_too_broad`, before it reads a file and without a snapshot where the pattern is
+  there when the backup starts, and at its next tick where a filter brings the pattern in
+  while the backup runs, after the files that the ticks before it read. Before, such a pattern
   gave a snapshot with the database and the manifest but without one file of the site.
   "Every run writes a snapshot" above is about runs without changes, not about runs that
   fail: such a run writes none, but for a tick that was ended between saving the snapshot and
