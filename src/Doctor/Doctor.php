@@ -39,6 +39,7 @@ final class Doctor {
 			self::disk( $environment ),
 			self::private_directory( $environment ),
 			self::secrets( $environment ),
+			self::constants( $environment ),
 			self::cron( $environment ),
 			self::zstd( $environment ),
 			self::jit( $environment ),
@@ -156,6 +157,19 @@ final class Doctor {
 		return $environment->salt_constants < self::ALL_SALT_CONSTANTS
 			? new Check( 'secrets', Check::RECOMMENDED, 'salts_missing', [ 'defined' => $environment->salt_constants ] )
 			: new Check( 'secrets', Check::GOOD, 'protected' );
+	}
+
+	/**
+	 * The constants in wp-config.php that set settings: one that fails the checks of its
+	 * setting stops every job, the recovery kit and the setup (Settings).
+	 *
+	 * @param Environment $environment Environment.
+	 * @return Check Result.
+	 */
+	private static function constants( Environment $environment ): Check {
+		return [] === $environment->invalid_constants
+			? new Check( 'constants', Check::GOOD, 'valid' )
+			: new Check( 'constants', Check::CRITICAL, 'invalid', $environment->invalid_constants );
 	}
 
 	/**

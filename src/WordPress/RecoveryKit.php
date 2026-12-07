@@ -10,6 +10,7 @@ declare( strict_types=1 );
 namespace BackupsForRestic\WordPress;
 
 use BackupsForRestic\Backup\PlanFactory;
+use BackupsForRestic\Exception\InvalidArgument;
 use BackupsForRestic\Exception\PluginException;
 use BackupsForRestic\Exception\SecretsUndecryptable;
 use BackupsForRestic\Exception\StorageFailed;
@@ -89,11 +90,14 @@ final class RecoveryKit {
 	 * @param bool      $entered   Whether the kit is for a repository password that was just entered and
 	 *                             that the unlock job is still to confirm: the kit then carries that one.
 	 * @return string Plain text.
+	 * @throws InvalidArgument With the code constant_invalid if a wp-config.php constant fails the checks of its setting.
 	 * @throws SecretsUndecryptable If the stored secrets cannot be decrypted.
 	 * @throws StorageFailed If the uploaded CA certificate is missing.
 	 */
 	public static function text( Container $container, bool $entered = false ): string {
 		$settings = $container->settings();
+		// A kit without the repository's address or user that a constant was meant to give.
+		$settings->refuse_invalid_constants();
 		$secrets  = $container->secrets();
 		$password = $entered ? $secrets->get( SecretName::RepositoryPasswordCandidate ) : null;
 		$password = ( $password ?? $secrets->get( SecretName::RepositoryPassword ) )?->reveal() ?? '';

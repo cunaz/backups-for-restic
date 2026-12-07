@@ -71,6 +71,24 @@ final class JobTypeAndErrorTest extends TestCase {
 		}
 	}
 
+	public function test_no_job_starts_while_a_constant_fails_the_checks_of_its_setting(): void {
+		$constants = [
+			'BACKUPS_FOR_RESTIC_REPOSITORY_URL' => 'https://backup.example.net/',
+			'BACKUPS_FOR_RESTIC_REST_USERNAME'  => "backup\nuser",
+		];
+		$during    = Settings::from_stored( [], $constants );
+		$after     = Settings::from_stored( [ 'setup.completed' => true ], $constants );
+		foreach ( JobType::cases() as $type ) {
+			self::assertSame( 'constant_invalid', $type->refusal( $during ), $type->value . ' during the setup, unlocking included.' );
+			self::assertSame( 'constant_invalid', $type->refusal( $after ), $type->value . ' after the setup.' );
+		}
+
+		$valid = Settings::from_stored( [ 'setup.completed' => true ], [ 'BACKUPS_FOR_RESTIC_REST_USERNAME' => 'backup' ] + $constants );
+		foreach ( JobType::cases() as $type ) {
+			self::assertNull( $type->refusal( $valid ), $type->value );
+		}
+	}
+
 	public function test_a_completed_setup_still_needs_a_repository_and_respects_external_retention(): void {
 		self::assertSame( 'configuration', JobType::Backup->refusal( Settings::from_stored( [ 'setup.completed' => true ] ) ) );
 
@@ -192,6 +210,8 @@ final class JobTypeAndErrorTest extends TestCase {
 		yield 'a backup whose key is gone' => [ new InvalidArgument( 'The repository key is no longer available; the backup must unlock again.', [ 'code' => 'key_missing' ] ), JobType::Backup, 'key_missing', 'configuration' ];
 		yield 'a restore before the setup is completed' => [ new InvalidArgument( 'The setup is not completed.', [ 'code' => 'setup_incomplete' ] ), JobType::Restore, 'setup_incomplete', 'configuration' ];
 		yield 'a restore whose snapshot is gone' => [ new RepositoryChanged( 'The selected snapshot no longer exists.', [ 'code' => 'restore_snapshot_missing' ] ), JobType::Restore, 'restore_snapshot_missing', 'repository_changed' ];
+		yield 'a backup of which a wp-config.php constant fails its checks' => [ new InvalidArgument( 'A constant in wp-config.php fails the checks of its setting.', [ 'code' => 'constant_invalid' ] ), JobType::Backup, 'constant_invalid', 'configuration' ];
+		yield 'a check of which a wp-config.php constant fails its checks' => [ new InvalidArgument( 'A constant in wp-config.php fails the checks of its setting.', [ 'code' => 'constant_invalid' ] ), JobType::Check, 'constant_invalid', 'configuration' ];
 		yield 'a restore whose next blob does not fit the memory left' => [ new IndexTooLarge( 'The next blob of the restore does not fit beside the memory already in use.', [ 'code' => 'restore_blob_memory' ] ), JobType::Restore, 'restore_blob_memory', 'index_too_large' ];
 	}
 

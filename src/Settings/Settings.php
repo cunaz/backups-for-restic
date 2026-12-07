@@ -17,28 +17,38 @@ defined( 'ABSPATH' ) || exit;
 /**
  * An immutable, validated set of all settings, flat by dotted path. Values that are missing
  * or invalid in storage fall back to their defaults, so reading settings never fails.
+ *
+ * A wp-config.php constant of Schema::CONSTANTS sets its field and wins over the stored value.
+ * It passes the field's own checks, as a value saved on the settings page does. One that fails
+ * them still wins: the field keeps its default, which is empty, never the stored value, and the
+ * constant is listed in $invalid_constants. Jobs, the repository's access and the recovery kit
+ * then refuse with the code constant_invalid, and the Environment tab shows it (Doctor), so
+ * that the plugin never runs with part of its connection taken from the constant and part from
+ * somewhere else.
  */
 final readonly class Settings {
 
 	/**
 	 * Creates the settings; use SettingsStore or with().
 	 *
-	 * @param array<string, mixed> $values     Canonical values by dotted path, complete.
-	 * @param list<string>         $overridden Paths set by wp-config.php constants.
+	 * @param array<string, mixed>  $values            Canonical values by dotted path, complete.
+	 * @param list<string>          $overridden        Paths set by wp-config.php constants.
+	 * @param array<string, string> $invalid_constants Constants that failed their field's checks, with the error code of the check, by constant name.
 	 */
-	private function __construct( private array $values, public array $overridden ) {
+	private function __construct( private array $values, public array $overridden, public array $invalid_constants = [] ) {
 	}
 
 	/**
 	 * Builds settings from stored values, falling back to defaults field by field.
 	 *
-	 * @param array<string, mixed>  $stored    Stored values by dotted path.
-	 * @param array<string, string> $constants Defined override constants by constant name.
+	 * @param array<string, mixed> $stored    Stored values by dotted path.
+	 * @param array<string, mixed> $constants Defined override constants by constant name: the text of a scalar value, any other value as it is. An empty text and null count as not defined.
 	 * @return self Settings.
 	 */
 	public static function from_stored( array $stored, array $constants = [] ): self {
+		$fields = Schema::fields();
 		$values = [];
-		foreach ( Schema::fields() as $path => $field ) {
+		foreach ( $fields as $path => $field ) {
 			try {
 				$values[ $path ] = array_key_exists( $path, $stored ) ? $field->normalize( $stored[ $path ] ) : $field->fallback;
 			} catch ( InvalidArgument ) {
@@ -46,13 +56,21 @@ final readonly class Settings {
 			}
 		}
 		$overridden = [];
+		$invalid    = [];
 		foreach ( Schema::CONSTANTS as $path => $constant ) {
-			if ( isset( $constants[ $constant ] ) && '' !== $constants[ $constant ] ) {
-				$values[ $path ] = $constants[ $constant ];
-				$overridden[]    = $path;
+			if ( ! isset( $constants[ $constant ] ) || '' === $constants[ $constant ] ) {
+				continue;
+			}
+			$overridden[] = $path;
+			try {
+				$values[ $path ] = $fields[ $path ]->normalize( $constants[ $constant ] );
+			} catch ( InvalidArgument $error ) {
+				$values[ $path ]      = $fields[ $path ]->fallback;
+				$code                 = $error->context()['code'] ?? null;
+				$invalid[ $constant ] = is_string( $code ) ? $code : 'invalid';
 			}
 		}
-		return new self( $values, $overridden );
+		return new self( $values, $overridden, $invalid );
 	}
 
 	/**
@@ -93,7 +111,7 @@ final readonly class Settings {
 		if ( [] !== $errors ) {
 			ValidationFailed::raise_for( $errors );
 		}
-		return new self( $values, $this->overridden );
+		return new self( $values, $this->overridden, $this->invalid_constants );
 	}
 
 	/**
@@ -155,6 +173,24 @@ final readonly class Settings {
 	public function list( string $path ): array {
 		$value = $this->values[ $path ] ?? null;
 		return is_array( $value ) ? array_values( array_filter( $value, 'is_string' ) ) : [];
+	}
+
+	/**
+	 * Refuses to go on with settings of which a wp-config.php constant failed the checks of its
+	 * setting: the plugin would otherwise run with part of its connection unset.
+	 *
+	 * @throws InvalidArgument With the code constant_invalid and the names of the constants.
+	 */
+	public function refuse_invalid_constants(): void {
+		if ( [] !== $this->invalid_constants ) {
+			InvalidArgument::raise(
+				'A constant in wp-config.php fails the checks of its setting.',
+				[
+					'code'      => 'constant_invalid',
+					'constants' => implode( ', ', array_keys( $this->invalid_constants ) ),
+				]
+			);
+		}
 	}
 
 	/**
