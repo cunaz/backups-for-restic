@@ -14,7 +14,9 @@ namespace BackupsForRestic\Tests\Support;
  * included, as Infection's include interceptor does. Like that interceptor it supports no stream
  * option, so fsync() fails on every stream it opens. A test can also have a callback run before
  * each directory is opened for listing, to change files between two listings of a directory as
- * another request could.
+ * another request could, callbacks that run before a file is opened and after the status of a
+ * path was read, to change it at that moment, and an order in which a directory's names are listed,
+ * whatever order the file system has.
  */
 final class UserSpaceFiles {
 
@@ -42,6 +44,16 @@ final class UserSpaceFiles {
 	 */
 	private $directory = false;
 
+	/**
+	 * The names of the directory in the order that the test chose, or null for the file system's.
+	 *
+	 * @var list<string>|null
+	 */
+	private ?array $names = null;
+
+	/** The next of those names to list. */
+	private int $next = 0;
+
 	private static string $original = '';
 
 	private static string $replacement = '';
@@ -54,22 +66,60 @@ final class UserSpaceFiles {
 	private static ?\Closure $listing = null;
 
 	/**
+	 * Runs with the path and the mode before each file is opened, other than for an include, or null.
+	 *
+	 * @var (\Closure(string, string): void)|null
+	 */
+	private static ?\Closure $opening = null;
+
+	/**
+	 * Runs with the path and the flags of the look after each read of a path's status, or null.
+	 *
+	 * @var (\Closure(string, int): void)|null
+	 */
+	private static ?\Closure $looked = null;
+
+	/**
+	 * Puts a directory's names, the two dot entries included, in the order to list them, or null.
+	 *
+	 * @var (\Closure(list<string>): list<string>)|null
+	 */
+	private static ?\Closure $order = null;
+
+	/**
+	 * Lists every directory's names in the order that the callback returns, until disable(), or in
+	 * the file system's order again with null.
+	 *
+	 * @param (\Closure(list<string>): list<string>)|null $order Gets a directory's names, the two dot entries included.
+	 */
+	public static function order( ?\Closure $order ): void {
+		self::$order = $order;
+	}
+
+	/**
 	 * Puts this wrapper in place of PHP's own.
 	 *
-	 * @param string                        $original    A file for which another one is served when it is included.
-	 * @param string                        $replacement The file served instead.
-	 * @param (\Closure(string): void)|null $listing     Runs with the path before each directory is opened for listing, through PHP's own wrapper.
+	 * @param string                             $original    A file for which another one is served when it is included.
+	 * @param string                             $replacement The file served instead.
+	 * @param (\Closure(string): void)|null      $listing     Runs with the path before each directory is opened for listing, through PHP's own wrapper.
+	 * @param (\Closure(string, string): void)|null $opening  Runs with the path and the mode before each file is opened other than for an include, through PHP's own wrapper.
+	 * @param (\Closure(string, int): void)|null $looked      Runs with the path and STREAM_URL_STAT_LINK or 0 after each read of a path's status, through PHP's own wrapper.
 	 */
-	public static function enable( string $original = '', string $replacement = '', ?\Closure $listing = null ): void {
+	public static function enable( string $original = '', string $replacement = '', ?\Closure $listing = null, ?\Closure $opening = null, ?\Closure $looked = null ): void {
 		self::$original    = $original;
 		self::$replacement = $replacement;
 		self::$listing     = $listing;
+		self::$opening     = $opening;
+		self::$looked      = $looked;
 		self::register();
 	}
 
 	/** Gives PHP its own wrapper back, if it is not in place. */
 	public static function disable(): void {
 		self::$listing = null;
+		self::$opening = null;
+		self::$looked  = null;
+		self::$order   = null;
 		@stream_wrapper_restore( 'file' );
 	}
 
@@ -96,10 +146,19 @@ final class UserSpaceFiles {
 	}
 
 	public function stream_open( string $path, string $mode, int $options ): bool {
-		if ( '' !== self::$original && 0 !== ( $options & self::OPEN_FOR_INCLUDE ) && ( $path === self::$original || realpath( $path ) === self::$original ) ) {
+		$include = 0 !== ( $options & self::OPEN_FOR_INCLUDE );
+		if ( '' !== self::$original && $include && ( $path === self::$original || realpath( $path ) === self::$original ) ) {
 			$path = self::$replacement;
 		}
-		$this->handle = self::plain( static fn() => @fopen( $path, $mode ) );
+		$opening      = $include ? null : self::$opening;
+		$this->handle = self::plain(
+			static function () use ( $path, $mode, $opening ) {
+				if ( null !== $opening ) {
+					$opening( $path, $mode );
+				}
+				return @fopen( $path, $mode );
+			}
+		);
 		return false !== $this->handle;
 	}
 
@@ -158,7 +217,17 @@ final class UserSpaceFiles {
 	 * @return array<int|string, int>|false
 	 */
 	public function url_stat( string $path, int $flags ): array|false {
-		return self::plain( static fn() => 0 !== ( $flags & STREAM_URL_STAT_LINK ) ? @lstat( $path ) : @stat( $path ) );
+		$looked = self::$looked;
+		return self::plain(
+			static function () use ( $path, $flags, $looked ): array|false {
+				$link   = $flags & STREAM_URL_STAT_LINK;
+				$status = 0 !== $link ? @lstat( $path ) : @stat( $path );
+				if ( null !== $looked ) {
+					$looked( $path, $link );
+				}
+				return $status;
+			}
+		);
 	}
 
 	public function unlink( string $path ): bool {
@@ -187,15 +256,28 @@ final class UserSpaceFiles {
 				return @opendir( $path );
 			}
 		);
+		$this->names     = null;
+		if ( false !== $this->directory && null !== self::$order ) {
+			$names = [];
+			for ( $name = readdir( $this->directory ); false !== $name; $name = readdir( $this->directory ) ) {
+				$names[] = $name;
+			}
+			$this->names = array_values( ( self::$order )( $names ) );
+			$this->next  = 0;
+		}
 		return false !== $this->directory;
 	}
 
 	public function dir_readdir(): string|false {
+		if ( null !== $this->names ) {
+			return $this->names[ $this->next++ ] ?? false;
+		}
 		return false === $this->directory ? false : readdir( $this->directory );
 	}
 
 	public function dir_rewinddir(): bool {
-		if ( false !== $this->directory ) {
+		$this->next = 0;
+		if ( false !== $this->directory && null === $this->names ) {
 			rewinddir( $this->directory );
 		}
 		return true;

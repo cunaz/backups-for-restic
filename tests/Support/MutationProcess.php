@@ -57,7 +57,7 @@ final class MutationProcess {
 		'src/Format',
 		'src/Jobs/Apply',
 		'src/Restore',
-		'src/Storage/Zip',
+		'src/Storage',
 	];
 
 	/** The environment variable that names the marker file; bin/mutation-gate.sh sets it. */
