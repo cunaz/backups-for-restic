@@ -6,13 +6,22 @@ namespace BackupsForRestic\Tests\Unit\Backup;
 use BackupsForRestic\Backup\ExcludePattern;
 use BackupsForRestic\Backup\PlanFactory;
 use BackupsForRestic\Backup\SitePaths;
+use BackupsForRestic\Crypto\ScryptParameters;
+use BackupsForRestic\Crypto\SystemRandom;
 use BackupsForRestic\Engine\Backup\BackupPlan;
+use BackupsForRestic\Engine\Backup\BackupRun;
+use BackupsForRestic\Engine\Identity;
+use BackupsForRestic\Engine\Repository;
+use BackupsForRestic\Engine\Snapshot\Reader;
 use BackupsForRestic\Exception\InvalidArgument;
 use BackupsForRestic\Exception\ValidationFailed;
+use BackupsForRestic\Format\Tree\Node;
 use BackupsForRestic\Jobs\JobError;
 use BackupsForRestic\Jobs\JobType;
 use BackupsForRestic\Settings\Settings;
 use BackupsForRestic\Storage\PrivateDirectory;
+use BackupsForRestic\Tests\Support\FrozenClock;
+use BackupsForRestic\Tests\Support\InMemoryBackend;
 use BackupsForRestic\Tests\Support\TempDir;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -327,6 +336,31 @@ final class PlanFactoryTest extends TestCase {
 		$pattern = str_replace( '<site>', $site->abspath, $pattern );
 		$plan    = $this->plan( $site, [ 'backup.excludes' => [ $pattern ] ] );
 		self::assertContains( $pattern, $this->manifest( $plan )['excludes'] ?? null );
+	}
+
+	/**
+	 * Issue #92: a root below another, with a sibling between them in byte order, was a path
+	 * of its own in the plan and the snapshot. The walk read its files once, inside its parent.
+	 */
+	public function test_a_root_below_another_is_not_a_path_of_its_own(): void {
+		$site = $this->site( 'wp' );
+		mkdir( $this->root . '/wp-shared', 0700 );
+		file_put_contents( $this->root . '/wp-shared/shared.txt', 'shared' );
+		file_put_contents( $site->uploads_dir . '/photo.jpg', 'photo' );
+		$plan = $this->plan( $site, [], [ $this->root . '/wp-shared' ] );
+		self::assertSame( [ (string) realpath( $this->root . '/private' ) . '/spool', $this->root . '/wp', $this->root . '/wp-shared' ], $plan->paths );
+
+		$clock      = new FrozenClock();
+		$identity   = new Identity( $site->hostname() );
+		$repository = Repository::initialize( new InMemoryBackend(), 'test password', $identity, new SystemRandom(), new ScryptParameters( 1024, 8, 1 ) );
+		$run        = BackupRun::start( $repository, $plan, $this->root . '/work', $identity, $clock );
+		self::assertTrue( $run->advance( INF ) );
+		$id = $run->snapshot_id();
+		self::assertNotNull( $id );
+		$reader = new Reader( $repository, $identity, $clock );
+		self::assertSame( $plan->paths, $reader->snapshot( $id )->paths );
+		self::assertSame( [ 'uploads' ], array_map( static fn ( Node $node ): string => $node->name, $reader->directory( $id, $site->content_dir ) ) );
+		self::assertSame( [ 'photo.jpg' ], array_map( static fn ( Node $node ): string => $node->name, $reader->directory( $id, $site->uploads_dir ) ) );
 	}
 
 	/**
