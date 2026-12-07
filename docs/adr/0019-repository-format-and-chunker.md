@@ -197,7 +197,9 @@ algorithm deduplicates against snapshots written by restic.
   frame per object and 128 KiB in every block but its last (a tree of 24.6 MB in 188 blocks, an
   index file of 8.6 MB in 66), so neither refusal met an object restic wrote. libzstd 1.5.7 wrote
   more than 1,024 compressed blocks for 80 MiB of mixed content at its default level (1,062) and
-  for a JSON tree of 123 MB at level 19 (1,066). The frames that restic 0.20.0 writes at
+  for a JSON tree of 123 MB at level 19 (1,066). The count follows the content: where every
+  other piece of 4 KiB repeated one JSON text, libzstd split hardly any block at the default
+  level and wrote 641 for 80 MiB and 1,025 for 128 MiB. The frames that restic 0.20.0 writes at
   `--compression max` are in `tests/Fixtures/restic-0.20.0-zstd-max/`
   (`bin/record-zstd-vectors.sh`), and the fuzz target `zstd-frame` starts from them and from
   frames built for these edges.

@@ -517,10 +517,10 @@ All notable changes are documented here. The format follows
 - A compressed object is read where its zstd frame declares its size and holds more than 1,024
   small compressed blocks, or where its last frame declares a window larger than what the frames
   before it left of 128 MiB. Both were refused with `decompression_limit`. restic writes neither,
-  as it writes one frame per object and 128 KiB in every block but the last; libzstd writes the
-  first for objects from about 80 MiB. A frame that declares its size is now bounded by it, and
-  every window by 128 MiB, the largest that libzstd decodes by default in a frame without a
-  declared size (#91).
+  as it writes one frame per object and 128 KiB in every block but the last; libzstd can write
+  the first for objects from about 80 MiB, depending on their content. A frame that declares its
+  size is now bounded by it, and every window by 128 MiB, the largest that libzstd decodes by
+  default in a frame without a declared size (#91).
 - A database restore and its undo no longer leave active another copy of Backups for restic that
   they can recognise. A list of active plugins that named a copy in another folder started it
   next to the running one, and the copy first in the list gave every class to both. Every such
