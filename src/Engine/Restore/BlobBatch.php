@@ -66,8 +66,9 @@ final class BlobBatch {
 	 * once PHP gave back (the mark of the read is then lowered, MemoryBudget::lowered()); a blob
 	 * that no longer fits, because other code took memory meanwhile, is refused, and so is one
 	 * whose decoding the decoder finds too large, as for a frame that does not declare its size.
-	 * Only when a blob would not fit does PHP first give back what it keeps for reuse. A blob's
-	 * bytes are let go once the writer returns.
+	 * PHP first gives back what it keeps for reuse only where a blob would not fit, or where less
+	 * than a block of room is left once the group has arrived (still_fits()). A blob's bytes are
+	 * let go once the writer returns.
 	 *
 	 * @param Repository                  $repository Locked repository.
 	 * @param IndexSet                    $index Current index loaded under that lock.
