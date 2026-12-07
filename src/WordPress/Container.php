@@ -78,6 +78,7 @@ use BackupsForRestic\Settings\Settings;
 use BackupsForRestic\Settings\SettingsStore;
 use BackupsForRestic\Storage\BrowserProbe;
 use BackupsForRestic\Storage\CacheDirectory;
+use BackupsForRestic\Storage\ControlCredentials;
 use BackupsForRestic\Storage\FileLock;
 use BackupsForRestic\Storage\PrivateDirectory;
 use BackupsForRestic\Storage\SchemaVersion;
@@ -271,6 +272,16 @@ final class Container {
 	 */
 	public function clock(): Clock {
 		return new SystemClock();
+	}
+
+	/**
+	 * The control credentials that reviews of live changes give the browser before it confirms
+	 * them, in the private directory's tmp/ (ControlCredentials).
+	 *
+	 * @return ControlCredentials Store.
+	 */
+	public function control_credentials(): ControlCredentials {
+		return new ControlCredentials( $this->private_dir()->subdirectory( 'tmp' ), $this->random(), $this->clock() );
 	}
 
 	/**
