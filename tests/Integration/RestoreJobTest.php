@@ -640,7 +640,10 @@ final class RestoreJobTest extends TestCase {
 				$jobs   = $arguments[1];
 				$moved  = $arguments[2];
 				$put_back = static function () use ( $jobs, $moved ): void {
-					if ( is_link( $jobs ) && unlink( $jobs ) ) {
+					if ( is_link( $jobs ) ) {
+						unlink( $jobs );
+					}
+					if ( ! file_exists( $jobs ) && ! is_link( $jobs ) && is_dir( $moved ) ) {
 						rename( $moved, $jobs );
 					}
 				};
@@ -651,14 +654,21 @@ final class RestoreJobTest extends TestCase {
 				'$put_back();'
 			);
 		} finally {
-			// Should the request have died before it put the directory back.
-			if ( is_link( $jobs ) && unlink( $jobs ) ) {
+			// Should the request have died before it put the directory back: also where it died
+			// between the move and the link, or the link failed, so that no link stands. A directory
+			// that took the place of the jobs is left alone. Before, the directory came back only
+			// from behind a link, and the job records stayed in jobs.moved for the tests after this.
+			if ( is_link( $jobs ) ) {
+				unlink( $jobs );
+			}
+			if ( ! file_exists( $jobs ) && ! is_link( $jobs ) && is_dir( $moved ) ) {
 				rename( $moved, $jobs );
 			}
 			TestSite::api( 'PUT', '/settings', [ 'values' => [ 'advanced.loopback_chaining' => $chaining ] ] );
 		}
 		self::assertFalse( is_link( $jobs ) );
 		self::assertDirectoryExists( $jobs );
+		self::assertFileDoesNotExist( $moved, 'The job records are back in their directory.' );
 		self::assertSame( [ 500, 'backups_for_restic_database_review_failed' ], [ $answer[0], $answer[1] ], $answer[2] );
 		[ $status, , $raw ] = TestSite::api( 'POST', '/restores/' . $restore . '/database/plan' );
 		self::assertSame( 200, $status, $raw );
