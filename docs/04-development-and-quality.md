@@ -965,7 +965,11 @@ against the list, it runs. Each job checks for a nonempty report and uploads its
 The database gate needs one server per thread and takes longer than a pull request should
 wait: on a runner with three threads on one server it took 1 h 51 min to 2 h 25 min on
 2026-11-26, and 3 h 18 min on a slow one; on the machine of the measurement above, three threads
-on three servers took 4 h 14 min. In CI it runs four threads on four servers. It runs in
+on three servers took 4 h 14 min. In CI it runs four threads on four servers: 2 h 13 min on
+2026-12-02 with 5,052 mutants, and since the database exchange runs in a request of its own
+(5,395 mutants, and tests that take longer) about 4 h 10 min, 4 h 56 min on a slow runner. The
+job's limit is 350 minutes, as GitHub ends a job after 360; a run that ends at the limit has
+measured nothing and is run again. It runs in
 `database-mutation.yml` on every push to `main`, on pull requests that change `src/`, `tests/`
 or a file the job reads (its configuration, `phpunit.xml.dist`, the scripts it runs, Composer's
 files and the workflow; the same test checks that list), and on request. It is not a required

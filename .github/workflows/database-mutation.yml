@@ -46,8 +46,13 @@ jobs:
   mutation:
     name: Mutation testing (database code, MySQL 8.4)
     runs-on: ubuntu-24.04
-    # The gate took 112 minutes on the runner on 2026-11-23 with one server and three threads.
-    timeout-minutes: 300
+    # With four servers and four threads the gate took 2 h 13 min on the runner on 2026-12-02
+    # (5,052 mutants). Since the database exchange runs in a request of its own (5,395 mutants,
+    # and tests that take longer) it takes about 4 h 10 min, and on a slow runner it took
+    # 4 h 56 min on 2026-12-02: that job ended one minute before the limit of 300 minutes that
+    # stood here. GitHub ends a job after 360 minutes; the ten minutes between are left to the
+    # steps that report.
+    timeout-minutes: 350
     # One server per Infection thread, so that no mutant process meets what another one does on
     # its server (docs/04 §5.6, tests/Support/DatabaseServers.php). Each is the image of the
     # database job in ci.yml, by digest, with its data on tmpfs: the gate measures the tests,
