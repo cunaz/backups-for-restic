@@ -15,8 +15,9 @@ defined( 'ABSPATH' ) || exit;
 
 /**
  * Checks the frame envelope before ext-zstd allocates its window and output buffers, and tells
- * the caller what they can take (Compression). A stream without a declared size is bounded by
- * its block types and window size.
+ * the caller what they can take (Compression). A frame that declares its size is bounded by it;
+ * one without a declared size by its block types and window size (RFC 8878, 3.1.1.2: a block
+ * regenerates at most the smaller of the window and 128 KiB).
  */
 final readonly class ZstdFrame {
 
@@ -26,7 +27,7 @@ final readonly class ZstdFrame {
 	 * @param int      $end Offset immediately after the frame.
 	 * @param int|null $size Declared content size, when present.
 	 * @param bool     $skip Whether this is a skippable frame.
-	 * @param int      $bound The most bytes the blocks of the frame can decode to.
+	 * @param int      $bound The most bytes the frame can decode to: its declared size, or what its blocks allow.
 	 * @param int      $window Window size from the frame header; 0 for a single segment.
 	 */
 	private function __construct( public int $end, public ?int $size, public bool $skip, public int $bound, public int $window ) {
@@ -83,7 +84,10 @@ final readonly class ZstdFrame {
 			if ( 3 === $type || $bytes > $block_limit ) {
 				throw new FormatException( 'Compressed repository data has an invalid block.' );
 			}
+			// A frame that declares its size decodes to that size, whatever its blocks could
+			// regenerate: libzstd ends a frame whose blocks would go beyond it.
 			$bound  += 2 === $type ? $block_limit : $bytes;
+			$bound   = min( $bound, $size ?? PHP_INT_MAX );
 			$cursor += 1 === $type ? 1 : $bytes;
 			self::require_capacity( $bound, $capacity );
 		} while ( 0 === ( $header & 1 ) );

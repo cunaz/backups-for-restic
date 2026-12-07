@@ -9,6 +9,7 @@ use BackupsForRestic\Format\Chunker\RabinChunker;
 use BackupsForRestic\Format\Compression;
 use BackupsForRestic\Format\Unpacked;
 use BackupsForRestic\Format\ZstdFrame;
+use BackupsForRestic\Tests\Support\BuiltFrame;
 use BackupsForRestic\Tests\Support\ResticFrame;
 use BackupsForRestic\Tests\Support\ResticIndexFile;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -304,6 +305,45 @@ final class CompressionTest extends TestCase {
 			self::assertSame( 'The compressed frame exceeds the available decoding memory.', $error->getMessage() );
 			self::assertSame( 'decompression_limit', $error->context()['code'] ?? null );
 		}
+	}
+
+	/**
+	 * A frame of 1,100 compressed blocks of 4,000 bytes declares 4.4 MB; under its window of
+	 * 512 KiB each block may regenerate 128 KiB, 137.5 MiB in all. The extension decodes it into a
+	 * buffer of the declared size, as any frame that declares its size, and libzstd ends a frame
+	 * whose blocks would go beyond it.
+	 */
+	public function test_a_frame_of_many_small_blocks_decodes_with_what_its_declared_size_takes(): void {
+		if ( ! Compression::available() ) {
+			self::markTestSkipped( 'Needs the zstd extension.' );
+		}
+		$frame   = BuiltFrame::small_blocks( 4400000, 4000, true, BuiltFrame::WINDOW_512_KIB );
+		$content = BuiltFrame::small_blocks_content( 4400000, 4000 );
+		$told    = [];
+		$exactly = static function ( int $bytes ) use ( &$told ): void {
+			$told[] = $bytes;
+			self::leave_free( $bytes );
+		};
+		self::assertSame( $content, Compression::decompress( $frame, 4400000, $exactly ) );
+		self::assertSame( [ Compression::decoding( 4400000 ) ], $told );
+
+		$short = static function ( int $bytes ): void {
+			self::leave_free( $bytes - 1 );
+		};
+		try {
+			Compression::decompress( $frame, 4400000, $short );
+			self::fail( 'The frame was decoded with a byte less than its declared size takes.' );
+		} catch ( InsufficientDecodingMemory $error ) {
+			self::assertSame( 'decompression_limit', $error->context()['code'] ?? null );
+		}
+
+		// One byte more than the frame declares, in a block of five bytes instead of four, ends
+		// the frame in libzstd.
+		$longer = BuiltFrame::header( 8, null ) . BuiltFrame::literals( 'a', 4, false ) . BuiltFrame::literals( 'b', 5, true );
+		self::assertSame( 8, ZstdFrame::read( $longer, 0, Compression::MAX_DECOMPRESSED_SIZE )->bound );
+		$this->expectException( FormatException::class );
+		$this->expectExceptionMessage( 'Compressed repository data is invalid.' );
+		Compression::decompress( $longer );
 	}
 
 	/**
