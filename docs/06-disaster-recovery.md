@@ -472,6 +472,23 @@ log has the details; the rehearsal's cleanup removes what it imported. Each case
   before it stages a file. The details of a snapshot on the Snapshots tab say whether it
   includes the database. Restore its files without the rehearsal, or choose a snapshot that
   includes the database.
+- **A database server older than MySQL 8.0 and MariaDB 10.6** (`database_server_unsupported`):
+  the plugin rehearses and exchanges a database from MySQL 8.0 and MariaDB 10.6 on, and the
+  table exchange needs MySQL 8.0.22 or later ([ADR 0044](adr/0044-oldest-supported-database-servers.md)).
+  On an older server the rehearsal stops before it stages a file, and the review of a
+  rehearsal made elsewhere stops before it asks the server anything else; nothing is written
+  to the database, and the message names the version that the server reports. Backups go on
+  there and keep the database as plain SQL files; each backup's result says so, as do
+  **Backups > Environment**, Site Health and `wp backups-for-restic status`. The dump is tested
+  from MySQL 5.7 and MariaDB 10.6 on; on older releases it runs untested. Import the database
+  by hand as above: open the snapshot again, stage its database directory with the rehearsal
+  switched off, and download the SQL files or request a ZIP. On such a server the import
+  needs the server's own `max_allowed_packet` beside the client's: MySQL 5.7 starts with
+  4 MiB, MariaDB with 16 MiB, MySQL 8.0 with 64 MiB, and the clients with 16 MiB. Compare the
+  largest `largest_statement` in `manifest.json` with `SELECT @@GLOBAL.max_allowed_packet;`;
+  where it is larger, ask the host to raise the server's setting, or import on another server,
+  and pass the client a value at least as large (step 5 of Scenario B). Or move the site to
+  MySQL 8.0 or MariaDB 10.6 or later, where the rehearsal runs.
 - **A table name that does not print as itself** (`database_restore_name`): a table or view
   name with a right-to-left override, a zero-width space or another invisible character, a
   control character, a space other than the ordinary one, a character beyond the Basic
