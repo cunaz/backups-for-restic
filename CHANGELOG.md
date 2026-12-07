@@ -548,6 +548,20 @@ All notable changes are documented here. The format follows
   elsewhere whose paths the pattern happened to match, such as the `cache` folder of an
   additional directory; they are backed up now. Each snapshot's manifest lists under "Exclude
   patterns" the default folders as the backup compared them (issue #92).
+- A root of a backup that lies inside another root is no longer listed as a path of its own in
+  the snapshot. Where the name of another root, or of the private working directory set
+  outside the site, starts with the name of the site's folder and goes on with a character such
+  as `-`, `.` or a space, as `/var/www/html-shared` beside `/var/www/html`, the content folder
+  was listed beside the site's folder. The files were read and stored once, and a restore
+  restores each once; only the list of paths was longer. A backup's parent is the newest
+  snapshot of the same paths, so the first backup after the update reads every file of such a
+  site again, which takes longer, and uploads only what changed. Where another computer runs
+  `restic forget` with its default grouping by host and paths, the snapshots from before the
+  update form a group of their own there, whose newest snapshots a rule such as `--keep-last`
+  keeps until they are forgotten by hand (issue #92).
+- During a backup, the working file of each finished folder is removed again where the path of
+  the private directory holds `[`, `]` or `\`. Before, these files were looked for with a
+  pattern of that path, found none, and stayed in the private directory until the job ended.
 - A database restore and its undo no longer leave active another copy of Backups for restic that
   they can recognise. A list of active plugins that named a copy in another folder started it
   next to the running one, and the copy first in the list gave every class to both. Every such
