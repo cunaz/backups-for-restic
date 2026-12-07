@@ -315,6 +315,22 @@ final class WordPressSiteTest extends TestCase {
 		self::assertArrayHasKey( 'notifications.email.recipients', $error['data']['fields'] ?? [], $raw );
 	}
 
+	public function test_an_exclude_pattern_that_would_leave_out_the_site_is_refused_with_the_folder(): void {
+		[ , $before, $raw ] = TestSite::api( 'GET', '/settings' );
+		self::assertIsArray( $before['values']['backup.excludes'] ?? null, $raw );
+
+		[ $status, $error, $raw ] = TestSite::api( 'PUT', '/settings', [ 'values' => [ 'backup.excludes' => [ 'cache', '/*' ] ] ] );
+
+		self::assertSame( 400, $status, $raw );
+		self::assertSame(
+			'The pattern "/*" would leave out ' . realpath( TestSite::root() ) . ', or everything in it. A pattern may leave out files and folders inside the WordPress, content and uploads folders and the additional directories, but not one of these folders, nor everything in one. Remove the pattern or make it narrower.',
+			$error['data']['fields']['backup.excludes'] ?? null,
+			$raw
+		);
+		[ , $after, $raw ] = TestSite::api( 'GET', '/settings' );
+		self::assertSame( $before['values']['backup.excludes'], $after['values']['backup.excludes'] ?? null, $raw );
+	}
+
 	#[Depends( 'test_setup_and_backup_through_wp_cron_restore_with_restic' )]
 	public function test_maintenance_jobs_and_the_dashboard(): void {
 		TestSite::idle( 600 );
