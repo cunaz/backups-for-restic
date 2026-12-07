@@ -26,6 +26,8 @@ which PHPUnit does not count there; CI compares the JUnit log with tests/Skips/i
             <file>tests/Integration/ScheduleTest.php</file>
             <!-- Before RestoreStagingTest: it clears restores/ when it is done, and the next class counts what is there. -->
             <file>tests/Integration/RestoreJobTest.php</file>
+            <!-- After the restore tests: its exchanges and undos leave the site's database as it was. -->
+            <file>tests/Integration/DatabaseExchangeRequestTest.php</file>
             <file>tests/Integration/RestoreStagingTest.php</file>
             <file>tests/Integration/CliTest.php</file>
             <file>tests/Integration/AppendOnlyTest.php</file>

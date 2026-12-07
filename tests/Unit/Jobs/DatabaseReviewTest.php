@@ -8,6 +8,7 @@ use BackupsForRestic\Database\Restore\PluginList;
 use BackupsForRestic\Database\Restore\RoleMap;
 use BackupsForRestic\Jobs\Apply\DatabaseReview;
 use BackupsForRestic\Jobs\Apply\ExchangeSite;
+use BackupsForRestic\Jobs\Job;
 use BackupsForRestic\Jobs\JobStore;
 use BackupsForRestic\Restore\Staging;
 use BackupsForRestic\Support\Redactor;
@@ -52,7 +53,7 @@ final class DatabaseReviewTest extends TestCase {
 	 * @param list<string> $files Plugin paths whose file exists.
 	 * @param list<string> $capabilities Capabilities that a restore needs.
 	 */
-	private function reviewer( array $files = [], array $capabilities = self::ASKED, ?string $plugin = self::OWN ): DatabaseReview {
+	private function reviewer( array $files = [], array $capabilities = self::ASKED, ?string $plugin = self::OWN, ?\Closure $copy = null ): DatabaseReview {
 		$jobs = new JobStore( $this->directory . '/jobs', new Redactor(), new FixedRandom() );
 		return new DatabaseReview(
 			$jobs,
@@ -65,7 +66,13 @@ final class DatabaseReviewTest extends TestCase {
 				function ( string $path ) use ( $files ): bool {
 					$this->looked[] = $path;
 					return in_array( $path, $files, true );
-				}
+				},
+				$copy ?? static fn ( string $path ): bool => false,
+				static fn ( string $job ): bool => false,
+				static fn ( Job $job ): ?bool => null,
+				static fn ( Job $job, bool $requests ): ?string => null,
+				static fn ( Job $job, string $key ): bool => false,
+				static fn ( ?string $key, float $since ): bool => true
 			)
 		);
 	}
@@ -191,6 +198,10 @@ final class DatabaseReviewTest extends TestCase {
 							'file'   => false,
 						],
 					],
+					'more'    => 0,
+				],
+				'copies'      => [
+					'entries' => [],
 					'more'    => 0,
 				],
 				'readable'    => true,
@@ -412,6 +423,8 @@ final class DatabaseReviewTest extends TestCase {
 		$facts = $this->reviewer( capabilities: [ '' ] )->state( self::live( WordPressRoles::defaults(), [ self::OWN ] ), 1, serialize( WordPressRoles::defaults() ), serialize( [ self::OWN ] ) );
 		self::assertSame( [ 'database_account' ], $facts['blockers'] );
 		self::assertSame( [], $facts['capabilities'] );
+		self::assertSame( [], $facts['copies'] );
+		self::assertSame( [ 'state', 'blockers', 'capabilities', 'copies' ], array_keys( $facts ) );
 	}
 
 	public function test_the_digest_covers_the_facts_and_no_review_from_before_them_matches(): void {
@@ -428,8 +441,10 @@ final class DatabaseReviewTest extends TestCase {
 		self::assertSame( $state['plugins'], $review['plugins'] );
 		self::assertArrayNotHasKey( 'preserve_admin', $review );
 		self::assertSame( $review['digest'], DatabaseReview::summary( 'restore', 1, $entries, [], [], [ 'apply', 'binding' ], $state )['digest'] );
-		// The digest that the review had before it covered roles and plugins.
+		// The digest that the review had before it covered roles and plugins, and the one before it
+		// covered the other copies of this plugin.
 		self::assertNotSame( hash( 'sha256', json_encode( [ 1, 'restore', 1, $entries, [], [], [ 'apply', 'binding' ] ], JSON_THROW_ON_ERROR ) ), $review['digest'] );
+		self::assertNotSame( DatabaseReview::digest( 2, [ 'restore', 1, $entries, [], [], [ 'apply', 'binding' ], $state ] ), $review['digest'] );
 		$changed                                        = $state;
 		$changed['plugins']['deactivated']['entries'][] = [
 			'plugin' => 'activated-later/plugin.php',
@@ -480,11 +495,12 @@ final class DatabaseReviewTest extends TestCase {
 			],
 		];
 		$review  = DatabaseReview::summary( 'restore', 1, $entries, [ 'wordpress_tables', 'database_account' ], [ 'TRIGGER', 'ALTER' ], [ 'undo', 'binding' ], $state );
-		// Version 2 as summary() built it before DatabaseReview::digest() existed: blockers and privileges sorted.
+		// The bytes that summary() hashed before DatabaseReview::digest() existed, at version 3:
+		// blockers and privileges sorted.
 		$facts = [ 'restore', 1, $entries, [ 'database_account', 'wordpress_tables' ], [ 'ALTER', 'TRIGGER' ], [ 'undo', 'binding' ], $state ];
-		self::assertSame( hash( 'sha256', json_encode( [ 2, ...$facts ], JSON_THROW_ON_ERROR ) ), $review['digest'] );
-		self::assertSame( $review['digest'], DatabaseReview::digest( 2, $facts ) );
-		self::assertNotSame( $review['digest'], DatabaseReview::digest( 1, $facts ), 'The version is part of the digest.' );
+		self::assertSame( hash( 'sha256', json_encode( [ 3, ...$facts ], JSON_THROW_ON_ERROR ) ), $review['digest'] );
+		self::assertSame( $review['digest'], DatabaseReview::digest( 3, $facts ) );
+		self::assertNotSame( $review['digest'], DatabaseReview::digest( 2, $facts ), 'The version is part of the digest.' );
 	}
 
 	public function test_facts_with_bytes_that_are_not_utf8_have_a_digest_and_encodable_facts_keep_theirs(): void {

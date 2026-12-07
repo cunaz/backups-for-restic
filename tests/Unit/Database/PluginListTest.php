@@ -174,26 +174,35 @@ final class PluginListTest extends TestCase {
 		self::assertSame( [], $now->without( $now ) );
 	}
 
-	public function test_continuity_names_valid_capabilities_once_and_a_valid_path(): void {
+	public function test_continuity_names_valid_capabilities_and_copies_once_and_a_valid_path(): void {
 		$continuity = Continuity::of( [ 'manage_options', 'update_core', 'manage_options' ], self::OWN );
 		self::assertSame( [ 'manage_options', 'update_core' ], $continuity->capabilities );
 		self::assertSame( self::OWN, $continuity->plugin );
 		self::assertNull( Continuity::of( [ 'manage_options' ], null )->plugin );
 		self::assertSame( [ '5' ], Continuity::of( [ '5' ], null )->capabilities );
+		self::assertSame( [], $continuity->copies );
+		// The copies in the order of the list, each once.
+		self::assertSame( [ 'b/b.php', 'a/a.php' ], Continuity::of( [ 'manage_options' ], self::OWN, [ 'b/b.php', 'b/b.php', 'a/a.php' ] )->copies );
+		self::assertSame( [ self::OWN ], Continuity::of( [ 'manage_options' ], null, [ self::OWN ] )->copies );
 		$invalid = [
-			'no list'               => [ 'manage_options', null ],
-			'no capability'         => [ [], null ],
-			'a map'                 => [ [ 'a' => 'manage_options' ], null ],
-			'a number'              => [ [ 5 ], null ],
-			'an empty name'         => [ [ '' ], null ],
-			'a name with a newline' => [ [ "manage_options\n" ], null ],
-			'a long name'           => [ [ str_repeat( 'c', RoleMap::MAX_NAME + 1 ) ], null ],
-			'an empty path'         => [ [ 'manage_options' ], '' ],
-			'a path with a NUL'     => [ [ 'manage_options' ], "a\0.php" ],
+			'no list'                    => [ 'manage_options', null ],
+			'no capability'              => [ [], null ],
+			'a map'                      => [ [ 'a' => 'manage_options' ], null ],
+			'a number'                   => [ [ 5 ], null ],
+			'an empty name'              => [ [ '' ], null ],
+			'a name with a newline'      => [ [ "manage_options\n" ], null ],
+			'a long name'                => [ [ str_repeat( 'c', RoleMap::MAX_NAME + 1 ) ], null ],
+			'an empty path'              => [ [ 'manage_options' ], '' ],
+			'a path with a NUL'          => [ [ 'manage_options' ], "a\0.php" ],
+			'copies that are no list'    => [ [ 'manage_options' ], self::OWN, 'a/a.php' ],
+			'copies in a map'            => [ [ 'manage_options' ], self::OWN, [ 'a' => 'a/a.php' ] ],
+			'a copy that is a number'    => [ [ 'manage_options' ], self::OWN, [ 5 ] ],
+			'a copy with an empty path'  => [ [ 'manage_options' ], self::OWN, [ 'a/a.php', '' ] ],
+			'a copy that is this plugin' => [ [ 'manage_options' ], self::OWN, [ self::OWN ] ],
 		];
-		foreach ( $invalid as $case => [ $capabilities, $plugin ] ) {
+		foreach ( $invalid as $case => $arguments ) {
 			try {
-				Continuity::of( $capabilities, $plugin );
+				Continuity::of( ...$arguments );
 				self::fail( 'Continuity accepted ' . $case . '.' );
 			} catch ( InvalidArgument ) {
 				self::assertTrue( true );
