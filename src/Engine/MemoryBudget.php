@@ -114,9 +114,12 @@ final class MemoryBudget {
 	 * kept() finds a block that PHP holds free), the asking may take this block itself, and the
 	 * small allocations of the count beside it have only the free pages and the blocks that PHP
 	 * holds: in a heap with neither, where growth that was no block of the read's own was taken
-	 * for one (kept(): memory that other code keeps, or the pages that PHP keeps after other code
-	 * let small strings go), one of them could need a second block. No measured history made such
-	 * a heap.
+	 * for one (kept(): the pages that PHP keeps after other code let small strings go), one of
+	 * them needs a second block. Such a heap was built (2026-12: no free slot in the bins of the
+	 * count's small allocations, no free page, four blocks of other code's strings let go, less
+	 * than a block of room), and the asking ended in PHP's fatal error. So a reader gives back
+	 * before it asks with less than a block of room (BlobBatch::still_fits(), CheckRun::fits()):
+	 * that lets go of such pages, and what kept() then finds are blocks that PHP holds.
 	 */
 	public const int MARGIN = self::BLOCK;
 
@@ -453,8 +456,9 @@ final class MemoryBudget {
 	 * other code made small strings and let them go raise the reserved memory in the same way and
 	 * are taken for such a block, as at each later piece of a check once a giving back lowered the
 	 * mark: the asking that follows is PHP's own answer about them, and finds too few where they
-	 * are no run. 0 where less than a block is left below PHP's limit beside them, as asking PHP
-	 * can take a block where it has none free.
+	 * are no run. With less than a block of room the readers give back first (MARGIN), which lets
+	 * go of such pages. 0 where less than a block is left below PHP's limit beside them, as asking
+	 * PHP can take a block where it has none free.
 	 *
 	 * @param array{reserved: int, used: int} $since The memory when the read began (mark()), lowered where PHP gave memory back since (lowered()).
 	 * @return int Bytes.

@@ -940,7 +940,10 @@ final class CheckRun {
 	 * every free slot of the heap, and a piece of thousands of blobs that do not fit would ask for
 	 * it thousands of times. A block that the pack's blobs before it emptied and that PHP keeps in
 	 * its cache takes this blob's strings that go into blocks: PHP is asked about its free pages
-	 * where it holds such blocks (MemoryBudget::kept()).
+	 * where it holds such blocks (MemoryBudget::kept()). With less than a block of room, PHP gives
+	 * back before it is asked, where it has not for this piece: asking then has nothing but the
+	 * block kept free beside it, and pages that other code's small strings left would be taken for
+	 * such a block (MemoryBudget::MARGIN).
 	 *
 	 * @param MemoryBudget                    $memory The job's budget.
 	 * @param PackEntry                       $entry  The blob.
@@ -950,7 +953,17 @@ final class CheckRun {
 	 */
 	private static function fits( MemoryBudget $memory, PackEntry $entry, bool &$given, array &$since ): bool {
 		$room = $memory->measure();
-		if ( MemoryBudget::plainly_fits( $entry, $room ) || MemoryBudget::blob( $entry, $room, $memory->kept( $since ) ) <= $room ) {
+		if ( MemoryBudget::plainly_fits( $entry, $room ) ) {
+			return true;
+		}
+		if ( ! $given && $room < MemoryBudget::BLOCK ) {
+			// With less than a block of room, asking PHP could take the block kept free (MemoryBudget::MARGIN):
+			// PHP gives back first, which lets go of the pages that kept() would take for a block.
+			$given = true;
+			$room  = $memory->measure( true );
+			$since = MemoryBudget::lowered( $since );
+		}
+		if ( MemoryBudget::blob( $entry, $room, $memory->kept( $since ) ) <= $room ) {
 			return true;
 		}
 		if ( $given ) {

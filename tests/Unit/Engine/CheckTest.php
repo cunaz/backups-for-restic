@@ -2420,6 +2420,57 @@ final class CheckTest extends TestCase {
 	}
 
 	/**
+	 * Rooms beside the block kept free, the stored bytes of a blob, how often PHP is to give back
+	 * for it, and whether it fits.
+	 *
+	 * @return iterable<string, array{int, int, int, bool}>
+	 */
+	public static function rooms_of_a_piece(): iterable {
+		yield 'less than a block' => [ 1048576, 300032, 1, true ];
+		yield 'a block' => [ MemoryBudget::BLOCK, 300032, 0, true ];
+		yield 'less than a block, a blob that does not fit after giving back' => [ 1048576, 8388640, 1, false ];
+	}
+
+	/**
+	 * With less than a block of room, the check gives back before it asks PHP about the blocks
+	 * that PHP holds (MemoryBudget::kept()), once for the piece. Other code made small strings
+	 * after the read's mark and let them go: kept() takes their pages for whole blocks, and an
+	 * asking with nothing but the block kept free beside it could leave the count's own small
+	 * allocations a block short (MemoryBudget::MARGIN; a heap with no free slot and no free page
+	 * made such an asking end in PHP's fatal error). Here the asking would succeed in a hole of
+	 * 1.9 MB that other code let go, so that until 2026-12 PHP was not asked to give back at all;
+	 * now it gives back first, and the blob still fits. With a block of room the blob's count
+	 * fits as it is, and PHP is not asked; a blob that does not fit once PHP gave back is not
+	 * opened, PHP having given back once for the piece. In a process of its own, whose blocks the
+	 * small strings must take; the code of the check runs once before.
+	 */
+	#[DataProvider( 'rooms_of_a_piece' )]
+	#[RunInSeparateProcess]
+	public function test_with_less_than_a_block_of_room_php_gives_back_before_it_is_asked( int $room, int $stored, int $asked, bool $fit ): void {
+		set_time_limit( 30 );
+		$entry = new PackEntry( BlobType::Data, Id::of( 'blob' ), 0, $stored );
+		$fits  = new \ReflectionMethod( CheckRun::class, 'fits' );
+		$this->warm_up();
+		gc_mem_caches();
+		$hole  = str_repeat( 'h', 1900000 );
+		$since = MemoryBudget::mark();
+		$small = [];
+		for ( $i = 0; $i < 100000; ++$i ) {
+			$small[] = str_repeat( 's', 60 ) . $i;
+		}
+		$small = [];
+		unset( $hole );
+		$gives  = new GiveBacks();
+		$budget = $gives->budget( memory_get_usage( true ) + MemoryBudget::MARGIN + $room );
+		self::assertGreaterThanOrEqual( 2 * MemoryBudget::BLOCK, $budget->kept( $since ), 'The pages of the small strings are taken for blocks.' );
+		self::assertSame( $room, $budget->measure() );
+		$given = false;
+		self::assertSame( $fit, $fits->invokeArgs( null, [ $budget, $entry, &$given, &$since ] ), 'Whether the blob fits.' );
+		self::assertSame( $asked, $gives->asked, 'How often PHP gave back before the check decided.' );
+		self::assertSame( 1 === $asked, $given, 'Whether the piece gave back.' );
+	}
+
+	/**
 	 * In a process of its own, whose blocks the small strings of churn() must take; the code of
 	 * the check runs once before. The asks to PHP are counted where the budget makes them.
 	 */
