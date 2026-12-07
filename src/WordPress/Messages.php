@@ -255,6 +255,10 @@ final class Messages {
 				'message' => __( 'A repository object is too large for PHP to decompress safely.', 'backups-for-restic' ),
 				'hint'    => __( 'For a trusted repository, ask your host to increase the PHP memory limit. You can also use restic on another computer to verify the repository and restore the snapshot.', 'backups-for-restic' ),
 			],
+			'blob_too_large'                 => [
+				'message' => __( 'The repository holds a blob that is larger than the plugin reads.', 'backups-for-restic' ),
+				'hint'    => __( 'The plugin reads blobs of up to 64 MiB as stored and up to 128 MiB decompressed. restic stores the data of files in blobs of at most 8 MiB, so only the listing of a folder with hundreds of thousands of entries comes near these limits, or a damaged repository claims such a size. The log names the blob. Run "restic check" on another computer to find out which it is; restic there also reads such a listing.', 'backups-for-restic' ),
+			],
 			'quota_exceeded'                 => [
 				'message' => __( 'The repository server has no space left.', 'backups-for-restic' ),
 				'hint'    => __( 'Increase the quota of the repository or remove old snapshots.', 'backups-for-restic' ),

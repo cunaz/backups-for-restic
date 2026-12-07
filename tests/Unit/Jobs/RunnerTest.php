@@ -8,6 +8,7 @@ use BackupsForRestic\Crypto\RandomSource;
 use BackupsForRestic\Crypto\SystemRandom;
 use BackupsForRestic\Exception\BackendException;
 use BackupsForRestic\Exception\DatabaseFailed;
+use BackupsForRestic\Exception\FormatException;
 use BackupsForRestic\Exception\IndexTooLarge;
 use BackupsForRestic\Exception\JobConflict;
 use BackupsForRestic\Exception\StorageFailed;
@@ -291,6 +292,40 @@ final class RunnerTest extends TestCase {
 				'code'   => 'restore_blob_memory',
 				'step'   => 'restoring',
 				'moment' => 'after_download',
+			],
+			$errors[0]['context'] ?? null
+		);
+	}
+
+	/**
+	 * A blob that the index names larger than the plugin reads is refused before it is asked for:
+	 * the message cannot name it, the log does.
+	 */
+	public function test_the_log_of_a_failure_names_the_blob_that_a_read_refused(): void {
+		$store                     = $this->store();
+		$blob                      = str_repeat( 'ab', 32 );
+		$this->script['restoring'] = [
+			new FormatException(
+				'The index names a blob larger than the plugin reads.',
+				[
+					'code'                => 'blob_too_large',
+					'blob'                => $blob,
+					'length'              => 70 * 1048576,
+					'uncompressed_length' => 0,
+				]
+			),
+		];
+		$job                       = $store->create( JobType::Restore, 'manual', $this->clock->seconds );
+
+		$this->runner( $store )->tick( 10 );
+
+		self::assertSame( 'blob_too_large', $store->get( $job->id )?->error?->code );
+		$errors = array_values( array_filter( $store->log( $job )->read( 100 ), static fn ( array $event ): bool => 'error' === $event['level'] ) );
+		self::assertSame(
+			[
+				'code' => 'blob_too_large',
+				'step' => 'restoring',
+				'blob' => $blob,
 			],
 			$errors[0]['context'] ?? null
 		);

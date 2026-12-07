@@ -26,6 +26,7 @@ use BackupsForRestic\Exception\NotFound;
 use BackupsForRestic\Exception\UnsupportedRepository;
 use BackupsForRestic\Exception\WrongPassword;
 use BackupsForRestic\Format\BlobType;
+use BackupsForRestic\Format\Compression;
 use BackupsForRestic\Format\Config;
 use BackupsForRestic\Format\Id;
 use BackupsForRestic\Format\Index\IndexFile;
@@ -359,21 +360,37 @@ final class Repository {
 	}
 
 	/**
-	 * Loads and verifies a blob.
+	 * Loads and verifies a blob. The numbers of its index entry come from the repository (threat
+	 * T-19) and are checked before anything is asked for: a blob whose stored bytes are longer than
+	 * the plugin reads (PackReader::MAX_BLOB_LENGTH), or that claims more content than it
+	 * decompresses (Compression::MAX_DECOMPRESSED_SIZE), is refused with the code blob_too_large
+	 * and its ID.
 	 *
 	 * @param IndexSet $index Index.
 	 * @param BlobType $type  Blob type.
 	 * @param Id       $id    Blob ID.
 	 * @return string Plaintext.
-	 * @throws FormatException If the blob is not indexed.
+	 * @throws FormatException If the blob is not indexed, or larger than the plugin reads.
 	 */
 	public function load_blob( IndexSet $index, BlobType $type, Id $id ): string {
 		$location = $index->find( $id, $type );
 		if ( null === $location ) {
 			FormatException::raise( 'A referenced blob is missing from the index.', [ 'blob' => $id->hex() ] );
 		}
-		$sealed = $this->backend->load( ObjectType::Data, $location->pack->hex(), $location->entry->offset, $location->entry->length );
-		return PackReader::open_blob( $this->cipher, $location->entry, $sealed );
+		$entry = $location->entry;
+		if ( $entry->length > PackReader::MAX_BLOB_LENGTH || $entry->uncompressed_length > Compression::MAX_DECOMPRESSED_SIZE ) {
+			FormatException::raise(
+				'The index names a blob larger than the plugin reads.',
+				[
+					'code'                => 'blob_too_large',
+					'blob'                => $id->hex(),
+					'length'              => $entry->length,
+					'uncompressed_length' => $entry->uncompressed_length,
+				]
+			);
+		}
+		$sealed = $this->backend->load( ObjectType::Data, $location->pack->hex(), $entry->offset, $entry->length );
+		return PackReader::open_blob( $this->cipher, $entry, $sealed );
 	}
 
 	/**
