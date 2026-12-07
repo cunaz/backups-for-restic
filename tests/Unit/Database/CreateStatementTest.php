@@ -101,6 +101,48 @@ final class CreateStatementTest extends TestCase {
 		self::assertNotSame( CreateStatement::parse( 'CREATE TABLE `wp_posts` (`id` int) ENGINE=InnoDB;', 'wp_posts', 'shadow', 'owner' )->structure, CreateStatement::parse( 'CREATE TABLE `wp_posts` (`id` int) ENGINE=InnoDB CHECKSUM=1;', 'wp_posts', 'shadow', 'owner' )->structure );
 	}
 
+	/** @return iterable<string, array{string}> Options of a table that SHOW CREATE writes, with each of the two that the parser kept from 2026-12-07 on. */
+	public static function options_kept_since(): iterable {
+		yield 'neither' => [ '' ];
+		yield 'CHECKSUM' => [ ' CHECKSUM=1' ];
+		yield 'DELAY_KEY_WRITE' => [ ' DELAY_KEY_WRITE=1' ];
+		yield 'both' => [ ' CHECKSUM=1 DELAY_KEY_WRITE=1' ];
+	}
+
+	/**
+	 * An exchange plan saved before 2026-12-07 holds digests of the reading of that time, which
+	 * left CHECKSUM and DELAY_KEY_WRITE out (version 1 of CreateStatement::READINGS). The literal
+	 * is the structure that CreateStatement::parse() of the sources before the parser kept them
+	 * (commit ae2bef07) computed for each of these four statements, run in a process of its own
+	 * with that commit's src/ on the autoloader; it is the same for all four, as that parser left
+	 * both options out. Version 2, the current reading, is structure: another digest where an
+	 * option is there, the same where none is.
+	 */
+	#[DataProvider( 'options_kept_since' )]
+	public function test_the_first_reading_is_the_digest_that_the_parser_gave_before_it_kept_checksum( string $options ): void {
+		$read = CreateStatement::parse( 'CREATE TABLE `wp_posts` (`ID` bigint unsigned NOT NULL AUTO_INCREMENT, `post_title` text NOT NULL, PRIMARY KEY (`ID`)) ENGINE=InnoDB AUTO_INCREMENT=7 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_520_ci' . $options . " COMMENT='posts';", 'wp_posts', 'bfr_shadow', 'owner' );
+		self::assertSame( [ 1, 2 ], array_keys( $read->readings ) );
+		self::assertSame( 'd5febaf3f57cbdc31685f2e18d11d41566d6326c7eb04d1c206d3872f45a003b', $read->readings[1] );
+		self::assertSame( $read->structure, $read->readings[2] );
+		if ( '' === $options ) {
+			self::assertSame( $read->readings[1], $read->readings[2] );
+		} else {
+			self::assertNotSame( $read->readings[1], $read->readings[2] );
+			self::assertStringContainsString( $options . ' COMMENT=', $read->sql, 'The shadow keeps the option that the current reading digests.' );
+		}
+	}
+
+	/** The options of each reading's digest are the sorted ones, so the order that the statement gives them in does not count. */
+	public function test_each_reading_is_the_same_for_the_options_in_another_order(): void {
+		$written   = CreateStatement::parse( 'CREATE TABLE `wp_posts` (`id` int) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 CHECKSUM=1 ROW_FORMAT=DYNAMIC DELAY_KEY_WRITE=1 STATS_PERSISTENT=0;', 'wp_posts', 'shadow', 'owner' );
+		$reordered = CreateStatement::parse( 'CREATE TABLE `wp_posts` (`id` int) ENGINE=InnoDB STATS_PERSISTENT=0 DELAY_KEY_WRITE=1 ROW_FORMAT=DYNAMIC CHECKSUM=1 DEFAULT CHARSET=utf8mb4;', 'wp_posts', 'shadow', 'owner' );
+		$without   = CreateStatement::parse( 'CREATE TABLE `wp_posts` (`id` int) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 ROW_FORMAT=DYNAMIC STATS_PERSISTENT=0;', 'wp_posts', 'shadow', 'owner' );
+		self::assertSame( $written->readings, $reordered->readings );
+		self::assertSame( $without->readings[1], $written->readings[1] );
+		self::assertSame( $without->readings[2], $without->readings[1] );
+		self::assertNotSame( $without->readings[2], $written->readings[2] );
+	}
+
 	/**
 	 * The shadow of a table of another engine, which the exchange does not apply, keeps the same
 	 * options, but not a layout that InnoDB has not, nor the key block size, which would compress it.

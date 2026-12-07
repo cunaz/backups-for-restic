@@ -6,6 +6,7 @@ namespace BackupsForRestic\Tests\Database;
 use BackupsForRestic\Database\Dump\DatabaseDump;
 use BackupsForRestic\Database\Restore\Connection;
 use BackupsForRestic\Database\Restore\Continuity;
+use BackupsForRestic\Database\Restore\CreateStatement;
 use BackupsForRestic\Database\Restore\ExchangePlan;
 use BackupsForRestic\Database\Restore\PluginList;
 use BackupsForRestic\Database\Restore\Ledger;
@@ -6200,5 +6201,137 @@ final class DatabaseExchangeTest extends TestCase {
 		} finally {
 			$this->admin->execute( 'DROP USER ' . $account );
 		}
+	}
+
+	/**
+	 * The two table options that the parser kept from 2026-12-07 on, as SHOW CREATE TABLE writes
+	 * each of them on an InnoDB table that has it, which keeps its TABLE_ID when it gains it.
+	 *
+	 * @return iterable<string, array{string}>
+	 */
+	public static function options_kept_since(): iterable {
+		yield 'CHECKSUM' => [ 'CHECKSUM=1' ];
+		yield 'DELAY_KEY_WRITE' => [ 'DELAY_KEY_WRITE=1' ];
+	}
+
+	/**
+	 * A table's definition as the parser read it until 2026-12-07, which left CHECKSUM and
+	 * DELAY_KEY_WRITE out of the digest: the definition without them reads to the digest that the
+	 * parser of that time gave for it with them (CreateStatementTest pins that digest).
+	 */
+	private function read_before_the_options_were_kept( string $table ): CreateStatement {
+		$sql     = (string) preg_replace( '/[ \t]*(?:(?:\r\n|\r|\n)[ \t]*)+/', ' ', $this->db->rows( 'SHOW CREATE TABLE `' . $table . '`' )[0]['Create Table'] );
+		$without = (string) preg_replace( '/ (?:CHECKSUM|DELAY_KEY_WRITE)=1(?= |\z)/', '', $sql );
+		return CreateStatement::parse( $without . ';', $table, 'bfr_schema', '' );
+	}
+
+	/**
+	 * The document of an exchange plan as a build before 2026-12-07 saved it: version 1, with the
+	 * digests of that time's reading, read from the tables that hold the plan's two generations
+	 * now, before its exchange or after it.
+	 *
+	 * @return array<string,mixed>
+	 */
+	private function saved_before_the_options_were_kept( ExchangePlan $plan, bool $applied ): array {
+		$document            = $plan->document;
+		$document['version'] = 1;
+		foreach ( $document['pairs'] as $number => $pair ) {
+			$document['pairs'][ $number ]['after_schema'] = $this->read_before_the_options_were_kept( $applied ? $pair['name'] : $plan->owned->shadow( $number ) )->structure;
+			if ( null !== $pair['before'] ) {
+				$prior = $this->read_before_the_options_were_kept( $applied ? $plan->owned->retained( $number ) : $pair['name'] );
+				$document['pairs'][ $number ]['before_schema'] = hash( 'sha256', $prior->structure . $prior->comment );
+			}
+		}
+		$number = array_search( 'wp_posts', array_column( $plan->document['pairs'], 'name' ), true );
+		self::assertIsInt( $number );
+		self::assertNotSame( $plan->document['pairs'][ $number ]['before_schema'], $document['pairs'][ $number ]['before_schema'], 'The current reading of the prior table differs from that of version 1.' );
+		return $document;
+	}
+
+	/**
+	 * An exchange that a build before 2026-12-07 applied, with a prior table that has CHECKSUM or
+	 * DELAY_KEY_WRITE, as a table converted from MyISAM keeps them. Its plan of version 1 holds the
+	 * prior table's digest without the option, and the undo reads the retained table as that
+	 * plan does: in the current reading, the table "changed its schema" for the 24 hours of the
+	 * window, although nothing in the database had changed. The earlier build's exchange is the
+	 * same RENAME as this build's, of the same tables: the backup's table has neither option, so
+	 * that both builds create its shadow alike.
+	 */
+	#[DataProvider( 'options_kept_since' )]
+	public function test_an_exchange_applied_under_a_plan_of_version_1_is_reviewed_for_its_undo_and_undone( string $option ): void {
+		$this->mysql_only();
+		$this->db->execute( 'ALTER TABLE wp_posts ' . $option );
+		$services = $this->services();
+		$applied  = self::advance( $services['runner'], self::before_swap( $services ) );
+		self::assertSame( JobState::Succeeded, $applied->state, $applied->error?->message ?? '' );
+		$owner = $services['jobs']->get( $applied->id );
+		self::assertNotNull( $owner );
+		$plan                         = DatabaseGeneration::load( $this->direct, $owner )->exchange();
+		$owner->data['exchange_plan'] = $this->saved_before_the_options_were_kept( $plan, true );
+		$services['jobs']->save( $owner );
+		// The comparison itself, whose refusal the review turns into a blocker.
+		[ $reviewed ] = ( new TableExchange( $this->direct ) )->review_undo( ExchangePlan::load( $owner->data['exchange_plan'], $plan->owned, 'wp_' ), 1 );
+		self::assertSame( 1, $reviewed->document['version'] );
+		$undone = self::undo( $services, $owner );
+		self::assertSame( JobState::Succeeded, $undone->state, $undone->error?->message ?? '' );
+		self::assertSame( [ [ 'title' => 'live-post' ] ], $this->db->rows( 'SELECT title FROM wp_posts' ) );
+		self::assertStringContainsString( ' ' . $option . ' ', $this->db->rows( 'SHOW CREATE TABLE wp_posts' )[0]['Create Table'] );
+		self::assertSame( 1, $services['jobs']->get( $applied->id )?->data['exchange_plan']['version'] ?? null, 'The plan keeps its version through the undo.' );
+	}
+
+	/**
+	 * An exchange that a build before 2026-12-07 began, whose plan of version 1 it saved before
+	 * the update, goes on under this build: the exchange reads the prior table as the plan does.
+	 */
+	#[DataProvider( 'options_kept_since' )]
+	public function test_an_exchange_begun_under_a_plan_of_version_1_goes_on( string $option ): void {
+		$this->mysql_only();
+		$this->db->execute( 'ALTER TABLE wp_posts ' . $option );
+		$services                   = $this->services();
+		$job                        = self::before_swap( $services );
+		$plan                       = DatabaseGeneration::load( $this->direct, $job )->exchange();
+		$job->data['exchange_plan'] = $this->saved_before_the_options_were_kept( $plan, false );
+		$services['jobs']->save( $job );
+		$applied = self::advance( $services['runner'], $job );
+		self::assertSame( JobState::Succeeded, $applied->state, $applied->error?->message ?? '' );
+		self::assertSame( [ [ 'title' => 'snapshot-post' ] ], $this->db->rows( 'SELECT title FROM wp_posts' ) );
+		self::assertSame( 1, $applied->data['exchange_plan']['version'] ?? null );
+		$retained = $plan->owned->retained( (int) array_search( 'wp_posts', array_column( $plan->document['pairs'], 'name' ), true ) );
+		self::assertStringContainsString( ' ' . $option . ' ', $this->db->rows( 'SHOW CREATE TABLE `' . $retained . '`' )[0]['Create Table'] );
+	}
+
+	/**
+	 * A prior table's CHECKSUM at the review, and after it.
+	 *
+	 * @return iterable<string, array{string, string}>
+	 */
+	public static function checksum_changes(): iterable {
+		yield 'gained after the review' => [ 'CHECKSUM=0', 'CHECKSUM=1' ];
+		yield 'lost after the review' => [ 'CHECKSUM=1', 'CHECKSUM=0' ];
+	}
+
+	/**
+	 * A plan of version 2 holds the current reading, which keeps CHECKSUM: a prior table whose
+	 * CHECKSUM changed after the review, in place and under its identity, stops the exchange, and
+	 * the same plan applies once the table is as it was reviewed.
+	 */
+	#[DataProvider( 'checksum_changes' )]
+	public function test_a_plan_of_version_2_refuses_a_prior_table_whose_checksum_changed_after_the_review( string $reviewed, string $changed ): void {
+		$this->mysql_only();
+		$this->db->execute( 'ALTER TABLE wp_posts ' . $reviewed );
+		$plan = $this->prepared();
+		self::assertSame( 2, $plan->document['version'] );
+		$this->db->execute( 'ALTER TABLE wp_posts ' . $changed );
+		$worker = new TableExchange( $this->direct );
+		try {
+			$worker->run( $plan, 1, false, self::continuity(), self::no_copies( ... ) );
+			self::fail( 'A prior table whose CHECKSUM changed was exchanged.' );
+		} catch ( DatabaseFailed $refused ) {
+			self::assertSame( 'The prior database generation changed its schema.', $refused->getMessage() );
+		}
+		self::assertSame( 'prepared', $worker->status( $plan ) );
+		$this->db->execute( 'ALTER TABLE wp_posts ' . $reviewed );
+		$worker->run( $plan, 1, false, self::continuity(), self::no_copies( ... ) );
+		self::assertSame( 'applied', $worker->status( $plan ) );
 	}
 }

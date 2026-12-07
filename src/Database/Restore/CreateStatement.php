@@ -42,15 +42,29 @@ final readonly class CreateStatement {
 	private const array DEFAULTS = [ 'NOW', 'CURDATE', 'CURTIME', 'SYSDATE', 'UTC_DATE', 'UTC_TIME', 'UTC_TIMESTAMP', 'UNIX_TIMESTAMP', 'RAND', 'UUID', 'UUID_SHORT', 'UUID_TO_BIN', 'BIN_TO_UUID', 'JSON_ARRAY', 'JSON_OBJECT', 'JSON_QUOTE', 'INTERVAL', 'MICROSECOND', 'SECOND', 'MINUTE', 'HOUR', 'DAY', 'WEEK', 'MONTH', 'QUARTER', 'SECOND_MICROSECOND', 'MINUTE_MICROSECOND', 'MINUTE_SECOND', 'HOUR_MICROSECOND', 'HOUR_SECOND', 'HOUR_MINUTE', 'DAY_MICROSECOND', 'DAY_SECOND', 'DAY_MINUTE', 'DAY_HOUR', 'YEAR_MONTH' ];
 
 	/**
+	 * The readings of a table's definition whose digests a saved exchange plan can hold, by the
+	 * plan's version (ExchangePlan::VERSION): the table options that each leaves out of the digest
+	 * beside the counter of AUTO_INCREMENT, which is data. Until 2026-12-07 the parser read
+	 * MyISAM's CHECKSUM and DELAY_KEY_WRITE and kept neither, in the shadow's CREATE or in the
+	 * digest: version 1. Since then it keeps both (options()): version 2, the current reading,
+	 * whose digest is structure. One parse gives every reading.
+	 */
+	public const array READINGS = [
+		1 => [ 'CHECKSUM', 'DELAY_KEY_WRITE' ],
+		2 => [],
+	];
+
+	/**
 	 * Keeps a safe CREATE and the original local-engine/comment options for later finalization.
 	 *
-	 * @param string       $sql CREATE for the shadow table, with its ownership marker.
-	 * @param string       $engine Original local storage engine.
-	 * @param string       $comment Original table comment as a validated SQL literal.
-	 * @param list<string> $columns Non-generated columns, in declaration order.
-	 * @param string       $structure Stable schema digest excluding the current auto-increment counter and table comment.
+	 * @param string            $sql CREATE for the shadow table, with its ownership marker.
+	 * @param string            $engine Original local storage engine.
+	 * @param string            $comment Original table comment as a validated SQL literal.
+	 * @param list<string>      $columns Non-generated columns, in declaration order.
+	 * @param string            $structure Stable schema digest in the current reading, excluding the current auto-increment counter and table comment.
+	 * @param array<int,string> $readings The same digest in every reading of READINGS, by version.
 	 */
-	private function __construct( public string $sql, public string $engine, public string $comment, public array $columns, public string $structure ) {
+	private function __construct( public string $sql, public string $engine, public string $comment, public array $columns, public string $structure, public array $readings ) {
 	}
 
 	/**
@@ -103,12 +117,18 @@ final readonly class CreateStatement {
 		$structure = $options;
 		unset( $structure['AUTO_INCREMENT'] );
 		ksort( $structure, SORT_STRING );
+		$readings = [];
+		foreach ( self::READINGS as $version => $omitted ) {
+			// The spread takes the options' values in their sorted order; their names are keys.
+			$readings[ $version ] = hash( 'sha256', implode( "\0", [ $engine, ...$definitions, ...array_diff_key( $structure, array_flip( $omitted ) ) ] ) );
+		}
 		return new self(
 			'CREATE TABLE ' . SqlFormatter::identifier( $shadow ) . ' (' . implode( ', ', $definitions ) . ') ENGINE=InnoDB ' . implode( ' ', $options ) . ' COMMENT=' . SqlFormatter::value( $owner, SqlFormatter::TEXT ) . ';',
 			$engine,
 			$comment,
 			$columns,
-			hash( 'sha256', implode( "\0", [ $engine, ...$definitions, ...array_values( $structure ) ] ) )
+			$readings[2],
+			$readings
 		);
 	}
 
