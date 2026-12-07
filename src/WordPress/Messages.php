@@ -261,7 +261,7 @@ final class Messages {
 			],
 			'blob_too_large'                 => [
 				'message' => __( 'The repository holds a blob that is larger than the plugin reads.', 'backups-for-restic' ),
-				'hint'    => __( 'The plugin reads blobs of up to 64 MiB as stored and up to 128 MiB decompressed. restic stores the data of files in blobs of at most 8 MiB, so only the listing of a folder with hundreds of thousands of entries comes near these limits, or a damaged repository claims such a size. The log names the blob. Run "restic check" on another computer to find out which it is; restic there also reads such a listing.', 'backups-for-restic' ),
+				'hint'    => __( 'The plugin reads the data of a file in blobs of up to 64 MiB as stored, the listing of a folder in a blob of up to 128 MiB, and up to 128 MiB decompressed. restic stores the data of files in blobs of at most 8 MiB, so only the listing of a folder with about 300,000 entries or more comes near these limits, or a damaged repository claims such a size. The log names the blob. Run "restic check" on another computer to find out which it is; restic there also reads such a listing.', 'backups-for-restic' ),
 			],
 			'quota_exceeded'                 => [
 				'message' => __( 'The repository server has no space left.', 'backups-for-restic' ),
@@ -305,7 +305,7 @@ final class Messages {
 			],
 			'download_write'                 => [
 				'message' => __( 'The data downloaded from the repository could not be written to the plugin\'s private working directory, read back from it, or removed from it.', 'backups-for-restic' ),
-				'hint'    => __( 'A restore and a check download each part of a pack into a private file in the working directory before they read it: up to 16 MiB at a time for a restore, about 8 MiB for a check, or one blob of up to 64 MiB where a blob is larger. Before each download the plugin asks for a little more than twice that of free space there, because an answer that the server sends in chunks is decoded into a second copy for a moment. The disk may be full or the account over its quota, or PHP may not write, read or delete there. Check the free disk space and the quota with your host and the working directory on the Environment tab, then start the job again.', 'backups-for-restic' ),
+				'hint'    => __( 'A restore and a check download each part of a pack into a private file in the working directory before they read it: up to 16 MiB at a time for a restore, about 8 MiB for a check, or one blob where a blob is larger: up to 64 MiB of a file\'s data, up to 128 MiB of a folder\'s listing. Before each download the plugin asks for a little more than twice that of free space there, because an answer that the server sends in chunks is decoded into a second copy for a moment. The disk may be full or the account over its quota, or PHP may not write, read or delete there. Check the free disk space and the quota with your host and the working directory on the Environment tab, then start the job again.', 'backups-for-restic' ),
 			],
 			'restore_path_missing'           => [
 				'message' => __( 'A selected file or directory does not exist in this snapshot.', 'backups-for-restic' ),

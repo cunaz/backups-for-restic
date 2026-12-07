@@ -71,13 +71,13 @@ final class BlobLimitsTest extends TestCase {
 	}
 
 	/**
-	 * Lengths beyond what the plugin reads: stored bytes beyond PackReader::MAX_BLOB_LENGTH, and
-	 * content beyond Compression::MAX_DECOMPRESSED_SIZE.
+	 * Lengths beyond what the plugin reads: stored bytes beyond PackReader::max_length() of the
+	 * type, and content beyond Compression::MAX_DECOMPRESSED_SIZE.
 	 *
 	 * @return iterable<string, array{BlobType, int, int}>
 	 */
 	public static function oversized(): iterable {
-		yield 'a tree a byte beyond 64 MiB as stored' => [ BlobType::Tree, PackReader::MAX_BLOB_LENGTH + 1, 0 ];
+		yield 'a tree a byte beyond 128 MiB as stored' => [ BlobType::Tree, PackReader::MAX_TREE_LENGTH + 1, 0 ];
 		yield 'a tree of 4 GiB as stored' => [ BlobType::Tree, 4294967295, 0 ];
 		yield 'a tree that claims a byte beyond 128 MiB of content' => [ BlobType::Tree, 1048576, Compression::MAX_DECOMPRESSED_SIZE + 1 ];
 		yield 'a tree that claims 4 GiB of content' => [ BlobType::Tree, 1048576, 4294967295 ];
@@ -117,7 +117,8 @@ final class BlobLimitsTest extends TestCase {
 	 * @return iterable<string, array{BlobType, int, int}>
 	 */
 	public static function at_the_limits(): iterable {
-		yield 'a tree of 64 MiB as stored' => [ BlobType::Tree, PackReader::MAX_BLOB_LENGTH, 0 ];
+		yield 'a tree of 128 MiB as stored' => [ BlobType::Tree, PackReader::MAX_TREE_LENGTH, 0 ];
+		yield 'a tree a byte beyond 64 MiB as stored, longer than a data blob may be' => [ BlobType::Tree, PackReader::MAX_BLOB_LENGTH + 1, 0 ];
 		yield 'a tree that claims 128 MiB of content' => [ BlobType::Tree, 1048576, Compression::MAX_DECOMPRESSED_SIZE ];
 		yield 'a data blob of 64 MiB as stored' => [ BlobType::Data, PackReader::MAX_BLOB_LENGTH, 0 ];
 		yield 'the shortest sealed tree' => [ BlobType::Tree, Cipher::OVERHEAD, 0 ];

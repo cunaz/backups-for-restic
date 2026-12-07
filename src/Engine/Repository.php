@@ -364,7 +364,7 @@ final class Repository {
 	/**
 	 * Loads and verifies a blob. The numbers of its index entry come from the repository (threat
 	 * T-19) and are checked before anything is asked for: a blob whose stored bytes are longer than
-	 * the plugin reads (PackReader::MAX_BLOB_LENGTH), or that claims more content than it
+	 * the plugin reads for its type (PackReader::max_length()), or that claims more content than it
 	 * decompresses (Compression::MAX_DECOMPRESSED_SIZE), is refused with the code blob_too_large
 	 * and its ID. With a memory budget, what downloading and opening the blob take
 	 * (MemoryBudget::loaded_blob()) must then fit into what the job may still take, measured right
@@ -390,7 +390,7 @@ final class Repository {
 			FormatException::raise( 'A referenced blob is missing from the index.', [ 'blob' => $id->hex() ] );
 		}
 		$entry = $location->entry;
-		if ( $entry->length > PackReader::MAX_BLOB_LENGTH || $entry->uncompressed_length > Compression::MAX_DECOMPRESSED_SIZE ) {
+		if ( $entry->length > PackReader::max_length( $type ) || $entry->uncompressed_length > Compression::MAX_DECOMPRESSED_SIZE ) {
 			FormatException::raise(
 				'The index names a blob larger than the plugin reads.',
 				[

@@ -1181,8 +1181,8 @@ downloaded, could not be written to the private file in the working directory, r
 or removed from it afterwards (a file that an earlier request left included): the disk is full,
 the account is over its quota, or PHP may not write, read or delete there. Where the download
 itself failed first, that failure is the one reported, and the next request removes the file. A
-restore's group is up to 16 MiB, a check's piece about 8 MiB, or one blob of up to 64 MiB where a
-blob is larger. Before every download, whichever way the answer then comes, the plugin asks that
+restore's group is up to 16 MiB, a check's piece about 8 MiB, or one blob where a blob is larger:
+up to 64 MiB of a file's data, up to 128 MiB of a folder's listing. Before every download, whichever way the answer then comes, the plugin asks that
 the working directory has free space for twice the part, a 64th of it, 4 KiB and two bytes more, beside what
 the restore stages: for a group of 16 MiB that is 32 MiB and about 260 KiB. An answer that the
 server sends in chunks (WordPress' fsockopen transport) is decoded into a second copy, so a part
