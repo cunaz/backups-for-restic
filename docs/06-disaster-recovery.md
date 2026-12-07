@@ -945,10 +945,47 @@ of one snapshot folder that differ only in case, in an accent written as one cha
 as two, or in a character that does not print, on a file system that holds such names to
 be the same, such as a folder with case folding on Linux. The job's log names both paths,
 with every character outside ASCII escaped. Nothing was written over the first of them, and
-the repository is not damaged and needs no check. Restore each path in a restore of its
-own, or set `BACKUPS_FOR_RESTIC_PRIVATE_DIR` to a directory on a file system that keeps
-such names apart. Until 2026-12 such a restore stopped as damage in the repository
-(`repository_damaged`).
+the repository is not damaged and needs no check. Restore each of the two paths in a restore
+of its own: each can then be downloaded and, where the live folder keeps the two names apart,
+applied (step 4 of Scenario A says what the preview of the second shows where it does not).
+Until 2026-12 such a restore stopped as damage in the repository (`repository_damaged`).
+
+A working directory on a file system that keeps such names apart, set with
+`BACKUPS_FOR_RESTIC_PRIVATE_DIR`, would stage both paths in one restore. Its conditions weigh
+more than the restore it saves:
+
+- An apply needs the working directory on the file system of the live site. From another
+  one the preview refuses every change ("The live directory is on another file system than
+  the plugin's private directory", `different_filesystem`), and the staged files serve only
+  for a download. On Linux, case folding is a property of a folder, and a folder without it
+  on the site's file system keeps such names apart; NTFS, APFS and HFS+ compare names alike
+  in the whole volume.
+- The plugin reads its jobs, staged restores, undo records and logs only in the directory
+  that the constant names now, and claims an empty one at its first request without looking
+  at the old one. Change it only while no job runs or waits, no apply's undo is still wanted,
+  and no database restore lies between its rehearsal and the end of its undo window. Else a
+  running job stops where it is (an apply under maintenance leaves its changes half made and
+  the site in maintenance for up to ten minutes), the undo of an apply is no longer offered,
+  a database exchange and its undo can no longer run, and the tables that a rehearsal
+  imported or that an exchange kept for its undo stay in the database with no job that names
+  them, also after the plugin is deleted: its uninstall cleans only the directory that the
+  constant names then.
+- What the change costs: the Restores tab, the job history and `wp backups-for-restic status`
+  show none of the old jobs and staged restores (the last backup, which the site's options
+  record, still shows); an uploaded CA certificate (`ca.pem`) stays in the old directory and
+  has to be uploaded again; the caches are built again by the next backup and the next look
+  into a snapshot.
+- Afterwards remove the old directory: it holds the staged files of every restore in plain
+  text and the original copies of the files that applies replaced, and neither the plugin nor
+  its uninstall touches it again. To go back, set the constant to it again before then.
+
+The directory can also be moved with its content, which keeps all of this: job documents name
+their files relative to it, and the marker of its ownership moves along. Rename it within its
+file system while no request of the site runs, and set the constant to the new path at once;
+a rename keeps the identities of the files, which reviewed previews and undo records hold. A
+copy, or a move to another file system, gives every file a new identity: a reviewed preview
+then stops at the apply (`file_changed_after_review`), and the undo of an apply keeps every
+file that it replaced ("The saved original copy is damaged", `original_unavailable`).
 
 A restore that stops with "The restore stopped at an entry in its working directory that it
 had not written, in a folder that it could not read to its end in time"

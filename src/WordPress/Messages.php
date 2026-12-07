@@ -297,7 +297,7 @@ final class Messages {
 			],
 			'staging_names_equated'          => [
 				'message' => __( 'The restore stopped because the file system of the working directory takes two paths of the snapshot for one.', 'backups-for-restic' ),
-				'hint'    => __( 'Some file systems hold names to be the same that differ only in case, in an accent written as one character or as two, or in a character that does not print: on Windows and macOS, and in folders with case folding on Linux. The job\'s log names both paths. Nothing was written over the first of them. Restore each of the two in a restore of its own, or configure BACKUPS_FOR_RESTIC_PRIVATE_DIR on a file system that keeps such names apart.', 'backups-for-restic' ),
+				'hint'    => __( 'Some file systems hold names to be the same that differ only in case, in an accent written as one character or as two, or in a character that does not print: on Windows and macOS, and in folders with case folding on Linux. The job\'s log names both paths. Nothing was written over the first of them. Restore each of the two in a restore of its own. A working directory that keeps such names apart would stage both, but changing BACKUPS_FOR_RESTIC_PRIVATE_DIR leaves the jobs, staged files and undo records of the current one behind, and from another file system than the site\'s the files can only be downloaded: change it only as the recovery guide describes.', 'backups-for-restic' ),
 			],
 			'staging_folder_unread'          => [
 				'message' => __( 'The restore stopped at an entry in its working directory that it had not written, in a folder that it could not read to its end in time.', 'backups-for-restic' ),
