@@ -245,6 +245,18 @@ leaves it out of its backups, before the next backup (docs/06). Confusable lette
 different scripts, a Cyrillic "а" for a Latin "a", print as themselves and are not refused;
 the page isolates each name's writing direction (`<bdi>`) and shows it as text.
 
+## A line break in a name (2026-12-07)
+
+The dump keeps a line break in a name as it is, since SQL has no escape for one, so that the
+statements of such a table span lines (ADR 0021, "Statements over several lines"). The
+import reads one statement per line, and the first line of such a statement ends inside the
+name. `TableFile` refuses it with `database_restore_line_break` and the table's name when the
+line that the parser refuses has a CR in a name or ends inside one (`SqlScanner::broken_name()`),
+which also finds the INSERT of a dump of an earlier version, whose CREATE TABLE has a space
+for the line break. Any other line that the parser refuses keeps its refusal. Before, the
+rehearsal stopped at such an INSERT as a dump that it could not read
+(`database_restore_format`), and restored a table without rows under the joined names.
+
 ## Verification
 Unit tests cover the SQL grammar and limits, unsafe commands, trailer and source replacement
 checks, transaction guard and cleanup errors. Two writer regressions fail before the fix:

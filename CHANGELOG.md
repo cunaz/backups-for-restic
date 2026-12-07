@@ -514,6 +514,29 @@ All notable changes are documented here. The format follows
   said that the repository contained data that the plugin could not read.
 
 ### Fixed
+- A database table whose column, key or constraint has a line break in its name now comes back
+  from the database dump as it was, through a database client. SQL has no escape for such a
+  line break, so the dump writes the name as it is and the table's statements span lines.
+  Before, the dump put a space in its place in the `CREATE TABLE` statement but not in the
+  `INSERT` statements, so that importing the dump by hand stopped at that table with
+  `ERROR 1054 … Unknown column`, and the name of a key, a constraint, a view or a view's
+  column, and a column of a table without rows, came back changed without an error. The
+  plugin's own restore reads one statement per line: the backup now warns about such a table,
+  and a rehearsal stops at it with `database_restore_line_break` and says how to import the
+  database by hand, where it stopped with `database_restore_format` or, for a table without
+  rows, restored the changed names. Import a dump by hand with `--binary-mode`, as the dump's
+  header, the recovery kit and the recovery guide now say: without it the client turns a
+  carriage return before a line break into a plain line break, also inside a name. The same
+  reading of what the database server writes fixes four more cases: the comment that starts a
+  table's file ended at a line break in the table's own name, so that a client ran the rest of
+  the name as SQL, and it now writes the line break as `\n`; on MySQL a partition's comment
+  with a line break came back with a space in its place; a column named like `) ENGINE=MyISAM`
+  after a line break, or MySQL's `AUTOEXTEND_SIZE`, made the dump read an InnoDB table without
+  its snapshot and mark it as read at more than one moment; and a view whose definer has a
+  space in its user or host name, or is a role on MariaDB, stopped the import of the views
+  with `ERROR 1064`. Line breaks in strings, in defaults, comments and expressions, were not
+  affected: the servers write them escaped. The recovery guide says how to import a dump of
+  an earlier version with such a name (docs/06).
 - A database restore and its undo no longer leave active another copy of Backups for restic that
   they can recognise. A list of active plugins that named a copy in another folder started it
   next to the running one, and the copy first in the list gave every class to both. Every such

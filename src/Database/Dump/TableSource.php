@@ -10,6 +10,7 @@ declare( strict_types=1 );
 namespace BackupsForRestic\Database\Dump;
 
 use BackupsForRestic\Exception\DatabaseFailed;
+use BackupsForRestic\Support\GoQuote;
 use BackupsForRestic\Support\ResumableByteSource;
 
 defined( 'ABSPATH' ) || exit;
@@ -64,6 +65,26 @@ final class TableSource implements ResumableByteSource {
 	 * excluding the physical newline (ADR 0035). The writer does not refuse larger ones.
 	 */
 	public const int MAX_STATEMENT_BYTES = 16777216;
+
+	/**
+	 * The first line of a table's file, without its line break: the format and the table's name
+	 * quoted as in a statement, with a CR or LF of the name written as \r or \n, so that a client
+	 * that imports the file ends the comment where its line ends and runs no part of the name as a
+	 * statement. The plugin's restore takes only names that print as themselves (Restore\Manifest),
+	 * whose heading is the quoted name as it is.
+	 *
+	 * @param string $name Table name.
+	 * @return string Comment line.
+	 */
+	public static function heading( string $name ): string {
+		return '-- ' . self::FORMAT . ' table ' . strtr(
+			SqlFormatter::identifier( $name ),
+			[
+				"\r" => '\r',
+				"\n" => '\n',
+			]
+		);
+	}
 
 	/** Memory left for the backup to read a large row's statement in chunks. */
 	private const int ENCODING_RESERVE = 16777216;
@@ -492,16 +513,22 @@ final class TableSource implements ResumableByteSource {
 	}
 
 	/**
-	 * A complete table without a key that was read in more than one view can miss rows or
-	 * repeat them; the backup says so.
+	 * What the backup says of a complete table. One without a key that was read in more than one
+	 * view can miss rows or repeat them. One with a line break in a name of its definition is
+	 * written exactly, in statements over several lines, which the plugin's restore does not read
+	 * (SqlFormatter::one_line()); it stops at that table.
 	 *
-	 * @return list<string> Warning, or none.
+	 * @return list<string> Warnings, or none.
 	 */
 	public function warnings(): array {
-		if ( ! $this->finished || [] !== $this->table->order || $this->views < 2 ) {
-			return [];
+		$warnings = [];
+		if ( $this->finished && false !== strpbrk( $this->table->create, "\r\n" ) ) {
+			$warnings[] = sprintf( 'Database table "%s" has a line break in a name of its definition: its own name, or that of a column, a key or a constraint. The backup holds the table exactly, in statements over several lines that a database client imports, but the plugin\'s restore cannot read them and stops at this table. Rename it on the site so that later backups restore through the plugin, or restore this backup with a database client as the recovery guide describes.', GoQuote::quote( $this->table->name ) );
 		}
-		return [ sprintf( 'Database table %s has no primary key and no unique key over NOT NULL columns and was read at %d moments: rows that were added or removed meanwhile can be missing or repeated in the backup.', $this->table->name, $this->views ) ];
+		if ( $this->finished && [] === $this->table->order && $this->views >= 2 ) {
+			$warnings[] = sprintf( 'Database table %s has no primary key and no unique key over NOT NULL columns and was read at %d moments: rows that were added or removed meanwhile can be missing or repeated in the backup.', $this->table->name, $this->views );
+		}
+		return $warnings;
 	}
 
 	/**
@@ -512,7 +539,7 @@ final class TableSource implements ResumableByteSource {
 	private function produce(): void {
 		if ( ! $this->started ) {
 			$name = SqlFormatter::identifier( $this->table->name );
-			$this->emit( '-- ' . self::FORMAT . ' table ' . $name . "\n" . $this->preamble . 'DROP TABLE IF EXISTS ' . $name . ";\n" . $this->table->create . ";\n" );
+			$this->emit( self::heading( $this->table->name ) . "\n" . $this->preamble . 'DROP TABLE IF EXISTS ' . $name . ";\n" . $this->table->create . ";\n" );
 			$this->started = true;
 			return;
 		}

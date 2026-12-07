@@ -1,0 +1,1 @@
+CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `v_intro` AS select _binary'lf\n|crlf\r\n|cr\r|tab\t|end' AS `b`,_latin1'lf\n|crlf\r\n|cr\r|tab\t|endé' AS `l`,X'0a0d09' AS `h`,'Ã©\n' AS `u`

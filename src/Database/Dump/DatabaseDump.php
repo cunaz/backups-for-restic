@@ -91,7 +91,7 @@ final class DatabaseDump {
 
 		$header  = '-- ' . TableSource::FORMAT . "\n";
 		$header .= "-- Database dump written by the backup plugin. Import every .sql file of this directory in name order,\n";
-		$header .= "-- for example: cat *.sql | mariadb <database>\n";
+		$header .= "-- for example: cat *.sql | mariadb --binary-mode <database>\n";
 		$files[] = $this->file( '000-header.sql', static fn (): ByteSource => new StringByteSource( $header . $preamble ) );
 
 		foreach ( $state['tables'] as $name ) {

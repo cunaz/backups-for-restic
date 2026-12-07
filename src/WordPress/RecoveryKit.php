@@ -136,7 +136,7 @@ final class RecoveryKit {
 			/* translators: %s: restic command listing all snapshots in the repository. */
 			sprintf( __( 'To recover a site with another address, use %s to list the repository. Verify the source host, tags and date, then restore its full snapshot ID without the host and tag filters.', 'backups-for-restic' ), 'restic snapshots' . $cacert ),
 			'',
-			__( 'The database is in the snapshot under the plugin\'s spool/database folder. In that directory, import the .sql files into an empty database in name order. Replace recovered_site with its name: cat ./*.sql | mariadb recovered_site', 'backups-for-restic' ),
+			__( 'The database is in the snapshot under the plugin\'s spool/database folder. In that directory, import the .sql files into an empty database in name order. Replace recovered_site with its name: cat ./*.sql | mariadb --binary-mode recovered_site', 'backups-for-restic' ),
 			__( 'Keep this kit away from the website, for example in a password manager.', 'backups-for-restic' ),
 		];
 		if ( '' !== $ca ) {

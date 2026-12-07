@@ -1,0 +1,7 @@
+CREATE TABLE `t_part` (
+  `id` int(11) NOT NULL,
+  PRIMARY KEY (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+ PARTITION BY RANGE (`id`)
+(PARTITION `p0` VALUES LESS THAN (10) COMMENT = 'lf\n|crlf\r\n|cr\r|tab	|end' ENGINE = InnoDB,
+ PARTITION `p1` VALUES LESS THAN MAXVALUE ENGINE = InnoDB)

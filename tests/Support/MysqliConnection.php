@@ -57,12 +57,14 @@ final class MysqliConnection implements Connection {
 
 	/**
 	 * The command line of the mysql or mariadb client for the same server and account as
-	 * connect(): root over the local socket, or BFR_TEST_MYSQL_*.
+	 * connect(): root over the local socket, or BFR_TEST_MYSQL_*. It reads in binary mode, as
+	 * the recovery guide's import does: otherwise the client turns a CR LF into LF also inside a
+	 * quoted name, which holds a line break as it is.
 	 *
 	 * @return list<string> Command and arguments.
 	 */
 	public static function client( string $database ): array {
-		$command  = [ self::client_binary(), '-u', self::environment( 'BFR_TEST_MYSQL_USER', 'root' ) ];
+		$command  = [ self::client_binary(), '--binary-mode', '-u', self::environment( 'BFR_TEST_MYSQL_USER', 'root' ) ];
 		$host     = self::environment( 'BFR_TEST_MYSQL_HOST', 'localhost' );
 		$password = self::environment( 'BFR_TEST_MYSQL_PASSWORD', '' );
 		// mysqli accepts host:port; the client needs the port on its own, and TCP for localhost.

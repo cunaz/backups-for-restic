@@ -670,11 +670,16 @@ maps each name to its file, and the restore accepts only the file that the name 
 
 Format `backups-for-restic-dump/1`: one SQL statement per line, escaped values, hex-encoded
 binary, ≈ 1 MiB `INSERT` batches, and a trailer line `-- end table rows=<n> bytes=<n>` per
-file ([ADR 0021](adr/0021-database-streaming.md)). Rows and definitions are read in
-utf8mb4 and with the session time zone `+00:00`, whatever `DB_CHARSET` and the site's
-session use; the files and the manifest say so. The importer reads bounded lines and
-validates a constrained CREATE/INSERT grammar; it never executes an arbitrary SQL script
-([ADR 0035](adr/0035-transactional-shadow-import.md)).
+file ([ADR 0021](adr/0021-database-streaming.md)). A name that holds a line break is the
+exception: SQL has no escape for it, so the dump writes it as it is and that table's
+statements span lines; the backup warns about such a table, and the importer refuses it
+(`database_restore_line_break`). `SqlScanner` reads what SHOW CREATE writes, so that a line
+break between tokens becomes a space and one inside a string its escape, the engine comes
+from the options after the definitions, and a view's definer goes whatever its names hold.
+Rows and definitions are read in utf8mb4 and with the session time zone `+00:00`, whatever
+`DB_CHARSET` and the site's session use; the files and the manifest say so. The importer
+reads bounded lines and validates a constrained CREATE/INSERT grammar; it never executes an
+arbitrary SQL script ([ADR 0035](adr/0035-transactional-shadow-import.md)).
 
 The importer reads statements up to 16 MiB, including the semicolon and excluding LF. The
 writer does not refuse a larger one: a row too large to share a statement is written as one
@@ -686,7 +691,8 @@ values of any size fetch only as many rows per page as fit into the memory left,
 server has reported their sizes, so a row that fits on its own is backed up and one that
 does not stops the dump before it is fetched. Generated-only
 tables use empty INSERT tuples to preserve their row counts without assigning generated
-values. These files remain importable by a normal MySQL/MariaDB client.
+values. These files remain importable by a normal MySQL/MariaDB client, in its binary mode
+(`--binary-mode`, docs/06), which keeps a carriage return before a line break in a name.
 
 Streaming and resumability: a table is produced page by page and fed to the chunker like a
 file; chunk boundaries are content-defined, so unchanged parts of a table deduplicate against
@@ -1671,6 +1677,7 @@ translated message and a hint. The codes:
 | `database_restore_too_large`, `database_restore_packet_limit` | the largest statement that the manifest records for a table is beyond the 16 MiB that the importer reads, or with the shadow's name beyond the session's `max_allowed_packet`, found before the first statement of a tick where the manifest records statement sizes; or a table's CREATE beyond `max_allowed_packet` (`database_restore_packet_limit`), found just before it is sent, after the tables before it are imported ([ADR 0035](adr/0035-transactional-shadow-import.md)) |
 | `database_restore_duplicate` | the server refused a batch of the import with a duplicate key (1062); the log names the table and whether the dump read it at more than one moment |
 | `database_restore_name` | a table or view name of the staged dump has a character that does not print as itself, or a dot, a slash or a backslash; the texts of the rehearsal name it escaped |
+| `database_restore_line_break` | a column, key or constraint name of a table of the staged dump holds a line break, so that the table's statements span lines, which the importer does not read; the log names the table, and the texts say how to import such a dump by hand, also one of an earlier version whose CREATE TABLE has a space for the line break ([ADR 0035](adr/0035-transactional-shadow-import.md)) |
 | `database_not_in_snapshot` | a rehearsal of a snapshot without a site manifest, or whose manifest says that its backup left the database out; found before the first file is staged |
 | `database_restore_notes` | an import cannot make notes count as warnings: the server reports neither `sql_notes` nor `note_verbosity`, or an unexpected value, or `sql_notes` does not read back as on once the restore has switched it on; found before a rehearsal records its binding, and by each `Session` that has the dump's manifest: an import tick, the rehearsal's report and the plan of an exchange. A `Session` without one, for a cleanup, a review, an exchange, an undo or an expiry, does not refuse for notes; a failure of the server or of the connection while the notes are set keeps its own code ([ADR 0043](adr/0043-atomic-mysql-database-exchange.md), "Session settings") |
 | `configuration` | something a job or a request needs is not configured: no repository address, no repository password, no cached key for a request, or a stored retention policy without `keep-within` or below the floor (`Schema::retention_floor()`): a forget job that finds one fails with this code and deletes nothing. It is also the code of an `InvalidArgument` without a code of its own, such as a restore whose stored request is not valid or whose snapshot lacks the site manifest that a restore for a new installation needs |

@@ -31,7 +31,7 @@ Restore without WordPress, on any computer with restic 0.16.1 or newer:
   restic snapshots --host 'example.com' --tag 'backups-for-restic,site:100680ad546c'
   restic restore latest --host 'example.com' --tag 'backups-for-restic,site:100680ad546c' --target ./restore
 
-The database is in the snapshot under the plugin's spool/database folder. In that directory, import the .sql files into an empty database in name order. Replace recovered_site with its name: cat ./*.sql | mariadb recovered_site
+The database is in the snapshot under the plugin's spool/database folder. In that directory, import the .sql files into an empty database in name order. Replace recovered_site with its name: cat ./*.sql | mariadb --binary-mode recovered_site
 Keep this kit away from the website, for example in a password manager.
 ```
 
@@ -39,6 +39,12 @@ For a rest-server with its own certificate authority, the kit also contains the 
 certificate: save it as `ca.pem` and add `--cacert ca.pem` to every restic command, as the
 kit's recipe does. The kit carries the certificate of the saved server; one that was only
 used for a connection test is not in it until that server is saved.
+
+The kit's import command is for a dump as the plugin writes it since 2026-12-07. In an earlier
+one, a table's name with a line break runs as SQL at the import: before you import such a
+dump, with the kit's command as with any other, run the check of the table names in step 5 of
+Scenario B in the directory of the files, and do what that step says for each file that it
+lists.
 
 After setup, a shell operator can display another copy with
 `wp backups-for-restic recovery-kit`. Use a private terminal. To export a new file,
@@ -234,8 +240,67 @@ plugin that stops WordPress from starting stops them as well; skip it with
    views last):
 
    ```bash
-   cat /srv/restore/…/spool/database/*.sql | mariadb -u <user> -p <database>
+   cat /srv/restore/…/spool/database/*.sql | mariadb --binary-mode -u <user> -p <database>
    ```
+
+   `--binary-mode`, which the `mysql` client has as well, makes the client send each
+   statement as the file has it. A name, of a table, a column, a key or a constraint, or of a
+   view's column, can hold a line break, which SQL can only write as it is: the statement then
+   goes on over the next lines, and the client reads it up to the backtick that closes the
+   name. Without the option the client turns a carriage return before a line break into a
+   plain line break, also inside a name.
+
+   A dump written before 2026-12-07 has a space in place of each such line break in its
+   `CREATE TABLE` and `CREATE VIEW` statements, while its `INSERT` statements name the
+   columns as they are. The client then stops at that table's first `INSERT` with
+   `ERROR 1054 … Unknown column`, and the name in the message spans two lines. Copy the
+   table's file, write each such column's name in the copy's `CREATE TABLE` statement as the
+   `INSERT` statements write it, with its line break, in an editor that keeps line breaks as
+   they are, and import all files again into an empty database, with the copy in place of the
+   original file. The name of a key, a constraint, a view or a view's column, and a column of
+   a table without rows, comes back with the space, without an error; so does a partition's
+   comment with a line break on MySQL. A view whose definer has a space in its user or host
+   name, or is a role on MariaDB, stops the import of `900-views.sql` with `ERROR 1064`:
+   delete what is left of the definer in that view's statement, up to `SQL SECURITY`, and
+   import `900-views.sql` again.
+
+   Such a dump also ends the comment on the first line of a table's file at a line break in
+   the table's own name, and the client runs the rest of the name as SQL, with your rights
+   on the new server. A name is whatever the one who created the table wrote, so the lines of
+   the file cannot tell where the name ends: a name can hold a line that reads like the
+   file's next one. `manifest.json` in the directory of the files writes every name as a JSON
+   string, which shows each line break. Before you import a dump written before 2026-12-07,
+   let it list the tables whose names hold one, in that directory:
+
+   ```bash
+   php -r '
+   $manifest = json_decode( (string) file_get_contents( "manifest.json" ), true );
+   if ( ! is_array( $manifest["tables"] ?? null ) ) {
+       fwrite( STDERR, "manifest.json has no list of tables\n" );
+       exit( 1 );
+   }
+   foreach ( $manifest["tables"] as $table ) {
+       $lines = 1 + substr_count( $table["name"], "\n" );
+       if ( $lines > 1 ) {
+           echo $lines, " ", $table["file"], "\n";
+       }
+   }
+   echo count( $manifest["tables"] ), " tables read\n";'
+   ```
+
+   Its last line counts the tables that it read, which is the number of the table files
+   (`ls 010-*.sql | wc -l`): do not import the dump if the two differ or the command fails.
+   Each line before it gives a number and a file. The comment and the rest of the table's
+   name are that many lines at the top of that file, whatever they say. No table of WordPress
+   has such a name: leave the file out if you do not know the table. Otherwise delete these
+   lines, three of them in this example:
+
+   ```bash
+   sed '1,3d' '010-<table>.sql' > table.tmp && mv table.tmp '010-<table>.sql'
+   ```
+
+   Then write the table's name in the `CREATE TABLE` statement as the `DROP TABLE` statement
+   before it writes it.
 
    Every table's file (`010-<table>.sql`) ends with a trailer line
    `-- end table rows=… bytes=…`; a file without it was truncated and that snapshot should
@@ -427,7 +492,10 @@ Check the table file names against the manifest, then import in name order using
 database connection. Replace `recovery_user` and `recovery_database` with the account
 and new database you created. A table that you reconciled after a duplicate key (step 5 of
 Scenario B) is imported from its export in `reconciled/` instead of its original file; every
-original file must still end with its trailer.
+original file must still end with its trailer. Before you import a dump written before
+2026-12-07, run the check of the table names in step 5 of Scenario B here first, and do what
+that step says for each file that it lists: a table's name with a line break runs as SQL
+otherwise.
 
 ```bash
 set -euo pipefail
@@ -448,15 +516,15 @@ for table in 010-*.sql; do
     fi
 done
 cat -- 000-header.sql "${files[@]}" 900-views.sql |
-    mariadb --user=recovery_user --password recovery_database
+    mariadb --binary-mode --user=recovery_user --password recovery_database
 ```
 
-Use the `mysql` client for MySQL. The notes in step 5 of Scenario B on large statements
-and duplicate keys apply here as well. Check the imported table counts against the rehearsal
-or dump manifest, and start a private WordPress copy against the recovered database with
-the snapshot's table prefix. Confirm its home URL, administrator login and content
-before switching production. A manual SQL import restores the source accounts and
-options. Use the destination's recovery kit to reconnect backups if its salts differ.
+Use the `mysql` client for MySQL. The notes in step 5 of Scenario B on large statements, on
+duplicate keys and on a dump written before 2026-12-07 apply here as well. Check the imported
+table counts against the rehearsal or dump manifest, and start a private WordPress copy against
+the recovered database with the snapshot's table prefix. Confirm its home URL, administrator
+login and content before switching production. A manual SQL import restores the source accounts
+and options. Use the destination's recovery kit to reconnect backups if its salts differ.
 
 ### When a rehearsal refuses the dump
 
@@ -503,6 +571,15 @@ log has the details; the rehearsal's cleanup removes what it imported. Each case
   Replace the beginning, the hex value from the first query and the new name with your own.
   A plugin that created the table under that name expects it there: rename it only when you
   know what uses it.
+- **A line break in a name** (`database_restore_line_break`): a table has a column, a key or a
+  constraint whose name holds a line break, which SQL can only write as it is. The table's
+  statements then span lines, and the plugin's import reads one statement per line, so it
+  stops at that table; a backup since 2026-12-07 warned about it. The job's log names the
+  table. Import the database by hand: open the snapshot again, stage its database directory
+  with the rehearsal switched off, download the SQL files or request a ZIP, and import them as
+  step 5 of Scenario B describes, which also says how to import a dump written before
+  2026-12-07. Then rename the column, key or constraint on the site, so that later backups
+  can be rehearsed and applied.
 - **A statement too large for the import** (`database_restore_too_large`): the backup holds
   a row whose statement is larger than the 16 MiB that the plugin's import reads. The log
   names the table and the size. No setting of the server changes that limit: import the

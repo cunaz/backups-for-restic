@@ -1,0 +1,1 @@
+CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `v_comments` AS select 1 AS `a`,2 AS `b`,3 AS `c`,4 AS `d` from `t_default` where (`t_default`.`id` > 0)
