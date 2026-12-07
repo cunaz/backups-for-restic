@@ -9,6 +9,7 @@ use PHPUnit\Framework\TestCase;
 use BackupsForRestic\Jobs\Apply\DatabaseChanges;
 use BackupsForRestic\Jobs\Job;
 use BackupsForRestic\Jobs\SelfRequests;
+use BackupsForRestic\Tests\Support\BrowserSession;
 use BackupsForRestic\Tests\Support\MysqliConnection;
 use BackupsForRestic\Tests\Support\TempDir;
 use BackupsForRestic\Tests\Support\TestSite;
@@ -2266,6 +2267,137 @@ final class DatabaseExchangeRequestTest extends TestCase {
 			curl_multi_remove_handle( $multi, $first );
 			curl_multi_close( $multi );
 		}
+	}
+
+	/**
+	 * The browser that confirmed a database apply whose answer a proxy lost, on a site that does not
+	 * request itself (GitHub issue #93). With only what it held before the confirmation, it finds the
+	 * job, its ticks import the tables and take the exchange into maintenance, and it cancels the job
+	 * there, before the exchange runs.
+	 *
+	 * @param array{snapshot:string,restore:string} $setup Backup and rehearsal.
+	 */
+	#[Depends( 'test_a_backup_and_its_rehearsal_without_the_plugin_of_the_earlier_site' )]
+	public function test_the_browser_that_confirmed_an_apply_whose_answer_was_lost_takes_its_exchange_into_maintenance_and_cancels_it( array $setup ): void {
+		self::settings( 'off' );
+		self::heartbeat_away();
+		$apply = null;
+		try {
+			$browser                 = BrowserSession::login();
+			[ $status, $plan, $raw ] = $browser->api( 'POST', '/restores/' . $setup['restore'] . '/database/plan' );
+			self::assertSame( 200, $status, $raw );
+			self::assertTrue( $plan['applicable'] ?? false, $raw );
+			$browser->api_losing_the_answer( 'POST', '/restores/' . $setup['restore'] . '/database/apply', self::database_confirmation( $plan ) );
+			self::browser_into_maintenance( $browser, 'database_apply', (string) $plan['digest'], $apply );
+			self::browser_cancels( $browser, (string) $apply );
+		} finally {
+			self::recover( $apply );
+			self::settings( (string) self::$chaining );
+		}
+	}
+
+	/**
+	 * The same for the undo of an apply: the browser that confirmed the undo and lost the answer
+	 * takes its exchange into maintenance with its own ticks and cancels it there. The apply stays
+	 * live and is undone afterwards, so that the site's database is as it was.
+	 *
+	 * @param array{snapshot:string,restore:string} $setup Backup and rehearsal.
+	 */
+	#[Depends( 'test_a_backup_and_its_rehearsal_without_the_plugin_of_the_earlier_site' )]
+	public function test_the_browser_that_confirmed_an_undo_whose_answer_was_lost_takes_its_exchange_into_maintenance_and_cancels_it( array $setup ): void {
+		$apply   = null;
+		$undo    = null;
+		$applied = false;
+		try {
+			[ $apply ] = self::confirm( '/restores/' . $setup['restore'] . '/database/apply', '/restores/' . $setup['restore'] . '/database/plan' );
+			$job       = self::drive( $apply, 1800 );
+			self::assertSame( 'succeeded', $job['state'], (string) json_encode( $job['error'] ?? null ) );
+			$applied = true;
+			self::settings( 'off' );
+			self::heartbeat_away();
+			$browser                 = BrowserSession::login();
+			[ $status, $plan, $raw ] = $browser->api( 'POST', '/database-changes/' . $apply . '/undo-plan' );
+			self::assertSame( 200, $status, $raw );
+			self::assertTrue( $plan['applicable'] ?? false, $raw );
+			$browser->api_losing_the_answer( 'POST', '/database-changes/' . $apply . '/undo', self::database_confirmation( $plan ) );
+			self::browser_into_maintenance( $browser, 'database_undo', (string) $plan['digest'], $undo );
+			self::browser_cancels( $browser, (string) $undo );
+		} finally {
+			self::recover( $undo );
+			self::settings( (string) self::$chaining );
+			if ( $applied ) {
+				[ $again ] = self::confirm( '/database-changes/' . $apply . '/undo', '/database-changes/' . $apply . '/undo-plan' );
+				$job       = self::drive( $again, 1800 );
+				self::assertSame( 'succeeded', $job['state'], (string) json_encode( $job['error'] ?? null ) );
+			}
+		}
+	}
+
+	/**
+	 * The confirmation of a database review as the page sends it.
+	 *
+	 * @param array<mixed> $plan The review's answer.
+	 * @return array<string, mixed> JSON body.
+	 */
+	private static function database_confirmation( array $plan ): array {
+		return [
+			'reviewed'      => true,
+			'site_url'      => $plan['site_url'] ?? null,
+			'digest'        => $plan['digest'] ?? null,
+			'review_token'  => $plan['review_token'] ?? null,
+			'user_password' => TestSite::ADMIN_PASSWORD,
+		];
+	}
+
+	/**
+	 * Looks for the job of a lost answer as the page does, then ticks it with the browser's
+	 * requests for it until one of them takes its exchange into maintenance: on a site that does
+	 * not request itself, only a tick of the page that carries the job's control token does. A job
+	 * that waits for such a tick instead, with the site up, ends the wait.
+	 *
+	 * @param string|null $job Set to the job's ID as soon as the browser found it, for the cleanup.
+	 */
+	private static function browser_into_maintenance( BrowserSession $browser, string $type, string $digest, ?string &$job ): void {
+		[ $status, $dashboard, $raw ] = $browser->api( 'GET', '/status' );
+		self::assertSame( 200, $status, $raw );
+		$active = is_array( $dashboard['active_job'] ?? null ) ? $dashboard['active_job'] : [];
+		self::assertIsString( $active['id'] ?? null, $raw );
+		$job               = $active['id'];
+		self::$confirmed[] = $job;
+		self::assertSame( [ $type, $digest ], [ $active['type'] ?? null, $active['digest'] ?? null ], $raw );
+		$marker   = TestSite::root() . '/.maintenance';
+		$deadline = time() + 900;
+		do {
+			[ $status, $answer, $raw ] = $browser->api( 'GET', '/jobs/' . $job );
+			self::assertSame( 200, $status, $raw );
+			self::assertNotContains( $answer['job']['state'] ?? null, [ 'succeeded', 'failed', 'cancelled' ], $raw );
+			$waiting = isset( TestSite::job_document( $job )['data']['database_waiting_since'] );
+			if ( ! is_file( $marker ) && ! $waiting ) {
+				// A request that maintenance does not admit ticks a job at most every five seconds.
+				sleep( 5 );
+			}
+		} while ( ! is_file( $marker ) && ! $waiting && time() < $deadline );
+		self::assertFileExists( $marker, 'A tick of the browser that confirmed the job took its exchange into maintenance; the job ' . ( $waiting ? 'waits for one with the site up' : 'did not get there' ) . ': ' . (string) json_encode( TestSite::job_document( $job )['step'] ?? null ) );
+	}
+
+	/**
+	 * Follows and cancels a job in the maintenance of its exchange with the browser's requests, the
+	 * cancellation before the tick that would run the exchange.
+	 */
+	private static function browser_cancels( BrowserSession $browser, string $job ): void {
+		[ $status, , $raw ] = $browser->api( 'GET', '/status' );
+		self::assertSame( 200, $status, 'The browser gets through the maintenance of its job: ' . substr( $raw, 0, 300 ) );
+		[ $status, $cancelled, $raw ] = $browser->api( 'POST', '/jobs/' . $job . '/cancel' );
+		self::assertSame( 200, $status, $raw );
+		self::assertTrue( $cancelled['job']['cancel_requested'] ?? null, $raw );
+		$deadline = time() + 180;
+		do {
+			[ $status, $answer, $raw ] = $browser->api( 'GET', '/jobs/' . $job );
+			self::assertSame( 200, $status, $raw );
+			$state = $answer['job']['state'] ?? null;
+		} while ( ! in_array( $state, [ 'succeeded', 'failed', 'cancelled' ], true ) && time() < $deadline );
+		self::assertSame( 'cancelled', $state, $raw );
+		self::assertFileDoesNotExist( TestSite::root() . '/.maintenance' );
 	}
 
 	/**

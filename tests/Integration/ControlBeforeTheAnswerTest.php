@@ -50,8 +50,8 @@ final class ControlBeforeTheAnswerTest extends TestCase {
 			self::assertSame( 200, $status, $raw );
 			self::assertTrue( $plan['applicable'] ?? null, $raw );
 			$browser->api_losing_the_answer( 'POST', '/restores/' . $restore . '/apply', self::confirmation( $plan ) );
-			$job = self::in_maintenance();
-			self::follow_and_cancel( $browser, $job, 'apply', (string) $plan['digest'] );
+			self::in_maintenance( $job );
+			self::follow_and_cancel( $browser, (string) $job, 'apply', (string) $plan['digest'] );
 			self::assertFileDoesNotExist( $live, 'The apply was cancelled before it created the file.' );
 		} finally {
 			self::end( $job );
@@ -84,8 +84,8 @@ final class ControlBeforeTheAnswerTest extends TestCase {
 			self::assertSame( 200, $status, $raw );
 			self::assertTrue( $plan['applicable'] ?? null, $raw );
 			$browser->api_losing_the_answer( 'POST', '/undo/' . $apply, self::confirmation( $plan ) );
-			$undo = self::in_maintenance();
-			self::follow_and_cancel( $browser, $undo, 'undo', (string) $plan['digest'] );
+			self::in_maintenance( $undo );
+			self::follow_and_cancel( $browser, (string) $undo, 'undo', (string) $plan['digest'] );
 			self::assertFileExists( $live, 'The undo was cancelled before it removed the file.' );
 		} finally {
 			self::end( $undo );
@@ -120,10 +120,9 @@ final class ControlBeforeTheAnswerTest extends TestCase {
 	 * Ticks the confirmed job through WP-CLI until it holds the site in maintenance, as a cron
 	 * service would once and no more.
 	 *
-	 * @return string Job ID.
+	 * @param string|null $job Set to the job's ID as soon as a tick named it, for the cleanup.
 	 */
-	private static function in_maintenance(): string {
-		$job    = null;
+	private static function in_maintenance( ?string &$job ): void {
 		$marker = TestSite::root() . '/.maintenance';
 		$ticks  = 0;
 		while ( $ticks < 5 && ! is_file( $marker ) ) {
@@ -135,8 +134,7 @@ final class ControlBeforeTheAnswerTest extends TestCase {
 			++$ticks;
 		}
 		self::assertIsString( $job, 'A tick ran the confirmed job.' );
-		self::assertFileExists( TestSite::root() . '/.maintenance', 'The job holds the site in maintenance.' );
-		return $job;
+		self::assertFileExists( $marker, 'The job holds the site in maintenance.' );
 	}
 
 	/**
