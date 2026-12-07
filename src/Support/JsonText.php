@@ -25,7 +25,10 @@ final class JsonText {
 	/**
 	 * Walks the members of an object to its end and finds the value of the last member with a
 	 * name. With a name that comes more than once, the last member decides, as it does for PHP's
-	 * decoder.
+	 * decoder. Only a member's name that can spell the name looked for is decoded: no spelling is
+	 * longer than an escape of six characters for each of its bytes and the two quotes, and a
+	 * longer name, which could be as long as the text, would take twice its length to copy and
+	 * decode.
 	 *
 	 * @param string $json  JSON.
 	 * @param int    $start Position of the object's opening bracket.
@@ -50,7 +53,7 @@ final class JsonText {
 			$colon = $end + 1 + strspn( $json, self::SPACE, $end + 1 );
 			if ( '"' === $char && ':' === ( $json[ $colon ] ?? '' ) ) {
 				$value = $colon + 1 + strspn( $json, self::SPACE, $colon + 1 );
-				if ( $key === json_decode( substr( $json, $position, $end + 1 - $position ) ) ) {
+				if ( $end - $position <= 1 + 6 * strlen( $key ) && $key === json_decode( substr( $json, $position, $end + 1 - $position ) ) ) {
 					$found = $value;
 				}
 				$position = $value;

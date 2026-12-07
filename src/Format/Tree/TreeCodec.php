@@ -54,9 +54,11 @@ final class TreeCodec {
 
 	/**
 	 * Decodes a tree blob node by node. The text is checked as a whole first, without making any
-	 * of its values (GoJson::validate()); then only the members of the outermost object are walked
-	 * to find its node list, and each node is decoded from its own text and made into a Node
-	 * before the next one. Decoded as a whole, a tree held its text, every node as a decoded array
+	 * of its values (GoJson::validate()), though PHP's checker copies each string in turn, at
+	 * most the text's length, where downloading the text held three copies of it; then only the
+	 * members of the outermost object are walked to find its node list, decoding only names that
+	 * can spell it (JsonText::last_member()), and each node is decoded from its own text and made
+	 * into a Node before the next one. Decoded as a whole, a tree held its text, every node as a decoded array
 	 * and every Node at once, about 3.3 KiB for an entry of 400 bytes; node by node it holds its
 	 * text, the Nodes and one decoded array, about 1.4 KiB for such an entry.
 	 *
