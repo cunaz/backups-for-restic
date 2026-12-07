@@ -30,7 +30,9 @@
     // as in CI: 93.37 % and 94.85 % covered on three threads. Each is the whole percent below the
     // score that leaves at least five mutants to spare: 93 % leaves 14, 94 % covered 31, counted
     // as Infection compares (the score rounded half up to hundredths: 3,520 of 3,785 detected meet
-    // 93 %, docs/04 §5.6). They may only rise; the covered floor is above ADR 0024's goal of 90 %.
+    // 93 %, docs/04 §5.6). They may only rise, unless a change of its own measures the same commit
+    // again and shows that the measurement was at fault (ADR 0024); the covered floor is above
+    // ADR 0024's goal of 90 %.
     // The scores were 89.04 % and 91.13 % covered with the tests of the code that changes live
     // files (2026-11-30, main at ed09a55), whose floor of 89 % left one mutant to spare, and
     // 79.44 % and 83.20 % covered before those. Since job documents and journal records are

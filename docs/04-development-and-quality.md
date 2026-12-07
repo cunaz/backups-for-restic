@@ -559,7 +559,8 @@ mutants, 731 needed), to 96 %, which leaves 8; file restore's 93 % and 94 % leav
 apply gate's 94 % leaves 14, and its covered floor went from 95 %, which left four (1,708 of
 1,793, 1,704 needed), to 94 %, which leaves 22; ZIP downloads' 83 % and 85 % leave 8 and 14; and
 the database gate's 80 % and 84 % leave 263 and 193 of its 5,052 mutants. From then on floors
-only rise, each by the rule.
+only rise, each by the rule, but for the one way down that ADR 0024 names: a change of its own
+that measures the same commit again and shows that the measurement was at fault.
 Pull requests merged after that keep them: a floor may only rise, and the pull request that adds
 the tests raises it, as for the apply jobs on 2026-11-27, the planner and file restore on
 2026-11-30 and file restore and the ZIP downloads on 2026-12-01 (below). ADR 0024's 90 % is the
