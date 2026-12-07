@@ -536,6 +536,11 @@ All notable changes are documented here. The format follows
   connection cannot receive as stored, a character of four bytes for a connection in utf8mb3 or
   on MariaDB one that the site's character set lacks, is refused with the code of the value, as
   WordPress cannot read it either.
+- A database exchange whose request in maintenance fails before its attempt begins, as for a
+  lost database connection, leaves maintenance at once, counts the attempt and enters
+  maintenance again after the pause before its retry. Before, the site stayed in maintenance
+  through that pause, and with loopback chaining off a second such failure in a row ended the
+  job as if no request had come (`database_exchange_unadmitted`).
 - The review of a database undo that the site's policy blocks answers with its blockers, as the
   review of the restore does. Before, it compared the two generations first, and another request
   working on the private tables ended it with an error that hid the blockers.

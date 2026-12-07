@@ -405,6 +405,31 @@ it gave up. Until 2026-11-30 the admitted request asked for five seconds only: w
 that entered maintenance took the runner again for a notifier with slow mail, it gave up, and the
 job ended after a minute of maintenance as if no request had come.
 
+A tick in the maintenance that fails before an attempt begins, at the connection, at the plan or
+at the read of whether the exchange ran (`status()`), as for a lost connection or
+`database_restore_busy`, ends that entry (`DatabaseChanges::unentered()`), in a request that the
+maintenance admitted or in one from before it while the marker holds the site: the site leaves
+maintenance at the failure, the attempt is counted as any failed attempt, and the job enters again
+after the runner's back-off, so that no back-off stands inside a maintenance. Where no driver is
+there after the back-off, the job waits for one with the site up, as after every failed attempt. A
+tick that the maintenance did not admit and that finds the marker lapsed leaves the entry to the
+next tick, which ends it as it finds it, and the cleanup's completion of a committed exchange is no
+attempt. The witness read stays where it was, before every RENAME. An admitted request therefore
+does not meet the runner's back-off in its maintenance, and `Cron::run()` asks the runner again only
+where it is busy: a wait through a back-off of minutes would hold its PHP worker for as long. Until
+2026-12-07 the entry stood through the back-off: the site stayed in maintenance for a request that
+the runner told to wait, which ended at once, and where the back-off outlasted the window, the
+second failure in a row with chaining off, the next tick ended the job with
+`database_exchange_unadmitted` although a request had come. Two interleavings are left. On a host
+where the runner lock does not hold, a tick held up beyond its lease that fails then writes its
+back-off while the marker of a later entry holds the site: the request that this entry admitted
+ends at once, the maintenance ends with its window, and the job enters again after the back-off.
+And no look at the marker closes what follows the last one (`FileMaintenance::renews()`, below).
+One state after a stop is left as well: the entry writes the marker before it saves the job with
+the entry, so a process stopped between the two leaves a marker that no entry records; a tick in
+it that fails before an attempt has no entry to end and counts none, the marker stops holding the
+site with its window, and the job enters again over it after the back-off.
+
 Any other tick, a cron service's request to a site that does not request itself while the page
 is closed, or a command that a cron job runs without a terminal, leaves the site up: the job
 waits before the exchange, says once in its log what it waits for and what is known of the site's

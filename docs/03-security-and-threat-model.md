@@ -579,7 +579,12 @@ the entry that the attempt began in. Where each step answers that it held, the m
 site without a gap from the entry to the last step, so no ordinary request boots between the entry
 and the last step; a hold-up of the admitted request for longer than the minute, between two steps
 or within one, ends its attempt without the exchange at its next step, and the job tries again
-with a new entry. After the last step no look follows: a request that boots in the few statements
+with a new entry. A request in the maintenance that fails before its attempt begins, as for a lost
+connection, ends that entry as well: the site leaves maintenance at the failure and the job enters
+again after the pause before its retry, so that no such pause keeps the site in maintenance; on a
+host where the runner lock does not hold, a tick held up beyond its lease can still fail into a
+later entry's maintenance, which then ends with its window (ADR 0043). After the last step no look
+follows: a request that boots in the few statements
 to the RENAME, or after it, reads the site's options first, waits for the write barrier, and reads
 the generation that the RENAME brings live. That holds because the plugin refuses an exchange where
 a persistent object cache is in use (`persistent_object_cache`, at the review, at the entry and
