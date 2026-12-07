@@ -362,9 +362,14 @@ warning or deprecation reaches neither a response nor a test, only these logs. T
 - **`ControlBeforeTheAnswerTest`**: a browser logged in through the login form
   (`tests/Support/BrowserSession`) reviews a live apply and an undo, sends the confirmation and
   drops its answer; with only what it held before, it finds the job in its maintenance, cancels
-  it and follows it to its end, while only the test ticks jobs. A credential of a review of
-  another restore, of a review in another login session and of a review by another
-  administrator admits nothing (GitHub issue #93).
+  it and follows it to its end, while only the test ticks jobs. A browser that previews two
+  restores does so for each of them with the one credential; a review while a backup is queued
+  gives a credential, one while the browser holds the control of the queued job keeps that
+  cookie. Its credential once a confirmation of the review took it, a credential of another
+  login session and one of another administrator admit nothing; a client that an application
+  password or a plugin's header authenticated next to the cookies of a login gets the token of
+  its job in the answer; the control cookie leaves a cookie that a must-use plugin sets in the
+  same answer (GitHub issue #93).
 - **`RestoreJobTest`**: after a backup of its own, a restore job started with `POST /jobs`
   stages one directory with bytes identical to the source, leaves no lock in the repository
   and nothing that the web server hands out; invalid snapshot IDs and paths are refused

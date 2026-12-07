@@ -515,11 +515,15 @@ control cookie or header to the ordinary WordPress authorization checks for that
 `rest_route` in a form body, by which WordPress would route the request elsewhere, is
 refused. The browser gets that cookie with the review, before it confirms (ADR 0041): 256
 random bits, HttpOnly and SameSite=Strict, of which the server keeps the SHA-256 only, bound
-to the review, the user and the login session, one per session and for a day at most. It
-admits nothing by itself and becomes the job's grant only where the confirmation of that very
-review, from that user and session, starts the job; a credential of another review, user or
-session is no credential, and the confirmation then makes a token of its own, which only its
-answer carries. It also admits `wp-cron.php` and the plugin's own WP-CLI command. Any other WP-CLI
+to the user and the login session whose cookies authenticated the review and to each review
+that presented it, one per session and valid for a day after its last review. It admits
+nothing by itself and becomes a job's grant only where the confirmation of a review bound to
+it, from that user and session, starts the job; a credential of another user or session, or
+one that the confirmed review is not bound to, is no credential, and the confirmation then
+makes a token of its own, which only its answer carries. A client that an application password
+or anything other than the cookies of its login session authenticated gets no credential. A
+review never replaces a cookie that is the control of the job at work. The maintenance also
+admits `wp-cron.php` and the plugin's own WP-CLI command. Any other WP-CLI
 command runs with the site's plugins, as during core's maintenance. An admitted request loads
 only this plugin, releases only its cron events and cannot store the plugin list it booted
 with. The gate decides when WordPress boots the request, before the must-use plugins load; an

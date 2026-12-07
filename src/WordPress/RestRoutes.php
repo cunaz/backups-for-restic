@@ -1252,9 +1252,7 @@ final class RestRoutes {
 	 * token that the confirmation of that job made, or a credential that expired while the job ran.
 	 * Such a review gives none, and its confirmation makes a token of its own once that job has
 	 * ended, as for a client without a session; so does a review where the store or the jobs cannot
-	 * be read or written. Until 2026-12-07 each review gave a credential of its own, which took the
-	 * place of the one before, also of a review in another tab or of the other change of the same
-	 * restore, and none while any job was at work.
+	 * be read or written.
 	 *
 	 * @param string $action The review (review_action()).
 	 * @return string|null The credential, or null where the review gives none.
@@ -1312,8 +1310,7 @@ final class RestRoutes {
 	 * application password authenticated, whatever cookies its client keeps from a login before,
 	 * and one whose logged-in cookie names no live session of the user, as where something other
 	 * than that cookie authenticated it. Such a client gets its job's token in the answer to its
-	 * confirmation. Until 2026-12-07 any session token that the logged-in cookie named counted,
-	 * also next to an application password.
+	 * confirmation.
 	 *
 	 * @return string|null The holder, or null.
 	 */

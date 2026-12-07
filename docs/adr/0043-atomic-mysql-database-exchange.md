@@ -235,13 +235,14 @@ loaded this plugin alone rests on that decision at boot. Until 2026-11-28 a WP-C
 one with the control token, that booted before the marker existed was recorded as admitted at
 its end, and its shutdown hooks saw the gate's filters; no tick followed. A request keeps the
 answer after the marker is gone. A database apply and its undo get the control token that a
-file change gets (ADR 0041): the credential that the review gave the browser as its cookie,
-where the confirmation presents it for that review, or else a token of the confirming response,
-which sets the cookie and returns `control_token`. Until 2026-12-07 only the latter existed, so
-that a lost answer left the browser without the token, and on a site that does not request
-itself the job waited with the site up until it ended unadmitted (GitHub issue #93). A tick
-of any other request that finds the site in this job's maintenance changes nothing while the
-marker holds the site, and a request that the marker no longer admits runs no exchange either.
+file change gets (ADR 0041): the credential that the reviews gave the browser as its cookie,
+where the confirmation presents it for a review bound to it, or else a token of the confirming
+response, which sets the cookie and returns `control_token`. Until 2026-12-07 only the latter
+existed, so that a lost answer left the browser without the token, and on a site that does not
+request itself the job waited with the site up until it ended unadmitted (GitHub issue #93). A
+tick of any other request that finds the site in this job's maintenance changes nothing while
+the marker holds the site, and a request that the marker no longer admits runs no exchange
+either.
 
 A tick enters maintenance only where the plugin brings the request that runs the exchange at
 once (`ExchangeSite::$driver`, since 2026-11-28), not where it hopes for one:
