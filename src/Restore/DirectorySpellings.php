@@ -122,6 +122,22 @@ final class DirectorySpellings {
 	 *                       cannot be read or changes mid-scan.
 	 */
 	public function unique( string $directory, string $name ): bool {
+		return Spelling::Other !== $this->spelling( $directory, $name );
+	}
+
+	/**
+	 * Tells what a folder lists of a name: exactly its bytes, nothing of it, or another spelling
+	 * of it, resuming enumeration across requests when necessary.
+	 *
+	 * @param string $directory Existing canonical directory.
+	 * @param string $name Exact sought name.
+	 * @return Spelling What the folder lists; for an undo review another spelling also when the
+	 *                  folder cannot be indexed.
+	 * @throws FileWorkPending If further bounded work is required.
+	 * @throws StorageFailed If the index is damaged, or outside an undo review if the folder disappears,
+	 *                       cannot be read or changes mid-scan.
+	 */
+	public function spelling( string $directory, string $name ): Spelling {
 		try {
 			$identity = hash( 'sha256', self::identity( $directory ), true );
 			if ( ! isset( $this->tables[ $directory ] ) || $this->tables[ $directory ]['identity'] !== $identity ) {
@@ -140,13 +156,14 @@ final class DirectorySpellings {
 					$this->changing[ $directory ] = true;
 				}
 				// Another spelling may have been there: the entry is kept, and the review goes on.
-				return false;
+				return Spelling::Other;
 			}
 			throw $failure;
 		}
 		$folded = hash_hmac( 'sha256', ApplyPlan::fold( $name ), $table['salt'], true );
 		$exact  = hash( 'sha256', $name, true );
 		$head   = Bytes::read_uint32_le( $table['heads'], self::slot( $folded ) );
+		$answer = Spelling::Absent;
 		for ( $probe = 0; 0 !== $head && $probe < self::MAX_CHAIN; ++$probe ) {
 			if ( $head > $table['count'] ) {
 				throw new StorageFailed( 'A directory spelling lookup points outside its records.' );
@@ -156,8 +173,11 @@ final class DirectorySpellings {
 			if ( self::RECORD_BYTES !== strlen( $record ) ) {
 				throw new StorageFailed( 'A directory spelling record is incomplete.' );
 			}
-			if ( substr( $record, 0, 32 ) === $folded && substr( $record, 32, 32 ) !== $exact ) {
-				return false;
+			if ( substr( $record, 0, 32 ) === $folded ) {
+				if ( substr( $record, 32, 32 ) !== $exact ) {
+					return Spelling::Other;
+				}
+				$answer = Spelling::Exact;
 			}
 			$previous = Bytes::read_uint32_le( $record, 64 );
 			if ( $previous >= $head ) {
@@ -168,7 +188,7 @@ final class DirectorySpellings {
 		if ( 0 !== $head ) {
 			throw new StorageFailed( 'A directory spelling lookup exceeds its bounded search.' );
 		}
-		return true;
+		return $answer;
 	}
 
 	/**
