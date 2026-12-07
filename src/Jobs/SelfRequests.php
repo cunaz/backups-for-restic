@@ -20,13 +20,14 @@ defined( 'ABSPATH' ) || exit;
  *
  * And what is known of their arrival, which only the plugin's own requests show: the key of the
  * last one that it sent, when that one, or an earlier one, arrived (a tick or heartbeat of a
- * request to wp-cron.php that carries the key, which WordPress runs only while its lock holds
- * that key), and when one that it sent for a database exchange went missing; the key of the
- * request that the last entry into a database exchange's maintenance sent, and when it arrived,
- * in a record of its own; and the key of a review's probe, which runs nothing, and when it was
- * sent. WordPress's own spawn, whose route a filter can give credentials or an address that the
- * plugin's request would lack, carries a key of WordPress's and shows nothing of the plugin's; a
- * cron service's request carries none.
+ * request to wp-cron.php that carries the key, which WordPress runs only while its lock holds that
+ * key, or, in the first request with the key of the entry's request that the maintenance admitted,
+ * whatever the lock holds: Cron::entry_request()), and when one that it sent for a database
+ * exchange went missing; the key of the request that the last entry into a database exchange's
+ * maintenance sent, and when it arrived, in a record of its own; and the key of a review's probe,
+ * which runs nothing, and when it was sent. WordPress's own spawn, whose route a filter can give
+ * credentials or an address that the plugin's request would lack, carries a key of WordPress's and
+ * shows nothing of the plugin's; a cron service's request carries none.
  */
 final readonly class SelfRequests {
 
@@ -85,6 +86,19 @@ final readonly class SelfRequests {
 	 */
 	public function entry_sent( string $key ): void {
 		( $this->write )( self::ENTRY, $key );
+	}
+
+	/**
+	 * Whether a request with the given key is the one that the last entry into maintenance sent,
+	 * and none with that key began its tick or heartbeat yet (arrived()): the entry's record holds
+	 * the key and no arrival.
+	 *
+	 * @param string $key The key that a request carries.
+	 * @return bool Whether the entry's request is still awaited with that key.
+	 */
+	public function entry_awaited( string $key ): bool {
+		[ $came, $entry ] = $this->entry();
+		return null === $came && $entry === $key;
 	}
 
 	/**
@@ -157,18 +171,19 @@ final readonly class SelfRequests {
 
 	/**
 	 * Records the arrival of a request to wp-cron.php whose tick or heartbeat begins, which
-	 * WordPress runs only while its lock holds the request's key, at the time at which that
-	 * request began: where it carries the key of the last request that the plugin sent, as an
-	 * arrival of the plugin's requests; and where it carries the key of the request that the last
-	 * entry into maintenance sent, in that entry's record, whatever the plugin sent since. The
-	 * first record of a key stays: a second note of it, as by the request's heartbeat and then its
-	 * tick, writes nothing, so that no note that comes later in the request makes it count as one
-	 * that arrived after a confirmation that it began before. Until 2026-11-30 each note wrote the
-	 * moment at which it ran. And the record of the last arrival only moves forward (forward()):
-	 * a request that began before the arrival that it holds counts, and changes nothing. One
-	 * consequence, on the safe side: a miss that another process records while such a request
-	 * boots then counts as later than its arrival, so the site counts as one that does not request
-	 * itself until the next arrival.
+	 * WordPress runs only while its lock holds the request's key, or, in the first request with the
+	 * key of the entry's request that the maintenance admitted, whatever the lock holds
+	 * (Cron::entry_request()), at the time at which that request began: where it carries the key of
+	 * the last request that the plugin sent, as an arrival of the plugin's requests; and where it
+	 * carries the key of the request that the last entry into maintenance sent, in that entry's
+	 * record, whatever the plugin sent since. The first record of a key stays: a second note of it,
+	 * as by the request's heartbeat and then its tick, writes nothing, so that no note that comes
+	 * later in the request makes it count as one that arrived after a confirmation that it began
+	 * before. Until 2026-11-30 each note wrote the moment at which it ran. And the record of the
+	 * last arrival only moves forward (forward()): a request that began before the arrival that it
+	 * holds counts, and changes nothing. One consequence, on the safe side: a miss that another
+	 * process records while such a request boots then counts as later than its arrival, so the site
+	 * counts as one that does not request itself until the next arrival.
 	 *
 	 * @param string $key The key that the request carries, empty for none.
 	 * @param float  $began Unix time at which the request began.

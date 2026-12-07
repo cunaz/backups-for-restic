@@ -46,6 +46,9 @@ final class Cron {
 	/** The states of a database exchange in which no request of the plugin's goes to the site itself but the entry's: the site is in maintenance for it, or its attempt has begun. */
 	private const array ENTRY_ONLY = [ 'maintenance', 'exchanging' ];
 
+	/** The key under which WordPress's queue files an event without arguments: md5( serialize( [] ) ). */
+	private const string NO_ARGUMENTS = '40cd750bba9870f18aada2478b24840a';
+
 	/**
 	 * Registers the hooks.
 	 *
@@ -55,6 +58,7 @@ final class Cron {
 		// A review's probe arrived: it runs no event, so it is noted as it boots (note_probe()).
 		// Every other request of the plugin's is noted when its tick or heartbeat begins.
 		self::note_probe();
+		self::entry_request( $container );
 		add_filter( 'cron_schedules', [ self::class, 'schedules' ] ); // phpcs:ignore WordPress.WP.CronInterval.CronSchedulesInterval -- The heartbeat runs every five minutes on purpose (ADR 0011).
 		$workers = [
 			self::TICK      => self::tick( ... ),
@@ -243,13 +247,17 @@ final class Cron {
 	 * maintenance or exchanging), unless the request is the one that the entry into maintenance
 	 * sends, whose key the job holds: for every caller, the connect route, the file preview, the
 	 * creation of a job and a tick, and without recording anything for it. A request sent between
-	 * the entry's and that one's arrival would take WordPress's lock, and the entry's request would
-	 * then run nothing. A job that waits at its exchange with the site up has no such request on its
-	 * way: there a tick chains as at any other step, and the arrival of that request is what lets
-	 * the next tick take the site into maintenance. What is left is a sender that is already past
-	 * this check in the same milliseconds as the entry: where it takes WordPress's lock after the entry, the entry's request runs
-	 * nothing, and its own request, which boots in the maintenance, runs the attempt in its place;
-	 * where that one does not come either, the job ends as unadmitted.
+	 * the entry's and that one's arrival would take WordPress's lock and boot in the maintenance as
+	 * well. A job that waits at its exchange with the site up has no such request on its way: there a
+	 * tick chains as at any other step, and the arrival of that request is what lets the next tick
+	 * take the site into maintenance. The entry schedules the tick and writes the lock through the
+	 * copies of the options that its request loaded as it booted, which another request can have
+	 * changed since: a request of the chain from before the maintenance that ends in the same moment
+	 * can have run the event that the copy still shows and deleted the lock, so that this write
+	 * stores nothing, and a sender that is already past this check in the same milliseconds as the
+	 * entry takes the lock after it. So the request that the entry sends runs its tick whatever the
+	 * queue and the lock hold when it arrives (entry_request()). Until 2026-12-07 it ran nothing
+	 * then, and where no other request came in the maintenance, the job ended as unadmitted.
 	 *
 	 * @param Container   $container Services.
 	 * @param string|null $key The key of the request, as WordPress makes one, where the caller made it first: the entry into a database exchange's maintenance saves it with the job before the request goes.
@@ -715,13 +723,14 @@ final class Cron {
 
 	/**
 	 * Records the arrival of this request where it carries the key of the last request that the
-	 * plugin sent to the site itself, or of the one that the last entry into maintenance sent,
-	 * when its tick or its heartbeat begins, before anything in it sends the next one: in
-	 * wp-cron.php that is only where WordPress's lock holds the request's key. At the time at which
-	 * the request began, which is the same at its heartbeat and at its tick, and once for its key
-	 * (SelfRequests::arrived()); where that time is not known, not at all. A version of 2026-11-30
-	 * noted every request as it booted, so that one from outside that carried the key of the
-	 * plugin's last request counted whatever WordPress's lock held.
+	 * plugin sent to the site itself, or of the one that the last entry into maintenance sent, when
+	 * its tick or its heartbeat begins, before anything in it sends the next one: in wp-cron.php
+	 * that is only where WordPress's lock holds the request's key, or in the first request with the
+	 * key of the entry's request that the maintenance admitted (entry_request()). At the time at
+	 * which the request began, which is the same at its heartbeat and at its tick, and once for its
+	 * key (SelfRequests::arrived()); where that time is not known, not at all. A version of
+	 * 2026-11-30 noted every request as it booted, so that one from outside that carried the key of
+	 * the plugin's last request counted whatever WordPress's lock held.
 	 */
 	private static function note_chain(): void {
 		$began = SelfRequests::began( $_SERVER );
@@ -746,6 +755,101 @@ final class Cron {
 		if ( is_string( $key ) && '' !== $key && null !== $began ) {
 			self::requests()->probed( $key, $began );
 		}
+	}
+
+	/**
+	 * Lets the request that the entry into a database exchange's maintenance sent (chain()) run its
+	 * tick whatever WordPress's queue and lock hold when it arrives: the request to wp-cron.php that
+	 * the job's marker admitted (FileMaintenanceGate::admitted_for()), that carries the key that the
+	 * entry saved with the job, and that is the first with that key to arrive
+	 * (SelfRequests::entry_awaited()). wp-cron.php runs nothing where no event of the plugin's is
+	 * due, nor where its lock does not hold the request's key, and both are shared with every request
+	 * of the site. The entering tick schedules the tick event only where its copy of the queue,
+	 * loaded as it booted, shows none, and writes its key into the lock through its copy of the
+	 * options, which stores nothing where another request deleted the lock since: a request of the
+	 * chain from before the maintenance that ends in that moment does both, as it runs the event and
+	 * deletes its own lock at its end; and a sender past may_send() in the same milliseconds takes
+	 * the lock after the entry. The entry's request then ran nothing, no other request came in the
+	 * maintenance, and the job ended as unadmitted, as on CI on 2026-12-07.
+	 *
+	 * In that request wp-cron.php gets a tick due at the second in which the request booted where no
+	 * tick of the plugin's is due (with_tick()), whose unscheduling writes nothing (unscheduled()),
+	 * and WordPress's lock reads as the request's key until the first of the plugin's events begins.
+	 * wp-cron.php's own looks at the lock after each event and at its end read it from the database,
+	 * so the request stops after its tick where the lock is another's, and deletes no lock but its
+	 * own. Nothing more runs than before: the maintenance releases only the plugin's events in a
+	 * request that it admitted, any such request runs the due ones where the lock holds its key, and
+	 * the runner lock lets one tick run at a time, whichever request runs it (run()). Where the record
+	 * or the job cannot be read, wp-cron.php runs what it finds, as before.
+	 *
+	 * @param Container $container Services.
+	 */
+	private static function entry_request( Container $container ): void {
+		$id  = FileMaintenanceGate::admitted_for();
+		$key = self::key_here();
+		if ( null === $id || '' === $key || ! self::requests()->entry_awaited( $key ) ) {
+			return;
+		}
+		try {
+			$job = $container->jobs()->get( $id );
+		} catch ( PluginException ) {
+			return;
+		}
+		if ( null === $job || ( $job->data['database_chain'] ?? null ) !== $key ) {
+			return;
+		}
+		$now = time();
+		// After FileMaintenanceGate's filter of the same priority, which the request has from its boot.
+		add_filter( 'pre_get_ready_cron_jobs', static fn ( mixed $ready ): array => self::with_tick( is_array( $ready ) ? $ready : FileMaintenanceGate::ready_events(), $now ), PHP_INT_MAX );
+		add_filter( 'pre_unschedule_event', self::unscheduled( ... ), 10, 4 );
+		add_filter( 'pre_transient_doing_cron', static fn ( mixed $lock ): mixed => 0 === did_action( self::TICK ) && 0 === did_action( self::HEARTBEAT ) ? $key : $lock );
+	}
+
+	/**
+	 * The plugin's due events in the request that the entry sent (entry_request()), as the
+	 * maintenance releases them (FileMaintenanceGate::ready_events()), with a tick due at the given
+	 * second where they hold none.
+	 *
+	 * @param array<mixed> $ready Due events by time.
+	 * @param int          $at    Unix time of the tick, where one is added.
+	 * @return array<mixed> Due events by time.
+	 */
+	private static function with_tick( array $ready, int $at ): array {
+		foreach ( $ready as $hooks ) {
+			if ( is_array( $hooks ) && isset( $hooks[ self::TICK ] ) ) {
+				return $ready;
+			}
+		}
+		$hooks               = is_array( $ready[ $at ] ?? null ) ? $ready[ $at ] : [];
+		$hooks[ self::TICK ] = [
+			self::NO_ARGUMENTS => [
+				'schedule' => false,
+				'args'     => [],
+			],
+		];
+		$ready[ $at ]        = $hooks;
+		ksort( $ready, SORT_NUMERIC );
+		return $ready;
+	}
+
+	/**
+	 * Lets wp-cron.php unschedule a tick that WordPress's queue does not hold, as the one that the
+	 * request that the entry sent got (with_tick()): there is nothing to remove, and WordPress would
+	 * write the unchanged queue, answer that it could not be saved, and log that. A tick that the
+	 * queue holds is unscheduled as WordPress does it.
+	 *
+	 * @param mixed $pre       What an earlier filter answered, null for nothing.
+	 * @param mixed $timestamp The event's time.
+	 * @param mixed $hook      The event's hook.
+	 * @param mixed $args      The event's arguments.
+	 * @return mixed True where the queue holds no such tick, otherwise what came.
+	 */
+	private static function unscheduled( mixed $pre, mixed $timestamp, mixed $hook, mixed $args ): mixed {
+		if ( null !== $pre || self::TICK !== $hook || [] !== $args || ! is_int( $timestamp ) ) {
+			return $pre;
+		}
+		$queue = _get_cron_array();
+		return isset( $queue[ $timestamp ][ self::TICK ][ self::NO_ARGUMENTS ] ) ? null : true;
 	}
 
 	/**

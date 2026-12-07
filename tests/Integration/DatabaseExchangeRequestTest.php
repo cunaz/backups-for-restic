@@ -3,6 +3,7 @@ declare( strict_types=1 );
 
 namespace BackupsForRestic\Tests\Integration;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Depends;
 use PHPUnit\Framework\Attributes\DependsExternal;
 use PHPUnit\Framework\TestCase;
@@ -1692,6 +1693,137 @@ final class DatabaseExchangeRequestTest extends TestCase {
 			self::recover( $apply );
 			self::settings( self::$chaining );
 		}
+	}
+
+	/**
+	 * The moments of the entry for
+	 * test_the_entrys_request_runs_the_exchange_where_a_request_of_the_chain_ends_in_the_moment_of_the_entry():
+	 * whether the entering tick loaded the tick event as it booted, and whether WordPress's lock is
+	 * taken again after the request of the chain deleted it, before the entry.
+	 *
+	 * @return array<string, array{0:bool,1:bool}>
+	 */
+	public static function moments_of_the_entry(): array {
+		return [
+			'event and lock gone'          => [ true, false ],
+			'event gone, lock taken again' => [ true, true ],
+			'lock gone'                    => [ false, false ],
+		];
+	}
+
+	/**
+	 * A tick enters maintenance in the moment in which a request of the chain from before ends, as
+	 * on CI on 2026-12-07, where the last request of the chain ended 29 milliseconds before the
+	 * entry's request was sent: that request arrives with the site up, runs the tick event that it
+	 * finds due, whose tick finds the runner busy, here held by the entering tick, and as it ends
+	 * it deletes WordPress's lock, which holds its key. The entering tick had loaded that lock with
+	 * WordPress's options as it booted, and in two of the data sets the event too. Its entry
+	 * schedules no event where its copy of the queue holds one, so the event is gone; and it writes
+	 * its key into the lock through that copy, which updates a row that is gone, so nothing is
+	 * written, unless the lock was taken again in between, as by WordPress's spawn. The request
+	 * that the entry sent arrives in the maintenance all the same and runs the exchange within
+	 * seconds: it carries the key that the job holds, and its tick depends neither on WordPress's
+	 * queue nor on its lock (Cron::entry_request()). Before, wp-cron.php found no event of the
+	 * plugin's due, or a lock without its key, the request ran nothing, no other request came in
+	 * the maintenance, and the job ended as unadmitted after the window. The test site holds the
+	 * entering tick after it loaded the options and took the runner, right before its read of
+	 * whether the exchange ran (TestSite::hold_before_witness_read()); the request of the chain
+	 * runs and ends while it is held. WordPress does not spawn meanwhile
+	 * (TestSite::disable_wp_cron()): a spawn of a command of the test that ends would take the lock
+	 * or run the event in its place, and could run the exchange.
+	 *
+	 * @param bool                                  $loaded   Whether the entering tick loaded the tick event as it booted.
+	 * @param bool                                  $relocked Whether WordPress's lock is taken again before the entry.
+	 * @param array{snapshot:string,restore:string} $setup    Backup and rehearsal.
+	 */
+	#[DataProvider( 'moments_of_the_entry' )]
+	#[Depends( 'test_a_backup_and_its_rehearsal_without_the_plugin_of_the_earlier_site' )]
+	public function test_the_entrys_request_runs_the_exchange_where_a_request_of_the_chain_ends_in_the_moment_of_the_entry( bool $loaded, bool $relocked, array $setup ): void {
+		self::settings( 'auto' );
+		self::heartbeat_away();
+		$apply   = null;
+		$process = null;
+		TestSite::record_background_loopback( true );
+		TestSite::disable_wp_cron( true );
+		try {
+			self::confirmed_with_the_runner_held( $setup['restore'], $apply );
+			// The import in ticks of the command, without a chain, up to the exchange, where it waits.
+			self::settings( 'off' );
+			[ $exit, $printed ] = TestSite::wp( [ 'backups-for-restic', 'tick', '--until-idle' ] );
+			self::assertSame( 0, $exit, $printed );
+			self::assertArrayHasKey( 'database_waiting_since', TestSite::job_document( $apply )['data'] ?? [], $printed );
+			self::settings( 'auto' );
+			// A request of the chain is on its way: WordPress's lock holds its key, and the tick event is
+			// due already where the entering tick loads it as it boots.
+			$key = sprintf( '%.22F', microtime( true ) );
+			TestSite::php( ( $loaded ? 'wp_schedule_single_event( time(), "backups_for_restic_tick" ); ' : '' ) . 'set_transient( "doing_cron", $arguments[0] );', [ $key ] );
+			$record = self::record();
+			self::assertSame( [ $loaded, $key ], [ is_int( $record['tick'] ), $record['lock'] ], (string) json_encode( $record ) );
+			// The command without a terminal enters under loopback. The test site holds it after it loaded
+			// the options and took the runner, right before the read that comes before its entry.
+			TestSite::hold_before_witness_read( true );
+			[ $process, $output, $pid ] = self::background( [ 'tick' ] );
+			$deadline                   = microtime( true ) + 90;
+			while ( [] === TestSite::witness_read_holds() && microtime( true ) < $deadline ) {
+				usleep( 50000 );
+			}
+			self::assertSame( [ 'held', $pid ], array_slice( TestSite::witness_read_holds()[0] ?? [], 1 ), 'The test site held the command right before its read of whether the exchange ran.' );
+			self::assertFileDoesNotExist( TestSite::root() . '/.maintenance', 'The command was held before its entry.' );
+			if ( ! $loaded ) {
+				TestSite::php( 'wp_schedule_single_event( time(), "backups_for_restic_tick" );' );
+			}
+			// The request of the chain arrives with the site up and runs the tick event, whose tick finds
+			// the runner busy; as it ends, WordPress's lock still holds its key, and it deletes the lock.
+			$cron = curl_init( TestSite::url() . '/wp-cron.php?doing_wp_cron=' . rawurlencode( $key ) );
+			curl_setopt_array(
+				$cron,
+				[
+					CURLOPT_RETURNTRANSFER => true,
+					CURLOPT_TIMEOUT        => 60,
+				]
+			);
+			curl_exec( $cron );
+			self::assertSame( 200, curl_getinfo( $cron, CURLINFO_RESPONSE_CODE ), 'The request of the chain ran.' );
+			if ( $relocked ) {
+				TestSite::php( 'set_transient( "doing_cron", $arguments[0] );', [ sprintf( '%.22F', microtime( true ) ) ] );
+			}
+			$record = self::record();
+			self::assertFalse( $record['tick'], 'The request of the chain ran the tick event: ' . json_encode( $record ) );
+			self::assertSame( $relocked, is_string( $record['lock'] ), 'The request of the chain deleted its lock as it ended: ' . json_encode( $record ) );
+			// The command goes on, enters maintenance and sends the entry's request.
+			TestSite::hold_before_witness_read( false );
+			[ $exit, $printed ] = self::finish( $process, $output, 180 );
+			$process            = null;
+			self::assertSame( 0, $exit, $printed );
+			$chain = TestSite::job_document( $apply )['data']['database_chain'] ?? null;
+			self::assertIsString( $chain, $printed );
+			self::assertStringContainsString( '"driver":"loopback","chained":true', self::messages( $apply ) );
+			// The entry's request arrives in the maintenance, and its tick begins.
+			$deadline = time() + 30;
+			$record   = self::record();
+			while ( ! str_ends_with( (string) $record['entry'], ' ' . $chain ) && time() < $deadline ) {
+				usleep( 500000 );
+				$record = self::record();
+			}
+			self::assertStringEndsWith( ' ' . $chain, (string) $record['entry'], 'The tick of the request that the entry sent began in the maintenance: ' . json_encode( $record ) . json_encode( TestSite::background_loopback() ) );
+			$deadline = time() + 90;
+			while ( in_array( TestSite::job_document( $apply )['state'] ?? 'running', [ 'queued', 'running' ], true ) && time() < $deadline ) {
+				sleep( 1 );
+			}
+			$document = TestSite::job_document( $apply );
+		} finally {
+			TestSite::hold_before_witness_read( false );
+			// A command that an assertion left held holds the runner lock and a session of the site.
+			self::reap( $process );
+			TestSite::disable_wp_cron( false );
+			TestSite::record_background_loopback( false );
+			self::recover( $apply );
+			self::settings( self::$chaining );
+		}
+		self::assertSame( 'succeeded', $document['state'] ?? null, (string) json_encode( $document['error'] ?? null ) );
+		$log = self::messages( $apply );
+		self::assertSame( 1, preg_match( '/The database exchange ran in a request that WordPress started in maintenance\.".*"seconds":([0-9.]+)/', $log, $ran ), $log );
+		self::assertLessThan( 10.0, (float) $ran[1], 'The site was in maintenance for seconds, not a minute.' );
 	}
 
 	/**

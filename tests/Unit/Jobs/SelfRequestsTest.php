@@ -274,6 +274,21 @@ final class SelfRequestsTest extends TestCase {
 		self::assertTrue( $record->requests_itself( 100.0 ) );
 	}
 
+	public function test_the_request_that_the_entry_sent_is_awaited_by_its_key_until_one_with_it_began(): void {
+		$store  = new \ArrayObject();
+		$record = self::record( $store );
+		self::assertFalse( $record->entry_awaited( self::KEY ), 'No entry sent a request.' );
+		$record->entry_sent( self::KEY );
+		$record->sent( self::KEY );
+		self::assertTrue( $record->entry_awaited( self::KEY ) );
+		self::assertFalse( $record->entry_awaited( '1795979648.5361869335174560546876' ), 'Another key is not the entry\'s.' );
+		self::assertFalse( $record->entry_awaited( '' ) );
+		self::assertTrue( $record->arrived( self::KEY, 200.0 ) );
+		self::assertFalse( $record->entry_awaited( self::KEY ), 'A second request with the key, once the first began, is not the one awaited.' );
+		$store[ SelfRequests::ENTRY ] = 'x' . self::KEY;
+		self::assertFalse( $record->entry_awaited( 'x' . self::KEY ), 'A record that the entry does not write awaits nothing.' );
+	}
+
 	public function test_the_entrys_request_is_known_to_have_come_whatever_the_plugin_sent_before_it_came_or_what_arrived_after(): void {
 		// Two requests of the plugin's in the moment of an entry: a sender that was past its look at
 		// the job when the entry saved it sends after the entry, and the key of the plugin's last
