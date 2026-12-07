@@ -416,9 +416,9 @@ final class WordPressSiteTest extends TestCase {
 	/**
 	 * A check that memory kept from verifying packs it sampled is not called verified or passed
 	 * anywhere (ADR 0022): the status says how many packs and blobs, Site Health recommends the two
-	 * ways out, and the command line ends with a warning and not with success. A check recorded
-	 * before the counts is read from its findings. A check that verified all it sampled reads as
-	 * before (test_maintenance_jobs_and_the_dashboard).
+	 * ways out, the command line ends with a warning and not with success, and the e-mail says it
+	 * once. A check recorded before the counts is read from its findings. A check that verified
+	 * all it sampled reads as before (test_maintenance_jobs_and_the_dashboard).
 	 */
 	#[Depends( 'test_setup_and_backup_through_wp_cron_restore_with_restic' )]
 	public function test_a_check_that_memory_kept_from_verifying_is_told_everywhere_with_the_ways_out(): void {
@@ -516,6 +516,17 @@ final class WordPressSiteTest extends TestCase {
 			] + $read
 		);
 		self::assertSame( [ 0, 'Success: The check found no errors. 10 packs read, 500 blobs verified, 2 warnings.' ], [ $status, trim( $output ) ] );
+
+		$mail = TestSite::php(
+			'
+			[ $subject, $body ] = BackupsForRestic\WordPress\WpMailer::compose( new BackupsForRestic\Notifications\Notice( BackupsForRestic\Notifications\NoticeKind::CheckUnverified, time(), "check", $arguments[0], "", 0, 2 ) );
+			echo $subject, "\n", $body;
+			',
+			[ '20270115T030000Z-0c0e01' ]
+		);
+		self::assertStringContainsString( '] The backup check could not verify all the data it sampled', $mail );
+		self::assertStringContainsString( '2 of the packs that the check downloaded could not be verified in the memory that PHP had left. Their blobs were not opened and may still be damaged. ' . $ways, $mail );
+		self::assertStringContainsString( 'You will not get another e-mail about this until a check has verified all the data it sampled.', $mail );
 	}
 
 	/**

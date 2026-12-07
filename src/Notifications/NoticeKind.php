@@ -28,6 +28,9 @@ enum NoticeKind: string {
 	/** A repository check found damage. */
 	case CheckFindings = 'check_findings';
 
+	/** Memory kept a repository check from verifying packs it sampled (ADR 0022): the first check of a streak. */
+	case CheckUnverified = 'check_unverified';
+
 	/** The server refused deletions; retention switched to external (ADR 0010). */
 	case RetentionExternal = 'retention_external';
 
