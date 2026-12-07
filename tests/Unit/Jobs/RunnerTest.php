@@ -331,6 +331,43 @@ final class RunnerTest extends TestCase {
 		);
 	}
 
+	/**
+	 * A folder listing that does not fit into the memory left is refused with its tree's ID and the
+	 * moment: the log names both.
+	 */
+	public function test_the_log_of_a_failure_names_the_tree_that_did_not_fit(): void {
+		$store                     = $this->store();
+		$tree                      = str_repeat( 'cd', 32 );
+		$this->script['restoring'] = [
+			new IndexTooLarge(
+				'A folder listing of the snapshot does not fit beside the memory already in use.',
+				[
+					'tree'         => $tree,
+					'memory_limit' => 134217728,
+					'available'    => 0,
+					'blob_bytes'   => 2097152,
+					'moment'       => 'parsing',
+					'code'         => 'tree_memory',
+				]
+			),
+		];
+		$job                       = $store->create( JobType::Restore, 'manual', $this->clock->seconds );
+
+		$this->runner( $store )->tick( 10 );
+
+		self::assertSame( 'tree_memory', $store->get( $job->id )?->error?->code );
+		$errors = array_values( array_filter( $store->log( $job )->read( 100 ), static fn ( array $event ): bool => 'error' === $event['level'] ) );
+		self::assertSame(
+			[
+				'code'   => 'tree_memory',
+				'step'   => 'restoring',
+				'moment' => 'parsing',
+				'tree'   => $tree,
+			],
+			$errors[0]['context'] ?? null
+		);
+	}
+
 	public function test_retryable_errors_back_off_and_then_fail(): void {
 		$store                      = $this->store();
 		$this->script['backing_up'] = array_fill( 0, 6, new BackendException( 'Connection reset.' ) );

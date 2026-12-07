@@ -266,7 +266,7 @@ final class LockingTest extends TestCase {
 			ini_set( 'memory_limit', $limit );
 		}
 		self::assertNotNull( $run->snapshot_id(), 'The backup is made, reading every file again.' );
-		self::assertSame( [ 'A folder of the parent snapshot could not be decoded in the memory that PHP has left; its files are read again.' ], $run->warnings(), 'Not damage of the parent snapshot.' );
+		self::assertSame( [ 'The listing of a folder in the parent snapshot does not fit into the memory that PHP has left; its files are read again: /' ], $run->warnings(), 'Not damage of the parent snapshot.' );
 	}
 
 	public function test_a_backup_paused_for_too_long_takes_its_lock_again_and_notices_a_conflict(): void {

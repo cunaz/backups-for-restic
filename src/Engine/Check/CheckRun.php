@@ -704,7 +704,7 @@ final class CheckRun {
 	 * Walks one tree.
 	 *
 	 * @throws BackendException If the server cannot be reached.
-	 * @throws InsufficientDecodingMemory If the tree cannot be decoded in the memory left, which is no damage.
+	 * @throws IndexTooLarge With the code tree_memory if the tree does not fit into the memory left, which is no damage.
 	 */
 	private function check_tree(): void {
 		$hex = array_pop( $this->state['frontier'] );
@@ -730,8 +730,8 @@ final class CheckRun {
 			// Damage, not a transport error: the pack that holds the tree is gone.
 			$this->find( 'error', 'tree_unreadable', $hex, 'The pack that holds the tree is missing on the server.' );
 			return;
-		} catch ( BackendException | UnsupportedRepository | InsufficientDecodingMemory $exception ) {
-			// Too little memory to decode the tree is no damage, and the walk cannot go on without it.
+		} catch ( BackendException | UnsupportedRepository | IndexTooLarge $exception ) {
+			// Too little memory for the tree is no damage, and the walk cannot go on without it.
 			throw $exception;
 		} catch ( PluginException $exception ) {
 			$this->find( 'error', 'tree_unreadable', $hex, $exception->getMessage() );

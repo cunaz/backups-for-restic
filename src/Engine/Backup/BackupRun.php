@@ -16,7 +16,7 @@ use BackupsForRestic\Engine\IndexCache;
 use BackupsForRestic\Engine\Locking;
 use BackupsForRestic\Engine\Repository;
 use BackupsForRestic\Exception\FormatException;
-use BackupsForRestic\Exception\InsufficientDecodingMemory;
+use BackupsForRestic\Exception\IndexTooLarge;
 use BackupsForRestic\Exception\InvalidArgument;
 use BackupsForRestic\Exception\LockConflict;
 use BackupsForRestic\Exception\NotFound;
@@ -960,11 +960,14 @@ final class BackupRun {
 	}
 
 	/**
-	 * Finds an entry of the parent snapshot for the directory at a depth.
+	 * Finds an entry of the parent snapshot for the directory at a depth. A listing of the parent
+	 * that is damaged, or that does not fit into the memory PHP has left (tree_memory), is no
+	 * listing: the run warns, naming the folder for the latter, and reads its files again.
 	 *
 	 * @param int    $depth Frame depth.
 	 * @param string $name  Entry name.
 	 * @return Node|null Node, or null if the parent snapshot lacks it.
+	 * @throws IndexTooLarge If the index does not fit into the memory budget.
 	 */
 	private function parent_node( int $depth, string $name ): ?Node {
 		$tree = $this->frames()[ $depth ]['parent_tree'] ?? null;
@@ -973,13 +976,18 @@ final class BackupRun {
 		}
 		if ( ! isset( $this->parent_trees[ $tree ] ) ) {
 			$nodes = [];
+			$index = $this->index();
 			try {
-				foreach ( $this->repository->load_tree( $this->index(), Id::from_hex( $tree ) ) as $node ) {
+				foreach ( $this->repository->load_tree( $index, Id::from_hex( $tree ) ) as $node ) {
 					$nodes[ $node->name ] = $node;
 				}
-			} catch ( InsufficientDecodingMemory ) {
+			} catch ( IndexTooLarge $refused ) {
+				if ( 'tree_memory' !== ( $refused->context()['code'] ?? null ) ) {
+					throw $refused;
+				}
 				// Not damage: the folder's listing does not fit into the memory PHP has left.
-				$this->warn( 'A folder of the parent snapshot could not be decoded in the memory that PHP has left; its files are read again.' );
+				$folder = GoQuote::unquote( Decoded::string( $this->frames()[ $depth ]['path'] ) );
+				$this->warn( 'The listing of a folder in the parent snapshot does not fit into the memory that PHP has left; its files are read again: ' . ( '' === $folder ? '/' : $folder ) );
 			} catch ( FormatException ) {
 				$this->warn( 'The parent snapshot is incomplete; files are read again.' );
 			}

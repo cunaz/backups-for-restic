@@ -7,9 +7,12 @@ use BackupsForRestic\Backend\ObjectType;
 use BackupsForRestic\Crypto\Cipher;
 use BackupsForRestic\Crypto\ScryptParameters;
 use BackupsForRestic\Crypto\SystemRandom;
+use BackupsForRestic\Engine\BlobStore;
 use BackupsForRestic\Engine\Identity;
+use BackupsForRestic\Engine\MemoryBudget;
 use BackupsForRestic\Engine\Repository;
 use BackupsForRestic\Exception\FormatException;
+use BackupsForRestic\Exception\IndexTooLarge;
 use BackupsForRestic\Exception\NotFound;
 use BackupsForRestic\Format\BlobType;
 use BackupsForRestic\Format\Compression;
@@ -17,6 +20,10 @@ use BackupsForRestic\Format\Id;
 use BackupsForRestic\Format\Index\IndexSet;
 use BackupsForRestic\Format\Pack\PackEntry;
 use BackupsForRestic\Format\Pack\PackReader;
+use BackupsForRestic\Format\Tree\Node;
+use BackupsForRestic\Format\Tree\NodeType;
+use BackupsForRestic\Format\Tree\TreeCodec;
+use BackupsForRestic\Tests\Support\GiveBacks;
 use BackupsForRestic\Tests\Support\HookedBackend;
 use BackupsForRestic\Tests\Support\InMemoryBackend;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -38,9 +45,9 @@ final class BlobLimitsTest extends TestCase {
 	private Repository $repository;
 
 	protected function setUp(): void {
-		$this->asked      = new \ArrayObject();
-		$asked            = $this->asked;
-		$backend          = new HookedBackend(
+		$this->asked = new \ArrayObject();
+		$asked       = $this->asked;
+		$backend     = new HookedBackend(
 			new InMemoryBackend(),
 			static function ( string $method, ?ObjectType $type, string $name = '', int $offset = 0, ?int $length = null ) use ( $asked ): void {
 				if ( 'load' === $method && ObjectType::Data === $type ) {
@@ -126,5 +133,88 @@ final class BlobLimitsTest extends TestCase {
 			self::assertSame( 'The object does not exist on the server.', $missing->getMessage() );
 		}
 		self::assertSame( [ [ 0, $length ] ], $this->asked->getArrayCopy() );
+	}
+
+	/**
+	 * A budget that leaves the given room (MemoryBudget::measure()) beside the memory now reserved,
+	 * whose asks to give back are counted.
+	 */
+	private static function budget( GiveBacks $gives, int $room ): MemoryBudget {
+		return $gives->budget( memory_get_usage( true ) + MemoryBudget::MARGIN + $room );
+	}
+
+	/**
+	 * Which blob type refuses with which code, and under which key of the context it names the blob.
+	 *
+	 * @return iterable<string, array{BlobType, string, string}>
+	 */
+	public static function kinds(): iterable {
+		yield 'a tree' => [ BlobType::Tree, 'tree_memory', 'tree' ];
+		yield 'a data blob' => [ BlobType::Data, 'restore_blob_memory', 'blob' ];
+	}
+
+	/**
+	 * A blob whose download and opening do not fit into the room left is refused before it is
+	 * asked for, after PHP gave back what it keeps, once: a tree as a folder listing that does not
+	 * fit, with its ID, a data blob as a restore's data blobs are.
+	 */
+	#[DataProvider( 'kinds' )]
+	public function test_a_blob_that_does_not_fit_into_the_memory_left_is_refused_before_it_is_asked_for( BlobType $type, string $code, string $key ): void {
+		[ $index, $id ] = self::index( $type, 8388608, 0 );
+		$gives          = new GiveBacks();
+		$this->repository->limit_memory( self::budget( $gives, 4194304 ) );
+		try {
+			$this->repository->load_blob( $index, $type, $id );
+			self::fail( 'The blob was read.' );
+		} catch ( IndexTooLarge $refused ) {
+			$context = $refused->context();
+			self::assertSame( $code, $context['code'] ?? null );
+			self::assertSame( $id->hex(), $context[ $key ] ?? null );
+			self::assertSame( 'before_download', $context['moment'] ?? null );
+			self::assertGreaterThanOrEqual( 3 * 8388608, $context['blob_bytes'] ?? 0, 'The download alone holds the bytes three times.' );
+			self::assertLessThan( $context['blob_bytes'] ?? 0, $context['available'] ?? PHP_INT_MAX );
+		}
+		self::assertSame( 1, $gives->asked, 'PHP gave back what it keeps, once, before the refusal.' );
+		self::assertCount( 0, $this->asked, 'Nothing was asked of the server.' );
+	}
+
+	/**
+	 * Three copies of the download need more than opening a blob counts where the stored bytes go
+	 * into blocks of their own; and the plain bound of a blob that plainly fits holds them.
+	 */
+	public function test_the_download_of_a_blob_is_counted_three_times_and_within_the_plain_bound(): void {
+		foreach ( [ 1, 4096, 1048576, 2093000, 2097152, 8388608, PackReader::MAX_BLOB_LENGTH ] as $length ) {
+			$entry = new PackEntry( BlobType::Tree, Id::of( 'a tree' ), 0, $length, 0 );
+			self::assertGreaterThanOrEqual( 3 * $length, MemoryBudget::download( $length ), (string) $length );
+			self::assertSame( max( MemoryBudget::download( $length ), MemoryBudget::blob( $entry ) ), MemoryBudget::loaded_blob( $entry ), (string) $length );
+			$plain = new \ReflectionMethod( MemoryBudget::class, 'plain' );
+			self::assertGreaterThanOrEqual( MemoryBudget::loaded_blob( $entry ), $plain->invoke( null, $entry ), (string) $length );
+		}
+		// Strings that go into blocks take runs of pages there: three of almost a block take three blocks.
+		self::assertSame( 3 * MemoryBudget::BLOCK, MemoryBudget::download( 2093000 ) );
+		self::assertSame( MemoryBudget::BLOCK, MemoryBudget::download( 4096 ) );
+		self::assertSame( 3 * MemoryBudget::own( 8388608 + MemoryBudget::BLOCK_PAGE ), MemoryBudget::download( 8388608 ) );
+	}
+
+	/**
+	 * A tree that fits is read, with the budget asked and nothing given back; one that fits only
+	 * once PHP gave back is read as well.
+	 */
+	public function test_a_tree_that_fits_into_the_memory_left_is_read(): void {
+		$nodes = [];
+		for ( $number = 0; $number < 2000; ++$number ) {
+			$nodes[] = new Node( sprintf( 'image-%06d-1024x768-scaled.jpg', $number ), NodeType::File, 0644, '2026-01-01T00:00:00Z', size: 12, content: [ Id::of( (string) $number ) ] );
+		}
+		$tree  = TreeCodec::encode( $nodes );
+		$store = new BlobStore( $this->repository, new IndexSet() );
+		$id    = $store->save( BlobType::Tree, $tree );
+		$store->flush();
+		$store->write_index();
+		$index = $this->repository->load_index();
+		$gives = new GiveBacks();
+		$this->repository->limit_memory( self::budget( $gives, 64 * 1048576 ) );
+		self::assertSame( $tree, $this->repository->load_blob( $index, BlobType::Tree, $id ) );
+		self::assertSame( 0, $gives->asked );
+		self::assertCount( 2000, $this->repository->load_tree( $index, $id ) );
 	}
 }

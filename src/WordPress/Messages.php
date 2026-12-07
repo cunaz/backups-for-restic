@@ -255,6 +255,10 @@ final class Messages {
 				'message' => __( 'A repository object is too large for PHP to decompress safely.', 'backups-for-restic' ),
 				'hint'    => __( 'For a trusted repository, ask your host to increase the PHP memory limit. You can also use restic on another computer to verify the repository and restore the snapshot.', 'backups-for-restic' ),
 			],
+			'tree_memory'                    => [
+				'message' => __( 'PHP has too little memory left to read the listing of a folder in the snapshot.', 'backups-for-restic' ),
+				'hint'    => __( 'A folder\'s listing is read whole. Its entries take about 1.5 KiB of PHP\'s memory each, and downloading and decrypting the listing takes about three times its size for a moment, so a folder of 50,000 files needs about 80 MiB. WordPress, the other plugins and the repository index share PHP\'s memory limit. The log names the listing by its ID. Raise the memory limit for WordPress (WP_MAX_MEMORY_LIMIT) or ask your host to increase memory_limit, then try again. You can also use restic on another computer.', 'backups-for-restic' ),
+			],
 			'blob_too_large'                 => [
 				'message' => __( 'The repository holds a blob that is larger than the plugin reads.', 'backups-for-restic' ),
 				'hint'    => __( 'The plugin reads blobs of up to 64 MiB as stored and up to 128 MiB decompressed. restic stores the data of files in blobs of at most 8 MiB, so only the listing of a folder with hundreds of thousands of entries comes near these limits, or a damaged repository claims such a size. The log names the blob. Run "restic check" on another computer to find out which it is; restic there also reads such a listing.', 'backups-for-restic' ),

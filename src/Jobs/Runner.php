@@ -260,11 +260,11 @@ final class Runner {
 			} catch ( \Throwable $exception ) {
 				$error = JobError::from_throwable( $exception, $job->type );
 				// The table a database error is about, the folder that a file review could not read,
-				// the moment at which a restore's blob was refused, and the blob that a read refused,
-				// which their messages cannot name.
+				// the moment at which a restore's blob was refused, and the blob or tree that a read
+				// refused, which their messages cannot name.
 				$context = $exception instanceof PluginException ? $exception->context() : [];
 				$named   = [];
-				foreach ( [ 'table', 'folder', 'moment', 'blob' ] as $key ) {
+				foreach ( [ 'table', 'folder', 'moment', 'blob', 'tree' ] as $key ) {
 					if ( is_string( $context[ $key ] ?? null ) ) {
 						$named[ $key ] = $context[ $key ];
 					}

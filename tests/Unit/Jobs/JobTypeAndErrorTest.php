@@ -193,6 +193,7 @@ final class JobTypeAndErrorTest extends TestCase {
 		yield 'a restore before the setup is completed' => [ new InvalidArgument( 'The setup is not completed.', [ 'code' => 'setup_incomplete' ] ), JobType::Restore, 'setup_incomplete', 'configuration' ];
 		yield 'a restore whose snapshot is gone' => [ new RepositoryChanged( 'The selected snapshot no longer exists.', [ 'code' => 'restore_snapshot_missing' ] ), JobType::Restore, 'restore_snapshot_missing', 'repository_changed' ];
 		yield 'a restore whose next blob does not fit the memory left' => [ new IndexTooLarge( 'The next blob of the restore does not fit beside the memory already in use.', [ 'code' => 'restore_blob_memory' ] ), JobType::Restore, 'restore_blob_memory', 'index_too_large' ];
+		yield 'a restore whose folder listing does not fit the memory left' => [ new IndexTooLarge( 'A folder listing of the snapshot does not fit beside the memory already in use.', [ 'code' => 'tree_memory' ] ), JobType::Restore, 'tree_memory', 'index_too_large' ];
 		yield 'a restore whose index names a blob larger than the plugin reads' => [ new FormatException( 'The index names a blob larger than the plugin reads.', [ 'code' => 'blob_too_large' ] ), JobType::Restore, 'blob_too_large', 'repository_damaged' ];
 	}
 
