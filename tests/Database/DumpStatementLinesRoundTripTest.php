@@ -188,7 +188,7 @@ final class DumpStatementLinesRoundTripTest extends TestCase {
 		$manifest = $this->dump( static fn ( ?string $time_zone ): DedicatedConnection => new DedicatedConnection( self::database( $name )->mysqli, $time_zone ) );
 
 		$read = array_column( $manifest['tables'], 'snapshot', 'name' );
-		ksort( $read );
+		ksort( $read, SORT_STRING );
 		self::assertSame( array_fill_keys( $tables, true ), $read );
 	}
 
