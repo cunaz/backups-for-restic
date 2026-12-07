@@ -461,7 +461,9 @@ Every route that asks for the WordPress password asks through one check
   to the verified source and destination. The worker rechecks the reviewed state before
   writing. PHP keeps the real path of every folder that a process resolved for two minutes
   (`realpath_cache_ttl`), in a PHP-FPM worker across requests, and clearing that cache for
-  one path leaves those of its parents. Until 2026-12-02, 23 checks that read or compare
+  one path leaves those of its parents. (PHP keeps no such cache where it starts with
+  `open_basedir` set, as in `php.ini`; an `open_basedir` that is set later, measured with
+  `ini_set()`, leaves the cache on.) Until 2026-12-02, 23 checks that read or compare
   real paths answered from that cache, seven after clearing it for their own path and
   sixteen without clearing it, so that a parent that another process had replaced with a
   link after the worker resolved it still counted as a folder: the markers of an undo window

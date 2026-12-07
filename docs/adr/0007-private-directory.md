@@ -140,4 +140,5 @@ spelling, the directory's place below a web root, the key of a probe's observati
 a backup leaves out (`Files::real_path()`): PHP keeps the real path of every folder that it
 resolved for two minutes, in a PHP-FPM worker across requests, and clearing the cache for
 one path leaves those of its parents, so that a parent that another process replaced with a
-link after this one resolved it went unseen.
+link after this one resolved it went unseen. Only a PHP that starts with `open_basedir` set
+keeps no such cache.

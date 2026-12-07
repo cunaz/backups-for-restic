@@ -241,7 +241,8 @@ final class Files {
 	 * requests, and clearing that cache for one path leaves the real paths of its parents: a
 	 * parent that another process replaced with a link in the meantime would still count as a
 	 * folder. So the whole cache is cleared first, and PHP's status cache with it. A check that
-	 * a path is its own real path, or a comparison of real paths, reads them here.
+	 * a path is its own real path, or a comparison of real paths, reads them here. A PHP that
+	 * starts with open_basedir set keeps no such cache; there only the status cache is cleared.
 	 *
 	 * @param string $path Path.
 	 * @return string|false The real path, or false where realpath() resolves none.
