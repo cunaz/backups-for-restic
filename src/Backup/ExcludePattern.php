@@ -24,7 +24,9 @@ defined( 'ABSPATH' ) || exit;
  * one, "[...]" for one of the characters or ranges such as "a-z" between the brackets, and
  * "[!...]" or "[^...]" for one that is none of them; "\" takes the next character as it is,
  * and a "[" that no "]" closes stands for itself. Names are read as UTF-8, and a byte that is
- * no part of a UTF-8 character counts as one character. The empty pattern matches nothing.
+ * no part of a UTF-8 character counts as one character; a name with "*", "?", "[" or "\"
+ * does not tell it from the code point it is read as (LONE_BYTES). The empty pattern matches
+ * nothing.
  *
  * The comparison is made here and not by fnmatch(), whose answers depend on the C library and
  * on the locale: with C.UTF-8, which PHP sets, one C library reads a byte that is no UTF-8 as
@@ -272,7 +274,8 @@ final readonly class ExcludePattern {
 	/**
 	 * A text as UTF-8 that the u flag of PCRE takes: each byte that is no part of a UTF-8
 	 * character becomes a code point of its own (LONE_BYTES), so that it counts as one
-	 * character and matches no other one.
+	 * character and matches no other byte. A name that holds that code point itself reads the
+	 * same: the u flag leaves no code point free for the bytes.
 	 *
 	 * @param string $text Name of a pattern or of a path.
 	 * @return string Valid UTF-8.

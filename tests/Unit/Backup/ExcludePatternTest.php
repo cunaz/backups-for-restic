@@ -48,6 +48,8 @@ final class ExcludePatternTest extends TestCase {
 		yield 'a byte that is no UTF-8, as itself' => [ "caf\xe9", "/caf\xe9", true ];
 		yield 'a byte that is no UTF-8, not another one' => [ "caf\xe9", "/caf\xe8", false ];
 		yield 'a byte that is no UTF-8, not the character of that code point' => [ "caf\xe9*", "/caf\u{e9}", false ];
+		yield 'a byte that is no UTF-8, not the code point it is read as' => [ "caf\xe9", "/caf\u{10ffe9}", false ];
+		yield 'a byte that is no UTF-8 in a name with a star, also the code point it is read as' => [ "caf\xe9*", "/caf\u{10ffe9}", true ];
 		yield 'range of characters beyond ASCII' => [ "[\u{e0}-\u{ff}]", "/\u{e9}", true ];
 		yield 'range of characters beyond ASCII, not a letter of ASCII' => [ "[\u{e0}-\u{ff}]", '/e', false ];
 		yield 'brackets, a character of two bytes' => [ "[!\u{e9}]", "/\u{e9}", false ];

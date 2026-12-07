@@ -672,7 +672,9 @@ text of the settings page says it in short.
   No character of a name is a `/`, so `*` and `?` never cross one, and a `/` between
   brackets ends the name as anywhere else. A leading dot is a character like any other.
   Names are read as UTF-8, and a byte that is no part of a UTF-8 character counts as one
-  character, so that `*` matches every name. The comparison is the plugin's own and the same
+  character, so that `*` matches every name. Such a byte is read as the code point U+10FF00
+  plus the byte, one of the last 128 of the last private use plane, and a name with `*`, `?`,
+  `[` or `\` does not tell the two apart. The comparison is the plugin's own and the same
   on every server; `fnmatch()`, which compared whole paths before 2026-12-07, answers
   differently with the C library and the locale.
 - The empty pattern matches nothing.
@@ -721,8 +723,8 @@ differences are deliberate:
 - A `[` that no `]` closes and a `\` at the end of a name stand for themselves, and so do a
   `]` right after the opening `[` or `[^` and a `-` first or last between brackets; restic
   refuses such a pattern.
-- A byte that is no part of a UTF-8 character is a character of its own everywhere; restic
-  takes it for the replacement character U+FFFD between brackets.
+- A byte that is no part of a UTF-8 character is one character everywhere; between brackets
+  restic takes it for the replacement character U+FFFD, the plugin for U+10FF00 plus the byte.
 
 ## 7. Database backup and restore format
 
