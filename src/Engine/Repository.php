@@ -473,13 +473,57 @@ final class Repository {
 	}
 
 	/**
-	 * Loads a tree.
+	 * Loads a tree. With a budget, the tree is downloaded and opened only where that fits
+	 * (load_blob()), and each of its nodes is decoded only where what that takes fits beside the
+	 * memory in use (tree_guard()).
 	 *
 	 * @param IndexSet $index Index.
 	 * @param Id       $id    Tree blob ID.
 	 * @return list<Node> Nodes.
+	 * @throws NotFound If the pack that holds the tree does not exist.
+	 * @throws BackendException If the request fails.
+	 * @throws AuthenticationFailed If the tree does not authenticate.
+	 * @throws FormatException If the tree is not indexed, larger than the plugin reads, not what its ID says, or no tree.
+	 * @throws UnsupportedRepository If the tree is compressed and PHP lacks the zstd extension.
+	 * @throws IndexTooLarge With the code tree_memory, if the tree or one of its nodes does not fit into the memory left.
 	 */
 	public function load_tree( IndexSet $index, Id $id ): array {
-		return TreeCodec::decode( $this->load_blob( $index, BlobType::Tree, $id ) );
+		return TreeCodec::decode( $this->load_blob( $index, BlobType::Tree, $id ), $this->tree_guard( $id ) );
+	}
+
+	/**
+	 * What TreeCodec::decode() tells before each node of a tree what decoding that node takes:
+	 * where that is more than the memory left (MemoryBudget::measure()), PHP gives back what it
+	 * keeps, once for the tree, and the tree is refused as a folder listing that does not fit,
+	 * with its ID (MemoryBudget::refuse_tree(), moment parsing), before anything of the node is
+	 * made. The nodes already made go with the refusal. Null without a budget.
+	 *
+	 * @param Id $id Tree blob ID.
+	 * @return (\Closure(int): void)|null The guard.
+	 */
+	public function tree_guard( Id $id ): ?\Closure {
+		$memory = $this->memory;
+		if ( null === $memory ) {
+			return null;
+		}
+		$given = false;
+		return static function ( int $bytes ) use ( $memory, $id, &$given ): void {
+			$room = $memory->measure();
+			if ( $bytes > $room && ! $given ) {
+				$given = true;
+				$room  = $memory->measure( true );
+			}
+			if ( $bytes > $room ) {
+				MemoryBudget::refuse_tree(
+					[
+						'tree'          => $id->hex(),
+						'memory_limit'  => $memory->limit,
+						'available'     => $room,
+						'parsing_bytes' => $bytes,
+						'moment'        => 'parsing',
+					]
+				);
+			}
+		};
 	}
 }
