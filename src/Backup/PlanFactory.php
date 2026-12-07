@@ -89,14 +89,15 @@ final class PlanFactory {
 
 		$roots    = array_merge( [ $this->site->abspath, $this->site->content_dir, $this->site->uploads_dir ], $this->roots );
 		$roots    = array_values( array_filter( $roots, static fn ( string $root ): bool => '' !== $root && is_dir( $root ) ) );
-		$patterns = $this->exclude_patterns();
+		$patterns = array_map( static fn ( string $pattern ): ExcludePattern => new ExcludePattern( $pattern ), $this->exclude_patterns() );
 		$caches   = $this->settings->bool( 'backup.exclude_caches' );
 		$excluded = static function ( string $path, bool $is_dir ) use ( $patterns, $caches ): bool {
 			if ( $is_dir && $caches && self::is_cache( $path ) ) {
 				return true;
 			}
+			$names = explode( '/', substr( $path, 1 ) );
 			foreach ( $patterns as $pattern ) {
-				if ( self::matches( $pattern, $path ) ) {
+				if ( $pattern->matches_names( $names ) ) {
 					return true;
 				}
 			}
@@ -135,7 +136,7 @@ final class PlanFactory {
 			return ( null !== $excluded_parent && str_starts_with( $path, $excluded_parent . '/' ) ) || $excluded( $path, $is_dir );
 		};
 
-		$manifest = $this->manifest( $roots, $patterns );
+		$manifest = $this->manifest( $roots, array_map( static fn ( ExcludePattern $pattern ): string => $pattern->pattern, $patterns ) );
 		$files    = $this->database;
 		$time     = $this->time;
 		$virtual  = static function ( string $directory ) use ( $spool, $database, $manifest, $files, $time ): array {
@@ -164,24 +165,6 @@ final class PlanFactory {
 	private function exclude_patterns(): array {
 		$patterns = array_map( fn ( string $name ): string => rtrim( $this->site->content_dir, '/' ) . '/' . $name, self::DEFAULT_EXCLUDES );
 		return array_values( array_unique( array_merge( $patterns, $this->settings->list( 'backup.excludes' ), $this->excludes ) ) );
-	}
-
-	/**
-	 * Whether a pattern matches a path. Patterns starting with "/" match the whole path,
-	 * patterns without "/" match the last path element, others match the end of the path.
-	 *
-	 * @param string $pattern Glob pattern.
-	 * @param string $path    Absolute path.
-	 * @return bool True if excluded.
-	 */
-	private static function matches( string $pattern, string $path ): bool {
-		if ( str_starts_with( $pattern, '/' ) ) {
-			return fnmatch( rtrim( $pattern, '/' ), $path ) || fnmatch( rtrim( $pattern, '/' ) . '/*', $path );
-		}
-		if ( ! str_contains( $pattern, '/' ) ) {
-			return fnmatch( $pattern, basename( $path ) );
-		}
-		return fnmatch( '*/' . trim( $pattern, '/' ), $path );
 	}
 
 	/**

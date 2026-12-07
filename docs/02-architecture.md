@@ -623,9 +623,9 @@ Steps of a `backup` job (`Jobs\Backup\BackupSteps`):
    exists and so before the lock; a parent that another client removes in between is done
    without. It walks the roots from `Backup\PlanFactory` (distinct, non-nested set of
    `ABSPATH`, `WP_CONTENT_DIR`, the uploads directory and extra roots; excludes from the
-   defaults, the settings and the `backups_for_restic_backup_excludes` filter; `CACHEDIR.TAG`
-   and `.nobackup` markers). A file whose size, mtime, ctime and inode match the parent
-   reuses its blobs; others are chunked, deduplicated, encrypted and packed. Inside the
+   defaults, the settings and the `backups_for_restic_backup_excludes` filter, §6.1;
+   `CACHEDIR.TAG` and `.nobackup` markers). A file whose size, mtime, ctime and inode match the
+   parent reuses its blobs; others are chunked, deduplicated, encrypted and packed. Inside the
    private directory only `spool/` is walked: `spool/manifest.json` and the database files
    of §7 are virtual. A virtual file whose source cannot continue after its cursor, such as
    a table whose definition changed, starts over, and the chunks of its earlier parts are
@@ -643,6 +643,57 @@ job after every successful backup (`retention.run_forget_after_backup`, §8), an
 hears of every finished job (§14).
 Files that cannot be read (permission denied, vanished) are recorded as warnings and the
 snapshot is still written, matching restic's exit code 3 behaviour.
+
+### 6.1 Exclude patterns
+
+A backup leaves out what the patterns of `backup.excludes` and of the filter
+`backups_for_restic_backup_excludes` match; the folders `cache`, `upgrade`,
+`upgrade-temp-backup`, `updraft`, `ai1wm-backups`, `backups-dup-lite` and `backups-dup-pro`
+directly in `WP_CONTENT_DIR`; and, with `backup.exclude_caches`, folders marked as caches.
+`Backup\ExcludePattern` gives a pattern its meaning, which this section describes; the help
+text of the settings page says it in short.
+
+- A pattern is cut into names at `/`. A leading, repeated or trailing `/` adds no name, so
+  `cache/` means `cache`.
+- A pattern that starts with `/` is compared with the first names of a path: it matches the
+  path that it names and everything below it. `/var/www/html/wp-content/uploads/videos`
+  leaves out that folder, and not `videos2`.
+- Any other pattern is compared with the last names of a path. A pattern of one name, such as
+  `cache` or `*.log`, matches a file or folder of that name wherever it lies;
+  `wp-content/cache` matches a folder `cache` directly in a folder `wp-content`.
+- A name `**` stands for any number of names, none included: `uploads/**/tmp` matches
+  `uploads/tmp` and `uploads/2024/05/tmp`.
+- Each other name is compared with one name of the path, character by character: `*` stands
+  for any characters, `?` for one, `[abc]` or `[a-z]` for one of these, and `[!abc]` or
+  `[^abc]` for one that is none of them. `\` takes the next character as it is, so `\*`
+  matches a `*`; a `[` that no `]` closes stands for itself. There are no classes such as
+  `[[:digit:]]`: write `[0-9]`. No character of a name is a `/`, so `*` and `?` never cross
+  one, and a `/` between brackets ends the name as anywhere else. A leading dot is a
+  character like any other. Names are read as UTF-8, and a byte that is no part of a UTF-8
+  character counts as one character, so that `*` matches every name. The comparison is the
+  plugin's own and the same on every server; `fnmatch()`, which compared whole paths before
+  2026-12-07, answers differently with the C library and the locale.
+- The empty pattern matches nothing.
+- The walk compares the patterns with the files and folders that it finds in the roots, never
+  with a root that lies inside no other root, nor with a folder above one: `html` leaves out
+  nothing of the root `/var/www/html`, and neither does `www`. A pattern of several names may
+  still name the folders of a root: `html/index.php` leaves out `/var/www/html/index.php`.
+
+**Compared with restic's `--exclude`.** restic also cuts a pattern into names at `/` and
+compares each name by itself, with Go's `filepath.Match`: `*` and `?` stay within a name, `?`
+stands for one character, `**` for any number of names, none included, a leading `/` anchors a
+pattern and a trailing `/` is ignored. Patterns that use these mean the same here. The
+differences are deliberate:
+
+- restic compares a pattern with each target it is given and with every name of a path, so
+  `--exclude www` with the target `/var/www/html` leaves out everything. The plugin compares
+  patterns only with what it finds in the roots, as above.
+- `[!abc]` is one character that is none of `a`, `b`, `c`, as in shell patterns. restic takes
+  only `[^abc]` so; `[!abc]` is one of `!`, `a`, `b`, `c` there.
+- A `[` that no `]` closes, and a `\` at the end of a name, stand for themselves; restic
+  refuses such a pattern.
+- A byte that is no part of a UTF-8 character is a character of its own everywhere; restic
+  takes it for the replacement character U+FFFD between brackets.
 
 ## 7. Database backup and restore format
 

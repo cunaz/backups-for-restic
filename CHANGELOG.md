@@ -147,6 +147,19 @@ All notable changes are documented here. The format follows
   that keeps the engine core free of WordPress, and CI workflows.
 
 ### Changed
+- Exclude patterns are compared name by name, as restic compares them: each name of a pattern
+  with one name of a path, by the plugin's own comparison, which answers the same on every
+  server, where `fnmatch()` compared the whole path. `*` and `?` no longer reach across a `/`:
+  `wp-content/*.log` leaves out the logs directly in a `wp-content` folder and no longer those
+  of every plugin below it, and `themes/*/cache` the `cache` folder of each theme, not every
+  `cache` folder at any depth below `themes`. `**` stands for any number of folders, none
+  included, so `uploads/**/tmp` now also leaves out `uploads/tmp`. `?` stands for one character,
+  also where it takes more than one byte in UTF-8. Classes such as `[[:digit:]]` are not known
+  (write `[0-9]`), and a `/` between brackets ends a name. Patterns that name files or folders,
+  such as `cache`, `*.log`, `.htaccess`, `wp-content/cache` or a path from `/`, leave out what
+  they left out before. The settings page explains the patterns under the field, and
+  docs/02-architecture.md §6.1 describes them and how they differ from restic's `--exclude`
+  (issue #92).
 - The Restores tab lists the database restores whose private tables are on another database
   server or in another database (`GET /database-changes/foreign`) and offers the review and
   discard of their binding, also from the undo of such a restore, so that a site that moved to
