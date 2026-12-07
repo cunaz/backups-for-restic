@@ -223,6 +223,49 @@ final class PlanFactoryTest extends TestCase {
 	}
 
 	/**
+	 * A root spelled with "//" counts as its clean path, and a root whose name only starts with
+	 * the name of a folder left out by default does not lie in that folder.
+	 */
+	public function test_a_default_exclusion_compares_the_clean_roots_name_by_name(): void {
+		$site = $this->site();
+		mkdir( $site->content_dir . '/cache/keep', 0700, true );
+		mkdir( $site->content_dir . '/upgrade-old', 0700, true );
+		$plan = $this->plan( $site, [], [ $site->content_dir . '//cache/keep', $site->content_dir . '/upgrade-old' ] );
+		self::assertFalse( $plan->excluded( $site->content_dir . '/cache', true ), 'The folder holds an additional root spelled with "//".' );
+		self::assertTrue( $plan->excluded( $site->content_dir . '/upgrade', true ), 'A root whose name starts with the name of the folder.' );
+	}
+
+	/**
+	 * The manifest lists each folder left out by default and then the patterns, each once: a
+	 * pattern that names a folder exactly as the manifest records it is not listed twice.
+	 */
+	public function test_the_manifest_lists_the_default_folders_and_the_patterns_once(): void {
+		$site     = $this->site();
+		$folders  = array_map( static fn ( string $name ): string => ExcludePattern::literal( $site->content_dir . '/' . $name ), PlanFactory::DEFAULT_EXCLUDES );
+		$manifest = $this->manifest( $this->plan( $site, [ 'backup.excludes' => [ $folders[0], '*.log' ] ] ) );
+		self::assertSame( [ ...$folders, '*.log' ], $manifest['excludes'] ?? null );
+	}
+
+	/** Every pattern counts, from the settings and from the filter alike. */
+	public function test_every_pattern_leaves_out_what_it_matches(): void {
+		$site = $this->site();
+		$plan = $this->plan( $site, [ 'backup.excludes' => [ '*.log', '*.tmp' ] ], [], [ '*.bak' ] );
+		foreach ( [ '/debug.log', '/upload.tmp', '/wp-config.bak' ] as $path ) {
+			self::assertTrue( $plan->excluded( $site->abspath . $path, false ), $path );
+		}
+		self::assertFalse( $plan->excluded( $site->abspath . '/index.php', false ) );
+	}
+
+	public function test_the_roots_are_the_configured_directories_that_exist(): void {
+		$site = $this->site();
+		mkdir( $this->root . '/shared', 0700 );
+		self::assertSame(
+			[ $site->abspath, $site->content_dir, $site->uploads_dir, $this->root . '/shared' ],
+			PlanFactory::roots( $site, [ '', $this->root . '/missing', $this->root . '/shared' ] )
+		);
+	}
+
+	/**
 	 * Patterns that would leave out a root of the backup, or everything in one, from the
 	 * settings and from the filter (issue #92). Each fails the plan with a code of its own and
 	 * names the pattern and the folder.
@@ -404,5 +447,19 @@ final class PlanFactoryTest extends TestCase {
 		PlanFactory::check( $settings, [ 'schedule.backup.hour' => 4 ], PlanFactory::roots( $site, [ $this->root . '/shared' ] ) );
 		PlanFactory::check( Settings::from_stored( [ 'backup.excludes' => [ 'cache' ] ] ), [ 'backup.extra_roots' => "/\nrelative" ], [ '/', 'relative', $site->abspath ] );
 		self::assertSame( [ $site->abspath, $site->content_dir, $site->uploads_dir ], $roots, 'Every root that is a directory, as configured.' );
+	}
+
+	/**
+	 * A root that the plan refuses by itself, such as a relative one, leaves the check of the
+	 * roots after it as it is.
+	 */
+	public function test_the_check_covers_the_roots_after_one_that_the_plan_refuses(): void {
+		$site = $this->site();
+		try {
+			PlanFactory::check( Settings::from_stored( [ 'backup.excludes' => [ '/*' ] ] ), [ 'backup.excludes' => '/*' ], [ 'relative', $site->abspath ] );
+			self::fail( 'The pattern was accepted.' );
+		} catch ( ValidationFailed $error ) {
+			self::assertSame( $site->abspath, $error->errors()['backup.excludes']['folder'] ?? null );
+		}
 	}
 }
