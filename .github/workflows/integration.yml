@@ -167,6 +167,10 @@ jobs:
           grep -E 'killed by|exited with [1-9]|--- SIG' .tools/strace.log 2>/dev/null | grep -v 'SIGCHLD' | head -n 50 || true
           # Only operator-facing diagnostics. Undo journals and staged source bytes stay private.
           rsync -r --prune-empty-dirs --include='/*/' --include='/*/job.json' --include='/*/events.log' --exclude='*' .tools/site/wp-content/backups-for-restic/jobs/ logs/jobs/ 2>/dev/null || true
+          # The suite's last class removes the private directory, so the line above finds jobs only
+          # where the suite stopped early. The same two records of the jobs that a failed test
+          # touched, kept as it failed (tests/Support/FailedJobRecords.php).
+          cp -R .tools/failed-jobs logs/ 2>/dev/null || true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:

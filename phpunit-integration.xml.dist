@@ -36,4 +36,8 @@ which PHPUnit does not count there; CI compares the JUnit log with tests/Skips/i
             <file>tests/Integration/UninstallTest.php</file>
         </testsuite>
     </testsuites>
+    <extensions>
+        <!-- The records of the jobs that a failed test touched, for CI's artifact: UninstallTest removes them. -->
+        <bootstrap class="BackupsForRestic\Tests\Support\FailedJobRecords"/>
+    </extensions>
 </phpunit>
