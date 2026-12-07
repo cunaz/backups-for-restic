@@ -38,7 +38,11 @@ Keep this kit away from the website, for example in a password manager.
 For a rest-server with its own certificate authority, the kit also contains the CA
 certificate: save it as `ca.pem` and add `--cacert ca.pem` to every restic command, as the
 kit's recipe does. The kit carries the certificate of the saved server; one that was only
-used for a connection test is not in it until that server is saved.
+used for a connection test is not in it until that server is saved. A site whose stored
+certificate file holds more than certificate blocks, as one uploaded before 2026-12-07 with
+its private key, shows no kit ("The stored CA certificate of the repository server holds
+more than certificates.") until the certificate is uploaded again under
+**Backups → Settings**.
 
 After setup, a shell operator can display another copy with
 `wp backups-for-restic recovery-kit`. Use a private terminal. To export a new file,
@@ -318,7 +322,12 @@ plugin that stops WordPress from starting stops them as well; skip it with
 
    - The CA certificate of a server with its own certificate authority. The plugin keeps it
      in its private directory. Under **Backups → Settings**, upload the PEM certificate from
-     the recovery kit using **Upload certificate**.
+     the recovery kit using **Upload certificate**. The upload takes certificate blocks and
+     nothing else, each from its line `-----BEGIN CERTIFICATE-----` to its line
+     `-----END CERTIFICATE-----`. A kit shown before 2026-12-07 can hold more, such as the
+     server's private key, where the certificate was uploaded together with it: put only the
+     certificate blocks into the file that you upload, and treat a key that a kit showed as
+     known to everyone who saw that kit.
    - The security keys. If jobs fail with "The stored passwords can no longer be decrypted.",
      `wp-config.php` has other keys than before: see Scenario E.
 
