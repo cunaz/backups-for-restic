@@ -18,6 +18,7 @@ use BackupsForRestic\Jobs\Job;
 use BackupsForRestic\Jobs\JobError;
 use BackupsForRestic\Jobs\JobState;
 use BackupsForRestic\Jobs\JobType;
+use BackupsForRestic\Jobs\Maintenance\CheckUnverified;
 use BackupsForRestic\Jobs\Restore\RestoreRequest;
 use BackupsForRestic\Restore\ApplyManifest;
 use BackupsForRestic\Restore\SnapshotBrowser;
@@ -1370,7 +1371,9 @@ final class CliCommand {
 	}
 
 	/**
-	 * Prints the outcome of a check; damage makes the command fail.
+	 * Prints the outcome of a check; damage makes the command fail. What memory kept the check
+	 * from verifying is a warning of its own, with the two ways out (ADR 0022); a check without
+	 * errors then ends with that warning, not with success.
 	 *
 	 * @param array<string, int|string|bool|null> $result Job result.
 	 */
@@ -1378,7 +1381,17 @@ final class CliCommand {
 		$errors   = (int) ( $result['errors'] ?? 0 );
 		$warnings = (int) ( $result['warnings'] ?? 0 );
 		/* translators: 1: packs read, 2: blobs verified, 3: warnings. */
-		$summary = sprintf( __( '%1$d packs read, %2$d blobs verified, %3$d warnings.', 'backups-for-restic' ), (int) ( $result['packs_read'] ?? 0 ), (int) ( $result['blobs_verified'] ?? 0 ), $warnings );
+		$summary    = sprintf( __( '%1$d packs read, %2$d blobs verified, %3$d warnings.', 'backups-for-restic' ), (int) ( $result['packs_read'] ?? 0 ), (int) ( $result['blobs_verified'] ?? 0 ), $warnings );
+		$unverified = CheckUnverified::of( $result );
+		if ( $unverified['packs'] > 0 ) {
+			$text = Messages::check_unverified( $unverified['packs'], $unverified['blobs'] );
+			if ( 0 === $errors ) {
+				/* translators: 1: what the check could not verify and what to do, 2: summary. */
+				\WP_CLI::warning( sprintf( __( 'The check found no errors in the data it could verify. %1$s %2$s', 'backups-for-restic' ), $text, $summary ) );
+				return;
+			}
+			\WP_CLI::warning( $text );
+		}
 		if ( $errors > 0 ) {
 			/* translators: 1: number of errors, 2: summary. */
 			\WP_CLI::error( sprintf( __( 'The check found %1$d errors. %2$s', 'backups-for-restic' ), $errors, $summary ) );

@@ -10,6 +10,7 @@ declare( strict_types=1 );
 namespace BackupsForRestic\WordPress;
 
 use BackupsForRestic\Doctor\Check;
+use BackupsForRestic\Jobs\Maintenance\CheckUnverified;
 use BackupsForRestic\Scheduling\SchedulePolicy;
 use BackupsForRestic\Support\Decoded;
 
@@ -91,7 +92,9 @@ final class SiteHealth {
 	}
 
 	/**
-	 * The result of the last repository check (ADR 0022).
+	 * The result of the last repository check (ADR 0022). A check that found no errors but that
+	 * memory kept from verifying packs it sampled has not shown them sound: it is recommended to
+	 * act on it, until a check verifies all it samples.
 	 *
 	 * @param Container $container Services.
 	 * @return array<string, mixed> Site Health result.
@@ -113,7 +116,18 @@ final class SiteHealth {
 				)
 			);
 		}
-		$finished = Decoded::int( $state->get( 'last_check' )['finished'] ?? null );
+		$last       = $state->get( 'last_check' );
+		$finished   = Decoded::int( $last['finished'] ?? null );
+		$unverified = CheckUnverified::recorded( $last );
+		if ( $unverified['packs'] > 0 ) {
+			return self::result(
+				'backups_for_restic_check',
+				'recommended',
+				__( 'The last backup check could not verify all the data it sampled', 'backups-for-restic' ),
+				/* translators: %s: human-readable time difference such as "5 days". */
+				sprintf( __( 'The last check finished %s ago and found no errors in the data it could verify.', 'backups-for-restic' ), human_time_diff( $finished ) ) . ' ' . Messages::check_unverified( $unverified['packs'], $unverified['blobs'] )
+			);
+		}
 		return self::result(
 			'backups_for_restic_check',
 			'good',

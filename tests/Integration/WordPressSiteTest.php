@@ -338,6 +338,8 @@ final class WordPressSiteTest extends TestCase {
 		self::assertGreaterThan( 0, $dashboard['maintenance']['prune']['finished'] ?? 0, $raw );
 		self::assertIsInt( $dashboard['maintenance']['prune']['reclaimable_bytes'] ?? null, $raw );
 		self::assertSame( 0, $dashboard['maintenance']['check']['errors'] ?? null, $raw );
+		self::assertSame( [ 0, 0 ], [ $dashboard['maintenance']['check']['packs_unverified_memory'] ?? null, $dashboard['maintenance']['check']['blobs_unverified_memory'] ?? null ], 'The check verified all it sampled. ' . $raw );
+		self::assertSame( [ 'good', 'The backup repository passed its last check' ], array_slice( self::check_health(), 0, 2 ) );
 		self::assertNull( $dashboard['check_alert'] ?? null, $raw );
 		// By its ID, not by its place: IDs begin with the second of creation, and two jobs of the
 		// same second sort by their random ends.
@@ -370,6 +372,150 @@ final class WordPressSiteTest extends TestCase {
 		}
 		self::assertSame( 200, $status, $raw );
 		self::assertSame( 0, $cleared['cache_bytes'] ?? null, $raw );
+	}
+
+	/**
+	 * The Site Health test of the last check, as Tools > Site Health runs it.
+	 *
+	 * @return array{string, string, string} Status, label, and the description as text.
+	 */
+	private static function check_health(): array {
+		$output = TestSite::php(
+			'
+			$tests  = apply_filters( "site_status_tests", [ "direct" => [], "async" => [] ] );
+			$result = call_user_func( $tests["direct"]["backups_for_restic_check"]["test"] );
+			echo "\n", wp_json_encode( [ $result["status"], $result["label"], html_entity_decode( wp_strip_all_tags( $result["description"] ), ENT_QUOTES ) ] );
+			'
+		);
+		$result = json_decode( TestSite::last_line( $output ), true );
+		self::assertIsArray( $result, $output );
+		return [ (string) $result[0], (string) $result[1], (string) $result[2] ];
+	}
+
+	/**
+	 * Records a last check as the recording step of a check job does.
+	 *
+	 * @param array<string, mixed>|null $last The record; null removes it.
+	 */
+	private static function record_check( ?array $last ): void {
+		TestSite::php(
+			'
+			$state = get_option( "backups_for_restic_state" );
+			$last  = json_decode( $arguments[0], true );
+			if ( null === $last ) {
+				unset( $state["last_check"] );
+			} else {
+				$state["last_check"] = $last;
+			}
+			update_option( "backups_for_restic_state", $state, false );
+			',
+			[ (string) json_encode( $last ) ]
+		);
+	}
+
+	/**
+	 * A check that memory kept from verifying packs it sampled is not called verified or passed
+	 * anywhere (ADR 0022): the status says how many packs and blobs, Site Health recommends the two
+	 * ways out, and the command line ends with a warning and not with success. A check recorded
+	 * before the counts is read from its findings. A check that verified all it sampled reads as
+	 * before (test_maintenance_jobs_and_the_dashboard).
+	 */
+	#[Depends( 'test_setup_and_backup_through_wp_cron_restore_with_restic' )]
+	public function test_a_check_that_memory_kept_from_verifying_is_told_everywhere_with_the_ways_out(): void {
+		TestSite::idle( 600 );
+		$kept = TestSite::php( 'echo "\n", wp_json_encode( get_option( "backups_for_restic_state" )["last_check"] ?? null );' );
+		$kept = json_decode( TestSite::last_line( $kept ), true );
+		$ways = 'Raise PHP\'s memory limit and check again, or verify the repository with "restic check --read-data" on another computer.';
+		try {
+			self::record_check(
+				[
+					'job'      => '20270115T030000Z-0c0e01',
+					'finished' => time() - 7200,
+					'result'   => [
+						'errors'                  => 0,
+						'warnings'                => 2,
+						'packs_read'              => 10,
+						'bytes_read'              => 20971520,
+						'packs_unverified_memory' => 2,
+						'blobs_unverified_memory' => 3002,
+					],
+					'counts'   => [
+						'warning:pack_memory'        => 1,
+						'warning:pack_header_memory' => 1,
+					],
+					'findings' => [],
+				]
+			);
+			[ $status, $dashboard, $raw ] = TestSite::api( 'GET', '/status' );
+			self::assertSame( 200, $status, $raw );
+			self::assertSame( [ 2, 3002 ], [ $dashboard['maintenance']['check']['packs_unverified_memory'] ?? null, $dashboard['maintenance']['check']['blobs_unverified_memory'] ?? null ], $raw );
+			self::assertSame(
+				[
+					'recommended',
+					'The last backup check could not verify all the data it sampled',
+					'The last check finished 2 hours ago and found no errors in the data it could verify. 2 of the packs that the check downloaded could not be verified in the memory that PHP had left. 3002 blobs were not opened and may still be damaged. ' . $ways,
+				],
+				self::check_health()
+			);
+
+			// Recorded before the counts: the packs are read from the findings, the blobs are not known.
+			self::record_check(
+				[
+					'job'      => '20270115T030000Z-0c0e02',
+					'finished' => time() - 7200,
+					'result'   => [
+						'errors'     => 0,
+						'warnings'   => 3,
+						'packs_read' => 10,
+						'bytes_read' => 20971520,
+					],
+					'counts'   => [
+						'warning:pack_memory'    => 1,
+						'warning:pack_unindexed' => 2,
+					],
+					'findings' => [],
+				]
+			);
+			[ $status, $dashboard, $raw ] = TestSite::api( 'GET', '/status' );
+			self::assertSame( 200, $status, $raw );
+			self::assertSame( 1, $dashboard['maintenance']['check']['packs_unverified_memory'] ?? null, $raw );
+			self::assertArrayHasKey( 'blobs_unverified_memory', $dashboard['maintenance']['check'] ?? [], $raw );
+			self::assertNull( $dashboard['maintenance']['check']['blobs_unverified_memory'], $raw );
+			self::assertStringEndsWith( '1 of the packs that the check downloaded could not be verified in the memory that PHP had left. Its blobs were not opened and may still be damaged. ' . $ways, self::check_health()[2] );
+		} finally {
+			self::record_check( is_array( $kept ) ? $kept : null );
+		}
+		self::assertSame( 'good', self::check_health()[0], 'The check that ran before is back.' );
+
+		// The command line: a check that found no errors ends with the warning, one with damage
+		// warns before its error.
+		$report              = static fn ( array $result ): array => TestSite::wp(
+			[
+				'eval',
+				'$command = ( new ReflectionClass( BackupsForRestic\WordPress\CliCommand::class ) )->newInstanceWithoutConstructor();
+				( new ReflectionMethod( $command, "report_check" ) )->invoke( $command, json_decode( ' . var_export( (string) json_encode( $result ), true ) . ', true ) );',
+			]
+		);
+		$read                = [
+			'warnings'                => 2,
+			'packs_read'              => 10,
+			'blobs_verified'          => 500,
+			'packs_unverified_memory' => 2,
+			'blobs_unverified_memory' => 3002,
+		];
+		[ $status, $output ] = $report( [ 'errors' => 0 ] + $read );
+		self::assertSame( 0, $status, $output );
+		self::assertSame( 'Warning: The check found no errors in the data it could verify. 2 of the packs that the check downloaded could not be verified in the memory that PHP had left. 3002 blobs were not opened and may still be damaged. ' . $ways . ' 10 packs read, 500 blobs verified, 2 warnings.', trim( $output ) );
+		[ $status, $output ] = $report( [ 'errors' => 1 ] + $read );
+		self::assertSame( 1, $status, $output );
+		self::assertSame( [ 'Warning: 2 of the packs that the check downloaded could not be verified in the memory that PHP had left. 3002 blobs were not opened and may still be damaged. ' . $ways, 'Error: The check found 1 errors. 10 packs read, 500 blobs verified, 2 warnings.' ], explode( "\n", trim( $output ) ) );
+		[ $status, $output ] = $report(
+			[
+				'errors'                  => 0,
+				'packs_unverified_memory' => 0,
+			] + $read
+		);
+		self::assertSame( [ 0, 'Success: The check found no errors. 10 packs read, 500 blobs verified, 2 warnings.' ], [ $status, trim( $output ) ] );
 	}
 
 	/**
