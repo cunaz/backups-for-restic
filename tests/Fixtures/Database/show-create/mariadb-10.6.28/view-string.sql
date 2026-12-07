@@ -1,0 +1,1 @@
+CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `v_string` AS select 'lf\n|crlf\r\n|cr\r|tab	|end' AS `s`,'it\'s \\' AS `q`

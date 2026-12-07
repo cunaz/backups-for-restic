@@ -1,0 +1,1 @@
+CREATE ALGORITHM=UNDEFINED DEFINER=`app user`@`local host` SQL SECURITY DEFINER VIEW `v_definer` AS select 1 AS `one`
