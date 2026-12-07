@@ -6334,4 +6334,52 @@ final class DatabaseExchangeTest extends TestCase {
 		$worker->run( $plan, 1, false, self::continuity(), self::no_copies( ... ) );
 		self::assertSame( 'applied', $worker->status( $plan ) );
 	}
+
+	/**
+	 * A change that the site makes to a restored table in place, under its identity, after the
+	 * exchange, and the clause that takes it back: a definition that only the current reading
+	 * sees, and a comment, which the plan's digest leaves out and the import's ledger holds.
+	 *
+	 * @return iterable<string, array{string, string}>
+	 */
+	public static function restored_changes(): iterable {
+		yield 'its CHECKSUM' => [ 'CHECKSUM=1', 'CHECKSUM=0' ];
+		yield 'its comment' => [ "COMMENT='changed on the site'", "COMMENT='posts comment'" ];
+	}
+
+	/**
+	 * The review of an undo and the undo compare each restored table with the plan's digest of
+	 * it, in the reading of the plan's version, and with the comment that the import's ledger
+	 * holds: either change alone keeps the restored generation live, and the same plan undoes
+	 * once the table is as the exchange left it.
+	 */
+	#[DataProvider( 'restored_changes' )]
+	public function test_an_undo_refuses_a_restored_table_whose_definition_or_comment_changed_after_the_exchange( string $changed, string $back ): void {
+		$this->mysql_only();
+		$plan   = $this->prepared();
+		$worker = new TableExchange( $this->direct );
+		$worker->run( $plan, 1, false, self::continuity(), self::no_copies( ... ) );
+		self::assertSame( 'applied', $worker->status( $plan ) );
+		$restored = $this->db->rows( 'SHOW CREATE TABLE wp_posts' )[0]['Create Table'];
+		$this->db->execute( 'ALTER TABLE wp_posts ' . $changed );
+		foreach ( [
+			'review' => static fn ( TableExchange $worker ) => $worker->review_undo( $plan, 1 ),
+			'undo'   => static fn ( TableExchange $worker ) => $worker->run( $plan, 1, true, self::continuity(), self::no_copies( ... ) ),
+		] as $step => $call ) {
+			try {
+				$call( $worker );
+				self::fail( 'The ' . $step . ' took a restored table that changed after the exchange.' );
+			} catch ( DatabaseFailed $refused ) {
+				self::assertSame( 'The imported database generation changed its schema.', $refused->getMessage(), $step );
+			}
+		}
+		self::assertSame( 'applied', $worker->status( $plan ) );
+		self::assertSame( 'snapshot-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
+		$this->db->execute( 'ALTER TABLE wp_posts ' . $back );
+		self::assertSame( $restored, $this->db->rows( 'SHOW CREATE TABLE wp_posts' )[0]['Create Table'] );
+		$worker->review_undo( $plan, 1 );
+		$worker->run( $plan, 1, true, self::continuity(), self::no_copies( ... ) );
+		self::assertSame( 'undone', $worker->status( $plan ) );
+		self::assertSame( 'live-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
+	}
 }

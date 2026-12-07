@@ -1811,7 +1811,9 @@ of the reading"): with a prior table that has `CHECKSUM=1` or `DELAY_KEY_WRITE=1
 applied under a plan of version 1, as the earlier version saved it, is reviewed for its undo and
 undone, and one begun under such a plan goes on, both of which stopped before with "The prior
 database generation changed its schema."; a plan of version 2 refuses a prior table whose
-`CHECKSUM` changed after the review, either way, and applies once it is as reviewed. Unit tests
+`CHECKSUM` changed after the review, either way, and applies once it is as reviewed; and the
+review of an undo and the undo refuse a restored table whose `CHECKSUM` or comment changed after
+the exchange, either change alone, and undo once it is back. Unit tests
 pin the first reading against the digest that the parser gave before the change, for a statement
 with either option, both and neither, and cover the plan's versions through a rewrite.
 
