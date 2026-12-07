@@ -14,6 +14,22 @@ use PHPUnit\Framework\TestCase;
 final class ExcludePatternTest extends TestCase {
 
 	/**
+	 * A warning fails the test: a list read past its end gives null with a warning, and the
+	 * answer can then be right by chance.
+	 */
+	protected function setUp(): void {
+		set_error_handler(
+			static function ( int $level, string $message, string $file, int $line ): never {
+				throw new \ErrorException( $message, 0, $level, $file, $line );
+			}
+		);
+	}
+
+	protected function tearDown(): void {
+		restore_error_handler();
+	}
+
+	/**
 	 * Patterns, paths and whether the pattern matches the path.
 	 *
 	 * @return iterable<string, array{string, string, bool}>
@@ -36,6 +52,8 @@ final class ExcludePatternTest extends TestCase {
 		yield 'stars and parts, out of order' => [ 'a*b*c', '/acb', false ];
 		yield 'stars and parts, the last one at the end' => [ 'a*bc', '/abcbc', true ];
 		yield 'stars and parts, the last one not at the end' => [ 'a*bc', '/abcb', false ];
+		yield 'three stars, each part in order' => [ '*a*b*', '/xaxbx', true ];
+		yield 'three stars, not without a part' => [ '*a*b*', '/xbx', false ];
 		yield 'question mark, one character' => [ 'a?c', '/abc', true ];
 		yield 'question mark, not none' => [ 'a?c', '/ac', false ];
 		yield 'question mark, a character of two bytes' => [ 'caf?.jpg', "/caf\u{e9}.jpg", true ];
@@ -72,6 +90,10 @@ final class ExcludePatternTest extends TestCase {
 		yield 'escaped closing bracket' => [ '[\\]]', '/]', true ];
 		yield 'brackets without end stand for themselves' => [ '[abc', '/[abc', true ];
 		yield 'brackets without end, not one byte' => [ '[abc', '/a', false ];
+		yield 'brackets without end, the bracket last' => [ 'x[', '/x[', true ];
+		yield 'brackets without end, a hyphen last' => [ 'x[a-', '/x[a-', true ];
+		yield 'brackets without end, a backslash last' => [ 'x[a\\', '/x[a\\', true ];
+		yield 'brackets whose closing bracket is escaped stand for themselves' => [ 'x[\\]', '/x[]', true ];
 		yield 'no character classes' => [ '[[:digit:]]', '/1', false ];
 		yield 'escaped star' => [ '\\*', '/*', true ];
 		yield 'escaped star, not another name' => [ '\\*', '/a', false ];
@@ -84,8 +106,15 @@ final class ExcludePatternTest extends TestCase {
 		yield 'double star at the start of a relative pattern' => [ '**/node_modules', '/node_modules', true ];
 		yield 'double star at the end of a pattern from the root' => [ '/srv/**', '/srv/a/b', true ];
 		yield 'double star at the end of a pattern from the root, not elsewhere' => [ '/srv/**', '/var/srv', false ];
+		yield 'double star in a pattern from the root' => [ '/srv/**/tmp', '/srv/a/b/tmp', true ];
+		yield 'double star in a pattern from the root, below the folder' => [ '/srv/**/tmp', '/srv/tmp/a', true ];
+		yield 'double star in a pattern from the root, not without the last name' => [ '/srv/**/tmp', '/srv/a/b', false ];
+		yield 'double star in a pattern from the root, not elsewhere' => [ '/srv/**/tmp', '/var/srv/tmp', false ];
+		yield 'double star first in a pattern from the root' => [ '/**/cache', '/srv/site/cache', true ];
 		yield 'double star at the end of a relative pattern' => [ 'logs/**', '/srv/logs/a', true ];
 		yield 'double star at the end of a relative pattern, the folder itself' => [ 'logs/**', '/srv/logs', true ];
+		yield 'double star at the end of a relative pattern, a path of one name' => [ 'logs/**', '/logs', true ];
+		yield 'double stars apart, the last one at the end' => [ 'logs/**/old/**', '/srv/logs/old/a', true ];
 		yield 'double stars in a row' => [ 'a/**/**/b', '/a/x/b', true ];
 		yield 'double star alone' => [ '**', '/srv', true ];
 		yield 'double star within a name is a star' => [ 'a**b', '/aXYb', true ];
@@ -166,6 +195,9 @@ final class ExcludePatternTest extends TestCase {
 		yield 'everything in a root, as last names' => [ 'site/*', '/srv/site' ];
 		yield 'everything in a root, below any folder' => [ 'site/**', '/srv/site' ];
 		yield 'every character between brackets' => [ "[\u{1}-.0-\u{10ffff}]*", '/srv/site' ];
+		yield 'every character between brackets, one alone first' => [ "[\u{1}\u{2}-.0-\u{10ffff}]*", '/srv/site' ];
+		yield 'every character between brackets, in ranges that overlap' => [ "[\u{1}-.0-\u{100}\u{80}-\u{10ffff}]*", '/srv/site' ];
+		yield 'every character between brackets, in ranges that overlap, out of order' => [ "[\u{1}-.\u{80}-\u{10ffff}0-\u{100}]*", '/srv/site' ];
 		yield 'every character but NUL and slash, in brackets with a caret' => [ "[^\0]*", '/srv/site' ];
 		yield 'a root inside another, by name' => [ 'wp-content', '/srv/site/wp-content' ];
 		yield 'a folder between a root and the one inside it' => [ '/srv/site/wp-content', '/srv/site/wp-content' ];
@@ -180,6 +212,7 @@ final class ExcludePatternTest extends TestCase {
 		yield 'every character between brackets but a control character' => [ "[\u{2}-.0-\u{10ffff}]*", '/srv/site/wp-content' ];
 		yield 'every character between brackets but the last code point' => [ "[\u{1}-.0-\u{10fffe}]*", '/srv/site/wp-content' ];
 		yield 'every character but one beyond ASCII' => [ "[!\u{e9}]*", '/srv/site/wp-content' ];
+		yield 'every character but the first of a span' => [ '[!0]*', '/srv/site/wp-content' ];
 		yield 'names of two characters or more that end with a dot' => [ '?*.', null ];
 		yield 'a file name' => [ '*.php', null ];
 		yield 'a folder deep inside' => [ '/srv/site/wp-content/uploads/cache', null ];
@@ -207,5 +240,15 @@ final class ExcludePatternTest extends TestCase {
 		self::assertNull( ( new ExcludePattern( 'srv' ) )->leaves_out( $roots ) );
 		self::assertNull( ( new ExcludePattern( 'd' ) )->leaves_out( $roots ) );
 		self::assertSame( '/srv/site/a/b/c', ( new ExcludePattern( 'b' ) )->leaves_out( [ '/srv/site/a/b/c', '/srv/site/a', '/srv/site' ] ), 'Whatever the order of the roots.' );
+	}
+
+	/**
+	 * A root that lies inside no other is walked whatever a pattern says of it, also where
+	 * another root lies higher up elsewhere or where its path starts with another root's path.
+	 */
+	public function test_a_root_inside_no_other_is_walked_whatever_a_pattern_says_of_it(): void {
+		self::assertNull( ( new ExcludePattern( 'extra' ) )->leaves_out( [ '/srv/site', '/var/backup/extra' ] ) );
+		self::assertNull( ( new ExcludePattern( 'files' ) )->leaves_out( [ '/srv/site', '/srv/site-old/files' ] ) );
+		self::assertNull( ( new ExcludePattern( 'site-old' ) )->leaves_out( [ '/srv/site', '/srv/site-old/files' ] ) );
 	}
 }
