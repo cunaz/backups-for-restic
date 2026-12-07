@@ -99,6 +99,86 @@ final class ControlBeforeTheAnswerTest extends TestCase {
 	}
 
 	/**
+	 * A credential admits only the job that its own review's confirmation starts, from the browser
+	 * and login session that the review gave it to. The browser presents, with the confirmation of
+	 * its review, the credential of a review of another restore, of a review in another login
+	 * session of the same user, and of a review by another administrator: each time the job gets a
+	 * token of its own, which only the lost answer carried, and the presented credential lets
+	 * nothing through its maintenance.
+	 */
+	#[DependsExternal( WordPressSiteTest::class, self::SETUP )]
+	public function test_a_credential_of_another_review_another_session_or_another_user_admits_nothing(): void {
+		$restore   = '20261207T230200Z-0a9302';
+		$other     = '20261207T230300Z-0a9303';
+		$live      = TestSite::root() . '/bfr-control-of-another.txt';
+		$elsewhere = TestSite::root() . '/bfr-control-of-another-restore.txt';
+		$password  = 'second-admin-password-test-only';
+		TestSite::staged_file( $restore, $live, "Staged for confirmations with a credential of another.\n" );
+		TestSite::staged_file( $other, $elsewhere, "Staged for a review of another restore.\n" );
+		TestSite::php( 'require_once ABSPATH . "wp-admin/includes/user.php"; $user = get_user_by( "login", "bfr-second-admin" ); if ( $user ) { wp_delete_user( $user->ID ); } wp_insert_user( [ "user_login" => "bfr-second-admin", "user_pass" => $arguments[0], "user_email" => "bfr-second-admin@example.com", "role" => "administrator" ] );', [ $password ] );
+		$jobs = [];
+		self::quiet();
+		try {
+			$browser     = BrowserSession::login();
+			$review      = static fn ( BrowserSession $from, string $id ): array => $from->api(
+				'POST',
+				'/restores/' . $id . '/apply-plan',
+				[
+					'plan_job' => null,
+					'offset'   => 0,
+				]
+			);
+			$credentials = [
+				'a review of another restore'       => static function () use ( $browser, $review, $other ): ?string {
+					$review( $browser, $other );
+					return $browser->cookie( 'bfr_file_control' );
+				},
+				'a review in another login session of the user' => static function () use ( $review, $restore ): ?string {
+					$second = BrowserSession::login();
+					$review( $second, $restore );
+					return $second->cookie( 'bfr_file_control' );
+				},
+				'a review by another administrator' => static function () use ( $review, $restore, $password ): ?string {
+					$another = BrowserSession::login( 'bfr-second-admin', $password );
+					$review( $another, $restore );
+					return $another->cookie( 'bfr_file_control' );
+				},
+			];
+			foreach ( $credentials as $case => $credential_of ) {
+				[ $status, $plan, $raw ] = $review( $browser, $restore );
+				self::assertSame( 200, $status, $case . ': ' . $raw );
+				$foreign = $credential_of();
+				self::assertMatchesRegularExpression( '/\A[0-9a-f]{64}\z/', (string) $foreign, $case . ': the review gave a credential.' );
+				$browser->set_cookie( 'bfr_file_control', $foreign );
+				$browser->api_losing_the_answer( 'POST', '/restores/' . $restore . '/apply', self::confirmation( $plan ) );
+				$job = null;
+				self::in_maintenance( $job );
+				$jobs[] = $job;
+				self::assertNotSame( hash( 'sha256', (string) $foreign ), TestSite::job_document( (string) $job )['data']['maintenance_grant'] ?? null, $case );
+				[ $status, , $raw ] = $browser->api( 'GET', '/status' );
+				self::assertSame( 503, $status, $case . ': its credential admits nothing: ' . substr( $raw, 0, 200 ) );
+				self::end( $job );
+				self::assertFileDoesNotExist( TestSite::root() . '/.maintenance', $case );
+			}
+		} finally {
+			foreach ( $jobs as $job ) {
+				self::end( $job );
+			}
+			self::loud();
+			TestSite::php( 'require_once ABSPATH . "wp-admin/includes/user.php"; $user = get_user_by( "login", "bfr-second-admin" ); if ( $user ) { wp_delete_user( $user->ID ); }' );
+			foreach ( [ $live, $elsewhere ] as $file ) {
+				@unlink( $file ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Absent where no apply created it.
+			}
+			foreach ( [ $restore, $other, ...$jobs ] as $id ) {
+				TempDir::remove( TestSite::private_dir() . '/jobs/' . $id );
+			}
+			foreach ( [ $restore, $other ] as $id ) {
+				TempDir::remove( TestSite::private_dir() . '/restores/' . $id );
+			}
+		}
+	}
+
+	/**
 	 * The confirmation of a review as the page sends it.
 	 *
 	 * @param array<mixed> $plan The review's answer.
