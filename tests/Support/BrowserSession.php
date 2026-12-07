@@ -22,6 +22,14 @@ final class BrowserSession {
 
 	private string $nonce = '';
 
+	/**
+	 * What authenticates the REST requests in place of the login session's nonce: an application
+	 * password as "user:password", headers, or both; null while the nonce does.
+	 *
+	 * @var array{string|null, list<string>}|null
+	 */
+	private ?array $otherwise = null;
+
 	private function __construct() {}
 
 	/**
@@ -65,9 +73,30 @@ final class BrowserSession {
 	 * @return array{int, array<mixed>, string} Status, decoded body, raw body.
 	 */
 	public function api( string $method, string $route, ?array $data = null ): array {
-		[ $status, $body ] = $this->send( $method, self::route( $route ), null === $data ? null : (string) json_encode( $data ), [ 'Content-Type: application/json', 'X-WP-Nonce: ' . $this->nonce ] );
+		[ $status, $body ] = $this->send( $method, self::route( $route ), null === $data ? null : (string) json_encode( $data ), [ 'Content-Type: application/json', ...( null === $this->otherwise ? [ 'X-WP-Nonce: ' . $this->nonce ] : $this->otherwise[1] ) ], $this->otherwise[0] ?? null );
 		$decoded           = json_decode( $body, true );
 		return [ $status, is_array( $decoded ) ? $decoded : [], $body ];
+	}
+
+	/**
+	 * Authenticates the REST requests from now on otherwise than with the login session's nonce,
+	 * as a client that keeps the cookies of a login from before in its jar: with an application
+	 * password, or with headers that a plugin of the site takes.
+	 *
+	 * @param string|null  $application_password "user:password", or null for none.
+	 * @param list<string> $headers              Header lines.
+	 */
+	public function authenticate_otherwise( ?string $application_password, array $headers = [] ): void {
+		$this->otherwise = [ $application_password, $headers ];
+	}
+
+	/**
+	 * The cookies that the browser holds, by name, as the site set them.
+	 *
+	 * @return array<string, string> Values by name.
+	 */
+	public function cookies(): array {
+		return $this->cookies;
 	}
 
 	/**
@@ -134,10 +163,11 @@ final class BrowserSession {
 	 * Sends a request with the browser's cookies and keeps the cookies that its answer sets: a
 	 * cookie set to expire, as at a logout, is dropped.
 	 *
-	 * @param list<string> $headers Further request headers.
+	 * @param list<string> $headers  Further request headers.
+	 * @param string|null  $password "user:password" of an application password, or null for none.
 	 * @return array{int, string} Status and body.
 	 */
-	private function send( string $method, string $path, ?string $body = null, array $headers = [] ): array {
+	private function send( string $method, string $path, ?string $body = null, array $headers = [], ?string $password = null ): array {
 		$handle  = curl_init( TestSite::url() . $path );
 		$options = [
 			CURLOPT_RETURNTRANSFER => true,
@@ -157,6 +187,9 @@ final class BrowserSession {
 		];
 		if ( null !== $body ) {
 			$options[ CURLOPT_POSTFIELDS ] = $body;
+		}
+		if ( null !== $password ) {
+			$options[ CURLOPT_USERPWD ] = $password;
 		}
 		curl_setopt_array( $handle, $options );
 		$answer = curl_exec( $handle );

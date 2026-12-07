@@ -1291,15 +1291,22 @@ final class RestRoutes {
 
 	/**
 	 * Who holds a control credential: the current user, in the login session of the browser whose
-	 * cookies authenticated this request. Null for a request without such a session, as with an
-	 * application password: that client gets its job's token in the answer to its confirmation.
+	 * cookies authenticated this request. Null for a request without such a session: one that an
+	 * application password authenticated, whatever cookies its client keeps from a login before,
+	 * and one whose logged-in cookie names no live session of the user, as where something other
+	 * than that cookie authenticated it. Such a client gets its job's token in the answer to its
+	 * confirmation. Until 2026-12-07 any session token that the logged-in cookie named counted,
+	 * also next to an application password.
 	 *
 	 * @return string|null The holder, or null.
 	 */
 	private static function control_holder(): ?string {
-		$user    = get_current_user_id();
+		$user = get_current_user_id();
+		if ( $user < 1 || null !== rest_get_authenticated_app_password() ) {
+			return null;
+		}
 		$session = wp_get_session_token();
-		return $user < 1 || '' === $session ? null : $user . '|' . $session;
+		return '' !== $session && \WP_Session_Tokens::get_instance( $user )->verify( $session ) ? $user . '|' . $session : null;
 	}
 
 	/**

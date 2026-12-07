@@ -292,6 +292,75 @@ final class ControlBeforeTheAnswerTest extends TestCase {
 	}
 
 	/**
+	 * Only a login session whose cookies authenticated a request holds a credential (the review of
+	 * #117). A client that something else authenticates gets none from its review, whatever cookies
+	 * it keeps from a login before, and the answer to its confirmation carries the token of its
+	 * job: a client with an application password next to the cookies of a login whose session has
+	 * ended, one with an application password next to a logged-in cookie that WordPress refuses
+	 * although its session is live, and one that a plugin of the site authenticates by a header of
+	 * its own next to the cookies of a login whose session has ended.
+	 */
+	#[DependsExternal( WordPressSiteTest::class, self::SETUP )]
+	public function test_a_client_that_no_login_session_authenticated_gets_the_token_of_its_job_in_the_answer(): void {
+		$restore = '20261207T230800Z-0a9308';
+		$live    = TestSite::root() . '/bfr-control-without-session.txt';
+		$plugin  = TestSite::root() . '/wp-content/mu-plugins/bfr-header-authentication.php';
+		TestSite::staged_file( $restore, $live, "Staged for clients without a login session.\n" );
+		$ended   = static function ( BrowserSession $client ): void {
+			// As after a logout in another browser, or the session's expiry: the client keeps its cookies.
+			TestSite::php( 'WP_Session_Tokens::get_instance( 1 )->destroy_all();' );
+		};
+		$refused = static function ( BrowserSession $client ): void {
+			// The signature of each authentication cookie breaks, as WordPress's own check sees it: the
+			// session that the cookies name stays live.
+			foreach ( $client->cookies() as $name => $value ) {
+				if ( str_starts_with( $name, 'wordpress_' ) && 'wordpress_test_cookie' !== $name ) {
+					$client->set_cookie( $name, (string) preg_replace( '/[0-9a-f]{64}\z/', str_repeat( '0', 64 ), $value ) );
+				}
+			}
+		};
+		$cases   = [
+			'an application password next to the cookies of an ended session' => [ $ended, TestSite::administrator(), [] ],
+			'an application password next to a refused cookie of a live session' => [ $refused, TestSite::administrator(), [] ],
+			'a header that a plugin takes next to the cookies of an ended session' => [ $ended, null, [ 'X-BFR-Test-User: admin' ] ],
+		];
+		$jobs    = [];
+		self::quiet();
+		try {
+			// A plugin that authenticates a request by a header of its own, after the cookies and the
+			// application passwords of WordPress.
+			file_put_contents( $plugin, '<?php add_filter( "determine_current_user", static fn ( $user ) => empty( $user ) && "admin" === ( $_SERVER["HTTP_X_BFR_TEST_USER"] ?? "" ) ? 1 : $user, 30 );' );
+			foreach ( $cases as $case => [ $prepare, $application_password, $headers ] ) {
+				$client = BrowserSession::login();
+				$prepare( $client );
+				$client->authenticate_otherwise( $application_password, $headers );
+				[ $status, $plan, $raw ] = self::review( $client, $restore );
+				self::assertSame( 200, $status, $case . ': ' . $raw );
+				self::assertNull( $client->cookie( 'bfr_file_control' ), $case . ': the review gives no credential.' );
+				[ $status, $started, $raw ] = $client->api( 'POST', '/restores/' . $restore . '/apply', self::confirmation( $plan ) );
+				self::assertSame( 201, $status, $case . ': ' . $raw );
+				$jobs[ $case ] = $started['job']['id'] ?? null;
+				$token         = $started['control_token'] ?? null;
+				self::assertIsString( $token, $case . ': the answer carries the token of the job: ' . $raw );
+				self::assertSame( hash( 'sha256', $token ), TestSite::job_document( (string) $jobs[ $case ] )['data']['maintenance_grant'] ?? null, $case );
+				self::assertSame( $token, $client->cookie( 'bfr_file_control' ), $case . ': and the cookie, as before.' );
+				self::end( $jobs[ $case ] );
+			}
+		} finally {
+			foreach ( $jobs as $job ) {
+				self::end( $job );
+			}
+			self::loud();
+			@unlink( $plugin ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Absent where the test failed before it wrote it.
+			@unlink( $live ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Absent where the test passed.
+			foreach ( array_filter( [ $restore, ...array_values( $jobs ) ] ) as $id ) {
+				TempDir::remove( TestSite::private_dir() . '/jobs/' . $id );
+			}
+			TempDir::remove( TestSite::private_dir() . '/restores/' . $restore );
+		}
+	}
+
+	/**
 	 * The review of an apply of a restore's files, as the page asks for it.
 	 *
 	 * @return array{int, array<mixed>, string} Status, decoded body, raw body.
