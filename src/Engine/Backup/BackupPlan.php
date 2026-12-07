@@ -72,7 +72,8 @@ final class BackupPlan {
 	}
 
 	/**
-	 * Normalizes paths: absolute, without "." and "..", deduplicated, nested paths removed, sorted.
+	 * Normalizes paths: absolute, without "." and "..", deduplicated, nested paths removed, sorted
+	 * in byte order, as restic sorts the paths of a snapshot.
 	 *
 	 * @param list<string> $paths Paths.
 	 * @return list<string> Normalized paths.
@@ -101,14 +102,19 @@ final class BackupPlan {
 			$clean[] = '/' . implode( '/', $parts );
 		}
 
-		sort( $clean, SORT_STRING );
+		// Compared with a slash after each, a path sorts right before everything below it, and
+		// nothing else comes between them: "/a/" < "/a/b/". In plain byte order a sibling whose
+		// name goes on with a byte below "/", such as "/a-b" or "/a.b", sorts between "/a" and
+		// "/a/b", and the nested path was kept because it was compared with that sibling only.
+		usort( $clean, static fn ( string $a, string $b ): int => strcmp( $a . '/', $b . '/' ) );
 		$result = [];
-		foreach ( array_unique( $clean ) as $path ) {
+		foreach ( $clean as $path ) {
 			$last = end( $result );
 			if ( false === $last || ! str_starts_with( $path . '/', $last . '/' ) ) {
 				$result[] = $path;
 			}
 		}
+		sort( $result, SORT_STRING );
 		return $result;
 	}
 }
