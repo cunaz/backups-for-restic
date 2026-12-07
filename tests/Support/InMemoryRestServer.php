@@ -10,7 +10,7 @@ use BackupsForRestic\Exception\StorageFailed;
 /**
  * A rest-server in memory, for code that reaches its repository through RestBackend: one
  * repository per URL path, with the answers of rest-server's API (v2 listings, 403 for an
- * upload that exists, 404 for what is missing).
+ * upload that exists, 404 for what is missing, 206 with Content-Range for a range).
  *
  * Two hooks stand in for failures. `$before` sees a request first and may answer in the
  * server's place or throw; `$after` sees it once the server has acted and may replace the
@@ -103,8 +103,16 @@ final class InMemoryRestServer implements HttpClient {
 			return new HttpResponse( 200, [ 'content-length' => (string) strlen( $stored ) ], '' );
 		}
 		if ( 1 === preg_match( '/\Abytes=(\d+)-(\d*)\z/', $headers['Range'] ?? '', $range ) ) {
-			$stored = '' === $range[2] ? substr( $stored, (int) $range[1] ) : substr( $stored, (int) $range[1], (int) $range[2] - (int) $range[1] + 1 );
-			return new HttpResponse( 206, [], $stored );
+			// As Go's http.ServeContent, which rest-server answers with: a range that starts at or
+			// after the end is not satisfiable (of an empty object, the whole is sent), one that
+			// goes past it is cut there, and the part is named in Content-Range.
+			$size  = strlen( $stored );
+			$first = (int) $range[1];
+			if ( $first >= $size ) {
+				return 0 === $size ? new HttpResponse( 200, [], '' ) : new HttpResponse( 416, [ 'content-range' => 'bytes */' . $size ], '' );
+			}
+			$last = '' === $range[2] ? $size - 1 : min( (int) $range[2], $size - 1 );
+			return new HttpResponse( 206, [ 'content-range' => 'bytes ' . $first . '-' . $last . '/' . $size ], substr( $stored, $first, $last - $first + 1 ) );
 		}
 		return new HttpResponse( 200, [], $stored );
 	}

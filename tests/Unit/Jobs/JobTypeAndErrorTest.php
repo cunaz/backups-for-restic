@@ -208,6 +208,19 @@ final class JobTypeAndErrorTest extends TestCase {
 		self::assertFalse( $classified->retryable );
 	}
 
+	/**
+	 * An answer to a range that does not show that it holds the range is a fault of the
+	 * transport (#95): reported with a code of its own and tried again as a network error is,
+	 * which its class was reported as before.
+	 */
+	public function test_an_unverified_range_is_tried_again_as_the_transport_is(): void {
+		$classified = JobError::from_throwable( new BackendException( 'The server answered a range with the whole object.', [ 'code' => 'range_unverified' ] ), JobType::Restore );
+		$plain      = JobError::from_throwable( new BackendException( 'The same failure.' ), JobType::Restore );
+		self::assertSame( [ 'range_unverified', 'repository_unreachable' ], [ $classified->code, $plain->code ] );
+		self::assertTrue( $classified->retryable );
+		self::assertSame( $plain->retryable, $classified->retryable );
+	}
+
 	public function test_sessions_that_outlast_maintenance_are_retried_but_a_hidden_session_list_is_not(): void {
 		$sessions = JobError::from_throwable( new DatabaseFailed( 'open', [ 'code' => 'database_exchange_sessions' ] ) );
 		self::assertSame( 'database_exchange_sessions', $sessions->code );

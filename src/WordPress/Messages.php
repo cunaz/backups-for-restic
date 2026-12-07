@@ -279,6 +279,10 @@ final class Messages {
 				'message' => __( 'The repository server could not be reached.', 'backups-for-restic' ),
 				'hint'    => __( 'The job has stopped and does not try again by itself. Check the URL and whether your host allows outgoing HTTPS connections to the server and its port, then start the job again.', 'backups-for-restic' ),
 			],
+			'range_unverified'               => [
+				'message' => __( 'The repository server did not show that it sent the part of a file that was asked for.', 'backups-for-restic' ),
+				'hint'    => __( 'The job has stopped and does not try again by itself. The plugin reads the files of the repository in parts. The server answered such a request with the whole file, or with a part that it did not name in a Content-Range header, as HTTP requires; the log names the answer. rest-server and rclone serve restic answer as required, a proxy or a web server in front of the repository may not. Let the proxy pass range requests and their answers through unchanged, or connect to the repository server directly, then start the job again.', 'backups-for-restic' ),
+			],
 			'secrets_undecryptable'          => [
 				'message' => __( 'The stored passwords can no longer be decrypted.', 'backups-for-restic' ),
 				'hint'    => __( 'The security keys in wp-config.php probably changed. Enter the passwords again.', 'backups-for-restic' ),
@@ -724,8 +728,9 @@ final class Messages {
 	/**
 	 * Message and hint for a code of a request: of a read of snapshots (Restore\SnapshotBrowser),
 	 * and of every other REST answer that has no text of its own. A locked or unreachable
-	 * repository says what to do about the request, which nothing tries again; every other
-	 * code is a job error.
+	 * repository, and a server whose answer to a range did not show that it holds the range,
+	 * say what to do about the request, which nothing tries again; every other code is a job
+	 * error.
 	 *
 	 * @param string $code Error code.
 	 * @return array{message: string, hint: string} Texts.
@@ -760,6 +765,10 @@ final class Messages {
 			'repository_unreachable'  => [
 				'message' => __( 'The repository server could not be reached.', 'backups-for-restic' ),
 				'hint'    => __( 'Check the URL and whether your host allows outgoing HTTPS connections to the server and its port, then try again.', 'backups-for-restic' ),
+			],
+			'range_unverified'        => [
+				'message' => __( 'The repository server did not show that it sent the part of a file that was asked for.', 'backups-for-restic' ),
+				'hint'    => __( 'The plugin reads the files of the repository in parts. The server answered such a request with the whole file, or with a part that it did not name in a Content-Range header, as HTTP requires. rest-server and rclone serve restic answer as required, a proxy or a web server in front of the repository may not. Let the proxy pass range requests and their answers through unchanged, or connect to the repository server directly, then try again.', 'backups-for-restic' ),
 			],
 			default                   => self::job_error( $code ),
 		};
