@@ -777,6 +777,31 @@
 	}
 
 	/**
+	 * What the last check downloaded, what memory kept it from verifying, and the two ways out
+	 * (ADR 0022), in the sentences that Site Health, the command line and the e-mail use too.
+	 *
+	 * @param {Object} check The last check: packs_read, bytes_read, packs_unverified_memory, and blobs_unverified_memory where known.
+	 * @return {string} Sentences.
+	 */
+	function checkUnverified( check ) {
+		const packs = check.packs_unverified_memory;
+		const blobs = check.blobs_unverified_memory;
+		let opened = _n( 'Its blobs were not opened and may still be damaged.', 'Their blobs were not opened and may still be damaged.', packs, 'backups-for-restic' );
+		if ( 'number' === typeof blobs ) {
+			/* translators: %d: number of blobs. */
+			opened = sprintf( _n( '%d blob was not opened and may still be damaged.', '%d blobs were not opened and may still be damaged.', blobs, 'backups-for-restic' ), blobs );
+		}
+		return [
+			/* translators: 1: number of packs, 2: amount of data such as 15 MB. */
+			sprintf( _n( '%1$d pack with %2$s was downloaded.', '%1$d packs with %2$s were downloaded.', check.packs_read, 'backups-for-restic' ), check.packs_read, formatBytes( check.bytes_read ) ),
+			/* translators: %d: number of packs. */
+			sprintf( _n( '%d of the packs that the check downloaded could not be verified in the memory that PHP had left.', '%d of the packs that the check downloaded could not be verified in the memory that PHP had left.', packs, 'backups-for-restic' ), packs ),
+			opened,
+			__( 'Raise PHP\'s memory limit and check again, or verify the repository with "restic check --read-data" on another computer.', 'backups-for-restic' ),
+		].join( ' ' );
+	}
+
+	/**
 	 * The three maintenance cards: old snapshots, unused data, repository check.
 	 *
 	 * @param {Object}                                       status Dashboard data.
@@ -829,9 +854,17 @@
 		}
 
 		let checkLast = __( 'Not checked yet.', 'backups-for-restic' );
+		// What memory kept the last check from verifying is said apart from its other warnings,
+		// and those packs are not called verified (ADR 0022).
+		const unverified = check.packs_unverified_memory > 0;
+		/* translators: 1: number of packs, 2: amount of data such as 15 MB. */
+		const checkRead = unverified ? '' : sprintf( __( '%1$d packs with %2$s were downloaded and verified.', 'backups-for-restic' ), check.packs_read, formatBytes( check.bytes_read ) );
 		if ( check.finished && check.errors > 0 ) {
 			/* translators: 1: number of errors, 2: date and time. */
 			checkLast = sprintf( _n( 'Last check on %2$s: %1$d error.', 'Last check on %2$s: %1$d errors.', check.errors, 'backups-for-restic' ), check.errors, formatTime( check.finished ) );
+		} else if ( check.finished && unverified ) {
+			/* translators: %s: date and time. */
+			checkLast = sprintf( __( 'Last check on %s: no errors, but it could not verify all the data it sampled.', 'backups-for-restic' ), formatTime( check.finished ) );
 		} else if ( check.finished ) {
 			/* translators: %s: date and time. */
 			checkLast = sprintf( __( 'Last check on %s: no errors.', 'backups-for-restic' ), formatTime( check.finished ) );
@@ -864,10 +897,7 @@
 				] ),
 				description( checkLast ),
 				check.finished && 'number' === typeof check.packs_read
-					? description(
-						/* translators: 1: number of packs, 2: amount of data such as 15 MB. */
-						sprintf( __( '%1$d packs with %2$s were downloaded and verified.', 'backups-for-restic' ), check.packs_read, formatBytes( check.bytes_read ) ),
-					)
+					? description( unverified ? checkUnverified( check ) : checkRead )
 					: null,
 				action( 'check', __( 'Check now', 'backups-for-restic' ) ),
 			] ),
