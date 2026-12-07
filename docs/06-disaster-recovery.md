@@ -109,10 +109,13 @@ The site records each delivery. Store the file with the other offline recovery m
    escaped, so that `stra\u00dfe.jpg` and `strasse.jpg` differ on screen. Nothing changes:
    rename or remove the live entry if the snapshot's spelling is the one to keep, or
    download the snapshot's file instead, and open a new preview. Two new entries that differ
-   only in such a way are refused, each naming the other ("Another new path of this restore
-   differs only in a way that some file systems ignore"), on any file system, since no folder
-   can be asked about a name before the first is created. Restore one of them in a restore of
-   its own, apply it, and then the other: its preview asks the file system about the first.
+   only in such a way are refused ("Another new path of this restore differs only in a way
+   that some file systems ignore"), on any file system, since no folder can be asked about a
+   name before the first is created: a preview refuses both, each naming the other, and a
+   background preview the later of the two, naming the earlier, which it lists as **Create
+   file** or **Create directory**. Neither preview can be applied. Restore one of them in a
+   restore of its own, apply it, and then the other: its preview asks the file system about
+   the first.
    Without the intl extension this also refuses two new names that differ only in letters
    outside ASCII, such as `Müller.pdf` and `Möller.pdf`.
 5. The **Restores** tab lists available undo jobs and their expiry times. Choose
