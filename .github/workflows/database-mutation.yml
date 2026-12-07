@@ -50,8 +50,9 @@ jobs:
     # (5,052 mutants). Since the database exchange runs in a request of its own (5,395 mutants,
     # and tests that take longer) it takes about 4 h 10 min, and on a slow runner it took
     # 4 h 56 min on 2026-12-02: that job ended one minute before the limit of 300 minutes that
-    # stood here. GitHub ends a job after 360 minutes; the ten minutes between are left to the
-    # steps that report.
+    # stood here. GitHub ends a job after 360 minutes, and a job that reaches its own limit is
+    # cancelled, so the gate's step has a limit of its own below this one (see there): the steps
+    # after it then still print the summary and upload the logs.
     timeout-minutes: 350
     # One server per Infection thread, so that no mutant process meets what another one does on
     # its server (docs/04 §5.6, tests/Support/DatabaseServers.php). Each is the image of the
@@ -145,7 +146,11 @@ jobs:
       # the first and has its Performance Schema on; after it, that none restarted and that each
       # Performance Schema could instrument every thread (bin/check-database-servers.php). If
       # not, tests failed or skipped whatever the mutation, and the scores cannot be trusted.
+      # The step's limit, not the job's, ends a gate that takes too long: the step fails, and the
+      # steps below run. The steps before this one take about three minutes, the ones after it
+      # less than one, so 340 minutes here stay within the job's 350.
       - run: composer mutation:database -- --no-progress
+        timeout-minutes: 340
       - name: Require a measured mutation score
         if: always()
         run: |

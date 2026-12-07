@@ -968,8 +968,10 @@ wait: on a runner with three threads on one server it took 1 h 51 min to 2 h 25 
 on three servers took 4 h 14 min. In CI it runs four threads on four servers: 2 h 13 min on
 2026-12-02 with 5,052 mutants, and since the database exchange runs in a request of its own
 (5,395 mutants, and tests that take longer) about 4 h 10 min, 4 h 56 min on a slow runner. The
-job's limit is 350 minutes, as GitHub ends a job after 360; a run that ends at the limit has
-measured nothing and is run again. It runs in
+gate's step has a limit of 340 minutes and the job one of 350, as GitHub ends a job after 360:
+the step's limit fails the step and lets the steps after it print the summary and upload the
+logs, where the job's limit would cancel them with it. A run that ends at a limit has measured
+nothing and is run again. It runs in
 `database-mutation.yml` on every push to `main`, on pull requests that change `src/`, `tests/`
 or a file the job reads (its configuration, `phpunit.xml.dist`, the scripts it runs, Composer's
 files and the workflow; the same test checks that list), and on request. It is not a required
