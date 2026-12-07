@@ -891,9 +891,9 @@ leaves connections out of `performance_schema.processlist` while `Threads_connec
 them, and the exchange's session check (`SwapCatalog::complete()`) then fails whatever the
 mutation. Both counters start at zero with the server, so the check asks the gate's own servers,
 and `FLUSH STATUS` would reset them; no test runs it. Each failed check fails the gate. In CI,
-`database-mutation.yml` starts four services of the MySQL image of the database job in `ci.yml`,
-by digest, each with its data on tmpfs, and `DatabaseServersTest` checks that the services and
-the list agree.
+`database-mutation.yml` starts four services of the MySQL image of the database job in `ci.yml`
+for each of the gate's two parts (below), by digest, each with its data on tmpfs, and
+`DatabaseServersTest` checks that the services and the list agree.
 
 Measured so on 2026-11-26 with `main` at `932d979`, whose code under mutation and whose tests
 are those of `e40ab18`: PHP 8.3.37 with ext-zstd and pcov, three threads on three MySQL 8.4.11
@@ -1068,17 +1068,98 @@ against the list, it runs. Each job checks for a nonempty report and uploads its
 The database gate needs one server per thread and takes longer than a pull request should
 wait: on a runner with three threads on one server it took 1 h 51 min to 2 h 25 min on
 2026-11-26, and 3 h 18 min on a slow one; on the machine of the measurement above, three threads
-on three servers took 4 h 14 min. In CI it runs four threads on four servers: 2 h 13 min on
-2026-12-02 with 5,052 mutants, and since the database exchange runs in a request of its own
-(5,395 mutants, and tests that take longer) about 4 h 10 min, 4 h 56 min on a slow runner. The
-gate's step has a limit of 340 minutes and the job one of 350, as GitHub ends a job after 360:
-the step's limit fails the step and lets the steps after it print the summary and upload the
-logs, where the job's limit would cancel them with it. A run that ends at a limit has measured
-nothing and is run again. It runs in
+on three servers took 4 h 14 min. In one job with four threads on four servers it took 2 h 13
+min on 2026-12-02 with 5,052 mutants, and once the database exchange ran in a request of its
+own, with 5,395 mutants, 4 h 10 min to 4 h 56 min; the slowest run ended a minute before the
+job's limit of 300 minutes.
+
+Where that time went, measured on 2026-12-07: CI's run of `745e732` took 4 h 26 min, of which
+the database suite before the gate took 1 min 52 s, Infection's initial run 2 min 2 s and the
+mutant processes 4 h 20 min 54 s on four threads, 62,616 seconds of processes. They killed 4,634
+mutants, let 593 escape, timed out 10 and errored on 2; 156 were not covered. Infection runs a
+mutant's covering tests class by class, the quickest class of the initial run first, and stops
+at the first failure: a killed mutant ends with its first failing test, an escaped one runs
+every covering test. The local measurements ran with `main` at `21d564d`, whose database code
+and tests differ from `745e732`'s in three lines of `TableFile` and one test class more, on a
+machine about 2.3 times slower than a runner for these tests (the gate's suite took 258 s there,
+nearly all of it the database suite, which took 112 s in CI). 174 mutant processes ran there as
+Infection runs them, with three threads on three servers: 24 escaped ones spread over the time
+of their covering tests and 150 killed ones at random. Each came out as in CI. The killed ones
+took 1.8 s on average, 0.2 s in the median and at most 53 s; the escaped ones 0.4 s to 333 s, as
+long as their covering tests take without a mutant. `DatabaseExchangeTest` covers 4,923 of the
+5,240 covered mutants and took 211 s of the suite's 258 s, and 34.5 s of it were pauses of the
+session drains, which take as long on a runner: a drain waits for the other sessions of the
+site's account with pauses of 20 to 50 ms between its looks, and its grace and its quiet
+interval are pauses as well. Over the covering tests of the escaped mutants the drains paused
+14,434 s. Fitted to CI's 62,616 s, with the pauses at their length and the rest of the tests'
+time at 0.55 of the plain run on that machine, the escaped mutants took about 53,000 s of CI's
+processes, 14,434 s of it in pauses; the 10 timed-out ones 6,000 s, 600 s each, as they loop for
+good; the killed ones about 3,500 s. The factor is plausible: CI's plain suite, which runs
+alone, gives 0.34, and four threads that share a runner with their four servers take longer
+each. Infection already runs the quicker classes first, and the killed mutants, whose time the
+order of the tests decides, take about 6 % of the whole: the order is not where the time goes.
+
+Two changes of 2026-12-07 bring the gate under 2 h 30 min on a runner of usual speed, by the
+estimate below, without leaving out a mutant, a source file or a test:
+
+- The drains of `DatabaseExchangeTest` pause on a `JumpingClock` (`tests/Support/`): the real
+  clock plus the pauses so far, where a pause moves the clock on by its length at once. A drain
+  then looks at the sessions as often and in the same order as one that sleeps, and measures its
+  grace, its quiet interval and its bound on that clock, against the entry into maintenance and
+  the tick's deadline that the job gives it on the real one; the tests that read the age of the
+  maintenance marker during the wait read it on that clock. The pauses add up over the waits of
+  a test, so that a later wait finds the clock ahead of the real one and less of its grace left,
+  as if its request had come later after the entry. The two tests whose drain waits for a
+  session that a program of their own ends after a second of real time keep a drain that sleeps
+  (`tests/Fixtures/Database/exchange-writer.php`). In two plain runs of the gate's suite one
+  after the other on the same machine, both at a load of 3 to 4, the class took 226 s before the
+  change and 201 s after it, and its drains slept 34.5 s before and 2.5 s after. Two escaped
+  mutants, which run 85 and 94 of its cases, took 159 s and 166 s before and 117 s and 131 s
+  after, run as Infection runs them at a load of 1.4 to 3.1. Run one by one, before and after,
+  against the mutants that they cover of the 46 of `SessionDrain` and the 140 of
+  `DatabaseChanges::swap()` and the steps that it calls, each of the 13 tests whose drain was
+  built anew kills every mutant that it killed before. These 186 mutants, run as Infection runs
+  them, and the 174 processes above came out as on the unchanged tests, each killed one by the
+  same first failing test. CI's runs of 2026-12-07 counted one of them killed that escapes here
+  before and after the change, as it did in CI's run of 2026-12-02: the mutant that rounds up
+  the seconds logged at `DatabaseChanges.php:1437`, which the only test of the gate that reads
+  them holds between 0 and 60.
+- In CI the gate runs in two parts (`database-mutation.yml`), each a job with four servers of
+  its own: part 1 mutates the source files whose names begin with A to M, part 2 every other
+  one, by Infection's `--filter` on their real paths, so that each file lies in exactly one part
+  (`tests/Unit/Tooling/MutationVerdictTest.php`). Each part's initial run is the whole suite, so
+  that it finds a file's covering tests and orders them as one run of the whole gate does. On
+  one tree, the dry runs of both parts and three dry runs of the whole gate generated the same
+  5,395 mutants, none in both parts, each with the same diff, the same 155 not covered and the
+  same covering test classes. Which cases of `DatabaseExchangeTest` cover a mutant, and the
+  order of its covering classes, which Infection takes from the initial run's times, vary from
+  one initial run to the next: between two of the whole runs in 18 to 262 mutants and in 0 to
+  109, between the parts and a whole run in 70 to 262 and in 167 to 276. A dry run of the whole
+  gate with the jumping clock had the same covering classes in the same order as the two whole
+  runs of the same hour, and other covering cases for 20 mutants against each, where those two
+  had 18 against each other; two of the 20 are the mutants of the sleep of `SessionDrain`
+  itself, which only the two tests that keep a drain that sleeps still reach. A part runs with
+  Infection's floors at 0. The job that keeps the gate's name, "Mutation testing (database code,
+  MySQL 8.4)", adds up the counts of both summaries and holds the sum to the floors of
+  `infection-database.json5.dist` as Infection 0.35.10 and `bin/mutation-gate.sh` hold one run
+  (`bin/mutation-verdict.sh`): the MSI and the covered code MSI rounded half up to hundredths,
+  and the lower bound where more than 5 % of the mutant processes timed out or a mutant was
+  skipped. It fails as well when a part failed its checks of the mutant processes and of the
+  servers, which each part runs as one run would. The letter divides the time of the mutants of
+  2026-12-07 about in half.
+
+With the pauses at their new length and the rest as measured, one job would take about
+3 h 30 min, and the parts take about 1 h 49 min and 1 h 45 min, each with its own
+database suite, initial run and checks of the servers; without the jumping clock they would
+take about 2 h 19 min and 2 h 10 min. A part's job has a limit of 350 minutes and its gate step
+one of 340, as GitHub ends a job after 360: the step's limit fails the step and lets the steps
+after it print the summary and upload the logs, where the job's limit would cancel them with it.
+A run that ends at a limit has measured nothing and is run again. The gate runs in
 `database-mutation.yml` on every push to `main`, on pull requests that change `src/`, `tests/`
 or a file the job reads (its configuration, `phpunit.xml.dist`, the scripts it runs, Composer's
 files and the workflow; the same test checks that list), and on request. It is not a required
-check of a pull request; the release gate requires a successful run for the release commit (§7).
+check of a pull request; the release gate requires a successful run for the release commit (§7),
+which succeeds only when both parts and the verdict did.
 
 The [built-in fuzzer](adr/0028-built-in-fuzzer.md) exercises 29 parsers. It covers
 repository metadata, pack framing and decryption, REST listings, persisted listings and
@@ -1173,7 +1254,7 @@ copy would only go stale.
 | --- | --- | --- |
 | `ci.yml` | push to `main`, pull request | PHPCS and `node --check assets/js/admin.js`; ESLint for `assets/js` and the browser tests; PHPStan with the project's three rules; Plugin Check on the built package with the release rehearsal and the tests of the release gate, and the translation template built from the package (§5.8); on pull requests the check that the commits are signed off; unit tests on PHP 8.3, 8.4, 8.5 and 8.6 with CLI OPcache and JIT disabled, and twice more on PHP 8.3 with ext-zstd: with the version that setup-php provides and with 0.15.2, pinned and built from PECL, whose decoder copies its output once more ([ADR 0019](adr/0019-repository-format-and-chunker.md), As built 2026-12); each prints the version it loaded; the database suite against MySQL and MariaDB; the core mutation gate and the four restore gates (§5.6) |
 | `conformance.yml` | push to `main` and pull requests that change `src/`, `tests/`, `bin/install-test-tools.sh`, `bin/bench.php`, `composer.lock` or the workflow; nightly; manual dispatch | oracle suite with the restic CLI and rest-server; the format 2 tests again with `ext-zstd`; benchmarks with gates |
-| `database-mutation.yml` | push to `main`, pull requests that change `src/`, `tests/` or a file the job reads, manual dispatch | the database mutation gate against one MySQL server per thread (§5.6) |
+| `database-mutation.yml` | push to `main`, pull requests that change `src/`, `tests/` or a file the job reads, manual dispatch | the database mutation gate in two parts, each against one MySQL server per thread, and the job "Mutation testing (database code, MySQL 8.4)" that holds the sum of both parts to the gate's floors (§5.6) |
 | `fuzz.yml` | nightly, manual dispatch | fuzzing per parser, two minutes each unless the dispatch says otherwise; the job's name states the seconds; findings uploaded as an artifact |
 | `integration.yml` | push to `main`, pull request, nightly, manual dispatch | three groups of jobs, each on a site of its own. **WordPress compatibility** runs 7.1.5, 7.0.9 and 6.7.12 on both PHP 8.3 and 8.5, with a 96 MiB job on 6.7.12. It also runs WordPress 7.1.5 on PHP 8.6 with 128 MiB. That job lints every packaged PHP file with all diagnostics enabled and fails on deprecations. Three combinations repeat the large fixture nightly and on request; their job names then end in "(acceptance size)". Records with `strace` and core dumps how the server's PHP processes ended, and fails when the PHP or WordPress log holds an entry from the plugin's files (§5.3). **WordPress memory**, a matrix of three sizes (500,000, 1,000,000 and 2,000,000 blobs) that runs with every trigger: `bin/bench-wordpress-memory.php` builds a repository history of that size, then drives a complete backup, check and prune job of the plugin, every tick in a new PHP process with `memory_limit=128M`, `max_execution_time=30`, `set_time_limit()` disabled and a full WordPress. The site is installed with `BFR_DISABLE_WP_CRON=1`, so that no request starts a tick that is not measured; the script refuses any other site. A size passes if no tick crashes, changes these limits or reserves more than 128 MiB, every job ends within 600 ticks and leaves no repository lock, a prune that succeeds deletes a pack, a check that succeeds finds no error, and `restic check --read-data` accepts the repository before and after. At 500,000 blobs all three jobs must succeed; at the larger sizes each must succeed or fail with `index_too_large`. The reports of every tick and the logs are uploaded as the artifact `wordpress-memory-<blobs>`, also when the job fails ([measurements](benchmarks/2026-11-12-job-memory.md)). **Admin page in a browser** runs the browser tests (§5.5) and the same log check. |
 | `live-servers.yml` | weekly and manual dispatch on main, manual pre-release verification | disposable TLS rest-server pair and opt-in operator-configured repository pairs (§5.7) |
