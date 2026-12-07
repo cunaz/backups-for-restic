@@ -36,13 +36,13 @@ use BackupsForRestic\Format\Lock;
 use BackupsForRestic\Format\Pack\PackReader;
 use BackupsForRestic\Format\Pack\PackWriter;
 use BackupsForRestic\Format\Snapshot;
-use BackupsForRestic\Format\Tree\TreeCodec;
 use BackupsForRestic\Format\Unpacked;
 use BackupsForRestic\Support\GoJson;
 use BackupsForRestic\Support\GoQuote;
 use BackupsForRestic\Support\Rfc3339;
 use BackupsForRestic\Tests\Support\Vectors;
 use BackupsForRestic\Tests\Support\WholeIndexDecoder;
+use BackupsForRestic\Tests\Support\WholeTreeDecoder;
 use BackupsForRestic\Tests\Support\WordPressRoles;
 
 /**
@@ -181,11 +181,22 @@ final class Targets {
 				}
 			),
 			'tree'               => static fn (): Target => new Target(
-				[ Vectors::restic( 'root-tree.bin' ), ...self::packs()['trees'] ],
+				[
+					Vectors::restic( 'root-tree.bin' ),
+					...self::packs()['trees'],
+					// Shapes that the decoding node by node must not get wrong: a second "nodes" member,
+					// an escaped key, the key inside another member, brackets and quotes inside strings,
+					// space between the tokens, and node lists that are no list.
+					' { "x" : { "nodes" : [ 1 ] } , "nodes" : [ {"name":"a]}{[","type":"file","user":"\\"{["} , {"name":"b","type":"symlink","linktarget":"[{\\\\"} ] }' . "\n",
+					'{"nodes":[{"name":"a","type":"file"}],"node\\u0073":null}',
+					'{"nodes":{"0":{"name":"a","type":"file"}}}',
+					'{"0":{"name":"a","type":"file"},"nodes":[ ]}',
+				],
 				true,
 				static function ( string $input ): void {
+					// Also a finding: the node-by-node decoder and the whole-document one disagree.
 					$previous = null;
-					foreach ( TreeCodec::decode( $input ) as $node ) {
+					foreach ( WholeTreeDecoder::compare( $input ) as $node ) {
 						if ( null !== $previous && strcmp( $node->name, $previous ) <= 0 ) {
 							throw new \LogicException( 'An accepted tree has unordered or duplicate names.' );
 						}
