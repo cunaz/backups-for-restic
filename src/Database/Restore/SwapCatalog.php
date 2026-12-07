@@ -347,6 +347,12 @@ final readonly class SwapCatalog {
 	 * A temporary table hiding a live object is refused before copying from it.
 	 * The caller uses a normalized SQL session for quoting and the dump's SQL mode.
 	 *
+	 * SHOW CREATE TABLE writes the definition over several lines, and a name with a line break
+	 * as it is. Each line break, with the spaces and tabs around it, counts as one space here,
+	 * also inside a name, so that the review, the exchange and the expiry read every table that
+	 * they read before the dump kept such a name's line break (SqlFormatter::one_line(), which
+	 * the parser refuses across lines): two names that differ only there compare as equal.
+	 *
 	 * @param string $table Known table name.
 	 * @return CreateStatement Validated live definition with a canonical comparison name.
 	 * @throws FormatException If the server cannot expose a supported permanent table definition.
@@ -360,7 +366,7 @@ final readonly class SwapCatalog {
 		if ( ! str_starts_with( $sql, 'CREATE TABLE ' . $name . ' (' ) ) {
 			throw new FormatException( 'A database exchange target is hidden by a session object or is not a permanent table.' );
 		}
-		return CreateStatement::parse( SqlFormatter::one_line( $sql ) . ';', $table, 'bfr_schema', '' );
+		return CreateStatement::parse( preg_replace( '/[ \t]*(?:(?:\r\n|\r|\n)[ \t]*)+/', ' ', $sql ) . ';', $table, 'bfr_schema', '' );
 	}
 
 	/**
