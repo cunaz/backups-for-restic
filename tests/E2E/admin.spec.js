@@ -618,10 +618,13 @@ async function idleSite( page, url, nonce ) {
 
 /**
  * Leaves the site without an apply that a test confirmed and did not get to undo to its end, as
- * after an assertion that failed, and decides by what the server has. The apply is taken to its
- * end. An undo of it that the server accepted from the test is taken to its end, and no second one
- * is started. Otherwise, once no job is at work, the apply's summary says whether it is undone,
- * and where it is not, the undo is reviewed and confirmed through the REST API.
+ * after an assertion that failed, and decides by what the server has. An undo of it that the
+ * server accepted from the test is taken to its end with its own control token, and no second one
+ * is started; the apply is not asked about then: the server accepts an undo only of an apply that
+ * has ended, and while the undo holds the site in its maintenance, the gate admits only that
+ * undo's own requests. Otherwise the apply is taken to its end, and once no job is at work, its
+ * summary says whether it is undone; where it is not, the undo is reviewed and confirmed through
+ * the REST API.
  *
  * @param {import('@playwright/test').Page} page Page.
  * @param {string}                          url  Site address.
@@ -629,11 +632,11 @@ async function idleSite( page, url, nonce ) {
  * @param {Object|null}                     undo The test's own undo that the server accepted, with the same fields, or null.
  */
 async function cleanUpLiveApply( page, url, job, undo ) {
-	await finishLiveJob( page, url, job );
 	if ( undo ) {
 		await finishLiveJob( page, url, undo );
 		return;
 	}
+	await finishLiveJob( page, url, job );
 	await idleSite( page, url, job.nonce );
 	const answered = await page.request.get( url + '/index.php?rest_route=' + encodeURIComponent( '/backups-for-restic/v1/jobs/' + job.id ), { headers: { 'x-wp-nonce': job.nonce } } );
 	if ( 200 !== answered.status() ) {

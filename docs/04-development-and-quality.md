@@ -522,11 +522,11 @@ it follows the job with the review's digest, not one of the same type and time w
 and once "Inspect again" of a stored preview has replaced the review, the search ends without a
 word. Where the server accepted the apply and the test does not reach its end, its clean-up
 leaves the site without an apply to undo, as the server has it, before it puts the file back:
-it takes the apply to its end, and the test's own undo where the server accepted one, and
-otherwise, once no job is at work, reviews and confirms the undo through the REST API unless the
-apply's summary says that it is undone. The two-installation test uses a second real WordPress,
-database, URL and content directory, created for that test from the same package. Where the
-database exchange is
+it takes the test's own undo to its end with that undo's control token where the server
+accepted one, and otherwise takes the apply to its end and, once no job is at work, reviews and
+confirms the undo through the REST API unless the apply's summary says that it is undone. The
+two-installation test uses a second real WordPress, database, URL and content directory,
+created for that test from the same package. Where the database exchange is
 expected, its review must say what the exchange keeps from the site and that roles, plugins
 and scheduled events come from the backup, or with the undo from the earlier database.
 
