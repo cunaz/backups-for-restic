@@ -19,31 +19,45 @@ defined( 'ABSPATH' ) || exit;
  * Issues the credential with which the browser that confirms a live change controls its job in
  * maintenance, and tells whether a confirmation presents one for its review.
  *
- * The review of a live change gives its credential, 256 random bits as 64 hexadecimal digits,
- * before the confirmation is sent, so that the answer to the confirmation can be lost without it.
- * A credential admits nothing by itself: it becomes the grant of a job only where the confirmation
- * of the review that it was issued for creates that job, for the holder that it was issued to
- * (the caller names both: a user and a login session, and a review). Each holder has one
- * credential at most: a review issues a new one and the earlier one is gone, also for another
- * review, so that a second review of the same restore neither revives nor shares an older
- * credential. The caller forgets a holder's credential once a job has it as its grant; one that
- * nobody confirms expires after LIFETIME, the most for which a review's token is valid.
+ * A review of a live change gives the browser that asked for it a credential, 256 random bits as
+ * 64 hexadecimal digits, before the confirmation is sent, so that the answer to the confirmation can
+ * be lost without it. A credential admits nothing by itself: it becomes the grant of a job only
+ * where the confirmation of a review that is bound to it creates that job, for the holder that it
+ * was issued to (the caller names both: a user and a login session, and a review).
+ *
+ * One credential serves all reviews of its holder while it is valid. A review whose request
+ * presents it binds itself to it (bind()); only a holder that presents none gets a new one
+ * (issue()), which replaces the holder's earlier one together with the reviews bound to that. The
+ * confirmation of a review unbinds that review alone (unbind()), once a job has the credential as
+ * its grant: the credential stays for the reviews that are still open and for later ones, so that
+ * the next confirmation in the same browser holds the control of its job before its answer too.
+ * One job after another then has the same value as its grant, which nothing admits between two
+ * jobs. Each review that binds itself gives the credential LIFETIME from then, the most for which
+ * WordPress takes the review's token, so that no review outlives the credential that it is bound
+ * to; a credential that no review extends expires.
  *
  * The store is one file in a directory that the caller names, written atomically and readable by
- * its owner only. It holds the SHA-256 hash of each credential, of its holder and of its review,
- * and the time it expires, never a credential: whoever reads the file, or a copy of it, holds no
- * credential. Reading and writing happen under a lock. Expired records are dropped whenever a
- * credential is issued, and the number of records is bounded: when the bound is reached, the
- * record that expires first gives way. A file that cannot be read as a store counts as empty,
- * which refuses every credential in it.
+ * its owner only. It holds the SHA-256 hash of each credential, of its holder and of each review
+ * bound to it, and the time it expires, never a credential: whoever reads the file, or a copy of
+ * it, holds no credential. Reading and writing happen under a lock. Expired records are dropped
+ * whenever the store is written, and the store is bounded: one record for each holder, at most
+ * REVIEWS reviews in a record, of which the oldest gives way to a new one, and at most as many
+ * records as the caller names, of which the one that expires first gives way. A file that cannot
+ * be read as a store counts as empty, which refuses every credential in it.
  */
 final class ControlCredentials {
 
 	/**
-	 * Seconds for which a credential is valid: the most for which WordPress takes the token of
-	 * the review that it was issued with (two nonce ticks).
+	 * Seconds for which a credential is valid after the review that was last bound to it: the most
+	 * for which WordPress takes the token of that review (two nonce ticks).
 	 */
 	public const int LIFETIME = 86400;
+
+	/**
+	 * Reviews that one credential serves at once. One browser has a few open at most: a database
+	 * and a file change of each staged restore, and the undo of each earlier one.
+	 */
+	public const int REVIEWS = 16;
 
 	/**
 	 * Seconds by which the clock of the server may have been set back since a credential was
@@ -81,8 +95,8 @@ final class ControlCredentials {
 	}
 
 	/**
-	 * Issues the credential of a review to its holder. Any credential that the holder had before
-	 * is gone from now on.
+	 * Issues a new credential to a holder, bound to one review. The credential that the holder had
+	 * before is gone from now on, together with the reviews bound to it.
 	 *
 	 * @param string $holder Who holds it, in the caller's own terms: the user and the login session.
 	 * @param string $review The review that it is issued with, in the caller's own terms.
@@ -98,12 +112,10 @@ final class ControlCredentials {
 				$records[] = [
 					'hash'    => hash( 'sha256', $credential ),
 					'holder'  => $holder,
-					'review'  => hash( 'sha256', $review ),
+					'reviews' => [ hash( 'sha256', $review ) ],
 					'expires' => $this->clock->now()[0] + self::LIFETIME,
 				];
-				// The records that expire first give way, so that a full store never refuses a review.
-				usort( $records, static fn ( array $one, array $other ): int => $one['expires'] <=> $other['expires'] );
-				$this->write( array_slice( $records, -max( 1, $this->limit ) ) );
+				$this->write( $records );
 			},
 			true
 		);
@@ -111,16 +123,18 @@ final class ControlCredentials {
 	}
 
 	/**
-	 * Tells whether a credential is the one that was issued last to this holder with this review
-	 * and has not expired. It uses nothing up: forget() does, once the job has it as its grant.
+	 * Binds a review to the credential that its request presents, where that is the valid
+	 * credential of the same holder, and gives the credential LIFETIME from now. A review that is
+	 * bound already moves to the end; the oldest review gives way beyond REVIEWS.
 	 *
 	 * @param string $credential Credential from the request.
 	 * @param string $holder     Who presents it.
-	 * @param string $review     The review that the request confirms.
-	 * @return bool Whether it is.
+	 * @param string $review     The review that the request makes.
+	 * @return bool Whether the review is bound to it: false for a credential of another holder, an expired one or none.
+	 * @throws StorageFailed If the store cannot be written.
 	 */
-	public function holds( string $credential, string $holder, string $review ): bool {
-		if ( 64 !== strlen( $credential ) || 64 !== strspn( $credential, '0123456789abcdef' ) || ! is_file( $this->file() ) ) {
+	public function bind( string $credential, string $holder, string $review ): bool {
+		if ( ! self::has_form( $credential ) || ! is_file( $this->file() ) ) {
 			return false;
 		}
 		$hash   = hash( 'sha256', $credential );
@@ -128,35 +142,83 @@ final class ControlCredentials {
 		$review = hash( 'sha256', $review );
 		return $this->lock->hold(
 			function () use ( $hash, $holder, $review ): bool {
-				$found = false;
-				// Every record is compared, each in constant time, wherever the match is.
-				foreach ( $this->read() as $record ) {
-					$credential_matches = hash_equals( $record['hash'], $hash );
-					$holder_matches     = hash_equals( $record['holder'], $holder );
-					$review_matches     = hash_equals( $record['review'], $review );
-					$found              = $found || ( $credential_matches && $holder_matches && $review_matches );
+				$records = $this->read();
+				$found   = self::find( $records, $hash, $holder );
+				if ( null === $found ) {
+					return false;
 				}
-				return $found;
+				$record = $records[ $found ];
+				unset( $records[ $found ] );
+				$record['reviews'] = array_slice( [ ...self::without( $record['reviews'], $review ), $review ], -self::REVIEWS );
+				$record['expires'] = $this->clock->now()[0] + self::LIFETIME;
+				$this->write( [ ...array_values( $records ), $record ] );
+				return true;
+			},
+			true
+		);
+	}
+
+	/**
+	 * Tells whether a credential is the valid one of this holder and this review is bound to it. It
+	 * uses nothing up: unbind() does, once the job has it as its grant.
+	 *
+	 * @param string $credential Credential from the request.
+	 * @param string $holder     Who presents it.
+	 * @param string $review     The review that the request confirms.
+	 * @return bool Whether it is.
+	 */
+	public function holds( string $credential, string $holder, string $review ): bool {
+		if ( ! self::has_form( $credential ) || ! is_file( $this->file() ) ) {
+			return false;
+		}
+		$hash   = hash( 'sha256', $credential );
+		$holder = hash( 'sha256', $holder );
+		$review = hash( 'sha256', $review );
+		return $this->lock->hold(
+			function () use ( $hash, $holder, $review ): bool {
+				$records = $this->read();
+				$found   = self::find( $records, $hash, $holder );
+				$bound   = false;
+				// Every review of the record is compared, each in constant time, wherever the match is.
+				foreach ( null === $found ? [] : $records[ $found ]['reviews'] as $bound_review ) {
+					$bound = hash_equals( $bound_review, $review ) || $bound;
+				}
+				return $bound;
 			},
 			false
 		);
 	}
 
 	/**
-	 * Forgets the credential of a holder, as once a job has it as its grant: no later
-	 * confirmation takes it up again.
+	 * Unbinds a review from the credential of its holder, as once a job has the credential as its
+	 * grant: no later confirmation of that review takes it up again. The credential stays, for the
+	 * other reviews bound to it and for later ones.
 	 *
-	 * @param string $holder The holder, as issue() got it.
+	 * @param string $credential The credential, as the confirmation presented it.
+	 * @param string $holder     The holder, as issue() got it.
+	 * @param string $review     The confirmed review.
 	 * @throws StorageFailed If the store cannot be written.
 	 */
-	public function forget( string $holder ): void {
+	public function unbind( string $credential, string $holder, string $review ): void {
+		if ( ! self::has_form( $credential ) ) {
+			return;
+		}
+		$hash   = hash( 'sha256', $credential );
 		$holder = hash( 'sha256', $holder );
+		$review = hash( 'sha256', $review );
 		$this->lock->hold(
-			function () use ( $holder ): void {
+			function () use ( $hash, $holder, $review ): void {
 				$records = $this->read();
-				$kept    = array_values( array_filter( $records, static fn ( array $record ): bool => ! hash_equals( $record['holder'], $holder ) ) );
-				if ( count( $kept ) !== count( $records ) ) {
-					$this->write( $kept );
+				$found   = self::find( $records, $hash, $holder );
+				if ( null === $found ) {
+					return;
+				}
+				$record = $records[ $found ];
+				$kept   = self::without( $record['reviews'], $review );
+				if ( count( $kept ) !== count( $record['reviews'] ) ) {
+					unset( $records[ $found ] );
+					$record['reviews'] = $kept;
+					$this->write( [ ...array_values( $records ), $record ] );
 				}
 			},
 			true
@@ -164,15 +226,46 @@ final class ControlCredentials {
 	}
 
 	/**
+	 * Finds the record of a credential and its holder. Every record is compared, each in constant
+	 * time, wherever the match is.
+	 *
+	 * @param list<array{hash: string, holder: string, reviews: list<string>, expires: int}> $records Records as read().
+	 * @param string                                                                         $hash    Hash of the credential.
+	 * @param string                                                                         $holder  Hash of the holder.
+	 * @return int|null Position of the record, or null.
+	 */
+	private static function find( array $records, string $hash, string $holder ): ?int {
+		$found = null;
+		foreach ( $records as $position => $record ) {
+			$credential_matches = hash_equals( $record['hash'], $hash );
+			$holder_matches     = hash_equals( $record['holder'], $holder );
+			$found              = $credential_matches && $holder_matches ? $position : $found;
+		}
+		return $found;
+	}
+
+	/**
+	 * The reviews of a record without one of them.
+	 *
+	 * @param list<string> $reviews Hashes of the reviews.
+	 * @param string       $review  Hash of the review to leave out.
+	 * @return list<string> The others, in their order.
+	 */
+	private static function without( array $reviews, string $review ): array {
+		return array_values( array_filter( $reviews, static fn ( string $bound ): bool => ! hash_equals( $bound, $review ) ) );
+	}
+
+	/**
 	 * Reads the credentials that are still valid.
 	 *
-	 * @return list<array{hash: string, holder: string, review: string, expires: int}> Records; none for a missing or damaged store.
+	 * @return list<array{hash: string, holder: string, reviews: list<string>, expires: int}> Records; none for a missing or damaged store.
 	 */
 	private function read(): array {
 		$file = $this->file();
 		clearstatcache( true, $file );
-		// A record takes less than 300 bytes; a larger file is not a store of this class.
-		$limit = 1024 + 320 * max( 1, $this->limit );
+		// A record with REVIEWS reviews takes less than 1,300 bytes; a larger file is not a store
+		// of this class.
+		$limit = 1024 + ( 200 + 68 * self::REVIEWS ) * max( 1, $this->limit );
 		$json  = is_file( $file ) && ! is_link( $file ) ? file_get_contents( $file, false, null, 0, $limit + 1 ) : false;
 		$data  = false === $json || strlen( $json ) > $limit ? null : json_decode( $json, true );
 		$list  = is_array( $data ) && self::VERSION === ( $data['version'] ?? null ) ? ( $data['credentials'] ?? null ) : null;
@@ -184,13 +277,13 @@ final class ControlCredentials {
 		foreach ( $list as $record ) {
 			$hash    = is_array( $record ) ? ( $record['hash'] ?? null ) : null;
 			$holder  = is_array( $record ) ? ( $record['holder'] ?? null ) : null;
-			$review  = is_array( $record ) ? ( $record['review'] ?? null ) : null;
+			$reviews = is_array( $record ) ? self::reviews( $record['reviews'] ?? null ) : null;
 			$expires = is_array( $record ) ? ( $record['expires'] ?? null ) : null;
-			if ( self::is_hash( $hash ) && self::is_hash( $holder ) && self::is_hash( $review ) && is_int( $expires ) && $expires > $now && $expires <= $now + self::LIFETIME + self::CLOCK_TOLERANCE && count( $records ) < $this->limit ) {
+			if ( self::is_hash( $hash ) && self::is_hash( $holder ) && null !== $reviews && is_int( $expires ) && $expires > $now && $expires <= $now + self::LIFETIME + self::CLOCK_TOLERANCE && count( $records ) < $this->limit ) {
 				$records[] = [
 					'hash'    => $hash,
 					'holder'  => $holder,
-					'review'  => $review,
+					'reviews' => $reviews,
 					'expires' => $expires,
 				];
 			}
@@ -199,16 +292,39 @@ final class ControlCredentials {
 	}
 
 	/**
-	 * Replaces the store.
+	 * Reads the reviews of a record: a list of at most REVIEWS hashes, none after the last
+	 * confirmation of a credential's reviews.
 	 *
-	 * @param list<array{hash: string, holder: string, review: string, expires: int}> $records Records to keep.
+	 * @param mixed $value Decoded value.
+	 * @return list<string>|null The hashes, or null where the value is no such list.
+	 */
+	private static function reviews( mixed $value ): ?array {
+		if ( ! is_array( $value ) || ! array_is_list( $value ) || count( $value ) > self::REVIEWS ) {
+			return null;
+		}
+		$reviews = [];
+		foreach ( $value as $review ) {
+			if ( ! self::is_hash( $review ) ) {
+				return null;
+			}
+			$reviews[] = $review;
+		}
+		return $reviews;
+	}
+
+	/**
+	 * Replaces the store. The records that expire first give way, so that a full store never
+	 * refuses a review.
+	 *
+	 * @param list<array{hash: string, holder: string, reviews: list<string>, expires: int}> $records Records to keep.
 	 * @throws StorageFailed If the directory is missing or the file cannot be written.
 	 */
 	private function write( array $records ): void {
+		usort( $records, static fn ( array $one, array $other ): int => $one['expires'] <=> $other['expires'] );
 		$json = json_encode(
 			[
 				'version'     => self::VERSION,
-				'credentials' => $records,
+				'credentials' => array_slice( $records, -max( 1, $this->limit ) ),
 			]
 		);
 		if ( false === $json || ! is_dir( $this->directory ) ) {
@@ -221,11 +337,21 @@ final class ControlCredentials {
 	 * Tells whether a stored value has the form of a SHA-256 hash.
 	 *
 	 * @param mixed $value Decoded value.
-	 * @return bool True for 64 lower-case hexadecimal digits.
+	 * @return bool True for a text of 64 lower-case hexadecimal digits.
 	 * @phpstan-assert-if-true string $value
 	 */
 	private static function is_hash( mixed $value ): bool {
-		return is_string( $value ) && 64 === strlen( $value ) && 64 === strspn( $value, '0123456789abcdef' );
+		return is_string( $value ) && self::has_form( $value );
+	}
+
+	/**
+	 * Tells whether a text has the form of a credential, which is that of a SHA-256 hash.
+	 *
+	 * @param string $value Text.
+	 * @return bool True for 64 lower-case hexadecimal digits.
+	 */
+	private static function has_form( string $value ): bool {
+		return 64 === strlen( $value ) && 64 === strspn( $value, '0123456789abcdef' );
 	}
 
 	/**

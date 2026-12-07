@@ -99,22 +99,19 @@ final class ControlBeforeTheAnswerTest extends TestCase {
 	}
 
 	/**
-	 * A credential admits only the job that its own review's confirmation starts, from the browser
-	 * and login session that the review gave it to. The browser presents, with the confirmation of
-	 * its review, the credential of a review of another restore, of a review in another login
-	 * session of the same user, and of a review by another administrator: each time the job gets a
-	 * token of its own, which only the lost answer carried, and the presented credential lets
-	 * nothing through its maintenance.
+	 * A credential admits only the jobs that the confirmations of the reviews bound to it start,
+	 * from the browser and login session that it was given to. The browser presents, with the
+	 * confirmation of its review, its own credential once a confirmation of that review took it
+	 * already, the credential of a review in another login session of the same user, and that of a
+	 * review by another administrator: each time the job gets a token of its own, which only the
+	 * lost answer carried, and the presented credential lets nothing through its maintenance.
 	 */
 	#[DependsExternal( WordPressSiteTest::class, self::SETUP )]
-	public function test_a_credential_of_another_review_another_session_or_another_user_admits_nothing(): void {
-		$restore   = '20261207T230200Z-0a9302';
-		$other     = '20261207T230300Z-0a9303';
-		$live      = TestSite::root() . '/bfr-control-of-another.txt';
-		$elsewhere = TestSite::root() . '/bfr-control-of-another-restore.txt';
-		$password  = 'second-admin-password-test-only';
+	public function test_a_credential_of_a_confirmed_review_another_session_or_another_user_admits_nothing(): void {
+		$restore  = '20261207T230200Z-0a9302';
+		$live     = TestSite::root() . '/bfr-control-of-another.txt';
+		$password = 'second-admin-password-test-only';
 		TestSite::staged_file( $restore, $live, "Staged for confirmations with a credential of another.\n" );
-		TestSite::staged_file( $other, $elsewhere, "Staged for a review of another restore.\n" );
 		TestSite::php( 'require_once ABSPATH . "wp-admin/includes/user.php"; $user = get_user_by( "login", "bfr-second-admin" ); if ( $user ) { wp_delete_user( $user->ID ); } wp_insert_user( [ "user_login" => "bfr-second-admin", "user_pass" => $arguments[0], "user_email" => "bfr-second-admin@example.com", "role" => "administrator" ] );', [ $password ] );
 		$jobs = [];
 		self::quiet();
@@ -129,8 +126,13 @@ final class ControlBeforeTheAnswerTest extends TestCase {
 				]
 			);
 			$credentials = [
-				'a review of another restore'       => static function () use ( $browser, $review, $other ): ?string {
-					$review( $browser, $other );
+				'the credential once a confirmation of the review took it' => static function () use ( $browser, $review, $restore, &$jobs ): ?string {
+					[ , $plan ]                 = $review( $browser, $restore );
+					[ $status, $started, $raw ] = $browser->api( 'POST', '/restores/' . $restore . '/apply', self::confirmation( $plan ) );
+					self::assertSame( 201, $status, $raw );
+					$jobs[] = $started['job']['id'] ?? null;
+					self::assertArrayNotHasKey( 'control_token', $started, 'The job took the credential as its grant: ' . $raw );
+					self::end( $started['job']['id'] ?? null );
 					return $browser->cookie( 'bfr_file_control' );
 				},
 				'a review in another login session of the user' => static function () use ( $review, $restore ): ?string {
@@ -166,16 +168,143 @@ final class ControlBeforeTheAnswerTest extends TestCase {
 			}
 			self::loud();
 			TestSite::php( 'require_once ABSPATH . "wp-admin/includes/user.php"; $user = get_user_by( "login", "bfr-second-admin" ); if ( $user ) { wp_delete_user( $user->ID ); }' );
-			foreach ( [ $live, $elsewhere ] as $file ) {
-				@unlink( $file ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Absent where no apply created it.
-			}
-			foreach ( [ $restore, $other, ...$jobs ] as $id ) {
+			@unlink( $live ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Absent where no apply created it.
+			foreach ( array_filter( [ $restore, ...$jobs ] ) as $id ) {
 				TempDir::remove( TestSite::private_dir() . '/jobs/' . $id );
 			}
-			foreach ( [ $restore, $other ] as $id ) {
-				TempDir::remove( TestSite::private_dir() . '/restores/' . $id );
+			TempDir::remove( TestSite::private_dir() . '/restores/' . $restore );
+		}
+	}
+
+	/**
+	 * One credential serves every review of a browser (the review of #117): the browser previews the
+	 * files of two restores, as the Restores tab shows them side by side, then confirms the first
+	 * one, whose answer is lost, follows its job in maintenance and cancels it, and then the second
+	 * one the same way, each with the cookie that the first review gave.
+	 */
+	#[DependsExternal( WordPressSiteTest::class, self::SETUP )]
+	public function test_the_browser_that_previewed_two_changes_follows_and_cancels_each_after_a_lost_answer(): void {
+		$restores = [
+			'20261207T230400Z-0a9304' => TestSite::root() . '/bfr-control-first-of-two.txt',
+			'20261207T230500Z-0a9305' => TestSite::root() . '/bfr-control-second-of-two.txt',
+		];
+		foreach ( $restores as $restore => $live ) {
+			TestSite::staged_file( $restore, $live, 'Staged for the review of ' . $restore . ".\n" );
+		}
+		$jobs = [];
+		self::quiet();
+		try {
+			$browser = BrowserSession::login();
+			$plans   = [];
+			foreach ( array_keys( $restores ) as $restore ) {
+				[ $status, $plan, $raw ] = self::review( $browser, $restore );
+				self::assertSame( 200, $status, $raw );
+				self::assertTrue( $plan['applicable'] ?? null, $raw );
+				$plans[ $restore ] = $plan;
+			}
+			$credential = $browser->cookie( 'bfr_file_control' );
+			foreach ( $restores as $restore => $live ) {
+				$browser->api_losing_the_answer( 'POST', '/restores/' . $restore . '/apply', self::confirmation( $plans[ $restore ] ) );
+				self::in_maintenance( $jobs[ $restore ] );
+				self::follow_and_cancel( $browser, (string) $jobs[ $restore ], 'apply', (string) $plans[ $restore ]['digest'] );
+				self::assertSame( hash( 'sha256', (string) $credential ), TestSite::job_document( (string) $jobs[ $restore ] )['data']['maintenance_grant'] ?? null, 'The grant of the job is the credential that the first review gave.' );
+				self::assertFileDoesNotExist( $live, 'The apply was cancelled before it created the file.' );
+			}
+		} finally {
+			foreach ( $jobs as $job ) {
+				self::end( $job );
+			}
+			self::loud();
+			foreach ( $restores as $restore => $live ) {
+				@unlink( $live ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Absent where the test passed.
+				TempDir::remove( TestSite::private_dir() . '/restores/' . $restore );
+			}
+			foreach ( array_filter( [ ...array_keys( $restores ), ...array_values( $jobs ) ] ) as $id ) {
+				TempDir::remove( TestSite::private_dir() . '/jobs/' . $id );
 			}
 		}
+	}
+
+	/**
+	 * A review made while a job is at work gives its credential too, unless the cookie that the
+	 * browser presents is the control of that job, which a new cookie would take from it. The
+	 * browser confirms an apply as one of a review made before this version: its cookie is that
+	 * job's own token, and a review while the job waits in its queue leaves the cookie as it is.
+	 * Once that apply has ended, a review while a backup waits in its queue gives the browser its
+	 * credential, with which it follows and cancels the apply of that review after a lost answer.
+	 */
+	#[DependsExternal( WordPressSiteTest::class, self::SETUP )]
+	public function test_a_review_while_a_job_is_at_work_gives_a_credential_unless_the_browser_holds_the_control_of_that_job(): void {
+		$first  = '20261207T230600Z-0a9306';
+		$second = '20261207T230700Z-0a9307';
+		$lives  = [
+			$first  => TestSite::root() . '/bfr-control-job-at-work.txt',
+			$second => TestSite::root() . '/bfr-control-review-meanwhile.txt',
+		];
+		foreach ( $lives as $restore => $live ) {
+			TestSite::staged_file( $restore, $live, 'Staged for the review of ' . $restore . ".\n" );
+		}
+		$jobs = [];
+		self::quiet();
+		try {
+			$browser                 = BrowserSession::login();
+			[ $status, $plan, $raw ] = self::review( $browser, $first );
+			self::assertSame( 200, $status, $raw );
+			$browser->set_cookie( 'bfr_file_control', null );
+			[ $status, $started, $raw ] = $browser->api( 'POST', '/restores/' . $first . '/apply', self::confirmation( $plan ) );
+			self::assertSame( 201, $status, $raw );
+			$jobs['queued apply'] = $started['job']['id'] ?? null;
+			$token                = $started['control_token'] ?? null;
+			self::assertIsString( $token, 'A confirmation whose review gave no credential makes the token of its job: ' . $raw );
+			self::assertSame( $token, $browser->cookie( 'bfr_file_control' ) );
+			[ $status, , $raw ] = self::review( $browser, $second );
+			self::assertSame( 200, $status, $raw );
+			self::assertSame( $token, $browser->cookie( 'bfr_file_control' ), 'A review while the apply is queued leaves the browser the control of that job.' );
+			self::end( $jobs['queued apply'] );
+
+			[ $status, $backup, $raw ] = TestSite::api( 'POST', '/jobs', [ 'type' => 'backup' ] );
+			self::assertSame( 201, $status, $raw );
+			$jobs['backup']          = $backup['job']['id'] ?? null;
+			[ $status, $plan, $raw ] = self::review( $browser, $second );
+			self::assertSame( 200, $status, $raw );
+			$credential = $browser->cookie( 'bfr_file_control' );
+			self::assertNotSame( $token, $credential, 'A review while a backup is queued gives a credential: the token is the control of no job at work.' );
+			self::assertMatchesRegularExpression( '/\A[0-9a-f]{64}\z/', (string) $credential );
+			self::end( $jobs['backup'] );
+
+			$browser->api_losing_the_answer( 'POST', '/restores/' . $second . '/apply', self::confirmation( $plan ) );
+			self::in_maintenance( $jobs['apply'] );
+			self::follow_and_cancel( $browser, (string) $jobs['apply'], 'apply', (string) $plan['digest'] );
+			self::assertSame( hash( 'sha256', (string) $credential ), TestSite::job_document( (string) $jobs['apply'] )['data']['maintenance_grant'] ?? null, 'The grant of the job is the credential of the review.' );
+		} finally {
+			foreach ( $jobs as $job ) {
+				self::end( $job );
+			}
+			self::loud();
+			foreach ( $lives as $restore => $live ) {
+				@unlink( $live ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Absent where the test passed.
+				TempDir::remove( TestSite::private_dir() . '/restores/' . $restore );
+			}
+			foreach ( array_filter( [ ...array_keys( $lives ), ...array_values( $jobs ) ] ) as $id ) {
+				TempDir::remove( TestSite::private_dir() . '/jobs/' . $id );
+			}
+		}
+	}
+
+	/**
+	 * The review of an apply of a restore's files, as the page asks for it.
+	 *
+	 * @return array{int, array<mixed>, string} Status, decoded body, raw body.
+	 */
+	private static function review( BrowserSession $browser, string $restore ): array {
+		return $browser->api(
+			'POST',
+			'/restores/' . $restore . '/apply-plan',
+			[
+				'plan_job' => null,
+				'offset'   => 0,
+			]
+		);
 	}
 
 	/**

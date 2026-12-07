@@ -20,17 +20,17 @@
 	const FAILED_READINGS = 10;
 	// How long a confirmation whose answer was lost goes on looking for the job that it may have
 	// started while its lookups get no answer about the job, POLL_MS after each (reviewConfirmation()).
-	// The review gave this browser the control of the job that its confirmation starts, as a cookie,
-	// so its lookups get through that job's maintenance. While a live job keeps the site in
-	// maintenance, WordPress answers every request of a browser without that job's control with its
-	// maintenance page: after a review that gave none, as one of an earlier version, or another
-	// review in this browser since. Ten minutes and one to spare: a database exchange keeps the
-	// site in maintenance for about two minutes at most (the request that runs the exchange begins
-	// within a minute of the entry and waits up to a minute for the requests from before
-	// maintenance, SessionDrain), and a file apply or undo renews its marker in every tick, which
-	// WordPress honours until ten minutes after the last renewal (FileMaintenanceGate::stamp()). A
-	// file change that keeps working for longer outlasts the bound; the page then says that it could
-	// not read the list of jobs.
+	// The review gave this browser the control of the job that its confirmation starts, as a cookie
+	// that serves all of its reviews, so its lookups get through that job's maintenance. While a
+	// live job keeps the site in maintenance, WordPress answers every request of a browser without
+	// that job's control with its maintenance page: after a review that gave none, as one of an
+	// earlier version or one made while this browser held the control of another job at work. Ten
+	// minutes and one to spare: a database exchange keeps the site in maintenance for about two
+	// minutes at most (the request that runs the exchange begins within a minute of the entry and
+	// waits up to a minute for the requests from before maintenance, SessionDrain), and a file apply
+	// or undo renews its marker in every tick, which WordPress honours until ten minutes after the
+	// last renewal (FileMaintenanceGate::stamp()). A file change that keeps working for longer
+	// outlasts the bound; the page then says that it could not read the list of jobs.
 	const LOOKUP_MS = 11 * 60 * 1000;
 	const JOB_ID = /^\d{8}T\d{6}Z-[0-9a-f]{6}$/;
 	// Refusals of a review or discard that say that a binding is gone, or not as the lists showed

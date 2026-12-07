@@ -928,7 +928,8 @@ final class RestRoutes {
 		// The exchange runs in a request that WordPress starts in maintenance; the page's tick is
 		// one with this job's control token, as for a file change (FileMaintenanceGate): the
 		// credential that the review gave this browser, or a token of this answer (control()).
-		[ $control, $reviewed ] = $this->control( self::review_action( $undo ? 'undo' : 'apply', $id, false, $digest, null, true ) );
+		$action                 = self::review_action( $undo ? 'undo' : 'apply', $id, false, $digest, null, true );
+		[ $control, $reviewed ] = $this->control( $action );
 		try {
 			$service = $this->container->database_changes();
 			$job     = $undo ? $service->start_undo( $id, get_current_user_id(), $digest, hash( 'sha256', $control ) ) : $service->start_apply( $id, get_current_user_id(), $digest, hash( 'sha256', $control ) );
@@ -938,7 +939,7 @@ final class RestRoutes {
 			return $this->database_failure( $failure );
 		}
 		if ( $reviewed ) {
-			$this->forget_control();
+			$this->unbind_control( $control, $action );
 		}
 		Cron::chain( $this->container );
 		return self::controlled( $this->respond( self::started( $this->job_summary( $job ), $control, $reviewed ), 201, true ), $control );
@@ -1225,11 +1226,18 @@ final class RestRoutes {
 	}
 
 	/**
-	 * Issues the control credential of a review to the browser that asked for it
-	 * (ControlCredentials): to a user's login session, whose cookies authenticated the request, and
-	 * only while no job is at work, whose control the cookie that it replaces may hold. A store
-	 * that cannot be written gives none: the confirmation then makes a token of its own, as for a
-	 * client without a session.
+	 * The control credential of a review for the browser that asked for it (ControlCredentials),
+	 * only for a user's login session whose cookies authenticated the request. One credential
+	 * serves all reviews of that session: where the request presents it, the review binds itself to
+	 * it, and the answer sets the same cookie again for a fresh day. Otherwise the review gives a
+	 * new one, which takes the place of the cookie that the request presents, unless that cookie is
+	 * the control of the job that is queued or running, which the browser would lose with it: a
+	 * token that the confirmation of that job made, or a credential that expired while the job ran.
+	 * Such a review gives none, and its confirmation makes a token of its own once that job has
+	 * ended, as for a client without a session; so does a review where the store or the jobs cannot
+	 * be read or written. Until 2026-12-07 each review gave a credential of its own, which took the
+	 * place of the one before, also of a review in another tab or of the other change of the same
+	 * restore, and none while any job was at work.
 	 *
 	 * @param string $action The review (review_action()).
 	 * @return string|null The credential, or null where the review gives none.
@@ -1239,11 +1247,46 @@ final class RestRoutes {
 		if ( null === $holder ) {
 			return null;
 		}
+		$presented = self::presented_control();
 		try {
-			return null === $this->container->jobs()->active() ? $this->container->control_credentials()->issue( $holder, $action ) : null;
+			$credentials = $this->container->control_credentials();
+			if ( null !== $presented && $credentials->bind( $presented, $holder, $action ) ) {
+				return $presented;
+			}
+			return $this->controls_job_at_work( $presented ) ? null : $credentials->issue( $holder, $action );
 		} catch ( PluginException ) {
 			return null;
 		}
+	}
+
+	/**
+	 * Whether a cookie that a request presents is the control of the job that is queued or
+	 * running: the job's maintenance grant is the cookie's hash, as the gate compares it
+	 * (FileMaintenanceGate::admitted()). There is one such job at most: a job is created only
+	 * where none is (JobStore::create()).
+	 *
+	 * @param string|null $presented The request's control cookie, or null for none.
+	 * @return bool Whether it is.
+	 * @throws PluginException If the jobs cannot be read.
+	 */
+	private function controls_job_at_work( ?string $presented ): bool {
+		if ( null === $presented ) {
+			return false;
+		}
+		$grant = $this->container->jobs()->active()?->data['maintenance_grant'] ?? null;
+		return is_string( $grant ) && '' !== $grant && hash_equals( $grant, hash( 'sha256', $presented ) );
+	}
+
+	/**
+	 * The control cookie that this request presents: a credential of a review or the token of a
+	 * job, as the browser holds it.
+	 *
+	 * @return string|null Its value, or null for none.
+	 */
+	private static function presented_control(): ?string {
+		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotValidated, WordPress.Security.ValidatedSanitizedInput.MissingUnslash, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Compared by its hash only: as 64 hexadecimal digits (ControlCredentials) or with a job's grant (controls_job_at_work()).
+		$cookie = $_COOKIE['bfr_file_control'] ?? null;
+		return is_string( $cookie ) ? $cookie : null;
 	}
 
 	/**
@@ -1261,43 +1304,49 @@ final class RestRoutes {
 
 	/**
 	 * The control of the job that a confirmation starts, which the job's maintenance admits to the
-	 * job's routes (FileMaintenanceGate::admitted()): the credential that the review gave this
-	 * browser, where the request presents it as its cookie for the review that it confirms and the
-	 * holder that it was given to, or else a new token, which only the answer to this confirmation
-	 * carries, as for a review made before this version or a client without a login session. A
-	 * credential of another review, user or session is no credential.
+	 * job's routes (FileMaintenanceGate::admitted()): the credential that the reviews gave this
+	 * browser, where the request presents it as its cookie, from the holder that it was given to,
+	 * and the confirmed review is bound to it; or else a new token, which only the answer to this
+	 * confirmation carries, as for a review made before this version or a client without a login
+	 * session. A credential of another user or session, or one that the review is not bound to, is
+	 * no credential.
 	 *
 	 * @param string $action The confirmed review (review_action()).
 	 * @return array{string, bool} The token, and whether the review gave it.
 	 */
 	private function control( string $action ): array {
-		$holder = self::control_holder();
-		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotValidated, WordPress.Security.ValidatedSanitizedInput.MissingUnslash, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Compared as 64 hexadecimal digits by its hash only (ControlCredentials::holds()).
-		$credential = $_COOKIE['bfr_file_control'] ?? null;
+		$holder     = self::control_holder();
+		$credential = self::presented_control();
 		try {
-			$held = null !== $holder && is_string( $credential ) && $this->container->control_credentials()->holds( $credential, $holder, $action );
+			$held = null !== $holder && null !== $credential && $this->container->control_credentials()->holds( $credential, $holder, $action );
 		} catch ( PluginException ) {
 			// A credential that cannot be looked up is none.
 			$held = false;
 		}
-		return $held && is_string( $credential ) ? [ $credential, true ] : [ bin2hex( $this->container->random()->bytes( 32 ) ), false ];
+		return $held && null !== $credential ? [ $credential, true ] : [ bin2hex( $this->container->random()->bytes( 32 ) ), false ];
 	}
 
 	/**
-	 * Forgets the control credential of this browser once a job has it as its grant, so that no
-	 * later confirmation takes it up again. A store that cannot be written keeps it until it
-	 * expires: it stays bound to the same review and holder, whose confirmation the review's own
-	 * checks refuse once the job changed what the review showed.
+	 * Unbinds the confirmed review from the browser's credential once a job has the credential as
+	 * its grant, so that no later confirmation of that review takes it up again. The credential
+	 * stays for the other reviews of the browser and for later ones, whose confirmations take it as
+	 * the grant of their jobs in turn: nothing admits it between two jobs. A store that cannot be
+	 * written keeps the review bound until the credential expires; a confirmation of it is refused
+	 * while the job is at work and, once the job changed what the review showed, by the review's
+	 * own checks.
+	 *
+	 * @param string $credential The credential that became the job's grant.
+	 * @param string $action     The confirmed review (review_action()).
 	 */
-	private function forget_control(): void {
+	private function unbind_control( string $credential, string $action ): void {
 		$holder = self::control_holder();
 		if ( null === $holder ) {
 			return;
 		}
 		try {
-			$this->container->control_credentials()->forget( $holder );
+			$this->container->control_credentials()->unbind( $credential, $holder, $action );
 		} catch ( PluginException ) {
-			// It expires with its review.
+			// The review stays bound until the credential expires.
 			return;
 		}
 	}
@@ -1357,7 +1406,8 @@ final class RestRoutes {
 			return $review;
 		}
 		[ $id, $digest, $include_config, $plan_job ] = $review;
-		[ $control, $reviewed ]                      = $this->control( self::review_action( $undo ? 'undo' : 'apply', $id, $include_config, $digest, $plan_job, false ) );
+		$action                                      = self::review_action( $undo ? 'undo' : 'apply', $id, $include_config, $digest, $plan_job, false );
+		[ $control, $reviewed ]                      = $this->control( $action );
 		$hash                                        = hash( 'sha256', $control );
 		try {
 			$service = $this->container->file_changes();
@@ -1366,7 +1416,7 @@ final class RestRoutes {
 			return $this->file_error( $refused );
 		}
 		if ( $reviewed ) {
-			$this->forget_control();
+			$this->unbind_control( $control, $action );
 		}
 		Cron::chain( $this->container );
 		return self::controlled( $this->respond( self::started( $this->job_summary( $job ), $control, $reviewed ), 201, true ), $control );
