@@ -61,7 +61,11 @@ The suite in `tests/Conformance/` differs from the list in the decision:
 - Vectors: `bin/record-vectors.sh` records master key, config, snapshot, index, the root
   tree and a raw copy of the repository into `tests/Fixtures/restic-<version>/`; one
   version exists, 0.19.1. The vector recorders default to that version, including
-  `bin/record-forget-vectors.sh` for the forget results.
+  `bin/record-forget-vectors.sh` for the forget results. `bin/record-zstd-vectors.sh` records
+  the zstd frames that restic 0.20.0, the default of the suite, writes at `--compression max`
+  into `tests/Fixtures/restic-0.20.0-zstd-max/`: the data blobs and the index file, as the tree
+  and the snapshot would name the user and the paths of the computer that records them
+  (2026-12).
 - CI uses restic 0.20.0 by default. Before installing each restic release,
   `bin/install-test-tools.sh` compares the pin with its official `SHA256SUMS` and verifies
   the downloaded archive. The local test repository runs rest-server 0.14.0.
