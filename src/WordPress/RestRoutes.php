@@ -740,16 +740,44 @@ final class RestRoutes {
 	}
 
 	/**
-	 * Rechecks the initiating account when a background tick reaches the database exchange.
+	 * Rechecks the account that confirmed a database apply or undo, at the entry into the
+	 * exchange's maintenance and in the request that exchanges the tables, as the database holds
+	 * it now (user_still_can()).
 	 *
 	 * @param int $user_id WordPress administrator that confirmed this operation.
 	 * @return bool Whether the account retains all required capabilities.
 	 */
 	public static function database_user_allowed( int $user_id ): bool {
+		return self::user_still_can( $user_id, self::capability(), ...self::DATABASE_CAPABILITIES );
+	}
+
+	/**
+	 * Whether a stored WordPress account still has every one of these capabilities, as the
+	 * database holds it now (GitHub issue #94). A process that runs many ticks, such as
+	 * `wp backups-for-restic tick --until-idle`, keeps what it read first: the account in
+	 * WordPress's object cache and the role map that WordPress built once, so that a role that
+	 * another request took from the account, an account that it deleted, or a capability that it
+	 * took from a role would count until the process ends. The check drops what WordPress caches
+	 * of the account, as clean_user_cache() does (its row in the group users, its metadata, the
+	 * roles and capabilities among it, in user_meta, and the lookups by login, nicename and e-mail
+	 * address in userlogins, userslugs and useremail), and the options that WordPress keeps
+	 * loaded (alloptions in the group options), which hold the role map ({prefix}user_roles); then
+	 * it builds the role map again and asks user_can(). A persistent object cache loses these
+	 * copies too, and the next reader stores them again from the database. A single site is all
+	 * there is: the plugin refuses multisite.
+	 *
+	 * @param int    $user_id         The account.
+	 * @param string ...$capabilities Each capability that it needs.
+	 * @return bool Whether it has every one; false for no account.
+	 */
+	private static function user_still_can( int $user_id, string ...$capabilities ): bool {
 		if ( $user_id < 1 ) {
 			return false;
 		}
-		foreach ( [ self::capability(), ...self::DATABASE_CAPABILITIES ] as $capability ) {
+		clean_user_cache( $user_id );
+		wp_cache_delete( 'alloptions', 'options' );
+		wp_roles()->for_site();
+		foreach ( $capabilities as $capability ) {
 			if ( ! user_can( $user_id, $capability ) ) {
 				return false;
 			}
@@ -780,23 +808,16 @@ final class RestRoutes {
 	}
 
 	/**
-	 * Rechecks the account that confirmed a live file change, on every tick of the job. A
-	 * process that runs many ticks, such as `wp backups-for-restic tick --until-idle`, keeps
-	 * the account in WordPress's object cache, so a role that another request took away
-	 * would count until the process ends. The check drops the account's cached row and
-	 * metadata first and reads both from the database. A persistent object cache loses its
-	 * copies too; the next reader stores them again from the database.
+	 * Rechecks the account that confirmed a live file change, on every tick of the job, as the
+	 * database holds it now (user_still_can()). Until 2026-12-07 this check dropped the account's
+	 * cached row and metadata but kept the role map that the process had built, and the check of
+	 * a database exchange dropped nothing.
 	 *
 	 * @param int $user_id WordPress user who confirmed the change.
 	 * @return bool Whether the account still has the backup capability and update_core.
 	 */
 	public static function live_user_allowed( int $user_id ): bool {
-		if ( $user_id < 1 ) {
-			return false;
-		}
-		wp_cache_delete( $user_id, 'users' );
-		wp_cache_delete( $user_id, 'user_meta' );
-		return user_can( $user_id, self::capability() ) && user_can( $user_id, 'update_core' );
+		return self::user_still_can( $user_id, self::capability(), 'update_core' );
 	}
 
 	/** Lists apply jobs whose changes can still be reversed. */
