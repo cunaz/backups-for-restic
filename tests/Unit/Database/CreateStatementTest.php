@@ -222,7 +222,7 @@ final class CreateStatementTest extends TestCase {
 			'changed invisible marker'  => 'CREATE TABLE `wp_posts` (`id` int /*!80023 INVISIBLE, `extra` int */) ENGINE=InnoDB;',
 			'marker without its space'  => 'CREATE TABLE `wp_posts` (`id` int, KEY `k` (`id`) /*!80000 INVISIBLE*/) ENGINE=InnoDB;',
 			'marker of another version' => 'CREATE TABLE `wp_posts` (`id` int, KEY `k` (`id`) /*!80001 INVISIBLE */) ENGINE=InnoDB;',
-			'invisible key of 80023'    => 'CREATE TABLE `wp_posts` (`id` int /*!80000 NOT ENFORCED */) ENGINE=InnoDB;',
+			'not enforced of 80000'     => 'CREATE TABLE `wp_posts` (`id` int /*!80000 NOT ENFORCED */) ENGINE=InnoDB;',
 			'srid of a name'            => 'CREATE TABLE `wp_posts` (`g` point NOT NULL /*!80003 SRID x */) ENGINE=InnoDB;',
 			'srid of no number'         => 'CREATE TABLE `wp_posts` (`g` point NOT NULL /*!80003 SRID  */) ENGINE=InnoDB;',
 			'growth with more'          => 'CREATE TABLE `wp_posts` (`id` int) /*!80023 AUTOEXTEND_SIZE=4194304 ENGINE=MyISAM */ ENGINE=InnoDB;',
