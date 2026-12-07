@@ -263,6 +263,9 @@ final class ApplyManifestTest extends TestCase {
 
 	#[DataProvider( 'equatable' )]
 	public function test_two_new_names_that_a_file_system_may_take_for_one_are_both_refused_and_name_each_other( string $one, string $other, bool $normalizer ): void {
+		if ( $normalizer && ! class_exists( \Normalizer::class ) ) {
+			self::markTestSkipped( 'The comparison with intl needs the intl extension.' );
+		}
 		foreach ( [ $one, $other ] as $name ) {
 			if ( ! is_dir( dirname( $this->files . $this->site . '/' . $name ) ) ) {
 				mkdir( dirname( $this->files . $this->site . '/' . $name ) );

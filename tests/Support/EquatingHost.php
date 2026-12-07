@@ -145,9 +145,12 @@ final class EquatingHost {
 
 	/**
 	 * The rule of ext4 and f2fs with casefold: canonical decomposition, full case folding, and
-	 * no characters that Unicode ignores by default.
+	 * no characters that Unicode ignores by default. Decomposition needs the intl extension; a
+	 * test that asks for the rule where PHP has none is skipped, as the planner's tests of
+	 * comparisons with intl are.
 	 */
 	public static function casefold(): \Closure {
+		self::require_intl();
 		return static fn ( string $name ): string => mb_convert_case( (string) preg_replace( '/[\x{AD}\x{200B}-\x{200F}\x{2060}-\x{206F}\x{FEFF}]/u', '', self::decomposed( $name ) ), MB_CASE_FOLD, 'UTF-8' );
 	}
 
@@ -160,9 +163,20 @@ final class EquatingHost {
 
 	/**
 	 * The rule of a case-insensitive APFS: canonical decomposition and simple case folding.
+	 * Without the intl extension, a test that asks for it is skipped, as for casefold().
 	 */
 	public static function apfs(): \Closure {
+		self::require_intl();
 		return static fn ( string $name ): string => mb_convert_case( self::decomposed( $name ), MB_CASE_FOLD_SIMPLE, 'UTF-8' );
+	}
+
+	/**
+	 * Skips the test where PHP has no intl extension, which canonical decomposition needs.
+	 */
+	private static function require_intl(): void {
+		if ( ! class_exists( \Normalizer::class ) ) {
+			Assert::markTestSkipped( 'The intl extension is not loaded.' );
+		}
 	}
 
 	/**
@@ -189,13 +203,13 @@ final class EquatingHost {
 	}
 
 	/**
-	 * The canonical decomposition of a name in valid UTF-8, or the name itself.
+	 * The canonical decomposition of a name in valid UTF-8, or the name itself. Only the rules
+	 * call it, which a test without the intl extension does not get (require_intl()).
 	 */
 	private static function decomposed( string $name ): string {
 		if ( ! mb_check_encoding( $name, 'UTF-8' ) ) {
 			return $name;
 		}
-		Assert::assertTrue( class_exists( \Normalizer::class ), 'The rule needs the intl extension.' );
 		$normal = \Normalizer::normalize( $name, \Normalizer::FORM_D );
 		return is_string( $normal ) ? $normal : $name;
 	}
