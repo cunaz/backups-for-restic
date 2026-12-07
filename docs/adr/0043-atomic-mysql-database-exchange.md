@@ -1822,4 +1822,26 @@ an entry whose request is on its way, while nothing else is sent, and which come
 nothing while another key arrives after it, counted and tried again; and a tick of a job that waits
 at its exchange with the site up, whose chain brings the request that takes it into maintenance.
 
+After the review of the first merge train (pull request 97) the MySQL tests also cover: an admitted
+request that loses its session at the first statement of the read whether the exchange ran, twice
+in a row, with chaining off and on, where each failure leaves maintenance at once and is counted,
+the back-off stands with the site up, and the job enters again after it and exchanges; such a
+failure in a request admitted after its marker lapsed, in one whose entry came back from the
+document as an exact second, in a tick from before the maintenance while the marker holds, and in
+one that the maintenance did not admit after the marker lapsed, which leaves the entry to the next
+tick; the same failure where the job's marker stands without its entry, which counts no attempt;
+a cleanup that completes a committed exchange and loses its session, which counts none either; a
+first renewal that comes half a window after the marker's last one; on MySQL and on MariaDB a role
+and a list whose letters the site's connection turns into question marks, refused with
+`database_charset_lossy`; an exchange whose site can no longer carry the list, which stops before
+it writes it; and a report whose stored value is none that a read gives. Unit tests cover a marker
+changed in place, edited, edited to the same length, without its proof, with a byte after its
+proof and as long as the bound with a proof of it; a renewal whose marker is removed, replaced or
+changed in place after its look; the count of the question marks that a conversion added; and the
+code of a value that the connection cannot carry. On a real WordPress the integration suite shows
+the run of the command that WordPress started in the maintenance, with chaining off, and the
+request that the entry sends to the site itself, with chaining on, each losing its session at that
+read twice in a row: the site leaves maintenance at once, a run in the back-off finds the site up,
+and the job enters again and exchanges.
+
 The server behavior is described in the MySQL manual. [RENAME TABLE](https://dev.mysql.com/doc/refman/8.4/en/rename-table.html), [LOCK TABLES](https://dev.mysql.com/doc/refman/8.4/en/lock-tables.html), [atomic DDL](https://dev.mysql.com/doc/refman/8.4/en/atomic-ddl.html).
