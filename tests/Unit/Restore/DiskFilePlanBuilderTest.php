@@ -152,6 +152,28 @@ final class DiskFilePlanBuilderTest extends TestCase {
 		self::assertSame( 3, ( new DiskFilePlan( $this->directory ) )->lookup( 'mkdir', '/site/folder' ) );
 	}
 
+	public function test_a_claim_that_a_later_ordinal_left_is_taken_over_and_one_at_its_own_ordinal_writes_nothing(): void {
+		$plan = new DiskFilePlan( $this->directory );
+		self::assertSame( 7, $plan->claim( 'created', '/site/new', 7 ) );
+		$plan->flush();
+		$bucket = $this->directory . '/key-' . substr( hash( 'sha256', "created\0/site/new" ), 0, 3 );
+		$inode  = fileinode( $bucket );
+		// The replay of a tick that died after this flush, before its checkpoint was saved,
+		// reaches the row at the same ordinal: the claim stands, and no bucket is written again.
+		$replay = new DiskFilePlan( $this->directory );
+		self::assertSame( 7, $replay->claim( 'created', '/site/new', 7 ) );
+		$replay->flush();
+		clearstatcache();
+		self::assertSame( $inode, fileinode( $bucket ) );
+		// An earlier row claims the name in the replay. Within one build ordinals only grow, so
+		// the claim of ordinal 7 is a leftover of the dead request: the earlier row takes it over.
+		$replay = new DiskFilePlan( $this->directory );
+		self::assertSame( 4, $replay->claim( 'created', '/site/new', 4 ) );
+		self::assertSame( 4, $replay->claim( 'created', '/site/new', 7 ) );
+		$replay->flush();
+		self::assertSame( 4, ( new DiskFilePlan( $this->directory ) )->lookup( 'created', '/site/new' ) );
+	}
+
 	public function test_a_builder_holds_at_most_sixteen_registry_buckets_in_memory(): void {
 		// Names whose claims fall into seventeen different buckets of the registry.
 		$names   = [];

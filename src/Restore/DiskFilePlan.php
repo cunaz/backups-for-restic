@@ -143,18 +143,21 @@ final class DiskFilePlan {
 	}
 
 	/**
-	 * Reserves a source or destination identity. A replay at the same ordinal is harmless.
+	 * Reserves a source or destination identity. A replay at the same ordinal is harmless. Within
+	 * one build ordinals only grow, so a claim that a later ordinal holds was left by a request
+	 * that wrote it and died before the build's checkpoint was saved: the replayed row takes it
+	 * over and is not refused by it.
 	 *
 	 * @param string $kind Registry namespace.
 	 * @param string $name Raw path.
 	 * @param int    $ordinal Presentation index.
-	 * @return int First ordinal claiming the path.
+	 * @return int First ordinal claiming the path, never a later one than this.
 	 */
 	public function claim( string $kind, string $name, int $ordinal ): int {
 		$key    = hash( 'sha256', $kind . "\0" . $name );
 		$bucket = substr( $key, 0, 3 );
 		$this->load_bucket( $bucket );
-		if ( ! isset( $this->buckets[ $bucket ][ $key ] ) ) {
+		if ( ( $this->buckets[ $bucket ][ $key ] ?? PHP_INT_MAX ) > $ordinal ) {
 			$this->buckets[ $bucket ][ $key ] = $ordinal;
 			$this->changed[ $bucket ]         = true;
 		}

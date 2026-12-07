@@ -542,7 +542,12 @@ A native tmpfs capacity test used a 1,292,345,344-byte sparse live file occupyin
   protected paths, which is at least as loose as these file systems. Two that share it are
   refused with `equatable_destinations` ("Another new path of this restore differs only in a
   way that some file systems ignore"), each naming the other: both in a synchronous preview,
-  the later one in a background review, whose earlier row is already written. The cost falls
+  the later one in a background review, whose earlier row is already written. There a claim
+  counts only while the row that made it creates that destination under that key: a tick that
+  wrote rows and claims and died before its checkpoint was saved left claims that the replay
+  of its rows takes over, as within one review ordinals only grow, or that no longer count
+  where the site changed in between; and a row that the review refuses after its claim, as
+  `different_filesystem`, holds none. The cost falls
   on file systems that keep such names apart: two new names in one folder that differ only in
   case beyond simple folding, in canonical equivalence, in a character that does not print or,
   with intl, in compatibility are refused, although the folder could hold both, and without

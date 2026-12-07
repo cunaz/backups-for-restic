@@ -457,10 +457,18 @@ final class PlanBuild {
 			// A second new destination that a file system may take for an earlier one, which no
 			// folder can be asked about before the apply creates the first.
 			if ( in_array( $row['action'], [ 'create', 'mkdir' ], true ) ) {
-				$first = $this->disk->claim( 'created', $this->plan->creation_key( $target ), $index );
+				$created = $this->plan->creation_key( $target );
+				$first   = $this->disk->claim( 'created', $created, $index );
+				$earlier = $first === $index ? null : $this->creator( $this->disk->built( $first ), $created );
+				if ( null !== $earlier ) {
+					return ApplyManifest::row( $key, $target, 'refuse', 'equatable_destinations', $earlier );
+				}
 				if ( $first !== $index ) {
-					$earlier = $this->disk->built( $first )['destination'] ?? null;
-					return ApplyManifest::row( $key, $target, 'refuse', 'equatable_destinations', is_string( $earlier ) ? Bytes::base64url_decode( $earlier ) : null );
+					// The earlier row creates nothing under this key: a request that died before the
+					// checkpoint left its claim, and the live tree changed since, or the build
+					// refused that row after its claim. This row takes the claim over.
+					$this->disk->release( 'created', $created, $first );
+					$this->disk->claim( 'created', $created, $index );
 				}
 			}
 		}
@@ -480,6 +488,25 @@ final class PlanBuild {
 			$row['identity'] .= '/' . ApplyManifest::identity( $target );
 		}
 		return $row;
+	}
+
+	/**
+	 * The destination of a row that the build put earlier, where that row still holds the claim
+	 * of a new destination: it creates its destination, and the destination has that creation
+	 * key now. A row that the replay of a dead request decided otherwise, or that the build
+	 * refused after its claim, holds none.
+	 *
+	 * @param array<string,mixed> $row     Row that holds the claim.
+	 * @param string              $created Creation key of the claim.
+	 * @return string|null Its destination, or null where it holds no claim.
+	 */
+	private function creator( array $row, string $created ): ?string {
+		$destination = $row['destination'] ?? null;
+		if ( ! is_string( $destination ) || ! in_array( $row['action'] ?? null, [ 'create', 'mkdir' ], true ) ) {
+			return null;
+		}
+		$destination = Bytes::base64url_decode( $destination );
+		return $this->plan->creation_key( $destination ) === $created ? $destination : null;
 	}
 
 	/**
