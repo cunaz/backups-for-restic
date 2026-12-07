@@ -59,7 +59,7 @@ final readonly class ScryptParameters {
 	 * @throws UnsupportedRepository If the parameters are invalid or too expensive.
 	 */
 	public function __construct( int $n, int $r, int $p ) {
-		if ( $n <= 1 || ( $n & ( $n - 1 ) ) !== 0 || $r < 1 || $p < 1 || $r * $p >= ( 1 << 30 ) ) {
+		if ( ! self::valid( $n, $r, $p ) ) {
 			UnsupportedRepository::raise(
 				'Key file has invalid scrypt parameters.',
 				[
@@ -83,6 +83,24 @@ final readonly class ScryptParameters {
 		$this->n = $n;
 		$this->r = $r;
 		$this->p = $p;
+	}
+
+	/**
+	 * Whether scrypt allows the parameters: N a power of two greater than 1, r and p at least
+	 * 1, and r · p below 2^30, as RFC 7914's reference implementation and Go's, which restic
+	 * uses, require. Parameters that scrypt allows may still be beyond what the plugin
+	 * computes, which the constructor refuses as well.
+	 *
+	 * @param int $n CPU/memory cost.
+	 * @param int $r Block size.
+	 * @param int $p Parallelism.
+	 * @return bool Whether scrypt allows them.
+	 * @phpstan-assert-if-true int<2, max> $n
+	 * @phpstan-assert-if-true positive-int $r
+	 * @phpstan-assert-if-true positive-int $p
+	 */
+	public static function valid( int $n, int $r, int $p ): bool {
+		return $n > 1 && 0 === ( $n & ( $n - 1 ) ) && $r >= 1 && $p >= 1 && $r * $p < ( 1 << 30 );
 	}
 
 	/**

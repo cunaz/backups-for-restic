@@ -127,6 +127,14 @@ final class Messages {
 				'message' => __( 'The repository password is wrong.', 'backups-for-restic' ),
 				'hint'    => __( 'Enter the password from your recovery kit in the settings.', 'backups-for-restic' ),
 			],
+			'keys_untried'                   => [
+				'message' => __( 'No key file of the repository that the plugin can use accepts the password.', 'backups-for-restic' ),
+				'hint'    => __( 'The plugin skips a key file that it cannot use: one whose scrypt parameters are beyond what the plugin computes on a web server, and a damaged one. The log of the job counts the key files of each kind. If the password belongs to such a key file, add a key for this password with "restic key add" on another computer, which chooses parameters that the plugin computes, or enter the password of another key in the settings.', 'backups-for-restic' ),
+			],
+			'too_many_keys'                  => [
+				'message' => __( 'None of the first 20 key files of the repository accepts the password.', 'backups-for-restic' ),
+				'hint'    => __( 'Like restic, the plugin tries the password on at most 20 key files, in the order in which the server lists them, and this repository has more. If the password is right, remove keys that are no longer used with "restic key remove" on another computer (with --key-hint, restic tries the key of the password first), so that at most 20 are left, then start the job again.', 'backups-for-restic' ),
+			],
 			'authentication_failed'          => [
 				'message' => __( 'A file in the repository failed its integrity check.', 'backups-for-restic' ),
 				'hint'    => __( 'The repository may be damaged or tampered with. Run "restic check" from another computer before you continue.', 'backups-for-restic' ),

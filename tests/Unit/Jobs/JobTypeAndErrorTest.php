@@ -16,6 +16,7 @@ use BackupsForRestic\Exception\LockConflict;
 use BackupsForRestic\Exception\PluginException;
 use BackupsForRestic\Exception\RepositoryChanged;
 use BackupsForRestic\Exception\StorageFailed;
+use BackupsForRestic\Exception\WrongPassword;
 use BackupsForRestic\Jobs\JobError;
 use BackupsForRestic\Jobs\JobType;
 use BackupsForRestic\Settings\Settings;
@@ -193,6 +194,9 @@ final class JobTypeAndErrorTest extends TestCase {
 		yield 'a restore before the setup is completed' => [ new InvalidArgument( 'The setup is not completed.', [ 'code' => 'setup_incomplete' ] ), JobType::Restore, 'setup_incomplete', 'configuration' ];
 		yield 'a restore whose snapshot is gone' => [ new RepositoryChanged( 'The selected snapshot no longer exists.', [ 'code' => 'restore_snapshot_missing' ] ), JobType::Restore, 'restore_snapshot_missing', 'repository_changed' ];
 		yield 'a restore whose next blob does not fit the memory left' => [ new IndexTooLarge( 'The next blob of the restore does not fit beside the memory already in use.', [ 'code' => 'restore_blob_memory' ] ), JobType::Restore, 'restore_blob_memory', 'index_too_large' ];
+		// The key search (#95): what it met where no key file opened.
+		yield 'an unlock whose key files the plugin cannot use' => [ new WrongPassword( 'No key file that the plugin can use accepts the password (key files: 2 listed, 1 tried, 1 damaged).', [ 'code' => 'keys_untried' ] ), JobType::Unlock, 'keys_untried', 'wrong_password' ];
+		yield 'a backup in a repository with more key files than are tried' => [ new WrongPassword( 'None of the first 20 key files that the server lists accepts the password (key files: 21 listed, 20 tried, 1 not read).', [ 'code' => 'too_many_keys' ] ), JobType::Backup, 'too_many_keys', 'wrong_password' ];
 	}
 
 	#[DataProvider( 'own_codes' )]
