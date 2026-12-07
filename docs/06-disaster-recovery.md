@@ -31,7 +31,7 @@ Restore without WordPress, on any computer with restic 0.16.1 or newer:
   restic snapshots --host 'example.com' --tag 'backups-for-restic,site:100680ad546c'
   restic restore latest --host 'example.com' --tag 'backups-for-restic,site:100680ad546c' --target ./restore
 
-The database is in the snapshot under the plugin's spool/database folder. In that directory, import the .sql files into an empty database in name order. Replace recovered_site with its name: cat ./*.sql | mariadb recovered_site
+The database is in the snapshot under the plugin's spool/database folder. In that directory, import the .sql files into an empty database in name order. Replace recovered_site with its name: cat ./*.sql | mariadb --binary-mode recovered_site
 Keep this kit away from the website, for example in a password manager.
 ```
 
@@ -226,8 +226,15 @@ plugin that stops WordPress from starting stops them as well; skip it with
    views last):
 
    ```bash
-   cat /srv/restore/…/spool/database/*.sql | mariadb -u <user> -p <database>
+   cat /srv/restore/…/spool/database/*.sql | mariadb --binary-mode -u <user> -p <database>
    ```
+
+   `--binary-mode`, which the `mysql` client has as well, makes the client send each
+   statement as the file has it. A name, of a table, a column, a key or a constraint, or of a
+   view's column, can hold a line break, which SQL can only write as it is: the statement then
+   goes on over the next lines, and the client reads it up to the backtick that closes the
+   name. Without the option the client turns a carriage return before a line break into a
+   plain line break, also inside a name.
 
    Every table's file (`010-<table>.sql`) ends with a trailer line
    `-- end table rows=… bytes=…`; a file without it was truncated and that snapshot should
@@ -440,7 +447,7 @@ for table in 010-*.sql; do
     fi
 done
 cat -- 000-header.sql "${files[@]}" 900-views.sql |
-    mariadb --user=recovery_user --password recovery_database
+    mariadb --binary-mode --user=recovery_user --password recovery_database
 ```
 
 Use the `mysql` client for MySQL. The notes in step 5 of Scenario B on large statements
