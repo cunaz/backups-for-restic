@@ -117,7 +117,9 @@ final readonly class DatabasePreview {
 			$failure = self::classified( $error );
 			throw $failure;
 		} catch ( FormatException $error ) {
-			DatabaseFailed::raise( $error->getMessage(), [ 'code' => 'database_restore_format' ] );
+			// A name with a line break keeps its code and the table it is in (TableFile).
+			$context = $error->context();
+			DatabaseFailed::raise( $error->getMessage(), 'database_restore_line_break' === ( $context['code'] ?? null ) ? $context : [ 'code' => 'database_restore_format' ] );
 		}
 		$job->progress['database_tables'] = $progress['tables'];
 		$job->progress['database_total']  = $progress['total_tables'];

@@ -117,6 +117,71 @@ final class TableFileTest extends TestCase {
 	 * @param string $message The text of the refusal.
 	 * @param string $sql     Dump of one table.
 	 */
+	/**
+	 * The column `b` with a line break in its name: in the CREATE and the INSERTs as the dump
+	 * writes it now, and in the INSERTs alone as an earlier version wrote it, which put a space for
+	 * the line break in the CREATE.
+	 *
+	 * @return iterable<string, array{string, string}> Name in the CREATE and in the INSERTs.
+	 */
+	public static function names_with_line_breaks(): iterable {
+		foreach ( [
+			'LF'    => "\n",
+			'CR LF' => "\r\n",
+			'CR'    => "\r",
+		] as $break => $bytes ) {
+			yield $break . ', this version' => [ "`b{$bytes}c`", "`b{$bytes}c`" ];
+			yield $break . ', an earlier version' => [ '`b c`', "`b{$bytes}c`" ];
+		}
+	}
+
+	/**
+	 * A statement that a name's line break made span lines is refused with a code of its own,
+	 * database_restore_line_break, and the table, which the job's log names. Before, it was the
+	 * parser's refusal of an unfinished name or of a line with a CR, database_restore_format.
+	 */
+	#[DataProvider( 'names_with_line_breaks' )]
+	public function test_a_name_with_a_line_break_is_refused_with_a_code_of_its_own( string $create, string $insert ): void {
+		$sql      = StagedDump::table();
+		$rows     = (int) strpos( $sql, "\nINSERT" );
+		$manifest = StagedDump::write( $this->directory, StagedDump::with_updated_trailer( str_replace( '`b`', $create, substr( $sql, 0, $rows ) ) . str_replace( '`b`', $insert, substr( $sql, $rows ) ) ) );
+		try {
+			$file = new TableFile( $this->directory, $manifest, 0, 'shadow', 'owner' );
+			try {
+				$file->batch( $file->data_offset, 0 );
+			} finally {
+				$file->close();
+			}
+			self::fail( 'The table was read.' );
+		} catch ( FormatException $refused ) {
+			self::assertSame(
+				[
+					'code'  => 'database_restore_line_break',
+					'table' => 'wp_rows',
+				],
+				$refused->context()
+			);
+			self::assertSame( 'A name in the definition of a table of the dump holds a line break, so that its statements span lines, which the plugin\'s import does not read.', $refused->getMessage() );
+			self::assertInstanceOf( FormatException::class, $refused->getPrevious(), 'The parser\'s refusal stays the cause.' );
+		}
+	}
+
+	/** A CR in a string is the parser's refusal of a line that is not one, without that code. */
+	public function test_a_line_break_outside_a_name_keeps_the_parsers_refusal(): void {
+		$manifest = StagedDump::write( $this->directory, StagedDump::with_updated_trailer( str_replace( "'same'),(1", "'sa\rme'),(1", StagedDump::table() ) ) );
+		$file     = new TableFile( $this->directory, $manifest, 0, 'shadow', 'owner' );
+		try {
+			$file->batch( $file->data_offset, 0 );
+			self::fail( 'The batch was read.' );
+		} catch ( FormatException $refused ) {
+			self::assertSame( [], $refused->context() );
+			self::assertSame( 'A database dump statement exceeds its limit or is not one physical line.', $refused->getMessage() );
+		} finally {
+			$file->close();
+		}
+		$this->assert_refused( 'A database dump statement exceeds its limit or is not one physical line.', StagedDump::with_updated_trailer( str_replace( 'ENGINE=InnoDB', "COMMENT='a\rb' ENGINE=InnoDB", StagedDump::table() ) ) );
+	}
+
 	private function assert_refused( string $message, string $sql ): void {
 		try {
 			new TableFile( $this->directory, StagedDump::write( $this->directory, $sql ), 0, 'shadow', 'owner' );

@@ -10,6 +10,7 @@ declare( strict_types=1 );
 namespace BackupsForRestic\Database\Restore;
 
 use BackupsForRestic\Database\Dump\SqlFormatter;
+use BackupsForRestic\Database\Dump\SqlScanner;
 use BackupsForRestic\Database\Dump\TableSource;
 use BackupsForRestic\Exception\FormatException;
 use BackupsForRestic\Exception\StorageFailed;
@@ -114,7 +115,7 @@ final class TableFile {
 			$this->unchanged();
 			$name   = SqlFormatter::identifier( $this->table['name'] );
 			$header = [
-				'-- ' . TableSource::FORMAT . ' table ' . $name,
+				TableSource::heading( $this->table['name'] ),
 				'SET NAMES utf8mb4;',
 				"SET SESSION sql_mode = 'NO_AUTO_VALUE_ON_ZERO';",
 				"SET SESSION time_zone = '" . $manifest->time_zone . "';",
@@ -129,8 +130,12 @@ final class TableFile {
 					throw new FormatException( 'The staged database table header differs from the dump format.' );
 				}
 			}
-			$definition          = $this->line( CreateStatement::MAX_BYTES );
-			$this->create        = CreateStatement::parse( $definition, $this->table['name'], $shadow, $owner );
+			$definition = $this->line( CreateStatement::MAX_BYTES );
+			try {
+				$this->create = CreateStatement::parse( $definition, $this->table['name'], $shadow, $owner );
+			} catch ( FormatException $refused ) {
+				$this->refuse( $definition, $refused );
+			}
 			$this->data_offset   = $this->position();
 			$header              = implode( "\n", $header ) . "\n" . $definition;
 			$this->identity      = hash( 'sha256', $this->metadata . "\n" . $header );
@@ -172,7 +177,11 @@ final class TableFile {
 			$this->unchanged();
 			return null;
 		}
-		$batch = InsertStatement::parse( $line, $this->table['name'], $this->shadow );
+		try {
+			$batch = InsertStatement::parse( $line, $this->table['name'], $this->shadow );
+		} catch ( FormatException $refused ) {
+			$this->refuse( $line, $refused );
+		}
 		if ( $batch->columns !== $this->create->columns || $batch->rows > $this->table['rows'] - $rows ) {
 			throw new FormatException( 'A database INSERT differs from its table columns or completed row count.' );
 		}
@@ -238,6 +247,31 @@ final class TableFile {
 		if ( false === $stat || $this->fingerprint( $stat ) !== $this->metadata || $this->stat() !== $this->metadata ) {
 			throw new StorageFailed( 'A staged database table changed during the import.' );
 		}
+	}
+
+	/**
+	 * Refuses a line with a code of its own if a name with a line break made its statement span
+	 * lines: the line ends inside a name or holds a CR in one (SqlScanner::broken_name()). The dump
+	 * writes such a name as it is, in the CREATE and the INSERTs (SqlFormatter::one_line()); the
+	 * dump of an earlier version joined the line break to a space in the CREATE alone, so that the
+	 * first INSERT of such a table is the line that ends inside the name. Any other refusal stays.
+	 *
+	 * @param string          $line    Line that the parser refused.
+	 * @param FormatException $refused The parser's refusal.
+	 * @throws FormatException With code database_restore_line_break and the table, or the parser's refusal.
+	 */
+	private function refuse( string $line, FormatException $refused ): never {
+		if ( SqlScanner::broken_name( $line ) ) {
+			FormatException::raise(
+				'A name in the definition of a table of the dump holds a line break, so that its statements span lines, which the plugin\'s import does not read.',
+				[
+					'code'  => 'database_restore_line_break',
+					'table' => $this->table['name'],
+				],
+				$refused
+			);
+		}
+		throw $refused;
 	}
 
 	/**
