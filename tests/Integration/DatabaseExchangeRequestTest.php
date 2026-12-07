@@ -70,6 +70,14 @@ final class DatabaseExchangeRequestTest extends TestCase {
 	 */
 	private static array $confirmed = [];
 
+	/**
+	 * The restore jobs that this class started, whose stagings its cleanup removes: only those.
+	 * Before, the cleanup removed every staging on the site, also one that the class never used.
+	 *
+	 * @var list<string>
+	 */
+	private static array $stagings = [];
+
 	/** How often the site backed up by its schedule before this class, or null where it was not read. */
 	private static ?string $frequency = null;
 
@@ -138,8 +146,8 @@ final class DatabaseExchangeRequestTest extends TestCase {
 			// private generations, whose removal needs the grants.
 			$chaining = null === self::$chaining ? null : TestSite::api( 'PUT', '/settings', [ 'values' => [ 'advanced.loopback_chaining' => self::$chaining ] ] );
 			$schedule = null === self::$frequency ? null : TestSite::api( 'PUT', '/settings', [ 'values' => [ 'schedule.backup.frequency' => self::$frequency ] ] );
-			foreach ( (array) glob( TestSite::private_dir() . '/restores/*', GLOB_ONLYDIR ) as $staging ) {
-				TempDir::remove( (string) $staging );
+			foreach ( self::$stagings as $staging ) {
+				TempDir::remove( TestSite::private_dir() . '/restores/' . $staging );
 			}
 			self::remove_generations();
 			if ( null !== $chaining ) {
@@ -619,7 +627,8 @@ final class DatabaseExchangeRequestTest extends TestCase {
 			]
 		);
 		self::assertSame( 201, $status, $raw );
-		$restore = TestSite::wait_for( (string) $started['job']['id'], 1800 );
+		self::$stagings[] = (string) $started['job']['id'];
+		$restore          = TestSite::wait_for( (string) $started['job']['id'], 1800 );
 		self::assertSame( 'succeeded', $restore['state'], (string) json_encode( $restore['error'] ) );
 		TestSite::idle( 600 );
 		return [
