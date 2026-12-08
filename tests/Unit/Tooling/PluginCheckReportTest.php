@@ -12,8 +12,10 @@ use PHPUnit\Framework\TestCase;
  * with findings.txt, the list of the findings that stay (docs/04 §5.8). It compares exactly and
  * in both directions, for the scan with nothing set aside ("full") and for the scan that
  * WordPress.org runs on a submission ("wordpress-org"). The second also fails on an error that
- * would block the submission there. Output that does not read as Plugin Check's results fails:
- * a check that did not run must not pass.
+ * would block the submission there. The third kind ("without-annotations") compares the scan of
+ * a copy with the annotations switched off with the scan of the package and with annotated.txt,
+ * the list of the findings that annotations hide. Output that does not read as Plugin Check's
+ * results fails: a check that did not run must not pass.
  */
 final class PluginCheckReportTest extends TestCase {
 
@@ -22,6 +24,13 @@ final class PluginCheckReportTest extends TestCase {
 	private const string RENAME = 'WordPress.WP.AlternativeFunctions.rename_rename';
 
 	private const string UNLINK = 'WordPress.WP.AlternativeFunctions.unlink_unlink';
+
+	private const string NONCE = 'WordPress.Security.NonceVerification.Missing';
+
+	private const string MYSQLI = 'WordPress.DB.RestrictedFunctions.mysql_mysqli_init';
+
+	/** Three findings that annotations hide, in two lines, with a comment and an empty line. */
+	private const string ANNOTATED = "# The findings that annotations hide.\n\nsrc/W.php " . self::NONCE . " WARNING 5 2\nsrc/W.php " . self::MYSQLI . " ERROR 7 1\n";
 
 	/** Three findings in two pairs of file and code, with a comment and an empty line. */
 	private const string LIST = "# The findings that stay.\n\nsrc/A.php " . self::FOPEN . " 2\nsrc/B.php " . self::RENAME . " 1\n";
@@ -232,22 +241,175 @@ final class PluginCheckReportTest extends TestCase {
 		self::assertStringContainsString( 'missing.txt', $output );
 	}
 
+	public function test_the_findings_that_annotations_hide_pass_where_annotated_txt_lists_them(): void {
+		[ $status, $output ] = $this->hidden( [ ...self::listed(), ...self::annotated() ] );
+		self::assertSame( 0, $status, $output );
+		self::assertStringContainsString( 'Plugin Check with the annotations switched off: 6 findings in 3 files: 3 ERROR of severity 5, 1 ERROR of severity 7, 2 WARNING of severity 5.', $output );
+		self::assertStringContainsString( "The annotations hide 3 findings in 1 files:\n     2 " . self::NONCE . " (WARNING of severity 5)\n     1 " . self::MYSQLI . ' (ERROR of severity 7)', $output );
+		self::assertStringContainsString( 'They are the 3 findings that annotated.txt lists, in 2 lines.', $output );
+	}
+
+	/**
+	 * A hidden finding that annotated.txt does not list: another code, another file, and a listed
+	 * code of another type or severity.
+	 *
+	 * @return iterable<string, array{list<array<string, int|string>>, list<string>}>
+	 */
+	public static function unlisted_hidden(): iterable {
+		yield 'another code' => [
+			[ ...self::annotated(), self::finding( 'src/W.php', self::UNLINK, 50 ) ],
+			[ '::error file=src/W.php,line=50,col=3::An annotation hides ' . self::UNLINK . ' (ERROR of severity 5), which annotated.txt does not list for this file: Found: ' . self::UNLINK . '.' ],
+		];
+		yield 'another file' => [
+			[ ...self::annotated(), self::finding( 'src/V.php', self::NONCE, 50, 'WARNING' ) ],
+			[ '::error file=src/V.php,line=50,col=3::An annotation hides ' . self::NONCE . ' (WARNING of severity 5), which annotated.txt does not list for this file' ],
+		];
+		yield 'another severity' => [
+			[ ...array_slice( self::annotated(), 0, 2 ), self::finding( 'src/W.php', self::MYSQLI, 40, 'ERROR', 5 ) ],
+			[
+				'::error file=src/W.php,line=40,col=3::An annotation hides ' . self::MYSQLI . ' (ERROR of severity 5), which annotated.txt does not list for this file',
+				'::error file=src/W.php::annotated.txt lists ' . self::MYSQLI . ' (ERROR of severity 7) once in this file, and no annotation hides it any more.',
+			],
+		];
+		yield 'another type' => [
+			[ ...array_slice( self::annotated(), 0, 2 ), self::finding( 'src/W.php', self::MYSQLI, 40, 'WARNING', 7 ) ],
+			[ '::error file=src/W.php,line=40,col=3::An annotation hides ' . self::MYSQLI . ' (WARNING of severity 7), which annotated.txt does not list for this file' ],
+		];
+	}
+
+	/**
+	 * @param list<array<string, int|string>> $hidden   The findings beyond the scan of the package.
+	 * @param list<string>                    $messages What the comparison says.
+	 */
+	#[DataProvider( 'unlisted_hidden' )]
+	public function test_a_hidden_finding_that_annotated_txt_does_not_list_fails( array $hidden, array $messages ): void {
+		[ $status, $output ] = $this->hidden( [ ...self::listed(), ...$hidden ] );
+		self::assertSame( 1, $status, $output );
+		foreach ( $messages as $message ) {
+			self::assertStringContainsString( $message, $output );
+		}
+		self::assertStringContainsString( 'The findings that the annotations hide are not those that ' . $this->scratch . '/annotated.txt lists.', $output );
+	}
+
+	public function test_a_number_of_hidden_findings_that_differs_from_annotated_txt_fails(): void {
+		[ $status, $output ] = $this->hidden( [ ...self::listed(), ...self::annotated(), self::finding( 'src/W.php', self::NONCE, 32, 'WARNING' ) ] );
+		self::assertSame( 1, $status, $output );
+		self::assertStringContainsString( '::error file=src/W.php::Annotations hide ' . self::NONCE . ' (WARNING of severity 5) 3 times in this file, and annotated.txt lists it 2 times.', $output );
+		self::assertStringContainsString( '  line 32, column 3: Found: ' . self::NONCE . '.', $output );
+
+		[ $status, $output ] = $this->hidden( [ ...self::listed(), ...array_slice( self::annotated(), 1 ) ] );
+		self::assertSame( 1, $status, $output );
+		self::assertStringContainsString( '::error file=src/W.php::Annotations hide ' . self::NONCE . ' (WARNING of severity 5) once in this file, and annotated.txt lists it 2 times.', $output );
+	}
+
+	public function test_a_listed_line_that_no_annotation_hides_any_more_fails(): void {
+		[ $status, $output ] = $this->hidden( [ ...self::listed(), ...array_slice( self::annotated(), 0, 2 ) ] );
+		self::assertSame( 1, $status, $output );
+		self::assertStringContainsString( '::error file=src/W.php::annotated.txt lists ' . self::MYSQLI . ' (ERROR of severity 7) once in this file, and no annotation hides it any more.', $output );
+
+		[ $status, $output ] = $this->hidden( self::listed() );
+		self::assertSame( 1, $status, $output );
+		self::assertStringContainsString( 'The annotations hide 0 findings in 0 files:', $output );
+		self::assertStringContainsString( '::error file=src/W.php::annotated.txt lists ' . self::NONCE . ' (WARNING of severity 5) 2 times in this file, and no annotation hides it any more.', $output );
+
+		[ $status, $output ] = $this->hidden( self::listed(), self::listed(), "# No annotation hides anything.\n" );
+		self::assertSame( 0, $status, $output );
+		self::assertStringContainsString( 'They are the 0 findings that annotated.txt lists, in 0 lines.', $output );
+	}
+
+	/**
+	 * A scan of the copy that reports less than the scan of the package: a finding missing, or
+	 * reported at another place.
+	 *
+	 * @return iterable<string, array{list<array<string, int|string>>, int}>
+	 */
+	public static function copies_that_report_less(): iterable {
+		yield 'a finding missing' => [ [ ...array_slice( self::listed(), 0, 1 ), self::listed()[2], ...self::annotated() ], 0 ];
+		yield 'a finding on another line' => [ [ ...array_slice( self::listed(), 0, 1 ), self::finding( 'src/A.php', self::FOPEN, 21 ), self::listed()[2], ...self::annotated() ], 1 ];
+		yield 'a finding of another severity' => [ [ ...array_slice( self::listed(), 0, 1 ), self::finding( 'src/A.php', self::FOPEN, 20, 'ERROR', 6 ), self::listed()[2], ...self::annotated() ], 1 ];
+	}
+
+	/**
+	 * @param list<array<string, int|string>> $findings What the scan of the copy reports.
+	 * @param int                             $unlisted How many hidden findings annotated.txt does not list.
+	 */
+	#[DataProvider( 'copies_that_report_less' )]
+	public function test_a_scan_of_the_copy_that_misses_a_finding_of_the_package_fails( array $findings, int $unlisted ): void {
+		[ $status, $output ] = $this->hidden( $findings );
+		self::assertSame( 1, $status, $output );
+		self::assertStringContainsString( '::error file=src/A.php,line=20,col=3::The scan with the annotations switched off does not report this finding of the scan of the package: ' . self::FOPEN . ': Found: ' . self::FOPEN . '.', $output );
+		self::assertStringContainsString( '::error::The scan with the annotations switched off misses 1 findings of the scan of the package: the copy differs from the package in more than its annotations.', $output );
+		self::assertSame( $unlisted, substr_count( $output, 'which annotated.txt does not list for this file' ) );
+	}
+
+	public function test_an_unreadable_scan_of_the_copy_or_of_the_package_fails(): void {
+		file_put_contents( $this->scratch . '/annotated.txt', self::ANNOTATED );
+		foreach ( [ [ "Error: The plugin could not be found.\n", self::strict_json( self::listed() ) ], [ self::strict_json( [ ...self::listed(), ...self::annotated() ] ), '' ] ] as [ $copy, $package ] ) {
+			file_put_contents( $this->scratch . '/copy.txt', $copy );
+			file_put_contents( $this->scratch . '/package.txt', $package );
+
+			[ $status, $output ] = $this->run_script( [ 'without-annotations', $this->scratch . '/copy.txt', $this->scratch . '/annotated.txt', $this->scratch . '/package.txt' ] );
+			self::assertSame( 1, $status, $output );
+			self::assertStringContainsString( '::error::Plugin Check printed something other than its results; see the log.', $output );
+		}
+	}
+
+	/**
+	 * Lines that annotated.txt cannot hold.
+	 *
+	 * @return iterable<string, array{string, string}>
+	 */
+	public static function malformed_annotated_lists(): iterable {
+		$form = 'is not "<file> <code> <type> <severity> <number>"';
+		yield 'no severity' => [ 'src/W.php ' . self::NONCE . " WARNING 2\n", "Line 1 $form: src/W.php " . self::NONCE . ' WARNING 2' ];
+		yield 'the form of findings.txt' => [ 'src/W.php ' . self::NONCE . " 2\n", "Line 1 $form" ];
+		yield 'a type of the scan of WordPress.org' => [ 'src/W.php ' . self::NONCE . " ERROR_LOW_SEVERITY 5 2\n", "Line 1 $form" ];
+		yield 'a severity of 11' => [ 'src/W.php ' . self::NONCE . " WARNING 11 2\n", "Line 1 $form" ];
+		yield 'a severity of 0' => [ 'src/W.php ' . self::NONCE . " WARNING 0 2\n", "Line 1 $form" ];
+		yield 'a number of 0' => [ "# Comment.\nsrc/W.php " . self::NONCE . " WARNING 5 0\n", "Line 2 $form" ];
+		yield 'a line twice' => [ self::ANNOTATED . 'src/W.php ' . self::MYSQLI . " ERROR 7 1\n", 'Line 5 names src/W.php ' . self::MYSQLI . ' ERROR 7 a second time.' ];
+	}
+
+	#[DataProvider( 'malformed_annotated_lists' )]
+	public function test_an_annotated_list_out_of_its_format_cannot_be_read( string $inventory, string $message ): void {
+		[ $status, $output ] = $this->hidden( [ ...self::listed(), ...self::annotated() ], self::listed(), $inventory );
+		self::assertSame( 2, $status, $output );
+		self::assertStringContainsString( '::error::' . $message, $output );
+	}
+
+	public function test_the_comparison_without_annotations_needs_the_scan_of_the_package(): void {
+		file_put_contents( $this->scratch . '/annotated.txt', self::ANNOTATED );
+		file_put_contents( $this->scratch . '/copy.txt', self::strict_json( self::listed() ) );
+
+		[ $status, $output ] = $this->run_script( [ 'without-annotations', $this->scratch . '/copy.txt', $this->scratch . '/annotated.txt' ] );
+		self::assertSame( 2, $status, $output );
+		self::assertStringContainsString( 'report.py without-annotations RESULTS ANNOTATED PACKAGE_RESULTS', $output );
+
+		[ $status, $output ] = $this->run_script( [ 'full', $this->scratch . '/copy.txt', $this->scratch . '/annotated.txt', $this->scratch . '/copy.txt' ] );
+		self::assertSame( 2, $status, $output );
+
+		[ $status, $output ] = $this->run_script( [ 'without-annotations', $this->scratch . '/copy.txt', $this->scratch . '/annotated.txt', $this->scratch . '/missing.txt' ] );
+		self::assertSame( 2, $status, $output );
+		self::assertStringContainsString( 'missing.txt', $output );
+	}
+
 	/**
 	 * One finding as the scan with nothing set aside prints it.
 	 *
-	 * @param string $file File of the package.
-	 * @param string $code Code.
-	 * @param int    $line Line.
-	 * @param string $type Type.
+	 * @param string $file     File of the package.
+	 * @param string $code     Code.
+	 * @param int    $line     Line.
+	 * @param string $type     Type.
+	 * @param int    $severity Severity.
 	 * @return array{file: string, line: int, column: int, type: string, severity: int, code: string, message: string}
 	 */
-	private static function finding( string $file, string $code, int $line = 10, string $type = 'ERROR' ): array {
+	private static function finding( string $file, string $code, int $line = 10, string $type = 'ERROR', int $severity = 5 ): array {
 		return [
 			'file'     => $file,
 			'line'     => $line,
 			'column'   => 3,
 			'type'     => $type,
-			'severity' => 5,
+			'severity' => $severity,
 			'code'     => $code,
 			'message'  => 'Found: ' . $code . '.',
 		];
@@ -264,6 +426,19 @@ final class PluginCheckReportTest extends TestCase {
 			self::finding( 'src/A.php', self::FOPEN, 10, $type ),
 			self::finding( 'src/A.php', self::FOPEN, 20, $type ),
 			self::finding( 'src/B.php', self::RENAME, 10, $type ),
+		];
+	}
+
+	/**
+	 * The three findings that ANNOTATED names, as the scan of the copy reports them.
+	 *
+	 * @return list<array{file: string, line: int, column: int, type: string, severity: int, code: string, message: string}>
+	 */
+	private static function annotated(): array {
+		return [
+			self::finding( 'src/W.php', self::NONCE, 30, 'WARNING' ),
+			self::finding( 'src/W.php', self::NONCE, 31, 'WARNING' ),
+			self::finding( 'src/W.php', self::MYSQLI, 40, 'ERROR', 7 ),
 		];
 	}
 
@@ -315,6 +490,22 @@ final class PluginCheckReportTest extends TestCase {
 		file_put_contents( $this->scratch . '/results.txt', $output );
 		file_put_contents( $this->scratch . '/findings.txt', $inventory );
 		return $this->run_script( [ $kind, $this->scratch . '/results.txt', $this->scratch . '/findings.txt' ] );
+	}
+
+	/**
+	 * Runs report.py on the scan of the copy without annotations, the scan of the package, and a
+	 * list of the findings that annotations hide.
+	 *
+	 * @param list<array<string, int|string>> $copy      What the scan of the copy reports.
+	 * @param list<array<string, int|string>> $package   What the scan of the package reports.
+	 * @param string                          $annotated The list.
+	 * @return array{int, string} The exit status and what the script printed.
+	 */
+	private function hidden( array $copy, array $package = [], string $annotated = self::ANNOTATED ): array {
+		file_put_contents( $this->scratch . '/copy.txt', self::strict_json( $copy ) );
+		file_put_contents( $this->scratch . '/package.txt', self::strict_json( [] === $package ? self::listed() : $package ) );
+		file_put_contents( $this->scratch . '/annotated.txt', $annotated );
+		return $this->run_script( [ 'without-annotations', $this->scratch . '/copy.txt', $this->scratch . '/annotated.txt', $this->scratch . '/package.txt' ] );
 	}
 
 	/**

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Compare what Plugin Check reports on the package with the findings that stay.
+"""Compare what Plugin Check reports on the package with the lists of findings beside this script.
 
 Usage: report.py full|wordpress-org RESULTS FINDINGS
+       report.py without-annotations RESULTS ANNOTATED PACKAGE_RESULTS
 
 RESULTS is what Plugin Check printed on its standard output. FINDINGS lists the findings that
 stay (findings.txt beside this script; docs/04-development-and-quality.md §5.8 gives their
@@ -19,16 +20,24 @@ times the scanner reports the code in the file. Lines that start with # are comm
   left out, and a finding of type ERROR blocks the submission, which fails the job. With
   --error-severity=7 that is an error of severity 7 or more; one below comes as
   ERROR_LOW_SEVERITY, and a reviewer sees it marked as a possible false positive.
+- without-annotations: the scan with nothing set aside, as for "full", of a copy of the package
+  with every annotation of PHP_CodeSniffer switched off (bin/copy-without-annotations.php), and
+  PACKAGE_RESULTS the scan of the package. The scan of the copy must report every finding of the
+  package's scan at the same place: a finding that it misses means that the copy differs in more
+  than its annotations, and fails. What it reports beyond them is what the annotations hide.
+  ANNOTATED lists those findings (annotated.txt beside this script): one line per file, code,
+  type and severity, "<file> <code> <type> <severity> <number>". The reason for each stands at
+  its annotation.
 
-Both kinds must report exactly the listed findings: a pair of file and code that the list does
-not name fails, and so do a different number and a listed pair that is not reported. Every
-finding that stays is an error of severity 5 from a check of the plugin_repo category, which
-WordPress.org runs as well, so its scan must report the same list. Output that does not read as
-above fails too: a check that did not run must not pass.
+Each kind must report exactly the listed findings: a finding that the list does not name fails,
+and so do a different number and a listed line that is not reported. Every finding that stays
+is an error of severity 5 from a check of the plugin_repo category, which WordPress.org runs as
+well, so its scan must report the same list. Output that does not read as above fails too: a
+check that did not run must not pass.
 
 Exit status: 0 when the findings are the listed ones and none would block a submission; 1 when
-they are not, or when the output cannot be read; 2 when a file cannot be read, the list is not
-in its format, or the arguments are wrong.
+they are not, or when an output cannot be read; 2 when a file cannot be read, a list is not in
+its format, or the arguments are wrong.
 """
 
 import collections
@@ -37,7 +46,11 @@ import os
 import re
 import sys
 
-USAGE = "Usage: report.py full|wordpress-org RESULTS FINDINGS"
+USAGE = """Usage: report.py full|wordpress-org RESULTS FINDINGS
+       report.py without-annotations RESULTS ANNOTATED PACKAGE_RESULTS"""
+
+# The number of arguments of each kind, the kind included.
+ARGUMENTS = {"full": 3, "wordpress-org": 3, "without-annotations": 4}
 
 # The types that each kind of output can hold.
 TYPES = {
@@ -62,20 +75,26 @@ def annotation(record, text):
     return f"::error {location}::{escape(text)}"
 
 
-def read_list(content):
-    """The findings that stay, as {(file, code): number}. Raises ValueError for a malformed line."""
+def read_list(content, annotated=False):
+    """The listed findings, as {(file, code): number}, or for the findings that annotations hide
+    {(file, code, type, severity): number}. Raises ValueError for a malformed line."""
+    form = "<file> <code> <type> <severity> <number>" if annotated else "<file> <code> <number>"
     expected = {}
     for number, line in enumerate(content.splitlines(), 1):
         text = line.strip()
         if not text or text.startswith("#"):
             continue
         fields = text.split()
-        if len(fields) != 3 or not re.fullmatch(r"[1-9][0-9]*", fields[2]):
-            raise ValueError(f"Line {number} is not \"<file> <code> <number>\": {text}")
-        pair = (fields[0], fields[1])
-        if pair in expected:
-            raise ValueError(f"Line {number} names {fields[0]} {fields[1]} a second time.")
-        expected[pair] = int(fields[2])
+        if (
+            len(fields) != len(form.split())
+            or not re.fullmatch(r"[1-9][0-9]*", fields[-1])
+            or (annotated and (fields[2] not in TYPES["full"] or not re.fullmatch(r"[1-9]|10", fields[3])))
+        ):
+            raise ValueError(f"Line {number} is not \"{form}\": {text}")
+        key = (fields[0], fields[1], fields[2], int(fields[3])) if annotated else (fields[0], fields[1])
+        if key in expected:
+            raise ValueError(f"Line {number} names {' '.join(fields[:-1])} a second time.")
+        expected[key] = int(fields[-1])
     return expected
 
 
@@ -168,6 +187,70 @@ def differences(records, expected, list_name):
     return lines
 
 
+def place(record):
+    """A finding with where it stands."""
+    return (record["file"], record["line"], record["column"], record["code"], record["type"], record["severity"])
+
+
+def beyond(records, others):
+    """The records that others has no finding for at the same place, each as often as it is beyond."""
+    left = collections.Counter(place(record) for record in others)
+    found = []
+    for record in records:
+        if left[place(record)]:
+            left[place(record)] -= 1
+        else:
+            found.append(record)
+    return found
+
+
+def hidden_differences(hidden, expected, list_name):
+    """One workflow command or log line per difference between the hidden findings and the list."""
+    found = collections.defaultdict(list)
+    for record in hidden:
+        found[(record["file"], record["code"], record["type"], record["severity"])].append(record)
+    lines = []
+    for key in sorted(set(found) | set(expected)):
+        records = found.get(key, [])
+        listed = expected.get(key, 0)
+        if len(records) == listed:
+            continue
+        file, code, kind, severity = key
+        what = f"{code} ({kind} of severity {severity})"
+        if not listed:
+            for record in records:
+                lines.append(annotation(record, f"An annotation hides {what}, which {list_name} does not list for this file: {record['message']}"))
+        elif not records:
+            lines.append(f"::error file={escape(file, True)}::{escape(f'{list_name} lists {what} {times(listed)} in this file, and no annotation hides it any more.')}")
+        else:
+            lines.append(f"::error file={escape(file, True)}::{escape(f'Annotations hide {what} {times(len(records))} in this file, and {list_name} lists it {times(listed)}.')}")
+            lines.extend(f"  line {record['line']}, column {record['column']}: {record['message']}" for record in records)
+    return lines
+
+
+def without_annotations(records, package, expected, list_name, list_file):
+    """Compares the scan of the copy without annotations with the scan of the package and the list."""
+    print("Plugin Check with the annotations switched off: " + "\n".join(summary(records)))
+    status = 0
+    missing = beyond(package, records)
+    for record in missing:
+        print(annotation(record, f"The scan with the annotations switched off does not report this finding of the scan of the package: {record['code']}: {record['message']}"))
+    if missing:
+        print(f"::error::The scan with the annotations switched off misses {len(missing)} findings of the scan of the package: the copy differs from the package in more than its annotations.")
+        status = 1
+    hidden = beyond(records, package)
+    kinds = collections.Counter((record["code"], record["type"], record["severity"]) for record in hidden)
+    print(f"The annotations hide {len(hidden)} findings in {len({record['file'] for record in hidden})} files:")
+    print("\n".join(f"  {count:4d} {code} ({kind} of severity {severity})" for (code, kind, severity), count in sorted(kinds.items(), key=lambda item: (-item[1], item[0]))))
+    found = hidden_differences(hidden, expected, list_name)
+    if found:
+        print("\n".join(found))
+        print(f"The findings that the annotations hide are not those that {list_file} lists. An annotation needs its reason where it stands; list what it hides, and remove a line as soon as no annotation hides it.")
+        return 1
+    print(f"They are the {sum(expected.values())} findings that {list_name} lists, in {len(expected)} lines.")
+    return status
+
+
 def summary(records):
     """How many findings of each type, severity and code there are."""
     files = len({record["file"] for record in records})
@@ -179,21 +262,27 @@ def summary(records):
 
 
 def main(arguments):
-    if len(arguments) != 3 or arguments[0] not in TYPES:
+    kind = arguments[0] if arguments else ""
+    if len(arguments) != ARGUMENTS.get(kind):
         print(USAGE, file=sys.stderr)
         return 2
-    kind, results_file, list_file = arguments
+    list_file = arguments[2]
     list_name = os.path.basename(list_file)
     try:
-        with open(results_file, encoding="utf-8") as handle:
-            output = handle.read()
-        with open(list_file, encoding="utf-8") as handle:
-            expected = read_list(handle.read())
+        outputs = []
+        for name in arguments[1:]:
+            with open(name, encoding="utf-8") as handle:
+                outputs.append(handle.read())
+        expected = read_list(outputs.pop(1), kind == "without-annotations")
     except (OSError, UnicodeDecodeError, ValueError) as error:
         print(f"::error::{escape(error)}")
         return 2
+    output = outputs[0]
     try:
-        records = read_full(output) if kind == "full" else read_wordpress_org(output)
+        records = read_full(output) if kind != "wordpress-org" else read_wordpress_org(output)
+        if kind == "without-annotations":
+            output = outputs[1]
+            return without_annotations(records, read_full(output), expected, list_name, list_file)
     except Unreadable:
         print("::error::Plugin Check printed something other than its results; see the log.")
         print("\n".join(output.splitlines()[:50]))
