@@ -9,7 +9,8 @@ use PHPUnit\Framework\Assert;
  * A browser of the test site, as the admin page's requests reach the plugin: logged in through
  * wp-login.php, with the cookies that the site sets and the REST nonce of that login session. It
  * keeps the cookies of every answer that it reads. An answer that it drops, as one that a proxy
- * lost, changes nothing that it holds: neither its headers nor its body are read.
+ * lost, changes nothing that it holds: neither its headers nor its body are read. An answer that
+ * arrives late sets its cookies only when the test delivers it.
  */
 final class BrowserSession {
 
@@ -28,6 +29,14 @@ final class BrowserSession {
 	 * @var list<string>
 	 */
 	private array $answered = [];
+
+	/**
+	 * The Set-Cookie lines of the answer that is being read, while its cookies are held back
+	 * (api_answered_late()); null while every answer sets its cookies as it arrives.
+	 *
+	 * @var list<string>|null
+	 */
+	private ?array $held = null;
 
 	/**
 	 * What authenticates the REST requests in place of the login session's nonce: an application
@@ -83,6 +92,38 @@ final class BrowserSession {
 		[ $status, $body ] = $this->send( $method, self::route( $route ), null === $data ? null : (string) json_encode( $data ), [ 'Content-Type: application/json', ...( null === $this->otherwise ? [ 'X-WP-Nonce: ' . $this->nonce ] : $this->otherwise[1] ) ], $this->otherwise[0] ?? null );
 		$decoded           = json_decode( $body, true );
 		return [ $status, is_array( $decoded ) ? $decoded : [], $body ];
+	}
+
+	/**
+	 * Calls the plugin's REST API as api() does and reads the answer, but holds back the cookies
+	 * that it sets, as of an answer that reaches the browser late: the requests that the browser
+	 * sends meanwhile go without them, until deliver() takes them in.
+	 *
+	 * @param array<string, mixed>|null $data JSON body.
+	 * @return array{int, array<mixed>, string, list<string>} Status, decoded body, raw body, and the
+	 *                                                        Set-Cookie lines of the answer.
+	 */
+	public function api_answered_late( string $method, string $route, ?array $data = null ): array {
+		$this->held = [];
+		try {
+			[ $status, $decoded, $raw ] = $this->api( $method, $route, $data );
+			return [ $status, $decoded, $raw, $this->held ];
+		} finally {
+			$this->held = null;
+		}
+	}
+
+	/**
+	 * Takes in the cookies of an answer that api_answered_late() read, as the browser does when
+	 * the answer arrives at last.
+	 *
+	 * @param list<string> $set_cookies The answer's Set-Cookie lines.
+	 */
+	public function deliver( array $set_cookies ): void {
+		$this->answered = [];
+		foreach ( $set_cookies as $line ) {
+			$this->take( $line );
+		}
 	}
 
 	/**
@@ -176,6 +217,22 @@ final class BrowserSession {
 	}
 
 	/**
+	 * Keeps the cookie of a Set-Cookie line of an answer, and drops one set to expire, as at a
+	 * logout; any other line changes nothing.
+	 */
+	private function take( string $line ): void {
+		if ( 1 !== preg_match( '/\ASet-Cookie:\s*([^=;\s]+)=([^;\r\n]*)(.*)\z/is', $line, $match ) ) {
+			return;
+		}
+		$this->answered[] = $match[1];
+		if ( 1 === preg_match( '/;\s*(Max-Age=0|Max-Age=-|expires=[^;]*1970)/i', $match[3] ) || 'deleted' === $match[2] ) {
+			unset( $this->cookies[ $match[1] ] );
+		} else {
+			$this->cookies[ $match[1] ] = $match[2];
+		}
+	}
+
+	/**
 	 * Sends a request with the browser's cookies and keeps the cookies that its answer sets: a
 	 * cookie set to expire, as at a logout, is dropped.
 	 *
@@ -191,13 +248,10 @@ final class BrowserSession {
 			CURLOPT_TIMEOUT        => 120,
 			CURLOPT_HTTPHEADER     => [ ...$headers, ...$this->cookie_header() ],
 			CURLOPT_HEADERFUNCTION => function ( $curl, string $line ): int {
-				if ( 1 === preg_match( '/\ASet-Cookie:\s*([^=;\s]+)=([^;\r\n]*)(.*)\z/is', $line, $match ) ) {
-					$this->answered[] = $match[1];
-					if ( 1 === preg_match( '/;\s*(Max-Age=0|Max-Age=-|expires=[^;]*1970)/i', $match[3] ) || 'deleted' === $match[2] ) {
-						unset( $this->cookies[ $match[1] ] );
-					} else {
-						$this->cookies[ $match[1] ] = $match[2];
-					}
+				if ( null !== $this->held && 1 === preg_match( '/\ASet-Cookie:/i', $line ) ) {
+					$this->held[] = $line;
+				} else {
+					$this->take( $line );
 				}
 				return strlen( $line );
 			},
