@@ -235,11 +235,20 @@ loaded this plugin alone rests on that decision at boot. Until 2026-11-28 a WP-C
 one with the control token, that booted before the marker existed was recorded as admitted at
 its end, and its shutdown hooks saw the gate's filters; no tick followed. A request keeps the
 answer after the marker is gone. A database apply and its undo get the control token that a
-file change gets (ADR 0041): the credential that the reviews gave the browser as its cookie,
-where the confirmation presents it for a review bound to it, or else a token of the confirming
-response, which sets the cookie and returns `control_token`. Until 2026-12-07 only the latter
-existed, so that a lost answer left the browser without the token, and on a site that does not
-request itself the job waited with the site up until it ended unadmitted (GitHub issue #93). A
+file change gets (ADR 0041): the control of the confirming login session, which its reviews set
+as the browser's cookie and the confirming response sets again, or, for a client without a
+login session, and where the confirming response cannot set a cookie and the request does not
+present the session's control (ADR 0041), a token of the confirming response, which sets the
+cookie where it can and returns `control_token`. Until 2026-12-07 only the latter existed, so
+that a lost answer left the browser without the token, and on a site that does not request
+itself the job waited with the site up until it ended unadmitted (GitHub issue #93). A job
+keeps the control that its confirmation fixed where the salts change while it runs: at a
+rotation of the constants of `wp-config.php`, of which the key material of the control is made,
+or where the exchange brings back salts that WordPress keeps in the database where
+`wp-config.php` defines none and that differ from the running site's, which ends the login
+session. The browser keeps its cookie then: a review that derives another value, from the new
+key material or in the next login session, leaves the cookie in place while the job is at work,
+and the reviews after the job set the new value. A
 tick of any other request that finds the site in this job's maintenance changes nothing while
 the marker holds the site, and a request that the marker no longer admits runs no exchange
 either.
@@ -1679,7 +1688,7 @@ than core's ten minutes, which jobs wait for an admitted request, and the name o
 character set.
 On a real WordPress the integration suite shows an apply driven by WP-Cron, the browser that
 confirmed an apply, and one that confirmed an undo, whose answers it lost: its own ticks take the
-exchange into maintenance with the credential of its review, and it cancels the job there; an undo
+exchange into maintenance with the control that its review set, and it cancels the job there; an undo
 driven by the page's ticks with the control token, during which a request without it and a
 WP-CLI command that loads the site's plugins do not run the exchange, an apply driven by two
 WP-CLI runs, and an undo whose earlier list names three copies of this plugin; before the

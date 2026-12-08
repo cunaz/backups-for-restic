@@ -147,6 +147,12 @@ All notable changes are documented here. The format follows
   that keeps the engine core free of WordPress, and CI workflows.
 
 ### Changed
+- The answer to the confirmation of a live file change or database exchange by a login session
+  no longer carries `control_token`: the cookie `bfr_file_control` carries the control of the
+  job, the control of the browser's login session (docs/02 §13.2). A client without a login
+  session, such as one with an application password, still gets the token in `control_token`,
+  and so does a confirmation whose answer cannot set a cookie, as output has begun before it,
+  where the request does not present the control of its login session.
 - The Restores tab lists the database restores whose private tables are on another database
   server or in another database (`GET /database-changes/foreign`) and offers the review and
   discard of their binding, also from the undo of such a restore, so that a site that moved to
@@ -514,13 +520,14 @@ All notable changes are documented here. The format follows
   said that the repository contained data that the plugin could not read.
 
 ### Fixed
-- The browser that confirms a live file change or database exchange holds the control of its
-  job before the answer arrives: the review gives it as an HttpOnly cookie, bound to the user
-  and the login session, which serves every review of that session, so that a browser that
-  previews the database and the files of a restore, or several restores, before it confirms
-  holds the control of each job that it starts. Where a proxy lost the answer while the job held
-  the site in maintenance, the Restores tab finds the job at once, shows its progress and can
-  cancel it, and on a site that does not request itself its ticks run the database exchange.
+- The browser that confirms a live file change or database exchange holds the control of its job
+  before the answer arrives: the review sets the control of the browser's login session as an
+  HttpOnly cookie, the same value for every review and confirmation of that session, so that a
+  browser that previews the database and the files of a restore, or several restores, before it
+  confirms holds the control of each job that it starts, and a late answer of that session
+  cannot take it away. Where a proxy lost the answer while the job held the site in
+  maintenance, the Restores tab finds the job at once, shows its progress and can cancel it,
+  and on a site that does not request itself its ticks run the database exchange.
   Before, the control came only with the answer to the confirmation: the tab got WordPress's
   maintenance page until the maintenance ended, could neither follow nor cancel the job, and
   such an exchange waited until it ended without changing a table (GitHub issue #93).

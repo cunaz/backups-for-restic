@@ -155,7 +155,8 @@ Settings → Repository ([disaster-recovery guide](06-disaster-recovery.md)).
   `tests/PHPStan/SecretRevealRule.php`: `Secrets\Secret`, `Secrets\EncryptedOptionStore`,
   `Backend\RestBackend` (basic auth header), `Connection\RepositoryAccess`,
   `Connection\ConnectionTester`, `Connection\Setup`, `Engine\KeyUnlock`,
-  `Support\Redactor` and `WordPress\RecoveryKit`. A new call site fails CI until the list
+  `Secrets\SessionControl` (keys the control of a login session, §9), `Support\Redactor` and
+  `WordPress\RecoveryKit`. A new call site fails CI until the list
   is changed in a reviewed pull request.
 - `RestBackend` keeps the REST password as a `Secret`; job files and event lines pass
   through a `Redactor` that masks the registered secret values (§12).
@@ -513,16 +514,37 @@ password and is recorded (§5.5). It uses POST, streams the verified descriptor 
 caching. The maintenance of a live file change or database exchange admits the initiating
 control cookie or header to the ordinary WordPress authorization checks for that job; a
 `rest_route` in a form body, by which WordPress would route the request elsewhere, is
-refused. The browser gets that cookie with the review, before it confirms (ADR 0041): 256
-random bits, HttpOnly and SameSite=Strict, of which the server keeps the SHA-256 only, bound
-to the user and the login session whose cookies authenticated the review and to each review
-that presented it, one per session and valid for a day after its last review. It admits
-nothing by itself and becomes a job's grant only where the confirmation of a review bound to
-it, from that user and session, starts the job; a credential of another user or session, or
-one that the confirmed review is not bound to, is no credential, and the confirmation then
-makes a token of its own, which only its answer carries. A client that an application password
-or anything other than the cookies of its login session authenticated gets no credential. A
-review never replaces a cookie that is the control of the job at work. The maintenance also
+refused. The browser gets that cookie with the review, before it confirms (ADR 0041): the
+control of its login session, HttpOnly, SameSite=Strict and Secure over HTTPS, derived and
+stored nowhere: an HMAC-SHA256 over a label of its own, the user ID and the session token,
+keyed with the key material of the secret store, so that every answer of one session sets
+the same value and none, also one that arrives late, can contradict another. Its secrecy
+rests on the session token, which only the browser's HttpOnly login cookies hold;
+WordPress stores the token's SHA-256 only, from which the value cannot be computed, and
+the key material, empty where `wp-config.php` defines no salt, is a second factor where it
+exists. A confirmation by that session takes it as the job's grant, whether or not the
+request presents it, where its answer can set the cookie; where output has begun before
+the answer (`headers_sent()`), only where the request presents it, compared in constant
+time with the value derived for the session, and otherwise the job gets a token of its
+own, which the answer carries as `control_token`, as before. The session's value goes into
+no body of an answer, no URL and no log. With it and nothing else, a request passes the
+maintenance gate of a job that this session confirmed, while that job's marker holds the
+site, and then meets WordPress's own authentication; between two jobs it admits nothing.
+Where the token of a confirmation was good for one job, the value is good for every job
+that the session confirms, for the session's lifetime (a logout ends the session token);
+and since the cookie's path is `/`, another application on the same host receives it,
+where it buys that passage and nothing else. A client that an application password or
+anything other than the cookies of its login session authenticated gets none: its
+confirmation makes a token of its job, which only its answer carries. A review never
+replaces a cookie that is another value and the control of the job at work. Salts that
+change while a job runs, at a rotation of the constants of `wp-config.php` or where a
+database exchange brings back other salts that WordPress keeps in the database, leave the
+job the control that its confirmation fixed, and later reviews derive the value anew, from
+the new key material or in the next login session where the change ended the session (ADR
+0041, ADR 0043). From `ddfc9737` to `919b89fa` the review drew a random credential, which
+a file in the private directory bound to the session and its reviews: two answers of one
+session could set different values, and one that arrived late could take the control of a
+running job from its browser. The maintenance also
 admits `wp-cron.php` and the plugin's own WP-CLI command. Any other WP-CLI
 command runs with the site's plugins, as during core's maintenance. An admitted request loads
 only this plugin, releases only its cron events and cannot store the plugin list it booted

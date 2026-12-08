@@ -20,11 +20,12 @@
 	const FAILED_READINGS = 10;
 	// How long a confirmation whose answer was lost goes on looking for the job that it may have
 	// started while its lookups get no answer about the job, POLL_MS after each (reviewConfirmation()).
-	// The review gave this browser the control of the job that its confirmation starts, as a cookie
-	// that serves all of its reviews, so its lookups get through that job's maintenance. While a
-	// live job keeps the site in maintenance, WordPress answers every request of a browser without
-	// that job's control with its maintenance page: after a review that gave none, as one of an
-	// earlier version or one made while this browser held the control of another job at work. Ten
+	// The review set the control of this browser's login session as a cookie, the same for all of
+	// its reviews, which the job that its confirmation starts takes, so its lookups get through that
+	// job's maintenance. While a live job keeps the site in maintenance, WordPress answers every
+	// request of a browser without that job's control with its maintenance page: where no answer of
+	// the login session set the cookie, as after a review of an earlier version or one made while
+	// this browser held the control of another job at work. Ten
 	// minutes and one to spare: a database exchange keeps the site in maintenance for about two
 	// minutes at most (the request that runs the exchange begins within a minute of the entry and
 	// waits up to a minute for the requests from before maintenance, SessionDrain), and a file apply
@@ -1717,11 +1718,11 @@
 	 * Confirms a reviewed live change without retaining a password or exposing it in a URL.
 	 * When the server's answer is lost or is not one of the REST API, as behind a proxy that
 	 * timed out, the job may have started all the same: the form looks for it and follows it,
-	 * and otherwise says that the request may have been accepted. The review gave this browser
-	 * the job's control, so the lookups get through the job's maintenance. It looks again while
-	 * it gets no list of jobs, as while a job whose control this browser does not hold keeps the
-	 * site in maintenance, for up to LOOKUP_MS, and then says that it could not read the list. A
-	 * confirmation that starts no
+	 * and otherwise says that the request may have been accepted. The review set the control of
+	 * the browser's login session, which the job takes, so the lookups get through the job's
+	 * maintenance. It looks again while it gets no list of jobs, as while a job whose control this
+	 * browser does not hold keeps the site in maintenance, for up to LOOKUP_MS, and then says that
+	 * it could not read the list. A confirmation that starts no
 	 * job, as the discard of a database binding, passes `done`, which gets the answer, and
 	 * `lost`, the text for an answer that did not arrive.
 	 *
