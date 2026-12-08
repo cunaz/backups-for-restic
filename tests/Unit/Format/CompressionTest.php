@@ -393,6 +393,12 @@ final class CompressionTest extends TestCase {
 		if ( ! Compression::available() || ! function_exists( 'zstd_compress_init' ) ) {
 			self::markTestSkipped( 'Needs the zstd extension with its streaming functions.' );
 		}
+		// A limit of the test's own, relative to the memory in use (docs/04 §5.1). The frame
+		// without a size asks for 32 MiB beside what is in use, four times its bound, and what
+		// is in use is whatever the tests before left and a coverage collector holds: in the
+		// initial run of a mutation gate, then under 128 MiB, that was 96 MiB once the suite had
+		// grown, and the decoder refused the frame.
+		self::limit_memory( memory_get_usage( true ) + 128 * self::MIB );
 		// Random hex digits compress about two to one.
 		$content = bin2hex( random_bytes( 4 * self::MIB ) );
 		if ( $sized ) {
