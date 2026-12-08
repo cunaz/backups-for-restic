@@ -500,7 +500,20 @@ final class RestoreJobTest extends TestCase {
 				$handle       = $wpdb->dbh;
 				$wpdb->dbhost = "127.0.0.1:1";
 				$wpdb->dbh    = mysqli_init();
-				$broken[]     = $answer( $review() );
+				// The review takes this broken handle as its connection before it checks the
+				// confirming account. The check reads the account and the role map from the database
+				// again through $wpdb (user_still_can(), GitHub issue #94), so the handle of $wpdb
+				// must be whole for it: an unconnected handle throws in the escaping of WordPress,
+				// where a lost connection would make wpdb connect again. WordPress gets the working
+				// handle back where the check begins, and only the statements of the plugin after
+				// the check meet the broken one.
+				$working = static function () use ( $wpdb, $host, $handle ): void {
+					$wpdb->dbhost = $host;
+					$wpdb->dbh    = $handle;
+				};
+				add_action( "clean_user_cache", $working );
+				$broken[] = $answer( $review() );
+				remove_action( "clean_user_cache", $working );
 				$wpdb->dbhost = $host;
 				$wpdb->dbh    = $handle;
 				$wpdb->ready  = true;
