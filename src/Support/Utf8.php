@@ -20,7 +20,10 @@ defined( 'ABSPATH' ) || exit;
  * takes each call of them in a plugin that supports older WordPress versions for a call of a
  * WordPress function that is too new (docs/04-development-and-quality.md §5.8). The core must not
  * rely on WordPress (ADR 0029), and the two conversions are short: they are written out here, and
- * Utf8Test compares them with mbstring for every code point and for invalid input.
+ * Utf8Test compares them with mbstring for every code point and for invalid input. The plugin
+ * still requires mbstring: other code calls mb_check_encoding(), mb_convert_case(),
+ * mb_convert_encoding() and mb_strcut(), which no version of WordPress defines. This class spares
+ * the reviewers a finding; it does not make the plugin run without the extension.
  */
 final class Utf8 {
 
