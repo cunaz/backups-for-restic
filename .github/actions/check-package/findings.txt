@@ -1,0 +1,150 @@
+# The findings of Plugin Check on the package that stay. .github/actions/check-package compares
+# each of its two scans with this list (report.py), and docs/04-development-and-quality.md §5.8
+# gives the reason of each group. One line per file of the package and code: the file, the
+# code, and how many times the scanner reports that code in that file. No line numbers: a
+# finding that moves within its file stays the same finding.
+#
+# A finding that the scanner reports and this list does not name fails the job, and so do a
+# line whose number differs from the scanner's and a line that the scanner no longer reports.
+# Add a line only for a finding that stays, with its reason in docs/04 §5.8, and remove it as
+# soon as the code changes.
+
+# Streams: fopen(), fread(), fwrite() and fclose().
+src/Crypto/Scrypt.php WordPress.WP.AlternativeFunctions.file_system_operations_fopen 1
+src/Crypto/Scrypt.php WordPress.WP.AlternativeFunctions.file_system_operations_fread 1
+src/Crypto/Scrypt.php WordPress.WP.AlternativeFunctions.file_system_operations_fwrite 1
+src/Crypto/Scrypt.php WordPress.WP.AlternativeFunctions.file_system_operations_fclose 1
+src/Database/Restore/TableFile.php WordPress.WP.AlternativeFunctions.file_system_operations_fopen 1
+src/Database/Restore/TableFile.php WordPress.WP.AlternativeFunctions.file_system_operations_fread 1
+src/Database/Restore/TableFile.php WordPress.WP.AlternativeFunctions.file_system_operations_fclose 1
+src/Engine/Backup/BackupRun.php WordPress.WP.AlternativeFunctions.file_system_operations_fopen 3
+src/Engine/Backup/BackupRun.php WordPress.WP.AlternativeFunctions.file_system_operations_fwrite 1
+src/Engine/Backup/BackupRun.php WordPress.WP.AlternativeFunctions.file_system_operations_fclose 5
+src/Engine/IndexCache.php WordPress.WP.AlternativeFunctions.file_system_operations_fopen 1
+src/Engine/IndexCache.php WordPress.WP.AlternativeFunctions.file_system_operations_fread 2
+src/Engine/IndexCache.php WordPress.WP.AlternativeFunctions.file_system_operations_fclose 1
+src/Engine/RangeFile.php WordPress.WP.AlternativeFunctions.file_system_operations_fopen 2
+src/Engine/RangeFile.php WordPress.WP.AlternativeFunctions.file_system_operations_fread 1
+src/Engine/RangeFile.php WordPress.WP.AlternativeFunctions.file_system_operations_fclose 3
+src/Engine/Restore/Files.php WordPress.WP.AlternativeFunctions.file_system_operations_fopen 1
+src/Engine/Restore/Files.php WordPress.WP.AlternativeFunctions.file_system_operations_fwrite 1
+src/Engine/Restore/Files.php WordPress.WP.AlternativeFunctions.file_system_operations_fclose 4
+src/Engine/TreeCache.php WordPress.WP.AlternativeFunctions.file_system_operations_fopen 1
+src/Engine/TreeCache.php WordPress.WP.AlternativeFunctions.file_system_operations_fwrite 1
+src/Engine/TreeCache.php WordPress.WP.AlternativeFunctions.file_system_operations_fclose 2
+src/Jobs/Apply/DatabaseReview.php WordPress.WP.AlternativeFunctions.file_system_operations_fclose 1
+src/Jobs/Apply/FileChanges.php WordPress.WP.AlternativeFunctions.file_system_operations_fclose 1
+src/Jobs/Apply/FilePlans.php WordPress.WP.AlternativeFunctions.file_system_operations_fclose 2
+src/Jobs/JobStore.php WordPress.WP.AlternativeFunctions.file_system_operations_fopen 1
+src/Jobs/JobStore.php WordPress.WP.AlternativeFunctions.file_system_operations_fclose 3
+src/Jobs/Restore/StagedDatabase.php WordPress.WP.AlternativeFunctions.file_system_operations_fclose 1
+src/Jobs/RunnerLock.php WordPress.WP.AlternativeFunctions.file_system_operations_fopen 1
+src/Jobs/RunnerLock.php WordPress.WP.AlternativeFunctions.file_system_operations_fclose 2
+src/Restore/ApplyManifest.php WordPress.WP.AlternativeFunctions.file_system_operations_fopen 1
+src/Restore/ApplyManifest.php WordPress.WP.AlternativeFunctions.file_system_operations_fclose 1
+src/Restore/ChunkDigest.php WordPress.WP.AlternativeFunctions.file_system_operations_fopen 1
+src/Restore/ChunkDigest.php WordPress.WP.AlternativeFunctions.file_system_operations_fclose 1
+src/Restore/DiskFilePlan.php WordPress.WP.AlternativeFunctions.file_system_operations_fopen 1
+src/Restore/DiskFilePlan.php WordPress.WP.AlternativeFunctions.file_system_operations_fwrite 1
+src/Restore/DiskFilePlan.php WordPress.WP.AlternativeFunctions.file_system_operations_fclose 1
+src/Restore/FileChange.php WordPress.WP.AlternativeFunctions.file_system_operations_fopen 2
+src/Restore/FileChange.php WordPress.WP.AlternativeFunctions.file_system_operations_fread 1
+src/Restore/FileChange.php WordPress.WP.AlternativeFunctions.file_system_operations_fwrite 1
+src/Restore/FileChange.php WordPress.WP.AlternativeFunctions.file_system_operations_fclose 2
+src/Restore/Staging.php WordPress.WP.AlternativeFunctions.file_system_operations_fopen 1
+src/Restore/Staging.php WordPress.WP.AlternativeFunctions.file_system_operations_fclose 1
+src/Storage/FileLock.php WordPress.WP.AlternativeFunctions.file_system_operations_fopen 1
+src/Storage/FileLock.php WordPress.WP.AlternativeFunctions.file_system_operations_fclose 2
+src/Storage/Files.php WordPress.WP.AlternativeFunctions.file_system_operations_fopen 3
+src/Storage/Files.php WordPress.WP.AlternativeFunctions.file_system_operations_fwrite 1
+src/Storage/Files.php WordPress.WP.AlternativeFunctions.file_system_operations_fclose 4
+src/Storage/PrivateDirectory.php WordPress.WP.AlternativeFunctions.file_system_operations_fopen 1
+src/Storage/PrivateDirectory.php WordPress.WP.AlternativeFunctions.file_system_operations_fclose 1
+src/Storage/Zip/ZipWriter.php WordPress.WP.AlternativeFunctions.file_system_operations_fopen 1
+src/Storage/Zip/ZipWriter.php WordPress.WP.AlternativeFunctions.file_system_operations_fread 1
+src/Storage/Zip/ZipWriter.php WordPress.WP.AlternativeFunctions.file_system_operations_fclose 2
+src/Support/StreamByteSource.php WordPress.WP.AlternativeFunctions.file_system_operations_fread 1
+src/Support/WorkFile.php WordPress.WP.AlternativeFunctions.file_system_operations_fopen 1
+src/Support/WorkFile.php WordPress.WP.AlternativeFunctions.file_system_operations_fread 1
+src/Support/WorkFile.php WordPress.WP.AlternativeFunctions.file_system_operations_fwrite 1
+src/Support/WorkFile.php WordPress.WP.AlternativeFunctions.file_system_operations_fclose 2
+
+# Replacement in one step: rename().
+src/Backend/Http/StreamedBody.php WordPress.WP.AlternativeFunctions.rename_rename 1
+src/Backend/RestBackend.php WordPress.WP.AlternativeFunctions.rename_rename 1
+src/Engine/Backup/BackupRun.php WordPress.WP.AlternativeFunctions.rename_rename 1
+src/Engine/Prune/PackTable.php WordPress.WP.AlternativeFunctions.rename_rename 1
+src/Engine/Restore/Files.php WordPress.WP.AlternativeFunctions.rename_rename 1
+src/Engine/TreeCache.php WordPress.WP.AlternativeFunctions.rename_rename 1
+src/Jobs/Restore/RestoreSteps.php WordPress.WP.AlternativeFunctions.rename_rename 2
+src/Restore/FileChange.php WordPress.WP.AlternativeFunctions.rename_rename 2
+src/Restore/Staging.php WordPress.WP.AlternativeFunctions.rename_rename 1
+src/Storage/Files.php WordPress.WP.AlternativeFunctions.rename_rename 1
+src/Storage/Zip/ZipWriter.php WordPress.WP.AlternativeFunctions.rename_rename 1
+
+# Removal, folders, modes, times and checks: unlink(), rmdir(), mkdir(), chmod(), touch() and
+# is_writable().
+src/Backend/Http/StreamedBody.php WordPress.WP.AlternativeFunctions.unlink_unlink 2
+src/Backend/RestBackend.php WordPress.WP.AlternativeFunctions.unlink_unlink 1
+src/Backup/PlanFactory.php WordPress.WP.AlternativeFunctions.file_system_operations_mkdir 1
+src/Crypto/Scrypt.php WordPress.WP.AlternativeFunctions.unlink_unlink 1
+src/Crypto/Scrypt.php WordPress.WP.AlternativeFunctions.file_system_operations_chmod 1
+src/Engine/Backup/BackupRun.php WordPress.WP.AlternativeFunctions.unlink_unlink 1
+src/Engine/Backup/BackupRun.php WordPress.WP.AlternativeFunctions.file_system_operations_mkdir 1
+src/Engine/Backup/BackupRun.php WordPress.WP.AlternativeFunctions.file_system_operations_chmod 1
+src/Engine/Check/CheckRun.php WordPress.WP.AlternativeFunctions.unlink_unlink 1
+src/Engine/Check/CheckRun.php WordPress.WP.AlternativeFunctions.file_system_operations_mkdir 1
+src/Engine/Forget/ForgetRun.php WordPress.WP.AlternativeFunctions.file_system_operations_mkdir 1
+src/Engine/IndexCache.php WordPress.WP.AlternativeFunctions.unlink_unlink 1
+src/Engine/IndexCache.php WordPress.WP.AlternativeFunctions.file_system_operations_rmdir 1
+src/Engine/IndexCache.php WordPress.WP.AlternativeFunctions.file_system_operations_mkdir 1
+src/Engine/KeyUnlock.php WordPress.WP.AlternativeFunctions.file_system_operations_mkdir 1
+src/Engine/Prune/PackTable.php WordPress.WP.AlternativeFunctions.unlink_unlink 1
+src/Engine/Prune/PruneRun.php WordPress.WP.AlternativeFunctions.file_system_operations_mkdir 1
+src/Engine/RangeFile.php WordPress.WP.AlternativeFunctions.unlink_unlink 1
+src/Engine/RangeFile.php WordPress.WP.AlternativeFunctions.file_system_operations_chmod 1
+src/Engine/Restore/Files.php WordPress.WP.AlternativeFunctions.unlink_unlink 1
+src/Engine/Restore/Files.php WordPress.WP.AlternativeFunctions.file_system_operations_chmod 1
+src/Engine/Restore/RestoreRun.php WordPress.WP.AlternativeFunctions.file_system_operations_mkdir 2
+src/Engine/Restore/RestoreRun.php WordPress.WP.AlternativeFunctions.file_system_operations_chmod 1
+src/Engine/Restore/RestoreRun.php WordPress.WP.AlternativeFunctions.file_system_operations_touch 1
+src/Engine/TreeCache.php WordPress.WP.AlternativeFunctions.unlink_unlink 3
+src/Engine/TreeCache.php WordPress.WP.AlternativeFunctions.file_system_operations_mkdir 1
+src/Engine/TreeCache.php WordPress.WP.AlternativeFunctions.file_system_operations_chmod 1
+src/Jobs/Apply/ApplyJournal.php WordPress.WP.AlternativeFunctions.file_system_operations_mkdir 1
+src/Jobs/Backup/BackupSteps.php WordPress.WP.AlternativeFunctions.unlink_unlink 1
+src/Jobs/JobStore.php WordPress.WP.AlternativeFunctions.file_system_operations_rmdir 1
+src/Jobs/JobStore.php WordPress.WP.AlternativeFunctions.file_system_operations_mkdir 3
+src/Jobs/Restore/RestoreSteps.php WordPress.WP.AlternativeFunctions.file_system_operations_mkdir 1
+src/Jobs/Restore/RestoreSteps.php WordPress.WP.AlternativeFunctions.file_system_operations_chmod 3
+src/Restore/ApplyPlan.php WordPress.WP.AlternativeFunctions.file_system_operations_is_writable 2
+src/Restore/FileChange.php WordPress.WP.AlternativeFunctions.unlink_unlink 1
+src/Restore/FileChange.php WordPress.WP.AlternativeFunctions.file_system_operations_rmdir 1
+src/Restore/FileChange.php WordPress.WP.AlternativeFunctions.file_system_operations_mkdir 2
+src/Restore/FileChange.php WordPress.WP.AlternativeFunctions.file_system_operations_chmod 2
+src/Restore/FileChange.php WordPress.WP.AlternativeFunctions.file_system_operations_touch 1
+src/Restore/FileChange.php WordPress.WP.AlternativeFunctions.file_system_operations_is_writable 1
+src/Restore/FileMaintenance.php WordPress.WP.AlternativeFunctions.unlink_unlink 2
+src/Restore/FileMaintenance.php WordPress.WP.AlternativeFunctions.file_system_operations_chmod 1
+src/Restore/FileMaintenance.php WordPress.WP.AlternativeFunctions.file_system_operations_touch 2
+src/Restore/KeptList.php WordPress.WP.AlternativeFunctions.unlink_unlink 1
+src/Restore/Staging.php WordPress.WP.AlternativeFunctions.unlink_unlink 2
+src/Restore/Staging.php WordPress.WP.AlternativeFunctions.file_system_operations_rmdir 1
+src/Storage/BrowserProbe.php WordPress.WP.AlternativeFunctions.unlink_unlink 1
+src/Storage/FileLock.php WordPress.WP.AlternativeFunctions.file_system_operations_is_writable 2
+src/Storage/Files.php WordPress.WP.AlternativeFunctions.unlink_unlink 2
+src/Storage/Files.php WordPress.WP.AlternativeFunctions.file_system_operations_rmdir 1
+src/Storage/Files.php WordPress.WP.AlternativeFunctions.file_system_operations_chmod 1
+src/Storage/PrivateDirectory.php WordPress.WP.AlternativeFunctions.unlink_unlink 2
+src/Storage/PrivateDirectory.php WordPress.WP.AlternativeFunctions.file_system_operations_rmdir 1
+src/Storage/PrivateDirectory.php WordPress.WP.AlternativeFunctions.file_system_operations_mkdir 1
+src/Storage/PrivateDirectory.php WordPress.WP.AlternativeFunctions.file_system_operations_chmod 1
+src/Storage/PrivateDirectory.php WordPress.WP.AlternativeFunctions.file_system_operations_is_writable 1
+src/Storage/Zip/ZipWriter.php WordPress.WP.AlternativeFunctions.unlink_unlink 1
+src/Support/WorkFile.php WordPress.WP.AlternativeFunctions.file_system_operations_chmod 1
+
+# URLs: parse_url().
+src/Backend/RestBackend.php WordPress.WP.AlternativeFunctions.parse_url_parse_url 1
+src/Backup/SitePaths.php WordPress.WP.AlternativeFunctions.parse_url_parse_url 1
+src/Connection/ServerProfile.php WordPress.WP.AlternativeFunctions.parse_url_parse_url 4
+src/Jobs/SelfRequests.php WordPress.WP.AlternativeFunctions.parse_url_parse_url 2

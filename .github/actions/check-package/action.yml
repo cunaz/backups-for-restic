@@ -1,7 +1,8 @@
 name: Check WordPress package
 description: >-
   Run Plugin Check, the scanner of the WordPress.org review team, against the exact plugin tree
-  built for distribution in build/backups-for-restic (docs/04 §5.8). It runs through WP-CLI in a
+  built for distribution in build/backups-for-restic (docs/04 §5.8), with nothing set aside. It
+  must report exactly the findings that findings.txt lists. It runs through WP-CLI in a
   WordPress set up by bin/test-site.sh. WordPress, WP-CLI and Plugin Check are pinned and checked
   against recorded checksums, and nothing comes from npm or a container image.
 runs:
@@ -62,22 +63,14 @@ runs:
           exit 1
         fi
         mv "$work/unpacked/plugin-check" "$SITE/wp-content/plugins/plugin-check"
-    # Errors fail the job; warnings are listed as annotations and in the log.
+    # The scan with nothing set aside, as Plugin Check runs by default: every file of the package
+    # and every check. report.py compares its findings with findings.txt beside it, the findings
+    # that stay, by file and code and in both directions: a finding that the list does not name
+    # fails, and so does a line of the list that the scanner no longer reports (docs/04 §5.8).
     - name: Run Plugin Check
       shell: bash
       env:
         SITE: ${{ runner.temp }}/plugin-check/site
-        # Native file functions and parse_url() in the WordPress-free core. The core must not
-        # call WordPress (ADR 0029), and it streams and renames files in ways that
-        # WP_Filesystem does not offer. The project's own PHPCS run keeps this sniff on for
-        # src/WordPress and src/Plugin.php (phpcs.xml.dist).
-        IGNORE_CODES: >-
-          WordPress.WP.AlternativeFunctions.file_system_operations_chmod,WordPress.WP.AlternativeFunctions.file_system_operations_fclose,WordPress.WP.AlternativeFunctions.file_system_operations_fopen,WordPress.WP.AlternativeFunctions.file_system_operations_fread,WordPress.WP.AlternativeFunctions.file_system_operations_fwrite,WordPress.WP.AlternativeFunctions.file_system_operations_is_writable,WordPress.WP.AlternativeFunctions.file_system_operations_mkdir,WordPress.WP.AlternativeFunctions.file_system_operations_rmdir,WordPress.WP.AlternativeFunctions.file_system_operations_touch,WordPress.WP.AlternativeFunctions.parse_url_parse_url,WordPress.WP.AlternativeFunctions.rename_rename,WordPress.WP.AlternativeFunctions.unlink_unlink
-        # mb_chr() and mb_ord() in these files are PHP's own, from the mbstring extension that
-        # the plugin requires (readme.txt, Doctor). The check reports them as WordPress functions
-        # that need WordPress 7.1. The files are plain PHP without WordPress calls, so the check
-        # has nothing else to find in them.
-        EXCLUDE_FILES: src/Support/GoQuote.php,src/Backup/ExcludePattern.php
       run: |
         # Plugin Check sets up its runtime checks before WordPress loads the plugins only when
         # the command line begins with "plugin check" (CLI_Runner::is_plugin_check() reads the
@@ -85,7 +78,6 @@ runs:
         wp() { php .tools/bin/wp "$@" --path="$SITE"; }
         wp plugin activate plugin-check
         wp plugin list --fields=name,status,version
-        wp plugin check backups-for-restic --format=strict-json --fields=file,line,column,type,code,message \
-          --ignore-codes="$IGNORE_CODES" --exclude-files="$EXCLUDE_FILES" \
+        wp plugin check backups-for-restic --format=strict-json --fields=file,line,column,type,severity,code,message \
           --require="$SITE/wp-content/plugins/plugin-check/cli.php" > "$RUNNER_TEMP/plugin-check-results.txt"
-        python3 "$GITHUB_ACTION_PATH/report.py" "$RUNNER_TEMP/plugin-check-results.txt"
+        python3 "$GITHUB_ACTION_PATH/report.py" full "$RUNNER_TEMP/plugin-check-results.txt" "$GITHUB_ACTION_PATH/findings.txt"

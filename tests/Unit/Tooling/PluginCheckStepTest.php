@@ -7,54 +7,98 @@ use BackupsForRestic\Tests\Support\TempDir;
 use PHPUnit\Framework\TestCase;
 
 /**
- * The step of .github/actions/check-package that runs Plugin Check (docs/04 §5.8). Plugin
- * Check 2.2.0 prepares its runtime checks before WordPress loads the plugins only when WP-CLI's
- * first two arguments are "plugin check" (CLI_Runner::is_plugin_check()). The test runs the
- * step's script with stand-ins for php and python3 and reads the arguments WP-CLI would get.
+ * The step of .github/actions/check-package that runs Plugin Check (docs/04 §5.8). The test
+ * runs the step's script with stand-ins for php and python3 and reads the arguments that WP-CLI
+ * and report.py would get.
+ *
+ * The scan with nothing set aside: Plugin Check 2.2.0 prepares its runtime checks before
+ * WordPress loads the plugins only when WP-CLI's first two arguments are "plugin check"
+ * (CLI_Runner::is_plugin_check()), and no option may narrow what it scans or reports.
  */
 final class PluginCheckStepTest extends TestCase {
 
-	public function test_wp_cli_receives_plugin_check_as_its_first_arguments(): void {
-		$scratch = TempDir::create( 'plugin-check-step' );
-		try {
-			$action = (string) file_get_contents( dirname( __DIR__, 3 ) . '/.github/actions/check-package/action.yml' );
-			$steps  = explode( "      run: |\n", $action );
-			self::assertSame( 1, preg_match( '/\A((?: {8}.*\n|\n)+)/', (string) end( $steps ), $match ), 'The last step has a run block.' );
-			self::assertStringContainsString( 'plugin check backups-for-restic', $match[1], 'The last step runs Plugin Check.' );
-			file_put_contents( $scratch . '/step.sh', (string) preg_replace( '/^ {8}/m', '', $match[1] ) );
-			mkdir( $scratch . '/bin' );
-			file_put_contents( $scratch . '/bin/php', "#!/usr/bin/env bash\nprintf '%s\\n' \"\$*\" >> \"\$CALLS\"\n" );
-			file_put_contents( $scratch . '/bin/python3', "#!/usr/bin/env bash\nexit 0\n" );
-			chmod( $scratch . '/bin/php', 0755 );
-			chmod( $scratch . '/bin/python3', 0755 );
-			$process = proc_open(
-				[ 'bash', '--noprofile', '--norc', '-eo', 'pipefail', $scratch . '/step.sh' ],
-				[
-					1 => [ 'pipe', 'w' ],
-					2 => [ 'redirect', 1 ],
-				],
-				$pipes,
-				$scratch,
-				[
-					'PATH'               => $scratch . '/bin:' . getenv( 'PATH' ),
-					'CALLS'              => $scratch . '/calls',
-					'SITE'               => '/runner/temp/plugin-check/site',
-					'RUNNER_TEMP'        => $scratch,
-					'GITHUB_ACTION_PATH' => $scratch,
-					'IGNORE_CODES'       => 'a,b',
-					'EXCLUDE_FILES'      => 'src/x.php',
-				]
-			);
-			self::assertIsResource( $process );
-			$output = (string) stream_get_contents( $pipes[1] );
-			fclose( $pipes[1] );
-			self::assertSame( 0, proc_close( $process ), $output );
-			$checks = array_values( array_filter( (array) file( $scratch . '/calls', FILE_IGNORE_NEW_LINES ), static fn ( $call ): bool => str_contains( (string) $call, 'plugin check' ) ) );
-			self::assertCount( 1, $checks );
-			self::assertStringStartsWith( '.tools/bin/wp plugin check backups-for-restic ', (string) $checks[0] );
-			self::assertStringContainsString( ' --path=/runner/temp/plugin-check/site', (string) $checks[0] );
-		} finally {
-			TempDir::remove( $scratch );
+	/** The options of `wp plugin check` that narrow what it scans or what it reports. */
+	private const array NARROWING = [
+		'--checks',
+		'--exclude-checks',
+		'--categories',
+		'--ignore-codes',
+		'--exclude-files',
+		'--exclude-directories',
+		'--ignore-warnings',
+		'--ignore-errors',
+		'--severity',
+		'--error-severity',
+		'--warning-severity',
+		'--include-low-severity-errors',
+		'--include-low-severity-warnings',
+		'--mode',
+	];
+
+	private string $scratch;
+
+	protected function setUp(): void {
+		$this->scratch = TempDir::create( 'plugin-check-step' );
+	}
+
+	protected function tearDown(): void {
+		TempDir::remove( $this->scratch );
+	}
+
+	public function test_the_full_scan_sets_nothing_aside_and_gives_wp_cli_plugin_check_as_its_first_arguments(): void {
+		[ , $checks, $reports ] = $this->run_step( 'Run Plugin Check' );
+		self::assertCount( 1, $checks );
+		self::assertStringStartsWith( '.tools/bin/wp plugin check backups-for-restic ', $checks[0] );
+		self::assertStringContainsString( ' --path=/runner/temp/plugin-check/site', $checks[0] );
+		foreach ( self::NARROWING as $option ) {
+			self::assertStringNotContainsString( ' ' . $option, $checks[0] );
 		}
+		self::assertSame( [ '/action/report.py full ' . $this->scratch . '/plugin-check-results.txt /action/findings.txt' ], $reports );
+	}
+
+	/**
+	 * Runs the script of a step of the action with stand-ins for php and python3.
+	 *
+	 * @param string $name The step's name.
+	 * @return array{string, list<string>, list<string>} The step as the action writes it, the
+	 *         calls of WP-CLI that run Plugin Check, and the arguments of each call of python3.
+	 */
+	private function run_step( string $name ): array {
+		$action = (string) file_get_contents( dirname( __DIR__, 3 ) . '/.github/actions/check-package/action.yml' );
+		self::assertSame( 1, preg_match( '/^    - name: ' . preg_quote( $name, '/' ) . '\n((?: {6}.*\n|\n)+)/m', $action, $step ), "The action has the step \"$name\"." );
+		self::assertSame( 1, preg_match( '/^      run: \|\n((?: {8}.*\n|\n)+)/m', $step[1], $run ), 'The step has a run block.' );
+		file_put_contents( $this->scratch . '/step.sh', (string) preg_replace( '/^ {8}/m', '', $run[1] ) );
+		mkdir( $this->scratch . '/bin' );
+		file_put_contents( $this->scratch . '/bin/php', "#!/usr/bin/env bash\nprintf '%s\\n' \"\$*\" >> \"\$CALLS\"\n" );
+		file_put_contents( $this->scratch . '/bin/python3', "#!/usr/bin/env bash\nprintf '%s\\n' \"\$*\" >> \"\$REPORTS\"\n" );
+		chmod( $this->scratch . '/bin/php', 0755 );
+		chmod( $this->scratch . '/bin/python3', 0755 );
+		$process = proc_open(
+			[ 'bash', '--noprofile', '--norc', '-eo', 'pipefail', $this->scratch . '/step.sh' ],
+			[
+				1 => [ 'pipe', 'w' ],
+				2 => [ 'redirect', 1 ],
+			],
+			$pipes,
+			$this->scratch,
+			[
+				'PATH'               => $this->scratch . '/bin:' . getenv( 'PATH' ),
+				'CALLS'              => $this->scratch . '/calls',
+				'REPORTS'            => $this->scratch . '/reports',
+				'SITE'               => '/runner/temp/plugin-check/site',
+				'RUNNER_TEMP'        => $this->scratch,
+				'GITHUB_ACTION_PATH' => '/action',
+			]
+		);
+		self::assertIsResource( $process );
+		$output = (string) stream_get_contents( $pipes[1] );
+		fclose( $pipes[1] );
+		self::assertSame( 0, proc_close( $process ), $output );
+		$calls = is_file( $this->scratch . '/calls' ) ? (array) file( $this->scratch . '/calls', FILE_IGNORE_NEW_LINES ) : [];
+		return [
+			$step[1],
+			array_values( array_filter( array_map( 'strval', $calls ), static fn ( string $call ): bool => str_contains( $call, 'plugin check' ) ) ),
+			is_file( $this->scratch . '/reports' ) ? array_map( 'strval', (array) file( $this->scratch . '/reports', FILE_IGNORE_NEW_LINES ) ) : [],
+		];
 	}
 }
