@@ -406,10 +406,13 @@ final class Setup {
 	 * @param Secret|null $password Repository password; null for the one defined in wp-config.php, or else the stored one. One defined in wp-config.php stays in force whatever is given.
 	 * @param int         $now      Unix time.
 	 * @return Job The unlock job.
-	 * @throws InvalidArgument If there is no password: none given, none in wp-config.php and none stored.
+	 * @throws InvalidArgument If there is no password: none given, none in wp-config.php and none stored. With the code constant_invalid if a wp-config.php constant fails the checks of its setting.
 	 * @throws JobConflict If another job is active.
 	 */
 	public function connect( ?Secret $password, int $now ): Job {
+		// Before anything is stored: the unlock would stop at the repository's access
+		// (RepositoryAccess), and the entered password would stay behind beside the stored one.
+		$this->settings->load()->refuse_invalid_constants();
 		if ( $this->secrets->is_overridden( SecretName::RepositoryPassword ) ) {
 			$password = null;
 		}

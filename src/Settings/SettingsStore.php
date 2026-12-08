@@ -26,9 +26,9 @@ final class SettingsStore {
 	/**
 	 * Creates the store.
 	 *
-	 * @param Options               $options   Options table.
-	 * @param array<string, string> $constants Defined override constants by constant name.
-	 * @param FileLock|null         $lock      Shared lock for changes to the settings option.
+	 * @param Options              $options   Options table.
+	 * @param array<string, mixed> $constants Defined override constants by constant name (Settings::from_stored()).
+	 * @param FileLock|null        $lock      Shared lock for changes to the settings option.
 	 */
 	public function __construct( private readonly Options $options, private readonly array $constants = [], private readonly ?FileLock $lock = null ) {
 	}

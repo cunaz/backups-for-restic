@@ -17,7 +17,8 @@ suites already run against rest-server.
     the relevant control-panel settings.
   - **Own restic REST server**: any `https://` URL with host, port and path (for example
     rest-server with `--private-repos`); username and password optional; an optional CA
-    certificate (PEM, validated with `openssl_x509_parse`, stored in the private directory)
+    certificate (PEM, validated with `openssl_x509_parse`, stored in the private directory;
+    since 2026-12-07 certificate blocks alone, see "As built")
     for self-signed TLS, used only for requests to that server. The wizard sends the
     certificate along with the connection test: the test runs on the site's server, which
     could not verify the repository server without it. A test uses it from a file of
@@ -109,3 +110,13 @@ The HTTP status table above records the separate local rest-server tests.
   the proxy settings and transports a host has configured there. The limit is stated in
   the class: it holds against careless code, not against code that means harm, which
   could as well read the passwords. An integration test runs with such a snippet active.
+- The uploaded CA certificate is certificate blocks and nothing else since 2026-12-07
+  (`Connection\CaCertificate`): each block from its line `-----BEGIN CERTIFICATE-----` to its
+  line `-----END CERTIFICATE-----`, read by OpenSSL, at most 64 KiB in all. A private key is
+  refused and named as such (`certificate_private_key`), a block of another kind or text
+  before, between or after the blocks as `certificate_not_only`. Before, the upload took
+  whatever began with a certificate that `openssl_x509_parse` could read, so a certificate
+  pasted with its private key was stored and printed in the recovery kit with the key. A
+  file stored that way refuses the kit with `ca_certificate_not_only` until the certificate
+  is uploaded again; [the recovery guide](../06-disaster-recovery.md) says what to upload
+  from a kit that holds more.

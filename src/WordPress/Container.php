@@ -179,7 +179,7 @@ final class Container {
 	 * @return SettingsStore Store.
 	 */
 	public function settings_store(): SettingsStore {
-		return new SettingsStore( $this->options(), self::constants( array_values( Schema::CONSTANTS ) ), $this->state_lock() );
+		return new SettingsStore( $this->options(), self::setting_constants( array_values( Schema::CONSTANTS ) ), $this->state_lock() );
 	}
 
 	/**
@@ -1030,7 +1030,8 @@ final class Container {
 			$this->settings()->int( 'repository.format_version' ),
 			self::jit_enabled(),
 			$this->repository_reached( $fresh ),
-			$directory_ready
+			$directory_ready,
+			$this->settings()->invalid_constants
 		);
 	}
 
@@ -1134,6 +1135,25 @@ final class Container {
 		foreach ( $names as $name ) {
 			if ( defined( $name ) ) {
 				$values[ $name ] = self::constant_string( $name );
+			}
+		}
+		return $values;
+	}
+
+	/**
+	 * Values of the defined constants of settings: the text of a scalar value, any other value
+	 * as it is, which the check of its setting then refuses (Settings::from_stored()). Before,
+	 * such a value counted as not defined, and the stored setting applied.
+	 *
+	 * @param list<string> $names Constant names.
+	 * @return array<string, mixed> Values by name.
+	 */
+	private static function setting_constants( array $names ): array {
+		$values = [];
+		foreach ( $names as $name ) {
+			if ( defined( $name ) ) {
+				$value           = constant( $name );
+				$values[ $name ] = is_scalar( $value ) ? (string) $value : $value;
 			}
 		}
 		return $values;

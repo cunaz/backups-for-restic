@@ -238,6 +238,19 @@ All notable changes are documented here. The format follows
 - Prune also deletes the data that a cancelled or failed backup left on the server without
   ever listing it, as `restic prune` does. Until now only a prune from another computer
   removed it.
+- `BACKUPS_FOR_RESTIC_REPOSITORY_URL` and `BACKUPS_FOR_RESTIC_REST_USERNAME` in `wp-config.php`
+  pass the checks of their settings, as a value saved on the settings page does: a text of at
+  most 2,048 or 255 bytes, valid UTF-8 without a line break or another control character. One
+  that fails them still wins over the stored setting, which then stays empty: until the
+  constant is corrected or removed, a job that needs the repository is refused (a backup,
+  forget, prune, check, restore to staging or unlock; entering the repository password is
+  refused before anything is stored), a job that the schedule starts stops at its first step
+  with "A constant in wp-config.php is not valid.", as does a job that reaches the repository,
+  the recovery kit is not shown and the setup cannot be completed. The preview, the apply and the undo of the live changes of a staged restore need
+  neither setting and still run. The Environment tab, `wp backups-for-restic doctor` and Site
+  Health name the constant and what is wrong with it, never its value. Before, the value was
+  used as it was, and one that is neither a text nor a number counted as not defined, so the
+  stored setting applied (issue #96).
 
 ### Security
 - The undo of live file changes through WP-CLI is bound to a review that the command printed,
@@ -525,6 +538,16 @@ All notable changes are documented here. The format follows
   name with a dot, a slash or a backslash, which MySQL accepts as well, is refused with the
   same code and named the same way; earlier versions refused it without a code, and the job
   said that the repository contained data that the plugin could not read.
+- The CA certificate of an own server takes certificate blocks alone: at most 64 KiB and 64
+  blocks from `-----BEGIN CERTIFICATE-----` to `-----END CERTIFICATE-----`, with nothing but
+  blank lines between them, each read on its own. A text with a private key, a block of
+  another kind, such as a certificate request, or text outside the blocks, such as the
+  attributes that `openssl pkcs12` prints, is refused with a message that says which, and
+  nothing is stored. Before, the plugin read only the first certificate of the text, so a
+  certificate pasted with its private key was stored with it and printed in the recovery
+  kit. A file stored that way no longer reaches the kit: the kit is refused until the
+  certificate is uploaded again, and a private key in the file was also in the kits shown
+  before (issue #96).
 
 ### Fixed
 - A database rehearsal now imports the tables that MySQL 8.0 and 8.4 and MariaDB 10.6, 10.11 and
@@ -1403,3 +1426,11 @@ All notable changes are documented here. The format follows
   WP-CLI. Before, it staged the whole selection and then said that the job log contained the
   database error, which there was not. The review of such a restore gives the same answer
   instead of asking for a new rehearsal.
+- Removing a folder in the private directory, such as the staging of a restore, the working
+  directory of a job or the cache of another repository, no longer fails at a FIFO or a socket
+  in it, which stayed and kept the folder from being removed. Every entry that is not a folder
+  is now unlinked, which opens nothing: a FIFO is not read and a device node is not touched.
+  Each entry is looked at afresh before it is removed, so a link that another process had put
+  in the place of a folder by then is not followed: the link alone is removed. A link that
+  takes a folder's place between that look and the listing of the folder is still followed, as
+  PHP cannot list a folder without following a link in its place (issue #96).

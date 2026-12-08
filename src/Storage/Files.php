@@ -266,19 +266,31 @@ final class Files {
 	}
 
 	/**
-	 * Deletes a directory with everything in it. Symbolic links are removed, not followed.
+	 * Deletes a directory with everything in it. Symbolic links are removed, not followed: each
+	 * entry is looked at with lstat() just before it is removed. A link that takes a directory's
+	 * place between that lstat() and the scandir() after it is still followed, as PHP has no
+	 * listing that refuses a link; only a process that writes to the private directory can put
+	 * one there.
+	 *
+	 * Every entry that is not a directory is unlinked, whatever its type: a file, a symbolic link,
+	 * or a special file such as a FIFO, a socket or a device node, as Restore\Staging::delete()
+	 * does. unlink() removes the name and opens nothing, so a FIFO is not read, which would wait
+	 * for a writer, and no device is touched. Before, only files and links were removed, and a FIFO
+	 * or a socket stayed, so that the removal of its folder failed.
 	 *
 	 * @param string $path Directory or file.
 	 * @throws StorageFailed If listing or removing an entry fails. Earlier removals are not undone.
 	 */
 	public static function remove_tree( string $path ): void {
-		if ( is_link( $path ) || is_file( $path ) ) {
+		clearstatcache( true, $path );
+		$status = @lstat( $path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- A missing entry is nothing to remove.
+		if ( false === $status ) {
+			return;
+		}
+		if ( 0040000 !== ( $status['mode'] & 0170000 ) ) {
 			if ( ! unlink( $path ) ) {
 				StorageFailed::raise( 'A file in the private directory could not be removed.', [ 'file' => basename( $path ) ] );
 			}
-			return;
-		}
-		if ( ! is_dir( $path ) ) {
 			return;
 		}
 		$entries = scandir( $path );

@@ -237,6 +237,45 @@ final class JobControlTest extends TestCase {
 		self::assertSame( 64, strlen( (string) ( $settings['values']['repository.id'] ?? '' ) ), 'The unlock recorded which repository it opened.' );
 	}
 
+	/**
+	 * While a wp-config.php constant of the connection fails the checks of its setting, entering
+	 * the repository password is refused before anything is stored: no unlock job, which would
+	 * stop at the repository's access, and no entered password kept beside the stored one.
+	 */
+	#[DependsExternal( WordPressSiteTest::class, self::SETUP )]
+	public function test_a_connect_is_refused_before_it_stores_anything_while_a_constant_fails_its_checks(): void {
+		TestSite::idle( 600 );
+		$constant = TestSite::root() . '/wp-content/mu-plugins/bfr-invalid-constant.php';
+		self::assertFileDoesNotExist( $constant );
+		$jobs      = glob( TestSite::private_dir() . '/jobs/*', GLOB_ONLYDIR );
+		$candidate = 'echo "\n", null === ( new BackupsForRestic\WordPress\Container( WP_PLUGIN_DIR . "/backups-for-restic/backups-for-restic.php" ) )->secrets()->get( BackupsForRestic\Secrets\SecretName::RepositoryPasswordCandidate ) ? "none" : "kept";';
+		self::assertSame( 'none', TestSite::last_line( TestSite::php( $candidate ) ), 'No entered password waits for an unlock.' );
+		try {
+			// A value that is no text: the setting of the user stays empty (CliTest).
+			file_put_contents( $constant, '<?php define( "BACKUPS_FOR_RESTIC_REST_USERNAME", [ "backup" ] );' );
+			[ $status, $refused, $raw ] = TestSite::api(
+				'POST',
+				'/repository/connect',
+				[
+					'user_password' => TestSite::ADMIN_PASSWORD,
+					'password'      => 'entered while a constant is not valid',
+				]
+			);
+			self::assertSame( 409, $status, $raw );
+			self::assertSame( 'backups_for_restic_constant_invalid', $refused['code'] ?? null, $raw );
+			self::assertArrayNotHasKey( 'job', $refused, $raw );
+			self::assertSame( $jobs, glob( TestSite::private_dir() . '/jobs/*', GLOB_ONLYDIR ), 'No unlock job was created.' );
+			self::assertSame( 'none', TestSite::last_line( TestSite::php( $candidate ) ), 'The entered password was not stored.' );
+		} finally {
+			unlink( $constant );
+			// A job that a failing run created ends before the next test.
+			TestSite::idle( 600 );
+		}
+
+		[ $status, , $raw ] = TestSite::api( 'GET', '/status' );
+		self::assertSame( 200, $status, 'Without the constant the site is as it was: ' . $raw );
+	}
+
 	#[DependsExternal( WordPressSiteTest::class, self::SETUP )]
 	public function test_a_refused_certificate_setting_restores_the_original_file(): void {
 		TestSite::idle( 600 );
@@ -256,6 +295,57 @@ final class JobControlTest extends TestCase {
 		self::assertSame( $hash, hash_file( 'sha256', $file ) );
 		[ , $settings ] = TestSite::api( 'GET', '/settings' );
 		self::assertSame( 'uploaded', $settings['values']['repository.ca_certificate'] ?? null );
+	}
+
+	#[DependsExternal( WordPressSiteTest::class, self::SETUP )]
+	public function test_a_certificate_with_its_private_key_is_refused_and_a_stored_one_is_not_printed(): void {
+		TestSite::idle( 600 );
+		$file        = TestSite::private_dir() . '/ca.pem';
+		$stored      = (string) file_get_contents( $file );
+		$certificate = (string) file_get_contents( TestSite::server()->certificate );
+		// The server's own key, which openssl wrote next to its self-signed certificate.
+		$key  = (string) file_get_contents( dirname( TestSite::server()->certificate ) . '/key.pem' );
+		$line = explode( "\n", trim( $key ) )[1];
+		try {
+			// Before, both took the text, as OpenSSL read its first certificate and skipped the rest.
+			$requests = [
+				[ '/repository/ca-certificate', [ 'pem' => $certificate . $key ] ],
+				[ '/repository/test', [ 'ca_certificate' => $certificate . $key ] + TestSite::connection() ],
+			];
+			foreach ( $requests as [ $route, $data ] ) {
+				[ $status, $refused, $raw ] = TestSite::api( 'POST', $route, $data );
+				self::assertSame( 400, $status, $route . ': ' . $raw );
+				self::assertSame( 'backups_for_restic_certificate_private_key', $refused['code'] ?? null, $raw );
+				self::assertStringNotContainsString( $line, $raw );
+			}
+			self::assertSame( $stored, file_get_contents( $file ), 'Nothing was stored.' );
+			[ $status, $refused, $raw ] = TestSite::api( 'POST', '/repository/ca-certificate', [ 'pem' => "Bag Attributes\n    friendlyName: Backup CA\n" . $certificate ] );
+			self::assertSame( 400, $status, $raw );
+			self::assertSame( 'backups_for_restic_certificate_not_only', $refused['code'] ?? null, $raw );
+
+			// A file stored before, when the upload took the key with the certificate: the kit
+			// printed both.
+			file_put_contents( $file, $certificate . $key );
+			[ $status, $refused, $raw ] = TestSite::api( 'POST', '/recovery-kit', [ 'user_password' => TestSite::ADMIN_PASSWORD ] );
+			self::assertSame( 409, $status, $raw );
+			self::assertSame( 'backups_for_restic_ca_certificate_not_only', $refused['code'] ?? null, $raw );
+			self::assertStringNotContainsString( $line, $raw );
+			self::assertStringNotContainsString( TestSite::$repository_password, $raw );
+			[ $status, $output ] = TestSite::wp( [ 'backups-for-restic', 'recovery-kit', '--force' ] );
+			self::assertSame( 1, $status, $output );
+			self::assertSame( 'Error: The stored CA certificate of the repository server holds more than certificates, so the recovery kit is not shown.', TestSite::last_line( $output ) );
+			self::assertStringNotContainsString( $line, $output );
+		} finally {
+			file_put_contents( $file, $stored );
+		}
+
+		// The certificate alone is taken and printed, as before.
+		[ $status, , $raw ] = TestSite::api( 'POST', '/repository/ca-certificate', [ 'pem' => "\n" . $certificate . "\n\n" ] );
+		self::assertSame( 200, $status, $raw );
+		self::assertSame( trim( $certificate ) . "\n", file_get_contents( $file ), 'The blocks alone are stored.' );
+		[ $status, $answer, $raw ] = TestSite::api( 'POST', '/recovery-kit', [ 'user_password' => TestSite::ADMIN_PASSWORD ] );
+		self::assertSame( 200, $status, $raw );
+		self::assertStringContainsString( trim( $certificate ), (string) ( $answer['recovery_kit'] ?? '' ) );
 	}
 
 	#[DependsExternal( WordPressSiteTest::class, self::SETUP )]

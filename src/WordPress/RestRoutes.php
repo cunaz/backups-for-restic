@@ -9,6 +9,7 @@ declare( strict_types=1 );
 
 namespace BackupsForRestic\WordPress;
 
+use BackupsForRestic\Connection\CaCertificate;
 use BackupsForRestic\Connection\Setup;
 use BackupsForRestic\Doctor\Doctor;
 use BackupsForRestic\Exception\InvalidArgument;
@@ -1587,17 +1588,24 @@ final class RestRoutes {
 		if ( '' === $pem || 'rest-server' !== self::text( $request, 'server' ) ) {
 			return null;
 		}
-		return self::is_certificate( $pem ) ? $pem : $this->error( 'invalid_certificate', 400 );
+		return $this->certificate( $pem );
 	}
 
 	/**
-	 * Whether a text is a certificate in PEM form of a size that one can have.
+	 * A CA certificate as it is to be used and stored: its certificate blocks alone, each read
+	 * by OpenSSL (Connection\CaCertificate). Before 2026-12-07 a text was taken whose first
+	 * certificate OpenSSL could read, whatever stood around it, a private key included.
 	 *
-	 * @param string $pem Text.
-	 * @return bool True if it parses.
+	 * @param string $pem Text as given.
+	 * @return string|\WP_Error The certificate blocks, or the refusal, which names what the text holds and never a part of it.
 	 */
-	private static function is_certificate( string $pem ): bool {
-		return strlen( $pem ) <= 65536 && str_contains( $pem, '-----BEGIN CERTIFICATE-----' ) && false !== openssl_x509_parse( $pem );
+	private function certificate( string $pem ): string|\WP_Error {
+		try {
+			return implode( '', CaCertificate::certificates( $pem ) );
+		} catch ( InvalidArgument $refusal ) {
+			$code = $refusal->context()['code'] ?? null;
+			return $this->error( is_string( $code ) ? $code : 'invalid_certificate', 400 );
+		}
 	}
 
 	/**
@@ -1714,8 +1722,10 @@ final class RestRoutes {
 			$job = $this->setup()->connect( $this->secret_param( $request, 'password' ), time() );
 		} catch ( JobConflict $conflict ) {
 			return $this->conflict( $conflict );
-		} catch ( InvalidArgument ) {
-			return $this->error( 'configuration', 400 );
+		} catch ( InvalidArgument $refused ) {
+			// A wp-config.php constant that fails its checks is answered as the job routes answer
+			// it (JobType::refusal()): nothing was stored and no job was created.
+			return 'constant_invalid' === ( $refused->context()['code'] ?? null ) ? $this->error( 'constant_invalid', 409 ) : $this->error( 'configuration', 400 );
 		} catch ( PluginException $e ) {
 			// The CA certificate is missing, or the repository password did not survive being stored.
 			return $this->kit_error( $e, 500 );
@@ -1745,9 +1755,9 @@ final class RestRoutes {
 	 * @return \WP_REST_Response|\WP_Error Response.
 	 */
 	public function upload_ca( \WP_REST_Request $request ): \WP_REST_Response|\WP_Error {
-		$pem = self::text( $request, 'pem' );
-		if ( ! self::is_certificate( $pem ) ) {
-			return $this->error( 'invalid_certificate', 400 );
+		$pem = $this->certificate( self::text( $request, 'pem' ) );
+		if ( $pem instanceof \WP_Error ) {
+			return $pem;
 		}
 		return $this->save_ca( $pem );
 	}
@@ -1869,8 +1879,9 @@ final class RestRoutes {
 	 * @return \WP_Error Error.
 	 */
 	private function kit_error( PluginException $failure, int $status ): \WP_Error {
-		if ( 'ca_certificate_missing' === ( $failure->context()['code'] ?? null ) ) {
-			return $this->error( 'ca_certificate_missing', 409 );
+		$code = $failure->context()['code'] ?? null;
+		if ( 'ca_certificate_missing' === $code || 'ca_certificate_not_only' === $code ) {
+			return $this->error( $code, 409 );
 		}
 		return $this->error( JobError::from_throwable( $failure )->code, $status );
 	}
@@ -2248,7 +2259,20 @@ final class RestRoutes {
 			],
 			'invalid_certificate'           => [
 				'message' => __( 'This is not a valid PEM certificate.', 'backups-for-restic' ),
-				'hint'    => '',
+				'hint'    => __( 'Paste the certificate of the authority that signed the server\'s certificate: each block from -----BEGIN CERTIFICATE----- to -----END CERTIFICATE-----, at most 64 KiB.', 'backups-for-restic' ),
+			],
+			'certificate_private_key'       => [
+				'message' => __( 'The text holds a private key, so it was not taken.', 'backups-for-restic' ),
+				'hint'    => __( 'Paste only the certificate of the authority: each block from -----BEGIN CERTIFICATE----- to -----END CERTIFICATE-----. A private key belongs on the repository server alone.', 'backups-for-restic' ),
+			],
+			'certificate_not_only'          => [
+				'message' => __( 'The text holds more than certificates, so it was not taken.', 'backups-for-restic' ),
+				'hint'    => __( 'Remove blocks of other kinds, such as a certificate request or a public key, and any text outside the blocks, such as the attributes that openssl prints: only blocks from -----BEGIN CERTIFICATE----- to -----END CERTIFICATE----- may remain, with nothing but line breaks between them.', 'backups-for-restic' ),
+			],
+			'certificate_too_many'          => [
+				/* translators: %d: number of certificates. */
+				'message' => sprintf( __( 'The text holds more than %d certificates, so it was not taken.', 'backups-for-restic' ), CaCertificate::MAX_CERTIFICATES ),
+				'hint'    => __( 'Paste the certificate of the authority that signed the server\'s certificate, and those of the authorities in between.', 'backups-for-restic' ),
 			],
 			'recovery_kit_not_acknowledged' => [
 				'message' => __( 'Please confirm that you stored the recovery kit.', 'backups-for-restic' ),
@@ -2337,6 +2361,10 @@ final class RestRoutes {
 			'ca_certificate_missing'        => [
 				'message' => __( 'The CA certificate of the repository server is missing.', 'backups-for-restic' ),
 				'hint'    => __( 'Without it restic cannot reach the server, so the recovery kit would be useless. Upload the certificate again.', 'backups-for-restic' ),
+			],
+			'ca_certificate_not_only'       => [
+				'message' => __( 'The stored CA certificate of the repository server holds more than certificates.', 'backups-for-restic' ),
+				'hint'    => __( 'The recovery kit is not shown, so that it does not print the rest of the file, which can be a private key. Upload the certificate of the authority again on the Settings tab: the upload takes certificates alone and replaces the file. A private key in the file was also printed in earlier recovery kits.', 'backups-for-restic' ),
 			],
 			'password_too_short'            => [
 				/* translators: %d: number of characters. */

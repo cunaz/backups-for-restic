@@ -206,6 +206,12 @@ carries `Cache-Control: no-store`.
 - If the settings name an uploaded CA certificate that is missing from the private
   directory, the kit is refused with `ca_certificate_missing`: without the certificate
   restic could not reach the server, and the kit would be useless.
+- The kit prints the stored CA certificate only while the file holds certificate blocks and
+  nothing else. Before 2026-12-07 the upload took a text whose first certificate OpenSSL
+  could read, so a certificate pasted with its private key was stored and printed in the kit
+  with the key. Such a file refuses the kit with `ca_certificate_not_only` until the
+  certificate is uploaded again; the upload now takes certificate blocks alone and names a
+  private key, another kind of block or text around the blocks as what it refuses.
 - The local WP-CLI command requires completed setup. A selected WordPress user needs the
   backup-management capability. An invocation by the shell operator without a selected
   user is recorded as WP-CLI (user ID 0). A pipe or redirected file requires `--force`.
@@ -336,7 +342,7 @@ Every route that asks for the WordPress password asks through one check
   mapped to a dedicated error (401/403 → credentials or append-only; 404 → missing; 400 →
   upload rejected), as is 507 (quota).
 - A CA certificate can be uploaded for a self-hosted server with self-signed TLS; it applies
-  only to requests to that server. Disabling verification has no equivalent in the plugin.
+  only to requests to that server, and only certificate blocks are taken (§5.5). Disabling verification has no equivalent in the plugin.
 - Requests from the site to itself (the exposure probe, the loopback check and loopback
   chaining) follow core's `https_local_ssl_verify` filter, as core's own loopback requests
   do. They carry no secrets and never reach the repository server.

@@ -62,17 +62,17 @@ treat what it finds as section 4 says.
   `wp backups-for-restic restore`.
 - The acceptance of the whole phase under 128 MiB (plan, section 5).
 
-Smaller points that are recorded nowhere else:
+Smaller points that are recorded nowhere else, all three still open when they were checked
+against the code on 2026-12-07:
 
 - The docblocks of `IndexFile::packs()` and `split()` and decision 5 of ADR 0031 still say
   that the text walk decides nothing about validity; since 37 it decides whether `packs`
   and `blobs` are lists.
-- The reader takes two shared locks for `GET /snapshots/<id>` (snapshot, then manifest).
+- The reader takes two shared locks for `GET /snapshots/<id>`:
+  `SnapshotBrowser::snapshot()` asks `Reader::snapshot()` and then `Reader::manifest()`,
+  each under a lock of its own.
 - While a prune holds the repository, the Snapshots tab answers with an error unless the
   list is cached. What it should show is a product decision for 1.3.
-- `replace()` in `assets/js/admin.js` hands its arguments to `replaceChildren()`; a `null`
-  among them would be shown as the text "null". Two callers on the Settings tab pass
-  `null`. Seen by reading and in a stand-in page, not on a real site: check it there.
 
 ## 4. How changes are made here
 

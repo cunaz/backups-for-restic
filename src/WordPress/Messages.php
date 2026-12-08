@@ -557,6 +557,10 @@ final class Messages {
 				'message' => __( 'The backup stopped: an exclude pattern would leave out a folder of the backup, or everything in it.', 'backups-for-restic' ),
 				'hint'    => __( 'The log of the job names the pattern and the folder. A pattern may leave out files and folders inside the WordPress, content and uploads folders and the additional directories, but not one of these folders, nor everything in one. Remove the pattern or make it narrower under "What to back up" in the settings; if the settings do not list it, a plugin or theme adds it with the filter backups_for_restic_backup_excludes.', 'backups-for-restic' ),
 			],
+			'constant_invalid'               => [
+				'message' => __( 'A constant in wp-config.php is not valid.', 'backups-for-restic' ),
+				'hint'    => __( 'The Environment tab names it and says what is wrong with it. Correct or remove it in wp-config.php. Until then a job that needs the repository is refused, a scheduled one stops at its first step, and the recovery kit is not shown, as the plugin takes the setting neither from the constant nor from the settings page.', 'backups-for-restic' ),
+			],
 			'setup_incomplete'               => [
 				'message' => __( 'The setup is not finished yet.', 'backups-for-restic' ),
 				'hint'    => __( 'Finish the setup wizard and confirm that you stored the recovery kit. Backups, restores and maintenance start after that.', 'backups-for-restic' ),
@@ -845,6 +849,12 @@ final class Messages {
 				__( 'Without them, a copy of the database is enough to read the stored passwords. Add all eight keys and salts to wp-config.php.', 'backups-for-restic' )
 			),
 			'secrets/protected'                          => self::pair( __( 'The stored passwords are encrypted', 'backups-for-restic' ), '' ),
+			'constants/invalid'                          => self::pair(
+				__( 'A constant in wp-config.php is not valid', 'backups-for-restic' ),
+				/* translators: %s: one or more sentences such as "BACKUPS_FOR_RESTIC_REPOSITORY_URL is too long." */
+				sprintf( __( '%s Correct or remove it in wp-config.php. Until then a job that needs the repository is refused, a scheduled one stops at its first step, and the recovery kit is not shown, as the plugin takes the setting neither from the constant nor from the settings page.', 'backups-for-restic' ), self::invalid_constants( $check->values ) )
+			),
+			'constants/valid'                            => self::pair( __( 'The constants in wp-config.php are valid', 'backups-for-restic' ), '' ),
 			'cron/loopback_blocked'                      => self::pair(
 				__( 'The site cannot call itself', 'backups-for-restic' ),
 				__( 'Backups then advance only on visits. Set up a cron job in your hosting control panel that requests wp-cron.php every few minutes.', 'backups-for-restic' )
@@ -1074,6 +1084,30 @@ final class Messages {
 				$minutes
 			),
 		];
+	}
+
+	/**
+	 * What is wrong with each constant of the Doctor's check: a sentence for each, with the
+	 * constant's name and not its value, which may hold a password in the address.
+	 *
+	 * @param array<string, scalar|null> $constants Error codes of the checks of the settings, by constant name.
+	 * @return string Sentences.
+	 */
+	private static function invalid_constants( array $constants ): string {
+		$sentences = [];
+		foreach ( $constants as $name => $code ) {
+			$sentences[] = match ( $code ) {
+				/* translators: %s: name of a constant in wp-config.php. */
+				'not_text'           => sprintf( __( '%s is not a text.', 'backups-for-restic' ), $name ),
+				/* translators: %s: name of a constant in wp-config.php. */
+				'too_long'           => sprintf( __( '%s is longer than the setting allows.', 'backups-for-restic' ), $name ),
+				/* translators: %s: name of a constant in wp-config.php. */
+				'invalid_characters' => sprintf( __( '%s holds a line break, another control character or bytes that are not UTF-8.', 'backups-for-restic' ), $name ),
+				/* translators: %s: name of a constant in wp-config.php. */
+				default              => sprintf( __( '%s is not valid for its setting.', 'backups-for-restic' ), $name ),
+			};
+		}
+		return implode( ' ', $sentences );
 	}
 
 	/**

@@ -514,16 +514,18 @@ final class RestoreStepsTest extends TestCase {
 	}
 
 	public function test_a_cleanup_that_fails_after_a_finished_restore_keeps_the_job_and_its_staging(): void {
-		if ( ! function_exists( 'posix_mkfifo' ) ) {
-			self::markTestSkipped( 'Needs a named pipe.' );
+		if ( function_exists( 'posix_geteuid' ) && 0 === posix_geteuid() ) {
+			self::markTestSkipped( 'Root ignores the permissions used to refuse deletion.' );
 		}
 		$snapshot = $this->backup();
 		$job      = $this->drive( $this->restore_job( $snapshot ), static fn ( Job $now ): bool => 'recording' === $now->step );
 		self::assertFalse( $job->state->is_terminal() );
-		// Every file is staged. A pipe is neither a file nor a directory: the working directory
-		// that holds one cannot be removed.
-		$pipe = $this->directory . '/private/jobs/' . $job->id . '/restore/pipe';
-		self::assertTrue( posix_mkfifo( $pipe, 0600 ) );
+		// Every file is staged. A folder that may not be changed keeps its file, so the working
+		// directory that holds it cannot be removed.
+		$locked = $this->directory . '/private/jobs/' . $job->id . '/restore/locked';
+		mkdir( $locked );
+		file_put_contents( $locked . '/kept', 'kept' );
+		chmod( $locked, 0500 );
 
 		// The removal that fails says so with a warning of PHP as well.
 		set_error_handler( static fn (): bool => true, E_WARNING );
@@ -531,7 +533,7 @@ final class RestoreStepsTest extends TestCase {
 			$job = $this->drive( $job );
 		} finally {
 			restore_error_handler();
-			unlink( $pipe );
+			chmod( $locked, 0700 );
 		}
 
 		self::assertSame( JobState::Succeeded, $job->state, (string) $job->error?->message );
