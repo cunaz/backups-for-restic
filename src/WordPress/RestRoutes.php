@@ -765,15 +765,32 @@ final class RestRoutes {
 	 * options), which hold the map while it is autoloaded, and the map's own entry in the group
 	 * options, which holds it where a tool or an administrator switched autoload off for it (of
 	 * WP_Roles, only add_role() switches it on again). Then it builds the role map again from the
-	 * stored option and asks user_can(). A role or capability that code put into the WP_Roles
-	 * object in memory only is gone from then on, for this check and for the rest of the request:
-	 * a capability that code grants counts through the user_has_cap filter or the wp_roles_init
-	 * action. A persistent object cache loses these copies too, and the next reader stores them
+	 * stored option and asks user_can().
+	 *
+	 * Before that rebuild it empties the role objects and the role names of WP_Roles, where
+	 * WP_Roles reads the stored option (use_db). WordPress's own rebuild, init_roles(), empties
+	 * and fills them only from a map that is not empty: where another request emptied the stored
+	 * map or deleted it, init_roles() returns before it touches them, and the roles that the
+	 * process built before would keep granting. A stored map that is no array grants nothing:
+	 * where it is not empty, as a damaged string that get_option() hands over as it is,
+	 * init_roles() throws a TypeError after it emptied them, and the check refuses; where it reads
+	 * as empty, as a serialization that unserialize() cannot read (false), nothing is left, as for
+	 * an emptied map. Where the site's code defines the roles in the global $wp_user_roles before
+	 * WordPress builds WP_Roles, use_db is off and for_site() reads nothing: the roles stay as
+	 * that global made them, and emptying them would take every role away. Where the global is
+	 * set only later, for_site() builds the roles from it, not from the stored option. WordPress
+	 * 6.7.12, 7.0.9 and 7.1.5 agree in all of this.
+	 *
+	 * A role or capability that code put into the WP_Roles object in memory only is gone from
+	 * then on, for this check and for the rest of the request: a capability that code grants
+	 * counts through the user_has_cap filter, or through the wp_roles_init action, which
+	 * WordPress fires only for a stored map that is not empty, here as at the start of every
+	 * request. A persistent object cache loses these copies too, and the next reader stores them
 	 * again from the database. A single site is all there is: the plugin refuses multisite.
 	 *
 	 * @param int    $user_id         The account.
 	 * @param string ...$capabilities Each capability that it needs.
-	 * @return bool Whether it has every one; false for no account.
+	 * @return bool Whether it has every one; false for no account and for a damaged role map.
 	 */
 	private static function user_still_can( int $user_id, string ...$capabilities ): bool {
 		if ( $user_id < 1 ) {
@@ -781,8 +798,17 @@ final class RestRoutes {
 		}
 		clean_user_cache( $user_id );
 		wp_cache_delete( 'alloptions', 'options' );
-		wp_cache_delete( wp_roles()->role_key, 'options' );
-		wp_roles()->for_site();
+		$roles = wp_roles();
+		wp_cache_delete( $roles->role_key, 'options' );
+		if ( $roles->use_db ) {
+			$roles->role_objects = [];
+			$roles->role_names   = [];
+		}
+		try {
+			$roles->for_site();
+		} catch ( \TypeError ) {
+			return false;
+		}
 		foreach ( $capabilities as $capability ) {
 			if ( ! user_can( $user_id, $capability ) ) {
 				return false;
