@@ -1554,17 +1554,19 @@ copies of the account and of the role map, as a worker that ran the import, such
 `tick --until-idle`, kept them, in either place where WordPress keeps the map (among the loaded
 options while it is autoloaded, under its own name in the options group where autoload was
 switched off for it), and builds the role map again from the stored option
-(`RestRoutes::user_still_can()`). Between that check and the RENAME lie only the exchange's own
-statements: the table locks, the comparison of the authority, which reads the account's row and
-capabilities, the role map and the active plugins in SQL, the copy of the site's state into the
-incoming tables and a look at the marker, milliseconds where nothing holds the locks. A change
-that another request makes before the locks is caught by that comparison; after it, the write
-barrier keeps every other writer of the live tables waiting until the RENAME. What only code
-grants, as a must-use plugin's filter, is read at the check. Until 2026-12-07 the check came
-before the wait, up to a minute before the RENAME, and read through WordPress's object cache,
-so that a worker that had read the account before could take the site into maintenance for an
-administrator whom another request had demoted or deleted; the comparison of the authority
-stopped the RENAME all the same.
+(`RestRoutes::user_still_can()`). A connection that fails at this check either ends the request
+with WordPress's own database error before the RENAME, as a request that dies there, or makes
+the check refuse (ADR 0041): the tables stay as they are. Between that check and the RENAME lie
+only the exchange's own statements: the table locks, the comparison of the authority, which
+reads the account's row and capabilities, the role map and the active plugins in SQL, the copy
+of the site's state into the incoming tables and a look at the marker, milliseconds where
+nothing holds the locks. A change that another request makes before the locks is caught by that
+comparison; after it, the write barrier keeps every other writer of the live tables waiting
+until the RENAME. What only code grants, as a must-use plugin's filter, is read at the check.
+Until 2026-12-07 the check came before the wait, up to a minute before the RENAME, and read
+through WordPress's object cache, so that a worker that had read the account before could take
+the site into maintenance for an administrator whom another request had demoted or deleted; the
+comparison of the authority stopped the RENAME all the same.
 
 An undo uses the same protocol in the other direction. The earlier generation comes back
 with its own roles, active plugins and scheduled events, as they were when the apply took it
