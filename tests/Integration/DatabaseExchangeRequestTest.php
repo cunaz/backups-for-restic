@@ -2324,6 +2324,9 @@ final class DatabaseExchangeRequestTest extends TestCase {
 			self::browser_cancels( $browser, (string) $undo );
 		} finally {
 			self::recover( $undo );
+			// An apply that drive() gave up on left no undo and may hold the site; recover() leaves
+			// a job that ended as it is.
+			self::recover( $apply );
 			self::settings( (string) self::$chaining );
 			if ( $applied ) {
 				[ $again ] = self::confirm( '/database-changes/' . $apply . '/undo', '/database-changes/' . $apply . '/undo-plan' );
