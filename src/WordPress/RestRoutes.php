@@ -28,6 +28,7 @@ use BackupsForRestic\Restore\StagedRestore;
 use BackupsForRestic\Scheduling\SchedulePolicy;
 use BackupsForRestic\Secrets\Secret;
 use BackupsForRestic\Secrets\SecretName;
+use BackupsForRestic\Secrets\SessionControl;
 use BackupsForRestic\Settings\Schema;
 use BackupsForRestic\Storage\ConfirmationThrottle;
 use BackupsForRestic\Storage\Files;
@@ -927,9 +928,9 @@ final class RestRoutes {
 		[ $id, $digest ] = $review;
 		// The exchange runs in a request that WordPress starts in maintenance; the page's tick is
 		// one with this job's control token, as for a file change (FileMaintenanceGate): the
-		// credential that the review gave this browser, or a token of this answer (control()).
-		$action                 = self::review_action( $undo ? 'undo' : 'apply', $id, false, $digest, null, true );
-		[ $control, $reviewed ] = $this->control( $action );
+		// control of the login session, which its reviews set as the browser's cookie, or a token
+		// of this answer (control()).
+		[ $control, $session ] = $this->control();
 		try {
 			$service = $this->container->database_changes();
 			$job     = $undo ? $service->start_undo( $id, get_current_user_id(), $digest, hash( 'sha256', $control ) ) : $service->start_apply( $id, get_current_user_id(), $digest, hash( 'sha256', $control ) );
@@ -938,25 +939,23 @@ final class RestRoutes {
 		} catch ( PluginException $failure ) {
 			return $this->database_failure( $failure );
 		}
-		if ( $reviewed ) {
-			$this->unbind_control( $control, $action );
-		}
 		Cron::chain( $this->container );
-		return self::controlled( $this->respond( self::started( $this->job_summary( $job ), $control, $reviewed ), 201, true ), $control );
+		return self::controlled( $this->respond( self::started( $this->job_summary( $job ), $control, $session ), 201, true ), $control );
 	}
 
 	/**
 	 * The answer to a confirmation that started a job: the job, and its control token where this
-	 * answer made it, for a client that sends it as a header. A token that the review gave as the
-	 * browser's cookie is not repeated where script can read it.
+	 * answer made it, for a client without a login session, which sends it as a header. The
+	 * control of a login session is not repeated where script can read it: the answer sets it as
+	 * the cookie, as the session's reviews did.
 	 *
-	 * @param array<string, mixed> $job      Job summary.
-	 * @param string               $control  The job's control token.
-	 * @param bool                 $reviewed Whether the review gave it.
+	 * @param array<string, mixed> $job     Job summary.
+	 * @param string               $control The job's control.
+	 * @param bool                 $session Whether it is the control of the login session.
 	 * @return array<string, mixed> Answer.
 	 */
-	private static function started( array $job, string $control, bool $reviewed ): array {
-		return $reviewed ? [ 'job' => $job ] : [
+	private static function started( array $job, string $control, bool $session ): array {
+		return $session ? [ 'job' => $job ] : [
 			'job'           => $job,
 			'control_token' => $control,
 		];
@@ -965,15 +964,15 @@ final class RestRoutes {
 	/**
 	 * Gives the browser that reviews or confirms a live change the control of its job as a cookie,
 	 * which maintenance admits to the job's routes before WordPress performs its ordinary
-	 * authentication and capability checks: the credential of its reviews, which becomes the grant
-	 * of each job that a confirmation of one of them starts, or the token that a confirmation made
-	 * (control()). The cookie is HttpOnly, so that no script of the page reads it. Only the
-	 * reviewing or initiating client gets it. It goes with the other cookies of the answer, as
-	 * setcookie() adds them; as a header of the answer, which the REST server sends in its replacing
-	 * form, it took the place of every cookie that other code set in the same request, such as the
-	 * session cookie of another plugin, until 2026-12-07. Where output has begun already, as where
-	 * other code dispatches the route within a page of its own, no cookie can be sent: the browser
-	 * then holds none, and a confirmation makes a token of its own.
+	 * authentication and capability checks: the control of its login session, which becomes the
+	 * grant of each job that the session confirms, or the token that a confirmation made for a
+	 * client without a login session (control()). The cookie is HttpOnly, so that no script of the
+	 * page reads it. Only the reviewing or initiating client gets it. It goes with the other
+	 * cookies of the answer, as setcookie() adds them; as a header of the answer, which the REST
+	 * server sends in its replacing form, it took the place of every cookie that other code set in
+	 * the same request, such as the session cookie of another plugin, until 2026-12-07. Where
+	 * output has begun already, as where other code dispatches the route within a page of its own,
+	 * no cookie can be sent: the browser then gets none from this answer.
 	 *
 	 * @param \WP_REST_Response $response Answer.
 	 * @param string            $control Control token.
@@ -1227,48 +1226,38 @@ final class RestRoutes {
 	private function reviewed_response( array $plan, string $id, string $operation, bool $include_config, bool $database ): \WP_REST_Response {
 		$plan['site_url']      = home_url();
 		$plan['write_allowed'] = $database ? self::database_writes_allowed() : self::live_writes_allowed();
-		$action                = self::review_action( $operation, $id, $include_config, $plan['digest'], $plan['plan_job'] ?? null, $database );
-		$plan['review_token']  = $plan['applicable'] && $plan['write_allowed'] ? wp_create_nonce( $action ) : null;
+		$plan['review_token']  = $plan['applicable'] && $plan['write_allowed'] ? wp_create_nonce( self::review_action( $operation, $id, $include_config, $plan['digest'], $plan['plan_job'] ?? null, $database ) ) : null;
 		// A job that a confirmation of this review starts is created at this time or later: the
 		// page looks for it by its type, the review's digest and this time when the answer to the
 		// confirmation is lost.
 		$plan['reviewed_at'] = time();
 		$response            = $this->respond( $database ? self::utf8( $plan ) : $plan, 200, true );
-		// The credential with which this browser controls the job that a confirmation of this
-		// review starts, in that job's maintenance: given before the confirmation is sent, so that
-		// an answer to the confirmation that is lost does not take it along (control()). A discard
-		// starts no job.
-		$credential = null === $plan['review_token'] || 'discard' === $operation ? null : $this->issue_control( $action );
-		return null === $credential ? $response : self::controlled( $response, $credential );
+		// The control with which this browser passes the maintenance of the job that a confirmation
+		// of this review starts: set before the confirmation is sent, so that an answer to the
+		// confirmation that is lost does not take it along (control()). A discard starts no job.
+		$control = null === $plan['review_token'] || 'discard' === $operation ? null : $this->review_control();
+		return null === $control ? $response : self::controlled( $response, $control );
 	}
 
 	/**
-	 * The control credential of a review for the browser that asked for it (ControlCredentials),
-	 * only for a user's login session whose cookies authenticated the request. One credential
-	 * serves all reviews of that session: where the request presents it, the review binds itself to
-	 * it, and the answer sets the same cookie again for a fresh day. Otherwise the review gives a
-	 * new one, which takes the place of the cookie that the request presents, unless that cookie is
-	 * the control of the job that is queued or running, which the browser would lose with it: a
-	 * token that the confirmation of that job made, or a credential that expired while the job ran.
-	 * Such a review gives none, and its confirmation makes a token of its own once that job has
-	 * ended, as for a client without a session; so does a review where the store or the jobs cannot
-	 * be read or written.
+	 * The control that a review sets as the browser's cookie: the control of the login session
+	 * whose cookies authenticated the request (session_control()), the same for every review and
+	 * every confirmation of the session, so that no answer of the session, also one that arrives
+	 * late, contradicts another. None for a client without a login session; none where the cookie
+	 * that the request presents is another value and the control of the job that is queued or
+	 * running, which the browser would lose: the control of a login session before this one, or
+	 * the token that a confirmation made for its client; and none where the jobs cannot be read.
 	 *
-	 * @param string $action The review (review_action()).
-	 * @return string|null The credential, or null where the review gives none.
+	 * @return string|null The control, or null where the review sets none.
 	 */
-	private function issue_control( string $action ): ?string {
-		$holder = self::control_holder();
-		if ( null === $holder ) {
-			return null;
-		}
+	private function review_control(): ?string {
+		$control   = $this->session_control();
 		$presented = self::presented_control();
+		if ( null === $control || null === $presented || hash_equals( $control, $presented ) ) {
+			return $control;
+		}
 		try {
-			$credentials = $this->container->control_credentials();
-			if ( null !== $presented && $credentials->bind( $presented, $holder, $action ) ) {
-				return $presented;
-			}
-			return $this->controls_job_at_work( $presented ) ? null : $credentials->issue( $holder, $action );
+			return $this->controls_job_at_work( $presented ) ? null : $control;
 		} catch ( PluginException ) {
 			return null;
 		}
@@ -1280,96 +1269,73 @@ final class RestRoutes {
 	 * (FileMaintenanceGate::admitted()). There is one such job at most: a job is created only
 	 * where none is (JobStore::create()).
 	 *
-	 * @param string|null $presented The request's control cookie, or null for none.
+	 * @param string $presented The request's control cookie.
 	 * @return bool Whether it is.
 	 * @throws PluginException If the jobs cannot be read.
 	 */
-	private function controls_job_at_work( ?string $presented ): bool {
-		if ( null === $presented ) {
-			return false;
-		}
+	private function controls_job_at_work( string $presented ): bool {
 		$grant = $this->container->jobs()->active()?->data['maintenance_grant'] ?? null;
 		return is_string( $grant ) && '' !== $grant && hash_equals( $grant, hash( 'sha256', $presented ) );
 	}
 
 	/**
-	 * The control cookie that this request presents: a credential of a review or the token of a
-	 * job, as the browser holds it.
+	 * The control cookie that this request presents, as the browser holds it: the control of a
+	 * login session, or the token of a job.
 	 *
 	 * @return string|null Its value, or null for none.
 	 */
 	private static function presented_control(): ?string {
-		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotValidated, WordPress.Security.ValidatedSanitizedInput.MissingUnslash, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Compared by its hash only: as 64 hexadecimal digits (ControlCredentials) or with a job's grant (controls_job_at_work()).
+		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotValidated, WordPress.Security.ValidatedSanitizedInput.MissingUnslash, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Only compared: with the session's control (hash_equals()), or by its hash with a job's grant (controls_job_at_work()).
 		$cookie = $_COOKIE['bfr_file_control'] ?? null;
 		return is_string( $cookie ) ? $cookie : null;
 	}
 
 	/**
-	 * Who holds a control credential: the current user, in the login session of the browser whose
-	 * cookies authenticated this request. Null for a request without such a session: one that an
-	 * application password authenticated, whatever cookies its client keeps from a login before,
-	 * and one whose logged-in cookie names no live session of the user, as where something other
-	 * than that cookie authenticated it. Such a client gets its job's token in the answer to its
-	 * confirmation.
+	 * The control of the login session whose cookies authenticated this request (SessionControl):
+	 * derived from the key material of the plugin's secret store, the user and the session's
+	 * token, so that it is the same for every request of the session and of no other. Null for a
+	 * request without such a session: one that an application password authenticated, whatever
+	 * cookies its client keeps from a login before, and one whose logged-in cookie names no live
+	 * session of the user, as where something other than that cookie authenticated it. Such a
+	 * client gets its job's token in the answer to its confirmation.
 	 *
-	 * @return string|null The holder, or null.
+	 * @return string|null The control, or null.
 	 */
-	private static function control_holder(): ?string {
+	private function session_control(): ?string {
 		$user = get_current_user_id();
 		if ( $user < 1 || null !== rest_get_authenticated_app_password() ) {
 			return null;
 		}
 		$session = wp_get_session_token();
-		return '' !== $session && \WP_Session_Tokens::get_instance( $user )->verify( $session ) ? $user . '|' . $session : null;
+		if ( '' === $session || ! \WP_Session_Tokens::get_instance( $user )->verify( $session ) ) {
+			return null;
+		}
+		return SessionControl::derive( $this->container->key_material(), SessionControl::LABEL, $user, $session );
 	}
 
 	/**
 	 * The control of the job that a confirmation starts, which the job's maintenance admits to the
-	 * job's routes (FileMaintenanceGate::admitted()): the credential that the reviews gave this
-	 * browser, where the request presents it as its cookie, from the holder that it was given to,
-	 * and the confirmed review is bound to it; or else a new token, which only the answer to this
-	 * confirmation carries, as for a review made before this version or a client without a login
-	 * session. A credential of another user or session, or one that the review is not bound to, is
-	 * no credential.
+	 * job's routes (FileMaintenanceGate::admitted()). Where the answer can set a cookie, it is the
+	 * control of the login session whose cookies authenticated the confirmation, whether or not
+	 * the request presents it, and the answer sets it as the cookie again. Where output has begun
+	 * already (headers_sent()), so that no cookie can be sent, it is the session's control only
+	 * where the request presents it, compared in constant time with the value derived for this
+	 * session: the browser holds it already, from an answer of the session. Otherwise, and for a
+	 * client without a login session, it is a new token of the job, which only the answer to this
+	 * confirmation carries, as control_token: with the session's control and no cookie, nobody
+	 * would hold the control of the job; with a token in every case, the browser whose review
+	 * did set the cookie would be shut out of its own job. The session's control goes into no
+	 * body of an answer, no URL and no log.
 	 *
-	 * @param string $action The confirmed review (review_action()).
-	 * @return array{string, bool} The token, and whether the review gave it.
+	 * @return array{string, bool} The control, and whether it is the control of the login session.
 	 */
-	private function control( string $action ): array {
-		$holder     = self::control_holder();
-		$credential = self::presented_control();
-		try {
-			$held = null !== $holder && null !== $credential && $this->container->control_credentials()->holds( $credential, $holder, $action );
-		} catch ( PluginException ) {
-			// A credential that cannot be looked up is none.
-			$held = false;
+	private function control(): array {
+		$session = $this->session_control();
+		if ( null !== $session && headers_sent() ) {
+			$presented = self::presented_control();
+			$session   = null !== $presented && hash_equals( $session, $presented ) ? $session : null;
 		}
-		return $held && null !== $credential ? [ $credential, true ] : [ bin2hex( $this->container->random()->bytes( 32 ) ), false ];
-	}
-
-	/**
-	 * Unbinds the confirmed review from the browser's credential once a job has the credential as
-	 * its grant, so that no later confirmation of that review takes it up again. The credential
-	 * stays for the other reviews of the browser and for later ones, whose confirmations take it as
-	 * the grant of their jobs in turn: nothing admits it between two jobs. A store that cannot be
-	 * written keeps the review bound until the credential expires; a confirmation of it is refused
-	 * while the job is at work and, once the job changed what the review showed, by the review's
-	 * own checks.
-	 *
-	 * @param string $credential The credential that became the job's grant.
-	 * @param string $action     The confirmed review (review_action()).
-	 */
-	private function unbind_control( string $credential, string $action ): void {
-		$holder = self::control_holder();
-		if ( null === $holder ) {
-			return;
-		}
-		try {
-			$this->container->control_credentials()->unbind( $credential, $holder, $action );
-		} catch ( PluginException ) {
-			// The review stays bound until the credential expires.
-			return;
-		}
+		return null === $session ? [ bin2hex( $this->container->random()->bytes( 32 ) ), false ] : [ $session, true ];
 	}
 
 	/**
@@ -1427,8 +1393,7 @@ final class RestRoutes {
 			return $review;
 		}
 		[ $id, $digest, $include_config, $plan_job ] = $review;
-		$action                                      = self::review_action( $undo ? 'undo' : 'apply', $id, $include_config, $digest, $plan_job, false );
-		[ $control, $reviewed ]                      = $this->control( $action );
+		[ $control, $session ]                       = $this->control();
 		$hash                                        = hash( 'sha256', $control );
 		try {
 			$service = $this->container->file_changes();
@@ -1436,11 +1401,8 @@ final class RestRoutes {
 		} catch ( PluginException $refused ) {
 			return $this->file_error( $refused );
 		}
-		if ( $reviewed ) {
-			$this->unbind_control( $control, $action );
-		}
 		Cron::chain( $this->container );
-		return self::controlled( $this->respond( self::started( $this->job_summary( $job ), $control, $reviewed ), 201, true ), $control );
+		return self::controlled( $this->respond( self::started( $this->job_summary( $job ), $control, $session ), 201, true ), $control );
 	}
 
 	/**

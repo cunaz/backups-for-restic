@@ -78,7 +78,6 @@ use BackupsForRestic\Settings\Settings;
 use BackupsForRestic\Settings\SettingsStore;
 use BackupsForRestic\Storage\BrowserProbe;
 use BackupsForRestic\Storage\CacheDirectory;
-use BackupsForRestic\Storage\ControlCredentials;
 use BackupsForRestic\Storage\FileLock;
 use BackupsForRestic\Storage\PrivateDirectory;
 use BackupsForRestic\Storage\SchemaVersion;
@@ -249,11 +248,22 @@ final class Container {
 	 * @return EncryptedOptionStore Store.
 	 */
 	public function stored_secrets(): EncryptedOptionStore {
+		return $this->stored_secrets ??= new EncryptedOptionStore( $this->options(), $this->key_material(), $this->random(), $this->state_lock() );
+	}
+
+	/**
+	 * The key material of the plugin's secrets: the salt constants of wp-config.php, as they are,
+	 * empty where none is defined. It keys the secret store (EncryptedOptionStore) and the control
+	 * of a login session (SessionControl).
+	 *
+	 * @return Secret Key material.
+	 */
+	public function key_material(): Secret {
 		$material = '';
 		foreach ( self::SALT_CONSTANTS as $constant ) {
 			$material .= self::constant_string( $constant );
 		}
-		return $this->stored_secrets ??= new EncryptedOptionStore( $this->options(), new Secret( $material ), $this->random(), $this->state_lock() );
+		return new Secret( $material );
 	}
 
 	/**
@@ -272,16 +282,6 @@ final class Container {
 	 */
 	public function clock(): Clock {
 		return new SystemClock();
-	}
-
-	/**
-	 * The control credentials that reviews of live changes give the browser before it confirms
-	 * them, in the private directory's tmp/ (ControlCredentials).
-	 *
-	 * @return ControlCredentials Store.
-	 */
-	public function control_credentials(): ControlCredentials {
-		return new ControlCredentials( $this->private_dir()->subdirectory( 'tmp' ), $this->random(), $this->clock() );
 	}
 
 	/**
