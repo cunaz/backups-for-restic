@@ -120,18 +120,44 @@ final class DiskFilePlan {
 	}
 
 	/**
-	 * Reserves a source or destination identity. A replay at the same ordinal is harmless.
+	 * Reads a row that the build put earlier, before the plan is sealed: from a page that it has
+	 * not written yet, or from one that it wrote, checked against the page's slot in the index
+	 * as flush_pages() left it.
+	 *
+	 * @param int $index Row ordinal.
+	 * @return array<string,mixed> Row as it was put.
+	 * @throws StorageFailed If the row is missing or its page changed since it was written.
+	 */
+	public function built( int $index ): array {
+		self::require_stream( 'rows', $index );
+		$page = intdiv( $index, self::PAGE );
+		$rows = $this->dirty[ 'rows-' . $page ] ?? null;
+		if ( null === $rows ) {
+			$body = self::read( $this->directory . '/rows-' . $page, self::PAGE_BYTES );
+			if ( ! hash_equals( substr( self::read( $this->directory . '/rows.idx', self::INDEX_BYTES ), $page * 64, 64 ), hash( 'sha256', $body ) ) ) {
+				throw new StorageFailed( 'A page of a file plan changed while the plan was built.' );
+			}
+			$rows = self::decode_page( $body );
+		}
+		return $rows[ $index % self::PAGE ] ?? throw new StorageFailed( 'A row of a file plan that is being built is missing.' );
+	}
+
+	/**
+	 * Reserves a source or destination identity. A replay at the same ordinal is harmless. Within
+	 * one build ordinals only grow, so a claim that a later ordinal holds was left by a request
+	 * that wrote it and died before the build's checkpoint was saved: the replayed row takes it
+	 * over and is not refused by it.
 	 *
 	 * @param string $kind Registry namespace.
 	 * @param string $name Raw path.
 	 * @param int    $ordinal Presentation index.
-	 * @return int First ordinal claiming the path.
+	 * @return int First ordinal claiming the path, never a later one than this.
 	 */
 	public function claim( string $kind, string $name, int $ordinal ): int {
 		$key    = hash( 'sha256', $kind . "\0" . $name );
 		$bucket = substr( $key, 0, 3 );
 		$this->load_bucket( $bucket );
-		if ( ! isset( $this->buckets[ $bucket ][ $key ] ) ) {
+		if ( ( $this->buckets[ $bucket ][ $key ] ?? PHP_INT_MAX ) > $ordinal ) {
 			$this->buckets[ $bucket ][ $key ] = $ordinal;
 			$this->changed[ $bucket ]         = true;
 		}

@@ -118,6 +118,32 @@ The site records each delivery. Store the file with the other offline recovery m
    owner and group, and the apply stops before it replaces such a file. Without the PHP
    intl extension the preview also refuses a name that might match a protected path once
    Unicode is normalized.
+   Some file systems take several spellings for one name: NTFS and APFS, and folders with
+   case folding on Linux, compare names without their case; APFS and those folders also take
+   an accent written as one character or as two for one, and those folders also ignore a
+   character that does not print. The preview refuses an entry whose name the live folder
+   holds in another spelling ("The file system takes this path for one that the live site
+   holds in another spelling") and shows both paths with every character outside ASCII
+   escaped, so that `stra\u00dfe.jpg` and `strasse.jpg` differ on screen. It shows the
+   refused path alone where it does not find the entry that the folder lists: in a folder of
+   more than 2,048 names it looks only among the names that differ from the refused one in
+   case, in an accent written as one character or as two, or in a character that does not
+   print, so not for a short name of NTFS, and a background preview reads such a folder for
+   this only until the end of a run of the worker; nor where the folder changed since it was
+   read. The advice is the same. Nothing changes: rename or remove the live entry if the
+   snapshot's spelling is the one to keep, or download the snapshot's file instead, and open a
+   new preview. Two new entries that differ
+   only in such a way are refused ("Another new path of this restore differs only in a way
+   that some file systems ignore"), on any file system, since no folder can be asked about a
+   name before the first is created: a preview refuses both, each naming the other, and a
+   background preview the later of the two, naming the earlier, which it lists as **Create
+   file** or **Create directory**. Neither preview can be applied. Restore one of them in a
+   restore of its own, apply it, and then the other: its preview asks the file system about
+   the first. Where the live folder takes the two names for one, that preview refuses the
+   second as a path that the live site holds in another spelling (`equated_destination`):
+   the folder cannot hold both. Keep one of them there, and download the other.
+   Without the intl extension this also refuses two new names that differ only in letters
+   outside ASCII, such as `Müller.pdf` and `Möller.pdf`.
 5. The **Restores** tab lists available undo jobs and their expiry times. Choose
    **Preview undo** and review the actions: the undo decides for every entry on its own.
    An entry that is still as the apply left it is reverted: a replaced file gets its
@@ -1072,6 +1098,64 @@ space the host does not report. Check free disk space, the quota and the directo
 permissions, or restore fewer files; the repository is not damaged and needs no check.
 Where the host does not report the free space at all, the restore goes on with a warning
 and stops only if a write fails. A failed restore removes what it staged.
+
+A restore that stops with "The restore stopped because the file system of the working
+directory takes two paths of the snapshot for one" (`staging_names_equated`) met two entries
+of one snapshot folder that differ only in case, in an accent written as one character or
+as two, or in a character that does not print, on a file system that holds such names to
+be the same, such as a folder with case folding on Linux. The job's log names both paths,
+with every character outside ASCII escaped. Nothing was written over the first of them, and
+the repository is not damaged and needs no check. Restore each of the two paths in a restore
+of its own: each can then be downloaded and, where the live folder keeps the two names apart,
+applied (step 4 of Scenario A says what the preview of the second shows where it does not).
+Until 2026-12 such a restore stopped as damage in the repository (`repository_damaged`).
+
+A working directory on a file system that keeps such names apart, set with
+`BACKUPS_FOR_RESTIC_PRIVATE_DIR`, would stage both paths in one restore. Its conditions weigh
+more than the restore it saves:
+
+- An apply needs the working directory on the file system of the live site. From another
+  one the preview refuses every change ("The live directory is on another file system than
+  the plugin's private directory", `different_filesystem`), and the staged files serve only
+  for a download. On Linux, case folding is a property of a folder, and a folder without it
+  on the site's file system keeps such names apart; NTFS, APFS and HFS+ compare names alike
+  in the whole volume.
+- The plugin reads its jobs, staged restores, undo records and logs only in the directory
+  that the constant names now, and claims an empty one at its first request without looking
+  at the old one. Change it only while no job runs or waits, no apply's undo is still wanted,
+  and no database restore lies between its rehearsal and the end of its undo window. Else a
+  running job stops where it is (an apply under maintenance leaves its changes half made and
+  the site in maintenance for up to ten minutes), the undo of an apply is no longer offered,
+  a database exchange and its undo can no longer run, and the tables that a rehearsal
+  imported or that an exchange kept for its undo stay in the database with no job that names
+  them, also after the plugin is deleted: its uninstall cleans only the directory that the
+  constant names then.
+- What the change costs: the Restores tab, the job history and `wp backups-for-restic status`
+  show none of the old jobs and staged restores (the last backup, which the site's options
+  record, still shows); an uploaded CA certificate (`ca.pem`) stays in the old directory and
+  has to be uploaded again; the caches are built again by the next backup and the next look
+  into a snapshot.
+- Afterwards remove the old directory: it holds the staged files of every restore in plain
+  text and the original copies of the files that applies replaced, and neither the plugin nor
+  its uninstall touches it again. To go back, set the constant to it again before then.
+
+The directory can also be moved with its content, which keeps all of this: job documents name
+their files relative to it, and the marker of its ownership moves along. Rename it within its
+file system while no request of the site runs, and set the constant to the new path at once;
+a rename keeps the identities of the files, which reviewed previews and undo records hold. A
+copy, or a move to another file system, gives every file a new identity: a reviewed preview
+then stops at the apply (`file_changed_after_review`), and the undo of an apply keeps every
+file that it replaced ("The saved original copy is damaged", `original_unavailable`).
+
+A restore that stops with "The restore stopped at an entry in its working directory that it
+had not written, in a folder that it could not read to its end in time"
+(`staging_folder_unread`) found an entry at a path of the snapshot before it wrote that path,
+in a folder with too many entries to read to its end within one run of the worker on this
+host. The job's log names the path. The usual cause is the one above, whose second path the
+restore could not name: look in the snapshot for another path in that folder that differs
+only in case, in an accent written as one character or as two, or in a character that does
+not print, and restore each of the two in a restore of its own. Nothing was written over the
+entry, and the repository is not damaged and needs no check.
 
 ### Local backup working-file failures
 

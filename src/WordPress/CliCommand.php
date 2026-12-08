@@ -436,6 +436,11 @@ final class CliCommand {
 	/**
 	 * Previews file changes for an unexpired staged restore, one JSON object per entry.
 	 *
+	 * Of two new entries of one folder that a file system may take for one, it refuses the later
+	 * with `equatable_destinations` and names the earlier, as the review does. It holds up to
+	 * 16,384 new names at a time, of a folder and the folders above it, and refuses a further one
+	 * with `uncompared_destination`. It ends with an error where it refuses an entry.
+	 *
 	 * ## OPTIONS
 	 *
 	 * <job>
@@ -484,9 +489,15 @@ final class CliCommand {
 				fclose( $report ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- Close the verified native stream returned by Staging.
 			}
 			foreach ( $plan->actions( $files, true ) as $entry ) {
-				$refused              = $refused || 'refuse' === $entry['action'];
-				$entry['path']        = GoQuote::quote( $entry['path'] );
-				$entry['destination'] = null === $entry['destination'] ? null : GoQuote::quote( $entry['destination'] );
+				$refused = $refused || 'refuse' === $entry['action'];
+				// A refusal that names the spelling that the file system takes the name for shows
+				// every character outside ASCII escaped, so that two spellings that look alike differ.
+				$also                 = isset( $entry['spelling'] ) ? GoQuote::OUTSIDE_ASCII : '';
+				$entry['path']        = GoQuote::quote( $entry['path'], $also );
+				$entry['destination'] = null === $entry['destination'] ? null : GoQuote::quote( $entry['destination'], $also );
+				if ( isset( $entry['spelling'] ) ) {
+					$entry['spelling'] = GoQuote::quote( $entry['spelling'], $also );
+				}
 				\WP_CLI::line( (string) wp_json_encode( $entry, JSON_UNESCAPED_SLASHES ) );
 			}
 		} catch ( PluginException $error ) {

@@ -325,6 +325,48 @@ final class Files {
 	}
 
 	/**
+	 * Finds the name under which a folder lists the entry that the file system finds at a path
+	 * whose own name the folder does not list: a file system that takes several spellings for
+	 * one name answers there for another entry, which has the same device and inode. A folder
+	 * that lists the name itself has no such entry, also where a hard link of it has another
+	 * name, so the folder is read to its end, and only until the deadline: a reading that the
+	 * deadline ends names no entry, also one that it found.
+	 *
+	 * @param string $path  Existing path whose parents the caller verified.
+	 * @param float  $until Deadline of the reading, in the seconds of microtime( true ).
+	 * @return string|false|null The other entry's name; null where the folder lists the name
+	 *                           itself, or no entry is the one found; false where the deadline
+	 *                           came before the end of the folder.
+	 */
+	public static function alias( string $path, float $until ): string|false|null {
+		clearstatcache( true );
+		$slash  = (int) strrpos( $path, '/' );
+		$folder = substr( $path, 0, $slash );
+		$name   = substr( $path, $slash + 1 );
+		$wanted = @lstat( $path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- An entry that went is answered by the return value.
+		$handle = false === $wanted ? false : @opendir( $folder ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- A folder that cannot be read is answered by the return value.
+		if ( false === $handle ) {
+			return null;
+		}
+		$found = null;
+		try {
+			for ( $entry = readdir( $handle ); false !== $entry; $entry = readdir( $handle ) ) {
+				if ( $entry === $name ) {
+					return null;
+				}
+				if ( microtime( true ) >= $until ) {
+					return false;
+				}
+				$stat  = null === $found ? @lstat( $folder . '/' . $entry ) : false; // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- An entry that went is not the one found.
+				$found = false !== $stat && $stat['dev'] === $wanted['dev'] && $stat['ino'] === $wanted['ino'] ? $entry : $found;
+			}
+		} finally {
+			closedir( $handle );
+		}
+		return $found;
+	}
+
+	/**
 	 * Reads the entry itself; symbolic links are never dereferenced.
 	 *
 	 * @param string $path Path.

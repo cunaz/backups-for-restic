@@ -8,6 +8,7 @@ use BackupsForRestic\Jobs\JobError;
 use BackupsForRestic\Jobs\JobType;
 use BackupsForRestic\Restore\DirectorySpellings;
 use BackupsForRestic\Restore\FileWorkPending;
+use BackupsForRestic\Restore\Spelling;
 use BackupsForRestic\Tests\Support\TempDir;
 use BackupsForRestic\Tests\Support\WatchedFolder;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -64,6 +65,22 @@ final class DirectorySpellingsTest extends TestCase {
 		touch( $this->folder . '/PHOTO-120' );
 		$this->stable();
 		self::assertFalse( $resumed->unique( $this->folder, 'photo-120' ) );
+	}
+
+	public function test_an_index_answers_its_exact_name_another_spelling_or_neither(): void {
+		foreach ( [ 'Alpha', 'beta', 'photo', 'Photo' ] as $name ) {
+			touch( $this->folder . '/' . $name );
+		}
+		$this->stable();
+		$index = new DirectorySpellings( $this->workspace, INF );
+		self::assertSame( Spelling::Exact, $index->spelling( $this->folder, 'beta' ) );
+		self::assertSame( Spelling::Exact, $index->spelling( $this->folder, 'Alpha' ) );
+		self::assertSame( Spelling::Absent, $index->spelling( $this->folder, 'gamma' ) );
+		self::assertSame( Spelling::Other, $index->spelling( $this->folder, 'BETA' ) );
+		// Two spellings of one name, in either order of their chain: each finds the other.
+		self::assertSame( Spelling::Other, $index->spelling( $this->folder, 'photo' ) );
+		self::assertSame( Spelling::Other, $index->spelling( $this->folder, 'Photo' ) );
+		self::assertSame( Spelling::Other, $index->spelling( $this->folder, 'PHOTO' ) );
 	}
 
 	/** A folder of 180 names whose index an undo review has begun. */

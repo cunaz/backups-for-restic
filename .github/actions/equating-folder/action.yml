@@ -1,0 +1,28 @@
+name: A folder that takes several spellings for one name
+description: >-
+  Make an ext4 file system with casefolding in an image file, mount it through a loop device, give
+  the job's user its root and a folder in it with the casefold attribute, and point
+  BFR_TEST_EQUATING_DIR at that folder for the rest of the job. There the tests of names that a
+  file system takes for one (tests/Support/EquatingFolder.php) run on a real file system: the
+  folder takes "straße" and "STRASSE", or a name and its decomposed spelling, for one name, the
+  root beside it keeps them apart. Without the folder those tests skip with their reason, as on a
+  machine that has none; every unit job, whose skips are compared with tests/Skips, prepares it,
+  so that none of them skips in CI. Needs sudo, a kernel with CONFIG_UNICODE and e2fsprogs 1.45
+  or later, as the Ubuntu runners have.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        image="$RUNNER_TEMP/casefold.img"
+        mount=/mnt/casefold
+        truncate -s 64M "$image"
+        mkfs.ext4 -q -F -O casefold -E encoding=utf8 "$image"
+        sudo mkdir -p "$mount"
+        sudo mount -o loop "$image" "$mount"
+        # The attribute can only be set on an empty folder of a file system made with casefold.
+        sudo mkdir "$mount/folded"
+        sudo chattr +F "$mount/folded"
+        sudo chown "$(id -u):$(id -g)" "$mount" "$mount/folded"
+        lsattr -d "$mount/folded"
+        echo "BFR_TEST_EQUATING_DIR=$mount/folded" >> "$GITHUB_ENV"

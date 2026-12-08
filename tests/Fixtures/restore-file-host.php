@@ -2,11 +2,12 @@
 /**
  * PHP functions as a host shows them to the classes of BackupsForRestic\Restore that change and
  * verify live files and read the names of folders, for tests/Unit/Restore/FileChangeHostTest.php,
- * ChunkDigestClockTest.php, FileSpaceHostTest.php, DirectorySpellingsHostTest.php and
- * LiveSpellingsHostTest.php: a host whose disable_functions leaves some of them undefined, a host
- * with or without an opcode cache, whose entries the apply and the undo invalidate for each
- * file they change, a host whose free-space probe reports what the test says, a worker clock
- * that is not the file system's, and random bytes that the test chooses.
+ * ChunkDigestClockTest.php, FileSpaceHostTest.php, DirectorySpellingsHostTest.php,
+ * LiveSpellingsHostTest.php and PlannerEquatingHostTest.php: a host whose disable_functions
+ * leaves some of them undefined, a host with or without an opcode cache, whose entries the apply
+ * and the undo invalidate for each file they change, a host whose free-space probe reports what
+ * the test says, a worker clock that is not the file system's, and random bytes that the test
+ * chooses.
  *
  * Namespaced code that calls a function without a leading backslash gets the function of its own
  * namespace when one exists, and PHP keeps the function that it found for each call once the call

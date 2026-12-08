@@ -187,6 +187,21 @@ backup roots, exclusions and the database dump. The database suite also imports 
 shadow tables. The file-plan tests exercise path policy and preconditions, and the
 WordPress integration suite verifies live application and undo (§5.2–5.3).
 
+Names that a file system takes for one entry (ADR 0041, ADR 0036) are tested twice. On a real
+file system, the `EquatingFolder…Test` classes and `EquatingStagingTest` run in the folder that
+`BFR_TEST_EQUATING_DIR` names (`tests/Support/EquatingFolder.php`): a folder with the casefold
+attribute on ext4 made with `-O casefold`, whose parent, on the same file system, keeps every
+spelling apart. Every unit job of CI prepares one, a 64 MiB image on a loop device
+(`.github/actions/equating-folder`), so they skip nowhere in CI; on a machine without such a
+folder they skip with their reason. As root, where the kernel has `CONFIG_UNICODE`:
+`mkfs.ext4 -O casefold -E encoding=utf8` on an image, `mount -o loop`, `mkdir folded`,
+`chattr +F folded` while it is empty, and hand both folders to the user that runs the tests.
+On any file system, `tests/Support/EquatingHost.php` stands in for the lookups of the review
+and of the staging with the rules of casefold, NTFS (with its short names) and APFS: it
+defines functions of the same names in the namespaces of that code, which PHP binds at their
+first call, so those tests (`EquatingHost…Test`, `PlannerEquatingHostTest`) each run in a
+process of their own.
+
 The suite runs in one process, and with opcache off that process keeps the compiled code of
 every class it has loaded: about 50 MiB before the first test, and more with every test class
 that is added. Until 2026-11-28 it ran under the 128 MiB of `phpunit.xml.dist`. The steps of a

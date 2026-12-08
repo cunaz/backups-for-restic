@@ -47,7 +47,8 @@ A native tmpfs capacity test used a 1,292,345,344-byte sparse live file occupyin
   name both keep other characters, and agree in what canonical equivalence leaves alone, is
   refused (`unverified_name`). A name that reads as `.` or `..` once default-ignorable code
   points are dropped is an invalid path. Duplicate sibling names are still detected with
-  simple case folding.
+  simple case folding; whether the live folder takes a name for another entry, the file
+  system itself is asked, and two new names are compared under this key (both below).
 - No apply writes a snapshot's spool. A directory named `spool` is skipped
   (`snapshot_spool`) in ordinary and fresh-site applies, wherever the snapshot recorded it,
   when it holds what only a backup writes: a `manifest.json` that opens with the site
@@ -537,5 +538,68 @@ A native tmpfs capacity test used a 1,292,345,344-byte sparse live file occupyin
   could not be removed, or had to wait, ended the cleanup before the record, so that an undo
   that had reverted files recorded nothing of it, neither in its result nor in its apply, and an
   apply did not record the entries it changed (2026-11-26).
+- A destination's name is the entry it claims to be only where its folder lists an entry with
+  exactly its bytes. A name that the folder does not list, while `lstat()` finds an entry under
+  it, is another entry's spelling: ext4 and f2fs with casefolding, APFS, HFS+ and NTFS take
+  names that differ in case, in canonical equivalence or in a character that does not print for
+  one entry, and NTFS also a short name. The review refuses such a destination, and every entry
+  below a folder that is one, with `equated_destination` ("The file system takes this path for
+  one that the live site holds in another spelling"), and names the spelling that the folder
+  lists: the entry with the device and inode that the name finds, looked for first among the
+  names whose key (above) is the name's, then among the other names of a folder of up to 2,048
+  names. The review reads the folder once more for each such refusal; a folder of more names,
+  whose names a background review indexes on disk, it reads only until the deadline of its
+  tick, as the index's own reading does. A refusal there names no spelling where the key finds
+  none in time, nor a short name of NTFS. The preview shows both paths with every character
+  outside ASCII escaped (`spelling`, `spelled`), so that two spellings that look alike differ
+  on screen, and `wp backups-for-restic apply-plan` prints the spelling with its decision. The
+  apply's check before maintenance and its check of each entry under the marker decide each
+  entry by the same rule and, as before, compare the decision with the reviewed one, so a
+  spelling that appears after the review stops the apply before that entry changes
+  (`file_changed_after_review`). The rule needs no table of the file system's comparison, which
+  neither the operating system nor the mount tells reliably (a casefolded folder on Linux, NTFS
+  through a Linux driver, a case-sensitive APFS) and which no table keeps exact (NTFS compares
+  by the upcase table of each volume); folding in PHP only finds candidates. Before, the review
+  compared a name only with the simple case folding of its own listing, so a folder holding
+  `strasse.jpg` read `straße.jpg` as missing or as its own name: the preview of a restore of
+  `straße.jpg` into a casefolded folder planned to replace it, and the apply wrote the
+  snapshot's content over `strasse.jpg`, which the plan had not named with its bytes; the undo
+  restored it (issue #90, 2026-12-07).
+- No folder can be asked about two names before the apply creates the first, so two
+  destinations that the apply would create (`create`, `mkdir`) are compared under a key of
+  their own (`ApplyPlan::creation_key()`): the deepest folder of the destination that exists,
+  which keeps its bytes, and below it each name under the key with which names compare with
+  protected paths, which is at least as loose as these file systems. Two that share it are
+  refused with `equatable_destinations` ("Another new path of this restore differs only in a
+  way that some file systems ignore"): in a synchronous preview both, each naming the other;
+  in a background review, whose earlier row is already written, and in the listing of
+  `wp backups-for-restic apply-plan`, which it prints as it walks, the later one, naming the
+  earlier. The listing needs no table of every new destination: two that share a key have as
+  many new names below the same folder, the first two of those names that differ are siblings
+  in one staged folder, as a site's layout maps the entries of a staged folder that it creates
+  into one live folder, and a refused folder is never entered. So it compares the new entries
+  of each folder as it lists them and holds their names until the folder ends, up to 16,384 at
+  a time, of a folder and the folders above it, as many as the walk's index of one folder's
+  names; a further new entry is refused with `uncompared_destination` ("Its folder and those
+  above it hold too many new paths to compare this one with those that follow it"), which no
+  review gives. In a background review a claim
+  counts only while the row that made it creates that destination under that key: a tick that
+  wrote rows and claims and died before its checkpoint was saved left claims that the replay
+  of its rows takes over, as within one review ordinals only grow, or that no longer count
+  where the site changed in between; and a row that the review refuses after its claim, as
+  `different_filesystem`, holds none. The cost falls
+  on file systems that keep such names apart: two new names in one folder that differ only in
+  case beyond simple folding, in canonical equivalence, in a character that does not print or,
+  with intl, in compatibility are refused, although the folder could hold both, and without
+  the intl extension so are two new names that keep characters outside ASCII and agree in the
+  rest, such as `Müller.pdf` and `Möller.pdf`. A restore of each name on its own avoids it:
+  the next review asks the folder about the name that the first apply created. Names that
+  exist are never compared so; their folder is asked. Before, two new names that only
+  canonical equivalence or full case folding equate, such as `café.jpg` composed and
+  decomposed, were both planned: the apply entered maintenance, created entries up to the
+  first of them and stopped at the second with `file_changed_after_review`, the first created
+  (2026-12-07). A short name of NTFS that one new entry receives and another new entry spells
+  is the one case that no key foresees: the apply's check of the second entry stops it under
+  the marker before it changes, with the first created, which the undo removes.
 
 Ticks under the marker boot without the theme and ordinary plugins. Filters that these ticks consult take effect only from `wp-config.php` or a must-use plugin: `file_mod_allowed`, `backups_for_restic_capability`, filters that grant the confirming administrator a capability, and `backups_for_restic_private_dir` or `upload_dir` where they move the private directory. A restriction in a regular plugin or the theme applies at confirmation and in preflight. A capability that only such code grants stops the job at its first tick under the marker, before that tick changes a file. A change to a role's own definition reaches a process that runs many ticks only when it starts again. OPcache caches the marker per web server, and a command-line tick checks only its own cache, which says nothing about the web server's. With timestamp checks disabled, a web server that compiled an earlier marker runs it until one of its own ticks invalidates the name. A job driven only from the command line can then leave the browser's progress requests on the maintenance page, or, if the earlier marker was core's own with its long-passed time, let requests boot normally while files change.

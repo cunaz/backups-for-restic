@@ -83,9 +83,18 @@ final class ApplySite {
 	 */
 	public ?\Closure $job_writes = null;
 
-	public function __construct( string $prefix = 'apply-site' ) {
-		$this->directory = TempDir::create( $prefix );
-		$this->live      = $this->directory . '/live';
+	/**
+	 * Builds the site in a new temporary folder, or in the folders given.
+	 *
+	 * @param string      $prefix    Name of the temporary folder.
+	 * @param string|null $directory Existing empty folder for the private files, the jobs and the
+	 *                               live site, instead of a temporary one.
+	 * @param string|null $live      Live site folder to create instead of live/ in the folder,
+	 *                               on the same file system.
+	 */
+	public function __construct( string $prefix = 'apply-site', ?string $directory = null, ?string $live = null ) {
+		$this->directory = $directory ?? TempDir::create( $prefix );
+		$this->live      = $live ?? $this->directory . '/live';
 		mkdir( $this->live );
 		$this->clock         = new FrozenClock();
 		$random              = new SystemRandom();

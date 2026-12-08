@@ -152,6 +152,28 @@ final class DiskFilePlanBuilderTest extends TestCase {
 		self::assertSame( 3, ( new DiskFilePlan( $this->directory ) )->lookup( 'mkdir', '/site/folder' ) );
 	}
 
+	public function test_a_claim_that_a_later_ordinal_left_is_taken_over_and_one_at_its_own_ordinal_writes_nothing(): void {
+		$plan = new DiskFilePlan( $this->directory );
+		self::assertSame( 7, $plan->claim( 'created', '/site/new', 7 ) );
+		$plan->flush();
+		$bucket = $this->directory . '/key-' . substr( hash( 'sha256', "created\0/site/new" ), 0, 3 );
+		$inode  = fileinode( $bucket );
+		// The replay of a tick that died after this flush, before its checkpoint was saved,
+		// reaches the row at the same ordinal: the claim stands, and no bucket is written again.
+		$replay = new DiskFilePlan( $this->directory );
+		self::assertSame( 7, $replay->claim( 'created', '/site/new', 7 ) );
+		$replay->flush();
+		clearstatcache();
+		self::assertSame( $inode, fileinode( $bucket ) );
+		// An earlier row claims the name in the replay. Within one build ordinals only grow, so
+		// the claim of ordinal 7 is a leftover of the dead request: the earlier row takes it over.
+		$replay = new DiskFilePlan( $this->directory );
+		self::assertSame( 4, $replay->claim( 'created', '/site/new', 4 ) );
+		self::assertSame( 4, $replay->claim( 'created', '/site/new', 7 ) );
+		$replay->flush();
+		self::assertSame( 4, ( new DiskFilePlan( $this->directory ) )->lookup( 'created', '/site/new' ) );
+	}
+
 	public function test_a_builder_holds_at_most_sixteen_registry_buckets_in_memory(): void {
 		// Names whose claims fall into seventeen different buckets of the registry.
 		$names   = [];
@@ -285,5 +307,55 @@ final class DiskFilePlanBuilderTest extends TestCase {
 		$this->expectException( StorageFailed::class );
 		$this->expectExceptionMessage( $refusal );
 		( new DiskFilePlan( $this->directory ) )->put( 'rows', 1, self::row( 1 ) );
+	}
+
+	public function test_a_row_that_the_build_put_is_read_back_before_the_plan_is_sealed(): void {
+		$plan = new DiskFilePlan( $this->directory );
+		for ( $number = 0; $number < 150; ++$number ) {
+			$plan->put( 'rows', $number, self::row( $number ) );
+		}
+		// From the pages that it holds in memory, and from their files once it wrote them.
+		self::assertSame( self::row( 7 ), $plan->built( 7 ) );
+		self::assertSame( self::row( 120 ), $plan->built( 120 ) );
+		$plan->flush();
+		self::assertSame( self::row( 0 ), $plan->built( 0 ) );
+		self::assertSame( self::row( 149 ), $plan->built( 149 ) );
+		// The builder of the next tick reads them from the files.
+		self::assertSame( self::row( 99 ), ( new DiskFilePlan( $this->directory ) )->built( 99 ) );
+		self::assertSame( self::row( 100 ), ( new DiskFilePlan( $this->directory ) )->built( 100 ) );
+	}
+
+	public function test_a_built_row_that_is_missing_or_whose_page_changed_stops_the_review(): void {
+		$plan = new DiskFilePlan( $this->directory );
+		for ( $number = 0; $number < 3; ++$number ) {
+			$plan->put( 'rows', $number, self::row( $number ) );
+		}
+		$refusals = [];
+		foreach ( [ 3, -1 ] as $index ) {
+			try {
+				$plan->built( $index );
+			} catch ( StorageFailed $refused ) {
+				$refusals[] = $refused->getMessage();
+			}
+		}
+		$plan->flush();
+		// A page that the build has not written, and one that changed since it wrote it.
+		file_put_contents( $this->directory . '/rows-0', (string) json_encode( [ self::row( 9 ), self::row( 1 ), self::row( 2 ) ], JSON_UNESCAPED_SLASHES ) );
+		foreach ( [ 100, 1 ] as $index ) {
+			try {
+				( new DiskFilePlan( $this->directory ) )->built( $index );
+			} catch ( StorageFailed $refused ) {
+				$refusals[] = $refused->getMessage();
+			}
+		}
+		self::assertSame(
+			[
+				'A row of a file plan that is being built is missing.',
+				'A file plan cursor is outside its supported range.',
+				'A bounded private file plan component is unreadable.',
+				'A page of a file plan changed while the plan was built.',
+			],
+			$refusals
+		);
 	}
 }

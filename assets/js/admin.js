@@ -1606,6 +1606,9 @@
 			type_conflict: __( 'Staged and live file types differ', 'backups-for-restic' ),
 			ambiguous_destination: __( 'Conflicting names at the destination', 'backups-for-restic' ),
 			destination_changing: __( 'The folder kept changing while the review read its names', 'backups-for-restic' ),
+			equated_destination: __( 'The file system takes this path for one that the live site holds in another spelling', 'backups-for-restic' ),
+			equatable_destinations: __( 'Another new path of this restore differs only in a way that some file systems ignore', 'backups-for-restic' ),
+			uncompared_destination: __( 'Its folder and those above it hold too many new paths to compare this one with those that follow it', 'backups-for-restic' ),
 			linked_destination: __( 'Destination contains a symbolic link', 'backups-for-restic' ),
 			unwritable_destination: __( 'Destination is read-only', 'backups-for-restic' ),
 			foreign_owner: __( 'The live file belongs to another user than PHP, so its owner could not be kept', 'backups-for-restic' ),
@@ -1640,6 +1643,18 @@
 		function localPage( offset ) {
 			return { entries: plan.entries.slice( offset, offset + 50 ), offset, next_offset: offset + 50 < total ? offset + 50 : null };
 		}
+		// A refusal because of a name that the file system takes for another names both spellings,
+		// which the server quotes with every character outside ASCII escaped.
+		function spellings( entry ) {
+			if ( ! entry.spelling ) {
+				return [];
+			}
+			const other = 'equated_destination' === entry.reason ? __( 'The live site holds:', 'backups-for-restic' ) : __( 'The other new path:', 'backups-for-restic' );
+			return [
+				el( 'br' ), __( 'This path:', 'backups-for-restic' ), ' ', el( 'code', {}, [ el( 'bdi', {}, [ entry.spelled ] ) ] ),
+				el( 'br' ), other, ' ', el( 'code', {}, [ el( 'bdi', {}, [ entry.spelling ] ) ] ),
+			];
+		}
 		function render( page ) {
 			// The server quotes the paths as Go does; they only keep their direction to themselves.
 			replace( rows, page.entries.map( function ( entry ) {
@@ -1647,7 +1662,7 @@
 					el( 'td', {}, [ actions[ entry.action ] || entry.action ] ),
 					mapped ? el( 'td', {}, [ el( 'code', {}, [ el( 'bdi', {}, [ entry.source ] ) ] ) ] ) : null,
 					el( 'td', {}, [ el( 'code', {}, [ el( 'bdi', {}, [ mapped ? ( entry.destination || '–' ) : entry.path ] ) ] ) ] ),
-					el( 'td', {}, [ reasons[ entry.reason ] || entry.reason ] ),
+					el( 'td', {}, [ reasons[ entry.reason ] || entry.reason, ...spellings( entry ) ] ),
 				] );
 			} ) );
 		}

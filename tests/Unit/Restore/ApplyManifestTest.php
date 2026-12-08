@@ -243,6 +243,51 @@ final class ApplyManifestTest extends TestCase {
 		}
 	}
 
+	/**
+	 * Two new names of one folder that a file system may take for one, which simple case
+	 * folding keeps apart, with and without the intl extension.
+	 *
+	 * @return iterable<string, array{string, string, bool}>
+	 */
+	public static function equatable(): iterable {
+		foreach ( [
+			'with intl'    => true,
+			'without intl' => false,
+		] as $label => $normalizer ) {
+			yield 'sharp s, ' . $label => [ 'straße.txt', 'STRASSE.txt', $normalizer ];
+			yield 'composed and decomposed, ' . $label => [ "caf\u{e9}.txt", "cafe\u{301}.txt", $normalizer ];
+			yield 'a soft hyphen, ' . $label => [ 'readme.txt', "read\u{ad}me.txt", $normalizer ];
+			yield 'a new folder, ' . $label => [ 'Straße/photo.jpg', 'strasse/photo.jpg', $normalizer ];
+		}
+	}
+
+	#[DataProvider( 'equatable' )]
+	public function test_two_new_names_that_a_file_system_may_take_for_one_are_both_refused_and_name_each_other( string $one, string $other, bool $normalizer ): void {
+		if ( $normalizer && ! class_exists( \Normalizer::class ) ) {
+			self::markTestSkipped( 'The comparison with intl needs the intl extension.' );
+		}
+		foreach ( [ $one, $other ] as $name ) {
+			if ( ! is_dir( dirname( $this->files . $this->site . '/' . $name ) ) ) {
+				mkdir( dirname( $this->files . $this->site . '/' . $name ) );
+			}
+			file_put_contents( $this->files . $this->site . '/' . $name, $name );
+		}
+		// A new name beside a live one that this folder keeps apart: the folder was asked.
+		file_put_contents( $this->site . '/strasse-live.txt', 'live' );
+		file_put_contents( $this->files . $this->site . '/strasse-live.txt', 'staged' );
+		file_put_contents( $this->files . $this->site . '/straße-live.txt', 'staged' );
+		$rows = self::by_path( $this->build( implode( "\n", $this->staged() ) . "\n", new ApplyPlan( [ $this->site ], [], [], false, null, [], null, $normalizer ) ) );
+		self::assertSame( [ 'replace', 'create' ], [ $rows[ $this->site . '/strasse-live.txt' ]['action'], $rows[ $this->site . '/straße-live.txt' ]['action'] ] );
+		foreach ( [ [ $one, $other ], [ $other, $one ] ] as [ $name, $equated ] ) {
+			$row = $rows[ $this->site . '/' . $name ];
+			self::assertSame(
+				[ 'refuse', 'equatable_destinations', $this->site . '/' . $equated ],
+				[ $row['action'], $row['reason'], null === ( $row['spelling'] ?? null ) ? null : Bytes::base64url_decode( (string) $row['spelling'] ) ],
+				'The review planned to create both ' . json_encode( $one ) . ' and ' . json_encode( $other ) . '.'
+			);
+		}
+	}
+
 	public function test_rows_are_ordered_by_destination_and_not_by_snapshot_path(): void {
 		// A fresh site maps the snapshot's content tree and its uploads, which lie in two other
 		// trees, into folders whose order is the other way round. The rows are two links that
@@ -374,6 +419,7 @@ final class ApplyManifestTest extends TestCase {
 		yield 'permissions as text' => [ array_merge( $row, [ 'mode' => '420' ] ), $metadata ];
 		yield 'a source that is a number' => [ array_merge( $row, [ 'source' => 5 ] ), $metadata ];
 		yield 'an original that is a number' => [ array_merge( $row, [ 'original' => 5 ] ), $metadata ];
+		yield 'a spelling that is a number' => [ array_merge( $row, [ 'spelling' => 5 ] ), $metadata ];
 	}
 
 	/**
@@ -394,6 +440,33 @@ final class ApplyManifestTest extends TestCase {
 		self::assertNull( ApplyManifest::checked( ApplyManifest::row( 'cGF0aA', null, 'skip', 'outside_roots' ) )['destination'] );
 		$this->expectException( StorageFailed::class );
 		ApplyManifest::checked( 'row' );
+	}
+
+	public function test_a_row_that_names_another_spelling_keeps_it_and_shows_both_with_everything_outside_ascii_escaped(): void {
+		$row = ApplyManifest::row( 'cGF0aA', "/site/Stra\u{df}e/cafe\u{301}.jpg", 'refuse', 'equated_destination', '/site/strasse' );
+		self::assertSame( Bytes::base64url_encode( '/site/strasse' ), $row['spelling'] );
+		self::assertSame( $row, ApplyManifest::checked( $row ) );
+		self::assertSame(
+			[
+				'action'      => 'refuse',
+				'path'        => "/site/Stra\u{df}e/cafe\u{301}.jpg",
+				'source'      => 'path',
+				'destination' => "/site/Stra\u{df}e/cafe\u{301}.jpg",
+				'reason'      => 'equated_destination',
+				// The other spelling, and the destination's own as far as that spelling goes.
+				'spelling'    => '/site/strasse',
+				'spelled'     => '/site/Stra\\u00dfe',
+			],
+			ApplyManifest::display( $row )
+		);
+		$file = ApplyManifest::row( 'cGF0aA', "/site/caf\u{e9}.jpg", 'refuse', 'equatable_destinations', "/site/cafe\u{301}.jpg" );
+		self::assertSame( [ '/site/cafe\\u0301.jpg', '/site/caf\\u00e9.jpg' ], [ ApplyManifest::display( $file )['spelling'], ApplyManifest::display( $file )['spelled'] ] );
+		// A row without another spelling shows none, nor one without a destination.
+		$plain = ApplyManifest::row( 'cGF0aA', '/site/path', 'create', 'missing_destination' );
+		self::assertArrayNotHasKey( 'spelling', $plain );
+		self::assertArrayNotHasKey( 'spelling', ApplyManifest::checked( $plain ) );
+		self::assertArrayNotHasKey( 'spelling', ApplyManifest::display( $plain ) );
+		self::assertSame( [ 'action', 'path', 'source', 'destination', 'reason' ], array_keys( ApplyManifest::display( [ 'destination' => null ] + $row ) ) );
 	}
 
 	public function test_an_identity_is_read_again_after_another_process_wrote_the_file_in_place(): void {

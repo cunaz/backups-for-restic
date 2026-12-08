@@ -30,12 +30,17 @@
         </testsuite>
         <testsuite name="planner">
             <file>../Unit/Restore/ApplyPlanTest.php</file>
+            <file>../Unit/Restore/EquatingFolderPlanTest.php</file>
+            <file>../Unit/Restore/EquatingHostPlanTest.php</file>
             <file>../Unit/Restore/PlannerAdmissionTest.php</file>
+            <file>../Unit/Restore/PlannerCreationKeyTest.php</file>
+            <file>../Unit/Restore/PlannerEquatingHostTest.php</file>
             <file>../Unit/Restore/PlannerFreshReadingTest.php</file>
             <file>../Unit/Restore/PlannerHostTest.php</file>
             <file>../Unit/Restore/PlannerPolicyTest.php</file>
             <file>../Unit/Restore/PlannerSpellingIndexTest.php</file>
             <file>../Unit/Restore/PlannerSpoolTest.php</file>
+            <file>../Unit/Restore/PlannerStreamingTest.php</file>
             <file>../Unit/Restore/SiteLayoutTest.php</file>
         </testsuite>
         <!-- infection-restore.json5.dist. -->

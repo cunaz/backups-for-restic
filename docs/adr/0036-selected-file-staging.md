@@ -154,6 +154,27 @@ Final-head CI remains the merge gate.
   the repository. A selected path that the snapshot does not hold carries
   `restore_path_missing`. An entry that changed or is not what the run left there, and data
   from the repository that does not add up, stay format errors.
+- An entry that a destination finds before the run created it, under a name that its folder
+  does not list, is another entry of the snapshot, which the file system of the working
+  directory takes for the same name, as casefolding and Unicode normalization do:
+  `Files::alias()` reads the folder to its end and finds the entry by device and inode. The run
+  stops with `StorageFailed` and the code `staging_names_equated` (`RestoreRun::NAMES_EQUATED`)
+  before it writes over the first entry, and its message names both snapshot paths with every
+  character outside ASCII escaped. Names that the snapshot keeps apart are not compared in PHP
+  for this: only the file system knows its rule. Before, such a restore stopped with a format
+  error, which the job layer reported as damage in the repository (`repository_damaged`)
+  without either path (2026-12-07, issue #90). The folder is read only until the deadline of
+  the tick: a reading that the deadline ends names no entry, also one that it found, and the
+  run stops with `StorageFailed` and the code `staging_folder_unread`
+  (`RestoreRun::FOLDER_UNREAD`), whose message names the path; it neither reads on nor writes
+  over the entry. Before, the reading had no bound: a tick that PHP or the host ended in it
+  recorded nothing, not even a failure, and each tick after its lease ran out read the folder
+  again, without end (2026-12-07). A folder that lists the name itself keeps the
+  format error, also where the file system stored an earlier entry's name in these bytes, as
+  HFS+, which decomposes names, does: finding that would take a reading of the folder after
+  each entry it creates. On Windows, which is not tested (docs/01), the `Names` key still
+  refuses two names that differ only in simple case folding before either is written, as a
+  format error.
 - `start()` and `resume()` take the index cache of the jobs, as backup and check do. Only
   the index files that the cache does not cover are downloaded, and the lease is compared
   with the clock around every one of them (`IndexCache::load()` takes the callback that

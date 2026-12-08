@@ -215,6 +215,9 @@ jobs:
           php -r "exit(extension_loaded('zstd') === (\$argv[1] === 'true') ? 0 : 1);" "$ZSTD"
           php -r "exit(\$argv[1] === '' || phpversion('zstd') === \$argv[1] ? 0 : 1);" "$ZSTD_VERSION"
       - run: composer install --no-interaction --no-progress --prefer-dist
+      # The tests of names that a file system takes for one run in a folder of ext4 with
+      # casefold (tests/Support/EquatingFolder.php); without it they would skip.
+      - uses: ./.github/actions/equating-folder
       - run: vendor/bin/phpunit --testsuite unit --log-junit "$RUNNER_TEMP/unit.xml"
       # A test that skips because something is missing must not turn the job green.
       - name: Skipped tests are the expected ones
