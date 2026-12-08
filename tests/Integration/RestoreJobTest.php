@@ -836,6 +836,118 @@ final class RestoreJobTest extends TestCase {
 	}
 
 	/**
+	 * A database server older than the oldest releases that a database rehearsal and a table
+	 * exchange run on (ServerFloor, ADR 0044): the Environment tab and `wp backups-for-restic
+	 * status` say so before a restore is asked for, a rehearsal is refused before it stages a
+	 * file, and so is the review of a database rehearsed before, each with the version that the
+	 * server reports. A plugin of the site makes the server answer the plugin's question of the
+	 * version with MySQL 5.7.44, on the site's connection ($wpdb) as on the restore's (its mysqli
+	 * handle). Without it, the Environment tab names the server's own version and finds nothing.
+	 *
+	 * @param string $snapshot A snapshot with the database, whose rehearsal works.
+	 * @param string $restore  Restore job with the rehearsal.
+	 */
+	#[Depends( 'test_a_backup_for_the_restore' )]
+	#[Depends( 'test_a_database_preview_verifies_the_dump_and_removes_its_private_tables' )]
+	public function test_a_server_below_the_floor_is_named_before_a_restore_and_refuses_the_rehearsal_and_the_review( string $snapshot, string $restore ): void {
+		TestSite::idle( 600 );
+		$finding = static function (): array {
+			[ $status, $environment, $raw ] = TestSite::api( 'GET', '/environment' );
+			self::assertSame( 200, $status, $raw );
+			$found = array_values( array_filter( (array) ( $environment['checks'] ?? [] ), static fn ( mixed $check ): bool => is_array( $check ) && 'database_server' === ( $check['id'] ?? null ) ) );
+			self::assertCount( 1, $found, $raw );
+			return $found[0];
+		};
+		$own     = TestSite::last_line( TestSite::php( 'echo "\n", $GLOBALS["wpdb"]->get_var( "SELECT VERSION()" );' ) );
+		$check   = $finding();
+		self::assertSame( [ 'good', 'supported', [ 'server' => $own ] ], [ $check['status'] ?? null, $check['code'] ?? null, $check['values'] ?? null ] );
+		self::assertSame( 'It reports version ' . $own . '.', $check['description'] ?? null );
+		if ( TestSite::has_wp_cli() ) {
+			[ $exit, $printed ] = TestSite::wp( [ 'backups-for-restic', 'status' ] );
+			self::assertSame( 0, $exit, $printed );
+			self::assertStringContainsString( 'Database server: ' . $own, $printed );
+			self::assertStringNotContainsString( 'older than MySQL 8.0', $printed );
+		}
+
+		$plugin = TestSite::root() . '/wp-content/mu-plugins/bfr-older-server.php';
+		self::assertFileDoesNotExist( $plugin );
+		try {
+			file_put_contents(
+				$plugin,
+				'<?php
+				// The plugin\'s question of the version gets MySQL 5.7.44: through $wpdb and on the handle that the restore uses.
+				// WP-CLI loads WordPress in a method, where $wpdb is a global only where it is named.
+				global $wpdb;
+				add_filter( "query", static fn ( $sql ) => "SELECT VERSION() AS version LIMIT 1" === $sql ? "SELECT \'5.7.44-log\' AS version LIMIT 1" : $sql );
+				final class BFR_Older_Server extends mysqli {
+					public function query( string $query, int $result_mode = MYSQLI_STORE_RESULT ): mysqli_result|bool {
+						return parent::query( "SELECT VERSION() AS version LIMIT 1" === $query ? "SELECT \'5.7.44-log\' AS version LIMIT 1" : $query, $result_mode );
+					}
+				}
+				$bfr_host   = $wpdb->parse_db_host( DB_HOST );
+				$bfr_older  = new BFR_Older_Server();
+				$bfr_before = $wpdb->dbh;
+				if ( is_array( $bfr_host ) && $bfr_older->real_connect( $bfr_host[0], DB_USER, DB_PASSWORD, null, $bfr_host[1], $bfr_host[2] ) ) {
+					$wpdb->set_charset( $bfr_older );
+					$wpdb->dbh = $bfr_older;
+					$wpdb->set_sql_mode();
+					$wpdb->select( DB_NAME, $bfr_older );
+					mysqli_close( $bfr_before );
+				}
+				'
+			);
+			$check = $finding();
+			self::assertSame( [ 'recommended', 'dump_only', [ 'server' => '5.7.44-log' ] ], [ $check['status'] ?? null, $check['code'] ?? null, $check['values'] ?? null ] );
+			self::assertSame( 'The database server is older than MySQL 8.0 and MariaDB 10.6', $check['label'] ?? null );
+			self::assertStringStartsWith( 'It reports version 5.7.44-log. Backups go on and keep the database as plain SQL files', (string) ( $check['description'] ?? '' ) );
+			if ( TestSite::has_wp_cli() ) {
+				[ $exit, $printed ] = TestSite::wp( [ 'backups-for-restic', 'status' ] );
+				self::assertSame( 0, $exit, $printed );
+				self::assertStringContainsString( 'Database server: 5.7.44-log', $printed );
+				self::assertStringContainsString( 'Warning: The database server is older than MySQL 8.0 and MariaDB 10.6. It reports version 5.7.44-log. Backups go on', $printed );
+			}
+
+			[ $status, $started, $raw ] = TestSite::api(
+				'POST',
+				'/jobs',
+				[
+					'type'             => 'restore',
+					'snapshot'         => $snapshot,
+					'paths'            => [ TestSite::private_dir() . '/spool/database' ],
+					'database_preview' => true,
+				]
+			);
+			self::assertSame( 201, $status, $raw );
+			$id  = (string) $started['job']['id'];
+			$job = TestSite::wait_for( $id, 1800 );
+			self::assertSame( 'failed', $job['state'] );
+			self::assertSame( 'database_server_unsupported', $job['error']['code'] ?? null, (string) json_encode( $job['error'] ) );
+			self::assertSame( 'The database server of this site reports version 5.7.44-log, which is older than MySQL 8.0 and MariaDB 10.6, the oldest releases on which the plugin rehearses and exchanges a database.', $job['error']['message'] ?? null );
+			self::assertStringStartsWith( 'Nothing was written to the database.', (string) ( $job['error']['hint'] ?? '' ) );
+			self::assertStringNotContainsString( 'Restore started.', TestSite::job_log( $id ), 'Nothing was staged for the rehearsal.' );
+			self::assertDirectoryDoesNotExist( TestSite::private_dir() . '/restores/' . $id );
+
+			// The review of the database that was rehearsed on the server before.
+			[ $status, $review, $raw ] = TestSite::api( 'POST', '/restores/' . $restore . '/database/plan' );
+			self::assertSame( 409, $status, $raw );
+			self::assertSame( 'backups_for_restic_database_server_unsupported', $review['code'] ?? null, $raw );
+			self::assertSame( $job['error']['message'], $review['message'] ?? null, $raw );
+			self::assertSame( $job['error']['hint'], $review['data']['hint'] ?? null, $raw );
+			if ( TestSite::has_wp_cli() ) {
+				[ $exit, $printed ] = TestSite::wp( [ 'backups-for-restic', 'restore', $snapshot, '--database-preview', '--wait' ] );
+				self::assertNotSame( 0, $exit, $printed );
+				self::assertStringContainsString( 'Error: ' . $job['error']['message'], $printed );
+				TestSite::idle( 600 );
+			}
+		} finally {
+			if ( is_file( $plugin ) ) {
+				unlink( $plugin );
+			}
+		}
+		self::assertSame( 'supported', $finding()['code'] ?? null );
+	}
+
+	/**
 	 * A table whose name has a right-to-left override: the rehearsal refuses the dump before it
 	 * imports a row and names the table escaped, in REST and in WP-CLI.
 	 *
