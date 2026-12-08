@@ -113,7 +113,7 @@ final class WpdbConnection implements Connection {
 			return null;
 		}
 		try {
-			// phpcs:ignore WordPress.DB.RestrictedFunctions.mysql_mysqli_init -- The dump's own connection, with $wpdb's settings, holds the read-only snapshot that the site's connection must not (ADR 0021).
+			// phpcs:ignore WordPress.DB.RestrictedFunctions.mysql_mysqli_init -- The database dump's own connection (ADR 0021). It reads each table of a tick in one READ ONLY transaction, so that InnoDB serves the whole table from one snapshot. $wpdb's connection cannot hold that transaction: WordPress and other plugins share it in the same request, and their queries would run inside it. This one connects with $wpdb's settings and is used only once it is verified to reach the same server and database, encrypted where $wpdb's connection is; otherwise the dump reads through $wpdb, without snapshots.
 			$mysqli = mysqli_init();
 			if ( false === $mysqli ) {
 				return null;

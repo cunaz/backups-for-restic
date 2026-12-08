@@ -304,7 +304,7 @@ final class WpExposureCheck implements ExposureCheck {
 				'redirection'         => 0,
 				'limit_response_size' => $limit,
 				/** This filter is documented in wp-includes/class-wp-http-streams.php */
-				'sslverify'           => (bool) apply_filters( 'https_local_ssl_verify', false ), // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Core's filter for requests to the site itself.
+				'sslverify'           => (bool) apply_filters( 'https_local_ssl_verify', false ), // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WordPress's own filter for whether a request of the site to itself checks the certificate. The plugin applies it to this request to the site, as WordPress does to its own, so that a site that turns the check on has it here too.
 			]
 		);
 	}

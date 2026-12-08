@@ -318,7 +318,7 @@ final class Cron {
 		return SelfRequests::accepted(
 			/** This filter is documented in wp-includes/cron.php */
 			apply_filters(
-				'cron_request', // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Core's filter for the request that starts WP-Cron.
+				'cron_request', // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WordPress's own filter for the request with which spawn_cron() starts WP-Cron. The plugin starts WP-Cron in the same way for its next tick, and applies the filter so that what a site changes there for WordPress's request, such as the address or the headers, applies to this one too.
 				[
 					'url'  => add_query_arg( 'doing_wp_cron', $key, $cron ),
 					'key'  => $key,
@@ -326,7 +326,7 @@ final class Cron {
 						'timeout'   => 0.01,
 						'blocking'  => false,
 						/** This filter is documented in wp-includes/class-wp-http-streams.php */
-						'sslverify' => (bool) apply_filters( 'https_local_ssl_verify', false ), // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Core's filter for requests to the site itself.
+						'sslverify' => (bool) apply_filters( 'https_local_ssl_verify', false ), // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WordPress's own filter for whether a request of the site to itself checks the certificate. The plugin applies it to this request to the site, as WordPress does to its own, so that a site that turns the check on has it here too.
 					],
 				],
 				$key
@@ -760,7 +760,7 @@ final class Cron {
 			[
 				'timeout'   => 10,
 				/** This filter is documented in wp-includes/class-wp-http-streams.php */
-				'sslverify' => (bool) apply_filters( 'https_local_ssl_verify', false ), // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Core's filter for requests to the site itself.
+				'sslverify' => (bool) apply_filters( 'https_local_ssl_verify', false ), // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WordPress's own filter for whether a request of the site to itself checks the certificate. The plugin applies it to this request to the site, as WordPress does to its own, so that a site that turns the check on has it here too.
 			]
 		);
 		$works    = ! is_wp_error( $response ) && 200 === (int) wp_remote_retrieve_response_code( $response );

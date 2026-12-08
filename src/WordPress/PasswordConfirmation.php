@@ -66,7 +66,7 @@ final readonly class PasswordConfirmation {
 		}
 		if ( $given ) {
 			/** This action is documented in wp-includes/pluggable.php */
-			do_action( 'wp_login_failed', $user->user_login, new \WP_Error( 'incorrect_password', __( 'The WordPress password entered to confirm a backup action is incorrect.', 'backups-for-restic' ) ) ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Core's action for failed logins, so that login limiters count these attempts.
+			do_action( 'wp_login_failed', $user->user_login, new \WP_Error( 'incorrect_password', __( 'The WordPress password entered to confirm a backup action is incorrect.', 'backups-for-restic' ) ) ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WordPress's own action for a failed login, fired as wp_authenticate() fires it, so that login limiters and security logs count a wrong password given to confirm a backup action as they count one given at the login.
 		}
 		return [
 			'code' => 'wrong_user_password',
