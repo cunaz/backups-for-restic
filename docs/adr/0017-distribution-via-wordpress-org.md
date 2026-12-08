@@ -77,15 +77,18 @@ plugins from WordPress.org only) and double the release testing.
   the plugin's files at its top, so a development file that `.distignore` forgets fails the
   check instead of shipping. `.distignore` names the configurations of the new mutation
   gates (`infection-*.json5.dist`). Plugin Check runs through WP-CLI in a WordPress
-  set up by `bin/test-site.sh`, with WordPress, WP-CLI and Plugin Check pinned by checksum;
-  the codes it ignores and the one file it leaves out are listed in the action with their
-  reasons.
+  set up by `bin/test-site.sh`, with WordPress, WP-CLI and Plugin Check pinned by checksum.
+  Until 2026-12-08 it ignored twelve codes and left two files out, with their reasons in
+  the action. Since then it scans the whole package three times: with nothing set aside,
+  with the command line of WordPress.org's scan of a submission, and with every annotation
+  of PHP_CodeSniffer switched off. The findings must be exactly those that two lists beside
+  the action name ([development guide](../04-development-and-quality.md) §5.8).
 - Since 2026-11-10 Plugin Check runs in CI on the built package, for every pull request.
-  Its errors about native file functions in the WordPress-free core are set aside in the
-  workflow, with the reason; the reviewers will see them
-  ([development guide](../04-development-and-quality.md) §5.8). Before that, PHPCS with the
-  WordPress rules (prefixes, escaping, translation calls) was the only automatic check
-  that concerns the guidelines.
+  Its errors about native file functions in the WordPress-free core were set aside in the
+  workflow until 2026-12-08; since then `findings.txt` lists them, and the reviewers will
+  see them, with the note of the [development guide](../04-development-and-quality.md)
+  §7.2 in the submission. Before 2026-11-10, PHPCS with the WordPress rules (prefixes,
+  escaping, translation calls) was the only automatic check that concerns the guidelines.
 - Two items of the guideline list were corrected in place. "Graceful failure without
   restic" was removed, because the plugin needs no restic program
   ([ADR 0018](0018-native-php-engine.md)). The external-service disclosure names the

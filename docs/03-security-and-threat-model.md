@@ -684,9 +684,11 @@ what a restore accepts is checked on the server when one is started.
   versions are raised by hand as well.
 - **CI**: actions pinned to commit SHAs, minimal permissions, no secrets for fork PRs; the
   restic CLI used as a test oracle is installed in CI from upstream releases with checksum
-  verification. One job runs software that the project does not pin: the Plugin Check
-  action itself is pinned, but it installs the current `@wordpress/env`, WordPress and
-  Plugin Check when it runs. That job has a read-only token and no secret.
+  verification. The Plugin Check job installs WordPress, WP-CLI and Plugin Check at fixed
+  versions and checks each against a checksum or digest in the repository
+  ([`04-development-and-quality.md`](04-development-and-quality.md) §5.8); until 2026-11-22
+  it ran an action that installed the current versions unverified. It runs in CI and before
+  a deployment, each time in a job with a read-only token and no secret.
 - **Distribution through WordPress.org** ([ADR 0017](adr/0017-distribution-via-wordpress-org.md)):
   updates only via WordPress.org; SVN deployment automated from signed tags in a protected
   environment with manual approval and a dedicated SVN password; 2FA on all committer
@@ -771,6 +773,10 @@ release. `readme.txt` links to the policy.
 - [ ] The release passes file-plan and apply tests for symlinks, `..`, outside-root destinations and protected startup paths.
 - [ ] Append-only run against `rest-server --append-only`: a forget or prune job ends as
       `skipped: append_only`, retention switches to `external`, and lock release still works.
-- [ ] Plugin Check reports no errors; remaining warnings are the documented ones.
+- [ ] The three Plugin Check scans of the release workflow pass: the package reports
+      exactly the findings of `findings.txt`, none of which refuses a submission, and its
+      annotations hide exactly those of `annotated.txt`
+      ([`04-development-and-quality.md`](04-development-and-quality.md) §5.8). The
+      submission carries the note of §7.2 there, with the numbers of the release.
 - [ ] `readme.txt` discloses the external service (the repository server, and BorgBase for
       its preset) accurately; deployed SVN tag matches the built package.

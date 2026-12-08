@@ -81,7 +81,7 @@ Yes. In **Backups > Snapshots**, select the files or directories you need. Downl
 
 = Why does the plugin use direct filesystem access? =
 
-Backups read files in chunks. Restores write each selection to a private directory, verify its contents and stream large downloads. Applying an approved file change uses a same-filesystem atomic operation and retains the original for undo. These operations require local file handles. The receiving site must permit WordPress file modifications for live changes. Staging requires a verified private location.
+Backups read the site's files in chunks and keep their jobs, caches and locks in a private working directory, which the plugin checks is not served by the web server. Restores write each selection there, verify its contents and stream large downloads. Applying an approved file change renames a verified copy over the live file in one step, on the same filesystem, and keeps the original for undo. This needs PHP's own file functions: files that stay open while they are read or written in parts, locks with `flock()` so that two requests never work on the same job at once, and `fsync()` before a file is renamed into place, so that a crash leaves the old file or the new one and never a part of it. WordPress's filesystem API reads and writes whole files and has neither locks nor `fsync()`. The plugin changes live files only where the site permits WordPress file modifications, and stages restored files only in a private location that it has verified.
 
 = Why does this plugin contain encryption code? =
 

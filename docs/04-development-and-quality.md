@@ -1146,35 +1146,231 @@ WP-CLI 2.12.0 by the checksum in `bin/install-test-tools.sh`, and Plugin Check 2
 digest of its 3,039 files, recorded after comparing each with the checksums that WordPress.org
 publishes for that version. Until 2026-11-22 the job used `wordpress/plugin-check-action`,
 which installs the latest `@wordpress/env` from npm and the latest WordPress and Plugin Check,
-unverified. A new version of each is a reviewed change now, as for restic. Errors fail the
-job, warnings are listed as annotations (`report.py` beside the action). The first run, with Plugin Check
-2.2.0 on 2026-11-10, reported 63 errors and 2 warnings. Two findings were fixed in the
-plugin. `readme.txt` said `Stable tag: trunk`; it now names the version of the plugin
-header, and the scanner reports it when the two differ. And the `ABSPATH` guard of
-`WordPress\Container` stood after 39 imports, where the scanner does not look for it; it
-stands before the imports now. The workflow sets aside the rest, with the reasons beside
-the settings:
+unverified. A new version of each is a reviewed change now, as for restic. On 2026-12-08,
+2.2.0 was still the newest version of Plugin Check.
 
-- Twelve codes of `WordPress.WP.AlternativeFunctions`, 59 findings: `fopen()`, `fread()`,
-  `fwrite()`, `fclose()`, `mkdir()`, `rmdir()`, `chmod()`, `touch()`, `is_writable()`,
-  `rename()`, `unlink()` and `parse_url()` in the WordPress-free core, 27 of them in
-  `Engine` and 6 in `Crypto`. The core must not call WordPress
-  ([ADR 0029](adr/0029-wordpress-free-core.md)); `phpcs.xml.dist` exempts the same
-  namespaces from the same sniff and keeps it for `src/WordPress` (§3). The codes are
-  ignored one by one, so a native function of another kind is reported.
-- `src/Support/GoQuote.php` and `src/Backup/ExcludePattern.php` are left out of the scan. The
-  scanner reports `mb_chr()` and `mb_ord()` there as functions that need WordPress 7.1, while
-  they are PHP's own, from the mbstring extension that the plugin requires and the Doctor
-  checks. Neither file calls WordPress.
+The job runs the scanner three times, and `report.py` beside the action reads each result:
 
-Three calls carry individual annotations. `WordPress\Cron` requests a finite grace period
-to checkpoint the worker and release its lock. `Restore\FileChange` preserves the reviewed
-group on a temporary file before renaming it into place. `WordPress\WpdbConnection`
-executes SQL assembled by the dump builders, which quote identifiers, hex-encode string
-literals and validate every numeric seek key, including keys read from a changing table.
-On 2026-11-20, Plugin Check 2.2.0 reported zero errors and zero warnings on the installed
-0.3.0 release candidate with the workflow settings above. The FAQ in `readme.txt` explains
-direct filesystem access for directory reviewers.
+- **With nothing set aside**, as Plugin Check runs by default: every file of the package and
+  every check, 37 of them in five categories in 2.2.0, the five runtime checks included. Each
+  finding has a type, `ERROR` or `WARNING`, and a severity, which is 5 unless its check sets
+  another.
+- **As WordPress.org runs it on a submitted ZIP**, with the command line of
+  `Plugin_Scan::run_plugin_check()` in `jobs/class-plugin-scan.php` of the plugin directory
+  (WordPress.org's meta repository, `sites/trunk/wordpress.org/public_html/wp-content/plugins/plugin-directory`,
+  read at r15761 of 2026-12-04). It runs the checks of the `plugin_repo` category without the
+  `prefixing` one, with `--error-severity=7 --warning-severity=6
+  --include-low-severity-errors`. An error of severity 7 or more stays an `ERROR`, and one of
+  them refuses the upload (`Upload_Handler::process_upload()` in
+  `shortcodes/class-upload-handler.php`). An error below 7 comes as `ERROR_LOW_SEVERITY`,
+  which the submission's results show as "ERROR*" with the note that it may be a false
+  positive and will be checked by a reviewer. Warnings below 6 are dropped, and so are the
+  codes `readme_parser_warnings_*`. The job fails on an `ERROR`.
+- **With the annotations switched off**, with the options of the first scan, on a copy of the
+  package that `bin/copy-without-annotations.php` makes. PHP_CodeSniffer, which runs Plugin
+  Check's static checks, honours `phpcs:` annotations in comments, and so does WordPress.org's
+  scan: nothing in Plugin Check 2.2.0 or in the plugin directory's code turns them off. The
+  script reads each PHP file with PHP's tokenizer and changes one byte of every marker in a
+  comment, `phpcs:` into `phpcs-` and `@codingStandards` into `-codingStandards`, which covers
+  every form that PHP_CodeSniffer 3.13.6 (the version in Plugin Check 2.2.0) reads: `ignore`,
+  `disable`, `enable`, `ignoreFile` and `set`, and the older `@codingStandardsIgnoreLine`,
+  `IgnoreStart`, `IgnoreEnd`, `IgnoreFile` and `ChangeSetting`. The package holds three of
+  them: 83 `phpcs:ignore`, 6 `phpcs:disable` and 5 `phpcs:enable`, in 38 files. Strings,
+  heredocs and text outside the PHP tags stay, as PHP_CodeSniffer reads no annotation there;
+  every line keeps its length, so every finding keeps its place. The script fails where the
+  package holds no annotation, and its `--check` checks the copy without trusting the copy it
+  made: the same files and folders, each of the same size and with as many lines, the same
+  code, comments that differ only in those bytes, and no marker left in a comment or, for an
+  ignored file, in the first two lines, where PHP_CodeSniffer reads it even outside a comment.
+  `CopyWithoutAnnotationsTest` runs the repository's PHP_CodeSniffer, also 3.13.6, on a
+  package with every form in each kind of comment and on its copy.
+
+The first two scans must report exactly the findings in `findings.txt` beside the action: one
+line per file and code, with the number of times that the scanner reports that code in that
+file, and no line numbers. A finding that the list does not name fails the job, and so do a
+different number and a line that the scanner no longer reports. The scan of the copy must
+report every finding of the first scan at the same place, or the copy differs in more than its
+annotations; what it reports beyond them is what the annotations hide, and that must be
+exactly what `annotated.txt` beside the action lists, one line per file, code, type and
+severity, with a number. Output that does not read as Plugin Check's results fails as well: a
+check that did not run must not pass. `tests/Unit/Tooling/PluginCheckReportTest.php` runs
+`report.py` on each case, and `PluginCheckStepTest` runs the scripts of the three steps and
+checks their command lines.
+
+WordPress.org ends its scan after 45 seconds (`timeout -k 15s 45s`). Plugin Check prints its
+results only once every check has run (`Plugin_Check_Command::check()`), so a scan that takes
+longer prints nothing: the upload then passes, and its results list no finding at all. The
+job sets no such limit, since its runners are not WordPress.org's machine; it prints how long
+the scan took. Locally the command took 41.9 s on the package of 2026-12-08 before
+`Support\Utf8` (below) and 36.0 s after it. WordPress.org runs the checks that use PHPCS in
+one pass since r15320 (2026-10-13, `plugin-check/class-batched-check.php`), where Plugin
+Check alone runs PHPCS once for each of them.
+
+The first run, with Plugin Check 2.2.0 on 2026-11-10, reported 63 errors and 2 warnings. Two
+findings were fixed in the plugin. `readme.txt` said `Stable tag: trunk`; it now names the
+version of the plugin header, and the scanner reports it when the two differ. And the
+`ABSPATH` guard of `WordPress\Container` stood after 39 imports, where the scanner does not
+look for it; it stands before the imports now. Until 2026-12-08 the workflow then ignored
+twelve codes of `WordPress.WP.AlternativeFunctions`, and it left `src/Support/GoQuote.php` and
+`src/Backup/ExcludePattern.php` out of the scan. There the scanner reported `mb_chr()` and
+`mb_ord()` as functions that need WordPress 7.1 (`wp_function_not_compatible_with_requires_wp`):
+WordPress 7.1 defines both in `wp-includes/compat.php` where mbstring is missing, so the
+check's list dates them to 7.1.0, after the plugin's `Requires at least: 6.7`.
+`Support\Utf8` now does what the two functions did for UTF-8, and `Utf8Test` compares it
+with mbstring for every code point and for invalid input. A `function_exists()` guard would
+have let the check pass too, but it would have guarded nothing: mbstring stays a requirement
+of the plugin (`readme.txt`, the Doctor), and 17 other calls of four of its functions
+(`mb_check_encoding()`, `mb_convert_case()`, `mb_convert_encoding()`, `mb_strcut()`) have no
+WordPress stand-in. `Support\Utf8` is there so that no finding of that code is left for a
+reviewer to ask about, not so that the plugin runs without the extension.
+
+On 2026-12-08 the scan with nothing set aside reported 182 findings in 43 files, all errors
+of severity 5, all of `WordPress.WP.AlternativeFunctions`, all in the WordPress-free core, and
+none in `src/WordPress`, `src/Plugin.php` or the files at the top of the package. WordPress.org's
+scan reported the same 182 as `ERROR_LOW_SEVERITY`: it would not refuse the package, and the
+reviewers will see each of them.
+
+| Code (`WordPress.WP.AlternativeFunctions.`) | Findings |
+| --- | ---: |
+| `file_system_operations_fclose` | 44 |
+| `unlink_unlink` | 26 |
+| `file_system_operations_fopen` | 25 |
+| `file_system_operations_mkdir` | 18 |
+| `file_system_operations_chmod` | 15 |
+| `rename_rename` | 13 |
+| `file_system_operations_fread` | 9 |
+| `file_system_operations_fwrite` | 8 |
+| `parse_url_parse_url` | 8 |
+| `file_system_operations_is_writable` | 6 |
+| `file_system_operations_rmdir` | 6 |
+| `file_system_operations_touch` | 4 |
+
+They stay, in the groups of `findings.txt`. The core must not call WordPress
+([ADR 0029](adr/0029-wordpress-free-core.md)), and `phpcs.xml.dist` exempts the same
+namespaces from the same sniff and keeps it for `src/WordPress` and `src/Plugin.php` (§3).
+Beyond that rule, WordPress's alternatives do not do what the code needs:
+
+- **Streams**: `fopen()`, `fread()`, `fwrite()` and `fclose()`, 86 findings in 24 files. The
+  engine works on open files: it locks them with `flock()`, makes a write durable with
+  `fflush()` and `fsync()` before it renames the file into place, reads ranges of pack and
+  index files, and streams data through hashes, ciphers and the ZIP writer. WP_Filesystem has
+  no handle: `get_contents()` and `put_contents()` read and write whole files, with neither a
+  lock nor `fsync()`.
+- **Replacement in one step**: `rename()`, 13 findings in 11 files. A durable write ends with
+  a `rename()` over the old file, which replaces it at once. `WP_Filesystem_Direct::move()`
+  deletes an existing destination first and falls back to a copy and a deletion where
+  `rename()` fails (WordPress 7.1.5): a crash in between leaves neither file.
+- **Removal, folders, modes, times and checks**: `unlink()`, `rmdir()`, `mkdir()`, `chmod()`,
+  `touch()` and `is_writable()`, 75 findings in 30 files. WP_Filesystem has a method for each,
+  and ADR 0029 alone rules them out. Its `mkdir()` would also create a folder with PHP's
+  default mode and narrow the mode afterwards, where the engine creates its private folders
+  with mode 0700 in one call.
+- **URLs**: `parse_url()`, 8 findings in 4 files. `wp_parse_url()` exists to give
+  `parse_url()` the same results on PHP before 5.4.7; the plugin requires PHP 8.3.
+
+**Annotations.** The package holds 94 annotations of PHP_CodeSniffer: 83 `phpcs:ignore`, 6
+`phpcs:disable` and 5 `phpcs:enable`. Each `ignore` and `disable` names the codes that it
+hides and gives its reason where it stands. On 2026-12-08, 27 of these 89, in 17 files, hid
+68 findings of Plugin Check, which `annotated.txt` lists. The other 62 hide findings that only
+the project's own PHPCS run reports: 57 of `WordPress.PHP.NoSilencedErrors`, and 5 of
+`WordPress.WP.CronInterval` (the five-minute heartbeat, [ADR 0011](adr/0011-scheduling.md)),
+`file_get_contents()` on two local files, and `base64_decode()` and `base64_encode()` for
+restic's keys and salts. One more, on a `throw` in `Exception\ValidationFailed`, hid nothing
+in either run and was removed on 2026-12-08.
+
+Without its annotation, WordPress.org's scan of a submission would refuse the upload for one
+of the 68 findings, show 34 to the reviewers as "ERROR*", and leave out the 33 warnings: 28 of
+severity 5, and the 5 of `PrefixAllGlobals`, whose check it does not run. WordPress.org's
+command on the copy without annotations reported exactly that.
+
+| Code | Type, severity | Findings | WordPress.org without the annotation | Where |
+| --- | --- | ---: | --- | --- |
+| `WordPress.Security.EscapeOutput.OutputNotEscaped` | error, 5 | 13 | ERROR* | `uninstall.php` |
+| `WordPress.Security.NonceVerification.Recommended` | warning, 5 | 9 | left out | `WordPress\AdminPage`, `Container`, `Cron`, `FileMaintenanceGate` |
+| `WordPress.Security.NonceVerification.Missing` | warning, 5 | 8 | left out | `WordPress\Container`, `Downloads`, `FileMaintenanceGate` |
+| `WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound` | warning, 6 | 5 | not run | `WordPress\Cron`, `PasswordConfirmation`, `WpExposureCheck` |
+| `WordPress.Security.EscapeOutput.ExceptionNotEscaped` | error, 5 | 4 | ERROR* | `Exception\PluginException`, `Jobs\Apply\DatabaseReview` |
+| `WordPress.Security.ValidatedSanitizedInput.InputNotSanitized` | warning, 5 | 4 | left out | `WordPress\Cron`, `Downloads`, `WpExposureCheck` |
+| `WordPress.WP.AlternativeFunctions.curl_curl_setopt` | error, 5 | 4 | ERROR* | `WordPress\WpHttpClient` |
+| `WordPress.WP.AlternativeFunctions.file_system_operations_fclose` | error, 5 | 4 | ERROR* | `WordPress\CliCommand`, `Downloads` |
+| `WordPress.WP.AlternativeFunctions.parse_url_parse_url` | error, 5 | 4 | ERROR* | `WordPress\FileMaintenanceGate` |
+| `WordPress.PHP.DevelopmentFunctions.error_log_var_export` | warning, 5 | 3 | left out | `Restore\FileMaintenance` |
+| `WordPress.DB.PreparedSQL.NotPrepared` | error, 5 | 2 | ERROR* | `WordPress\WpOptions`, `WpdbConnection` |
+| `WordPress.WP.AlternativeFunctions.file_system_operations_chgrp` | error, 5 | 2 | ERROR* | `Restore\FileChange` |
+| `PluginCheck.Security.DirectDB.UnescapedDBParameter` | error, 5 | 1 | ERROR* | `WordPress\WpdbConnection` |
+| `Squiz.PHP.DiscouragedFunctions.Discouraged` | warning, 5 | 1 | left out | `WordPress\Cron` |
+| `WordPress.DB.DirectDatabaseQuery.DirectQuery` | warning, 5 | 1 | left out | `WordPress\WpOptions` |
+| `WordPress.DB.RestrictedFunctions.mysql_mysqli_init` | error, 7 | 1 | refused | `WordPress\WpdbConnection` |
+| `WordPress.PHP.DevelopmentFunctions.error_log_set_error_handler` | warning, 5 | 1 | left out | `Format\Compression` |
+| `WordPress.Security.ValidatedSanitizedInput.MissingUnslash` | warning, 5 | 1 | left out | `WordPress\Cron` |
+
+The reasons, by group:
+
+- **The database dump's own connection**: `mysqli_init()` in `WordPress\WpdbConnection`, the
+  finding of severity 7. The dump reads each table of a tick in one `READ ONLY` transaction, so
+  that InnoDB serves the whole table from one snapshot ([ADR 0021](adr/0021-database-streaming.md)).
+  `$wpdb`'s connection cannot hold that transaction: WordPress and other plugins share it in the
+  same request, and their queries would run inside it. The dump's connection uses the settings
+  that `$wpdb` connected with, and the dump uses it only once checks show that it reaches the
+  same server and database, encrypted where `$wpdb`'s connection is; otherwise it reads through
+  `$wpdb`, without snapshots.
+- **Queries that `prepare()` does not build**: `WordPress\WpdbConnection` passes to `$wpdb` the
+  SQL of the dump code in `Database\Dump`, which belongs to the WordPress-free core and cannot
+  call `prepare()`; that code quotes identifiers, hex-encodes string literals and validates
+  every numeric seek key. `WordPress\WpOptions` inserts an option with a duplicate-key clause
+  that leaves an existing row unchanged, where `add_option()` would update it. It prepares the
+  statement into a variable and checks it for null before `query()`, as PHPStan requires, and
+  the scanner does not follow the variable.
+- **Escaping**: `uninstall.php` stops a deletion with `wp_die()` and a text that a closure
+  escapes for where it is shown: `esc_html()` for an HTML page, and only stripped tags for the
+  Plugins page, which deletes by AJAX and escapes the answer itself, and for WP-CLI, which
+  prints it as text. With `esc_html()` for all of them, apostrophes showed there as `&#039;`
+  until 2026-11-30.
+  The two exceptions, in `Exception\PluginException` and `Jobs\Apply\DatabaseReview`, carry
+  constant messages and are never output; both are in the core, which cannot call
+  `esc_html()`.
+- **Request data without a nonce or a sanitizer**: the choice of the visible tab, which only
+  reads (`WordPress\AdminPage`); the download, whose single-use token is bound to the exact
+  subject, which a sanitizer would change (`WordPress\Downloads`); the maintenance gate's
+  reading of a request in early boot, which checks a token of its own and the exact route,
+  while WordPress verifies the REST nonce at the route (`WordPress\Container`,
+  `FileMaintenanceGate`); the key that the plugin's own requests to `wp-cron.php` carry, which
+  the code only compares with the keys that it sent (`WordPress\Cron`); and the server's
+  document root, which the code checks as a filesystem path (`WordPress\WpExposureCheck`).
+- **WordPress's own hooks**: `cron_request`, so that what a site changes in the request with
+  which `spawn_cron()` starts WP-Cron applies to the plugin's own start of WP-Cron for its next
+  tick; `https_local_ssl_verify` on the plugin's three requests to the site itself (that start,
+  the check that the site reaches its own `wp-cron.php`, and the probe of whether the web
+  server serves the private directory), as WordPress applies it to its own; and
+  `wp_login_failed`, fired as `wp_authenticate()` fires it, so that login limiters and
+  security logs count a wrong password given to confirm a backup action. A prefix would make
+  them other hooks.
+- **Native functions that WordPress's own cannot replace here**: `curl_setopt()` in a
+  callback of `http_api_curl`, whose purpose is to set cURL options, here to undo what an
+  earlier callback may have set (`WordPress\WpHttpClient`); `fclose()` on native streams that
+  the core hands over, which WP_Filesystem cannot stream or close (`WordPress\CliCommand`,
+  `Downloads`); `parse_url()` in the maintenance gate, which WordPress runs from its
+  `.maintenance` file before it loads `wp_parse_url()` (`WordPress\FileMaintenanceGate`); and
+  `chgrp()` in `Restore\FileChange`, in the core, where a restored file takes the group of the
+  live one before it is renamed into place.
+- **Functions that the scanner discourages, used on purpose**: `var_export()` writes PHP
+  literals into the `.maintenance` file, also for a path with quotes in it
+  (`Restore\FileMaintenance`); `set_error_handler()` turns the warnings with which the zstd
+  decoder reports invalid input into a format error (`Format\Compression`); and
+  `set_time_limit()` gives a worker a bounded grace period to checkpoint and release its lock
+  after the tick's budget (`WordPress\Cron`).
+
+None of the 27 hides a finding that the code could avoid by simply doing what the sniff asks.
+The closest are `WordPress\WpOptions`, whose statement could go from `prepare()` straight into
+`query()` if PHPStan accepted the null that `prepare()` can return, and the probe's key in
+`WordPress\Cron`, which the code compares exactly as it came: `wp_unslash()` would not change
+it, but the annotation would stay for the nonce and the sanitizer. The two of `chgrp()` hide
+findings of the kind that `findings.txt` lists for the rest of the core; they date from the
+time when the workflow ignored twelve codes of the sniff, `chgrp` not among them, and the
+project's PHPCS run, which leaves the sniff out for the core (§3), does not need them. A new
+annotation that hides a finding of Plugin Check needs a reason of the same kind and a line in
+`annotated.txt`, or the job fails. The FAQ in `readme.txt` explains direct filesystem access
+for directory reviewers, and §7.2 holds the note on the remaining findings for the submission.
 
 **Translation template.** `composer pot` builds the package and runs `wp i18n make-pot` on
 it. The result, `languages/backups-for-restic.pot`, holds the strings of the PHP files and
@@ -1441,13 +1637,70 @@ external service; the answers are prepared in the `readme.txt` FAQ ("why does th
 contain encryption code?" → it implements restic's published format with PHP's OpenSSL and
 hash functions, plus Poly1305, scrypt and restic's chunker, which PHP does not offer, as
 textbook code tested against reference implementations) and in code comments. An answer
-about direct filesystem access is in the plugin FAQ. The release workflow retains the
-project's documented scanner exceptions for native core file functions (§5.8). The slug
-`backups-for-restic` ([ADR 0015](adr/0015-naming-and-license.md)) becomes permanent at
-approval. Pre-release builds are never published. Testers copy the directory that
-`bin/build-package.sh` builds into `wp-content/plugins/`, or link a checkout of the
-repository there; the plugin needs no build step and no `composer install` to run, because
-`src/autoload.php` loads its classes.
+about direct filesystem access is in the plugin FAQ. The slug `backups-for-restic`
+([ADR 0015](adr/0015-naming-and-license.md)) becomes permanent at approval. Pre-release
+builds are never published. Testers copy the directory that `bin/build-package.sh` builds
+into `wp-content/plugins/`, or link a checkout of the repository there; the plugin needs no
+build step and no `composer install` to run, because `src/autoload.php` loads its classes.
+
+**Plugin Check in the submission.** The release workflow runs the three scans of §5.8 on the
+package that it deploys, and fails where a scan does not report exactly what `findings.txt`
+and `annotated.txt` list. The scan of the upload shows the reviewers the findings of
+`findings.txt` as "ERROR*"; no annotation hides them. The note below answers them and the
+annotations, for the submission or for the reply to the review team's first e-mail. Its
+numbers are those of 2026-12-08. Before it is sent, `x.y.z` becomes the version, the totals
+come from the release workflow's log for the tag ("They are the … findings that findings.txt
+lists" of the scan with nothing set aside, "The annotations hide … findings in … files" of
+the scan without annotations), and the numbers by function from `findings.txt` at the tag.
+
+```text
+Plugin Check findings in Backups for restic x.y.z
+
+Plugin Check reports 182 findings of WordPress.WP.AlternativeFunctions in the plugin, all
+errors of severity 5, which the upload shows as "ERROR*". All of them are in the plugin's
+WordPress-free core: src/ without src/WordPress and src/Plugin.php. None is in the code that
+runs the plugin inside WordPress (src/WordPress, src/Plugin.php and the two files at the top
+of the plugin), which is the only code that calls WordPress. The core reads and writes restic
+repositories and the site's files, and it calls no WordPress function, so that it can be
+tested without WordPress; static analysis enforces that on every change, and the project's
+own coding standard leaves out the same sniff for the same folders. WordPress's alternatives
+would also not do what the core needs:
+
+- fopen(), fread(), fwrite() and fclose(), 86 findings: the core locks files with flock(),
+  makes a write durable with fflush() and fsync() before it renames the file into place,
+  reads byte ranges of pack and index files, and streams data through hashes, ciphers and
+  the ZIP writer. WP_Filesystem reads and writes whole files, with neither a lock nor
+  fsync().
+- rename(), 13 findings: a durable write ends with a rename() over the old file, which
+  replaces it in one step. WP_Filesystem_Direct::move() deletes an existing destination
+  first and falls back to a copy and a deletion where rename() fails, so a crash in between
+  can leave neither file.
+- unlink(), rmdir(), mkdir(), chmod(), touch() and is_writable(), 75 findings: the core calls
+  no WordPress function. It creates its private folders with mode 0700 in one call, where
+  WP_Filesystem would create them with PHP's default mode and narrow the mode afterwards.
+- parse_url(), 8 findings: wp_parse_url() exists to give parse_url() the same results on PHP
+  before 5.4.7; the plugin requires PHP 8.3.
+
+Every finding is listed by file and code, with its number, in
+https://github.com/cunaz/backups-for-restic/blob/vx.y.z/.github/actions/check-package/findings.txt
+and the reasons are in section 5.8 of
+https://github.com/cunaz/backups-for-restic/blob/vx.y.z/docs/04-development-and-quality.md
+CI and the release workflow fail when Plugin Check reports anything else.
+
+Annotations in 17 files of the code hide 68 further findings of Plugin Check. Each gives its
+reason where it stands, and
+https://github.com/cunaz/backups-for-restic/blob/vx.y.z/.github/actions/check-package/annotated.txt
+lists every finding that they hide: CI also scans a copy of the plugin with the annotations
+switched off and compares. One of those findings is an error of severity 7, which would block
+the upload without its annotation: mysqli_init() in src/WordPress/WpdbConnection.php, for a
+second database connection. The database backup reads each table in one READ ONLY
+transaction, so that InnoDB serves the whole table from one snapshot. $wpdb's connection
+cannot hold that transaction: WordPress and other plugins run their queries on it in the same
+request, and those queries would run inside the transaction. The second connection uses the
+settings with which $wpdb connected, and the plugin uses it only after checking that it
+reaches the same server and database, encrypted where $wpdb's connection is; otherwise the
+backup reads through $wpdb, without a snapshot.
+```
 
 ## 8. Documentation standards
 

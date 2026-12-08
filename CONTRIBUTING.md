@@ -120,7 +120,12 @@ permissions and filename order. The `.wordpress-org/` directory holds listing ar
 
 `bin/build-package.sh` copies the files that Git tracks, without the paths in `.distignore`,
 into `build/backups-for-restic/` (needs Git and rsync). CI runs Plugin Check, the scanner
-of the WordPress.org review team, on that directory. `composer pot` builds the package and
+of the WordPress.org review team, on that directory three times: with nothing set aside, as
+WordPress.org runs it on a submission, and on a copy with every `phpcs:` annotation switched
+off (`bin/copy-without-annotations.php`). The job fails unless the findings are exactly those
+that `findings.txt` and `annotated.txt` in `.github/actions/check-package/` list: a change
+that adds or removes a finding, or an annotation that hides one, updates the list, and the
+reason goes in docs/04 §5.8 or beside the annotation. `composer pot` builds the package and
 writes `languages/backups-for-restic.pot` with WP-CLI; CI fails when WP-CLI warns about a
 string. The template is not committed.
 
