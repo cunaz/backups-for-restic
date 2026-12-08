@@ -9,9 +9,11 @@ use PHPUnit\Framework\TestCase;
 
 /**
  * .github/actions/check-package/report.py compares the findings of Plugin Check on the package
- * with findings.txt, the list of the findings that stay (docs/04 §5.8). It compares the scan
- * with nothing set aside ("full") exactly and in both directions. Output that does not read as
- * Plugin Check's results fails: a check that did not run must not pass.
+ * with findings.txt, the list of the findings that stay (docs/04 §5.8). It compares exactly and
+ * in both directions, for the scan with nothing set aside ("full") and for the scan that
+ * WordPress.org runs on a submission ("wordpress-org"). The second also fails on an error that
+ * would block the submission there. Output that does not read as Plugin Check's results fails:
+ * a check that did not run must not pass.
  */
 final class PluginCheckReportTest extends TestCase {
 
@@ -34,88 +36,166 @@ final class PluginCheckReportTest extends TestCase {
 		TempDir::remove( $this->scratch );
 	}
 
-	public function test_the_listed_findings_pass(): void {
-		[ $status, $output ] = $this->report( self::strict_json( self::listed() ) );
+	public function test_the_listed_findings_pass_in_both_kinds_of_output(): void {
+		[ $status, $output ] = $this->report( 'full', self::strict_json( self::listed() ) );
 		self::assertSame( 0, $status, $output );
 		self::assertStringContainsString( 'Plugin Check with nothing set aside: 3 findings in 2 files: 3 ERROR of severity 5.', $output );
+		self::assertStringContainsString( 'They are the 3 findings that findings.txt lists, in 2 pairs of file and code.', $output );
+
+		[ $status, $output ] = $this->report( 'wordpress-org', self::per_file_json( self::listed( 'ERROR_LOW_SEVERITY' ) ) );
+		self::assertSame( 0, $status, $output );
+		self::assertStringContainsString( 'Plugin Check as WordPress.org runs it on a submission: 3 findings in 2 files: 3 ERROR_LOW_SEVERITY.', $output );
+		self::assertStringContainsString( 'None of them blocks a submission to WordPress.org.', $output );
 		self::assertStringContainsString( 'They are the 3 findings that findings.txt lists, in 2 pairs of file and code.', $output );
 	}
 
 	/**
 	 * A finding whose pair of file and code the list does not name: another code in a listed
-	 * file, a listed code in another file, and a warning.
+	 * file, a listed code in another file, and a warning. Errors come in the type of their kind
+	 * of output, so that none of them would block a submission.
 	 *
-	 * @return iterable<string, array{array<string, int|string>}>
+	 * @return iterable<string, array{string, array<string, int|string>}>
 	 */
 	public static function unlisted(): iterable {
-		yield 'another code' => [ self::finding( 'src/A.php', self::UNLINK ) ];
-		yield 'another file' => [ self::finding( 'src/C.php', self::FOPEN ) ];
-		yield 'a warning' => [ self::finding( 'src/A.php', 'WordPress.Security.EscapeOutput.OutputNotEscaped', 7, 'WARNING' ) ];
+		$errors = [
+			'full'          => 'ERROR',
+			'wordpress-org' => 'ERROR_LOW_SEVERITY',
+		];
+		foreach ( $errors as $kind => $error ) {
+			yield "$kind, another code" => [ $kind, self::finding( 'src/A.php', self::UNLINK, 10, $error ) ];
+			yield "$kind, another file" => [ $kind, self::finding( 'src/C.php', self::FOPEN, 10, $error ) ];
+			yield "$kind, a warning" => [ $kind, self::finding( 'src/A.php', 'WordPress.Security.EscapeOutput.OutputNotEscaped', 7, 'WARNING' ) ];
+		}
 	}
 
 	/**
+	 * @param string                    $kind    Kind of output.
 	 * @param array<string, int|string> $finding The finding that the list does not name.
 	 */
 	#[DataProvider( 'unlisted' )]
-	public function test_a_finding_that_the_list_does_not_name_fails( array $finding ): void {
-		[ $status, $output ] = $this->report( self::strict_json( [ ...self::listed(), $finding ] ) );
+	public function test_a_finding_that_the_list_does_not_name_fails( string $kind, array $finding ): void {
+		$findings = [ ...self::listed( 'full' === $kind ? 'ERROR' : 'ERROR_LOW_SEVERITY' ), $finding ];
+
+		[ $status, $output ] = $this->report( $kind, 'full' === $kind ? self::strict_json( $findings ) : self::per_file_json( $findings ) );
 		self::assertSame( 1, $status, $output );
 		self::assertStringContainsString( sprintf( '::error file=%s,line=%d,col=3::%s, which findings.txt does not list for this file: Found: %s.', $finding['file'], $finding['line'], $finding['code'], $finding['code'] ), $output );
 		self::assertStringContainsString( 'The findings are not those that ', $output );
 	}
 
-	public function test_a_number_that_differs_from_the_list_fails(): void {
-		[ $status, $output ] = $this->report( self::strict_json( [ ...self::listed(), self::finding( 'src/A.php', self::FOPEN, 30 ) ] ) );
+	/**
+	 * @return iterable<string, array{string}>
+	 */
+	public static function kinds(): iterable {
+		yield 'full' => [ 'full' ];
+		yield 'wordpress-org' => [ 'wordpress-org' ];
+	}
+
+	#[DataProvider( 'kinds' )]
+	public function test_a_number_that_differs_from_the_list_fails( string $kind ): void {
+		$type   = 'full' === $kind ? 'ERROR' : 'ERROR_LOW_SEVERITY';
+		$more   = [ ...self::listed( $type ), self::finding( 'src/A.php', self::FOPEN, 30, $type ) ];
+		$fewer  = array_slice( self::listed( $type ), 1 );
+		$render = static fn ( array $findings ): string => 'full' === $kind ? self::strict_json( $findings ) : self::per_file_json( $findings );
+
+		[ $status, $output ] = $this->report( $kind, $render( $more ) );
 		self::assertSame( 1, $status, $output );
 		self::assertStringContainsString( '::error file=src/A.php::Plugin Check reports ' . self::FOPEN . ' 3 times in this file, and findings.txt lists it 2 times.', $output );
 		self::assertStringContainsString( '  line 30, column 3: Found: ' . self::FOPEN . '.', $output );
 
-		[ $status, $output ] = $this->report( self::strict_json( array_slice( self::listed(), 1 ) ) );
+		[ $status, $output ] = $this->report( $kind, $render( $fewer ) );
 		self::assertSame( 1, $status, $output );
 		self::assertStringContainsString( '::error file=src/A.php::Plugin Check reports ' . self::FOPEN . ' once in this file, and findings.txt lists it 2 times.', $output );
 	}
 
-	public function test_a_listed_finding_that_is_no_longer_reported_fails(): void {
-		[ $status, $output ] = $this->report( self::strict_json( array_slice( self::listed(), 0, 2 ) ) );
+	#[DataProvider( 'kinds' )]
+	public function test_a_listed_finding_that_is_no_longer_reported_fails( string $kind ): void {
+		$findings = array_slice( self::listed( 'full' === $kind ? 'ERROR' : 'ERROR_LOW_SEVERITY' ), 0, 2 );
+
+		[ $status, $output ] = $this->report( $kind, 'full' === $kind ? self::strict_json( $findings ) : self::per_file_json( $findings ) );
 		self::assertSame( 1, $status, $output );
 		self::assertStringContainsString( '::error file=src/B.php::findings.txt lists ' . self::RENAME . ' once in this file, and Plugin Check no longer reports it.', $output );
 	}
 
-	public function test_a_scan_that_reports_nothing_passes_only_an_empty_list(): void {
-		[ $status, $printed ] = $this->report( "Success: Checks complete. No errors found.\n", "# Nothing stays.\n" );
+	/**
+	 * What Plugin Check prints when it reports nothing: "Success: ..." for either kind, and for
+	 * WordPress.org's scan nothing at all where its severity filter leaves nothing.
+	 *
+	 * @return iterable<string, array{string, string}>
+	 */
+	public static function nothing_reported(): iterable {
+		yield 'full, success' => [ 'full', "Success: Checks complete. No errors found.\n" ];
+		yield 'wordpress-org, success' => [ 'wordpress-org', "Success: Checks complete. No errors found.\n" ];
+		yield 'wordpress-org, nothing' => [ 'wordpress-org', '' ];
+	}
+
+	#[DataProvider( 'nothing_reported' )]
+	public function test_a_scan_that_reports_nothing_passes_only_an_empty_list( string $kind, string $output ): void {
+		[ $status, $printed ] = $this->report( $kind, $output, "# Nothing stays.\n" );
 		self::assertSame( 0, $status, $printed );
 		self::assertStringContainsString( 'They are the 0 findings that findings.txt lists, in 0 pairs of file and code.', $printed );
 
-		[ $status, $printed ] = $this->report( "Success: Checks complete. No errors found.\n" );
+		[ $status, $printed ] = $this->report( $kind, $output );
 		self::assertSame( 1, $status, $printed );
 		self::assertStringContainsString( '::error file=src/A.php::findings.txt lists ' . self::FOPEN . ' 2 times in this file, and Plugin Check no longer reports it.', $printed );
 	}
 
 	/**
-	 * Output that is not Plugin Check's results.
+	 * Output that is not Plugin Check's results, each in a kind that must refuse it.
 	 *
-	 * @return iterable<string, array{string}>
+	 * @return iterable<string, array{string, string}>
 	 */
 	public static function unreadable(): iterable {
 		$finding = self::finding( 'src/A.php', self::FOPEN );
 		$json    = static fn ( mixed $value ): string => json_encode( $value, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES );
-		yield 'nothing' => [ '' ];
-		yield 'an error of WP-CLI' => [ "Error: Plugin with slug backups-for-restic is not installed.\n" ];
-		yield 'a PHP warning before the findings' => [ "PHP Warning:  Undefined variable \$x in /site/x.php on line 3\n" . self::strict_json( self::listed() ) ];
-		yield 'two arrays' => [ self::strict_json( self::listed() ) . "\n" . self::strict_json( self::listed() ) ];
-		yield 'an object' => [ $json( [ 'findings' => self::listed() ] ) ];
-		yield 'a cut-off array' => [ substr( self::strict_json( self::listed() ), 0, -20 ) ];
-		yield 'a finding without a code' => [ $json( [ array_diff_key( $finding, [ 'code' => true ] ) ] ) ];
-		yield 'a finding without a severity' => [ $json( [ array_diff_key( $finding, [ 'severity' => true ] ) ] ) ];
-		yield 'a type of another kind' => [ $json( [ [ 'type' => 'ERROR_LOW_SEVERITY' ] + $finding ] ) ];
-		yield 'a line in quotes' => [ $json( [ [ 'line' => '10' ] + $finding ] ) ];
+		yield 'full, nothing' => [ 'full', '' ];
+		yield 'full, an error of WP-CLI' => [ 'full', "Error: Plugin with slug backups-for-restic is not installed.\n" ];
+		yield 'full, a PHP warning before the findings' => [ 'full', "PHP Warning:  Undefined variable \$x in /site/x.php on line 3\n" . self::strict_json( self::listed() ) ];
+		yield 'full, two arrays' => [ 'full', self::strict_json( self::listed() ) . "\n" . self::strict_json( self::listed() ) ];
+		yield 'full, an object' => [ 'full', $json( [ 'findings' => self::listed() ] ) ];
+		yield 'full, a cut-off array' => [ 'full', substr( self::strict_json( self::listed() ), 0, -20 ) ];
+		yield 'full, a finding without a code' => [ 'full', $json( [ array_diff_key( $finding, [ 'code' => true ] ) ] ) ];
+		yield 'full, a finding without a severity' => [ 'full', $json( [ array_diff_key( $finding, [ 'severity' => true ] ) ] ) ];
+		yield 'full, a type of another kind' => [ 'full', $json( [ [ 'type' => 'ERROR_LOW_SEVERITY' ] + $finding ] ) ];
+		yield 'full, a line in quotes' => [ 'full', $json( [ [ 'line' => '10' ] + $finding ] ) ];
+		yield 'full, the output of the other kind' => [ 'full', self::per_file_json( self::listed() ) ];
+		yield 'wordpress-org, an error of WP-CLI' => [ 'wordpress-org', "Error: Invalid category.\n" ];
+		yield 'wordpress-org, text before the first file' => [ 'wordpress-org', "Warning: something.\n" . self::per_file_json( self::listed() ) ];
+		yield 'wordpress-org, no empty line after a file' => [ 'wordpress-org', str_replace( "]\n\nFILE", "]\nFILE", self::per_file_json( self::listed() ) ) ];
+		yield 'wordpress-org, a file without its findings' => [ 'wordpress-org', "FILE: src/A.php\n\n" ];
+		yield 'wordpress-org, a file with no finding' => [ 'wordpress-org', "FILE: src/A.php\n[]\n\n" ];
+		yield 'wordpress-org, a cut-off array' => [ 'wordpress-org', "FILE: src/A.php\n" . substr( $json( [ $finding ] ), 0, -10 ) . "\n\n" ];
+		yield 'wordpress-org, a finding without a message' => [ 'wordpress-org', "FILE: src/A.php\n" . $json( [ array_diff_key( $finding, [ 'message' => true ] ) ] ) . "\n\n" ];
+		yield 'wordpress-org, a type of another kind' => [ 'wordpress-org', "FILE: src/A.php\n" . $json( [ [ 'type' => 'NOTICE' ] + $finding ] ) . "\n\n" ];
+		yield 'wordpress-org, the output of the other kind' => [ 'wordpress-org', self::strict_json( self::listed() ) ];
 	}
 
 	#[DataProvider( 'unreadable' )]
-	public function test_output_that_is_not_plugin_checks_results_fails( string $output ): void {
-		[ $status, $printed ] = $this->report( $output );
+	public function test_output_that_is_not_plugin_checks_results_fails( string $kind, string $output ): void {
+		[ $status, $printed ] = $this->report( $kind, $output );
 		self::assertSame( 1, $status, $printed );
 		self::assertStringContainsString( '::error::Plugin Check printed something other than its results; see the log.', $printed );
+	}
+
+	public function test_an_error_that_would_block_a_submission_fails_even_where_the_list_names_it(): void {
+		$findings = [ ...array_slice( self::listed( 'ERROR_LOW_SEVERITY' ), 0, 2 ), self::finding( 'src/B.php', self::RENAME, 10, 'ERROR' ) ];
+
+		[ $status, $output ] = $this->report( 'wordpress-org', self::per_file_json( $findings ) );
+		self::assertSame( 1, $status, $output );
+		self::assertStringContainsString( '::error file=src/B.php,line=10,col=3::This would block a submission to WordPress.org: ' . self::RENAME . ': Found: ' . self::RENAME . '.', $output );
+		self::assertStringContainsString( '1 of the findings are errors that block a submission to WordPress.org.', $output );
+		self::assertStringContainsString( 'They are the 3 findings that findings.txt lists', $output );
+	}
+
+	public function test_only_the_scan_of_wordpress_org_leaves_out_the_warnings_of_the_readme_parser(): void {
+		$readme = self::finding( 'readme.txt', 'readme_parser_warnings_trimmed_section_description', 0, 'WARNING' );
+
+		[ $status, $output ] = $this->report( 'wordpress-org', self::per_file_json( [ ...self::listed( 'ERROR_LOW_SEVERITY' ), $readme ] ) );
+		self::assertSame( 0, $status, $output );
+		self::assertStringContainsString( '3 findings in 2 files', $output );
+
+		[ $status, $output ] = $this->report( 'full', self::strict_json( [ ...self::listed(), $readme ] ) );
+		self::assertSame( 1, $status, $output );
+		self::assertStringContainsString( '::error file=readme.txt,line=0,col=3::readme_parser_warnings_trimmed_section_description, which findings.txt does not list for this file', $output );
 	}
 
 	/**
@@ -133,7 +213,7 @@ final class PluginCheckReportTest extends TestCase {
 
 	#[DataProvider( 'malformed_lists' )]
 	public function test_a_list_out_of_its_format_cannot_be_read( string $inventory, string $message ): void {
-		[ $status, $output ] = $this->report( self::strict_json( self::listed() ), $inventory );
+		[ $status, $output ] = $this->report( 'full', self::strict_json( self::listed() ), $inventory );
 		self::assertSame( 2, $status, $output );
 		self::assertStringContainsString( '::error::' . $message, $output );
 	}
@@ -141,7 +221,7 @@ final class PluginCheckReportTest extends TestCase {
 	public function test_wrong_arguments_and_a_missing_file_end_with_status_two(): void {
 		[ $status, $output ] = $this->run_script( [ 'quick', $this->scratch . '/results.txt', $this->scratch . '/findings.txt' ] );
 		self::assertSame( 2, $status, $output );
-		self::assertStringContainsString( 'Usage: report.py full RESULTS FINDINGS', $output );
+		self::assertStringContainsString( 'Usage: report.py full|wordpress-org RESULTS FINDINGS', $output );
 
 		[ $status, $output ] = $this->run_script( [ 'full', $this->scratch . '/results.txt' ] );
 		self::assertSame( 2, $status, $output );
@@ -176,13 +256,14 @@ final class PluginCheckReportTest extends TestCase {
 	/**
 	 * The three findings that LIST names.
 	 *
+	 * @param string $type Their type.
 	 * @return list<array{file: string, line: int, column: int, type: string, severity: int, code: string, message: string}>
 	 */
-	private static function listed(): array {
+	private static function listed( string $type = 'ERROR' ): array {
 		return [
-			self::finding( 'src/A.php', self::FOPEN, 10 ),
-			self::finding( 'src/A.php', self::FOPEN, 20 ),
-			self::finding( 'src/B.php', self::RENAME, 10 ),
+			self::finding( 'src/A.php', self::FOPEN, 10, $type ),
+			self::finding( 'src/A.php', self::FOPEN, 20, $type ),
+			self::finding( 'src/B.php', self::RENAME, 10, $type ),
 		];
 	}
 
@@ -197,16 +278,43 @@ final class PluginCheckReportTest extends TestCase {
 	}
 
 	/**
-	 * Runs report.py on the output of the scan with nothing set aside and a list.
+	 * The output of --format=json with WordPress.org's fields: for each file a line "FILE: <path>",
+	 * the file's findings with line, column, type, code, message and docs, and an empty line.
 	 *
+	 * @param list<array<string, int|string>> $findings Findings.
+	 * @return string Output.
+	 */
+	private static function per_file_json( array $findings ): string {
+		$files = [];
+		foreach ( $findings as $finding ) {
+			$files[ $finding['file'] ][] = [
+				'line'    => $finding['line'],
+				'column'  => $finding['column'],
+				'type'    => $finding['type'],
+				'code'    => $finding['code'],
+				'message' => $finding['message'],
+				'docs'    => '',
+			];
+		}
+		$output = '';
+		foreach ( $files as $file => $items ) {
+			$output .= 'FILE: ' . $file . "\n" . json_encode( $items, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES ) . "\n\n";
+		}
+		return $output;
+	}
+
+	/**
+	 * Runs report.py on an output of Plugin Check and a list.
+	 *
+	 * @param string $kind      Kind of output.
 	 * @param string $output    What Plugin Check printed.
 	 * @param string $inventory The list of the findings that stay.
 	 * @return array{int, string} The exit status and what the script printed.
 	 */
-	private function report( string $output, string $inventory = self::LIST ): array {
+	private function report( string $kind, string $output, string $inventory = self::LIST ): array {
 		file_put_contents( $this->scratch . '/results.txt', $output );
 		file_put_contents( $this->scratch . '/findings.txt', $inventory );
-		return $this->run_script( [ 'full', $this->scratch . '/results.txt', $this->scratch . '/findings.txt' ] );
+		return $this->run_script( [ $kind, $this->scratch . '/results.txt', $this->scratch . '/findings.txt' ] );
 	}
 
 	/**

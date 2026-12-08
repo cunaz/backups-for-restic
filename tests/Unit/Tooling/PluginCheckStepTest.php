@@ -7,13 +7,15 @@ use BackupsForRestic\Tests\Support\TempDir;
 use PHPUnit\Framework\TestCase;
 
 /**
- * The step of .github/actions/check-package that runs Plugin Check (docs/04 §5.8). The test
- * runs the step's script with stand-ins for php and python3 and reads the arguments that WP-CLI
+ * The two steps of .github/actions/check-package that run Plugin Check (docs/04 §5.8). The test
+ * runs each step's script with stand-ins for php and python3 and reads the arguments that WP-CLI
  * and report.py would get.
  *
  * The scan with nothing set aside: Plugin Check 2.2.0 prepares its runtime checks before
  * WordPress loads the plugins only when WP-CLI's first two arguments are "plugin check"
- * (CLI_Runner::is_plugin_check()), and no option may narrow what it scans or reports.
+ * (CLI_Runner::is_plugin_check()), and no option may narrow what it scans or reports. The scan
+ * of WordPress.org: the arguments of the plugin directory's Plugin_Scan::run_plugin_check()
+ * (meta repository, r15761), in their order, on the built package.
  */
 final class PluginCheckStepTest extends TestCase {
 
@@ -56,6 +58,16 @@ final class PluginCheckStepTest extends TestCase {
 		self::assertSame( [ '/action/report.py full ' . $this->scratch . '/plugin-check-results.txt /action/findings.txt' ], $reports );
 	}
 
+	public function test_the_scan_as_wordpress_org_runs_it_has_its_arguments_in_their_order_on_the_built_package(): void {
+		[ $step, $checks, $reports ] = $this->run_step( 'Plugin Check as WordPress.org runs it on a submission' );
+		self::assertStringContainsString( "        PACKAGE: \${{ github.workspace }}/build/backups-for-restic\n", $step );
+		self::assertSame(
+			[ '.tools/bin/wp --url=https://wordpress.org/plugins plugin check --error-severity=7 --warning-severity=6 --include-low-severity-errors --exclude-checks=prefixing --categories=plugin_repo --format=json --slug=backups-for-restic /workspace/build/backups-for-restic --require=/runner/temp/plugin-check/site/wp-content/plugins/plugin-check/cli.php --path=/runner/temp/plugin-check/site' ],
+			$checks
+		);
+		self::assertSame( [ '/action/report.py wordpress-org ' . $this->scratch . '/plugin-check-wordpress-org.txt /action/findings.txt' ], $reports );
+	}
+
 	/**
 	 * Runs the script of a step of the action with stand-ins for php and python3.
 	 *
@@ -86,6 +98,7 @@ final class PluginCheckStepTest extends TestCase {
 				'CALLS'              => $this->scratch . '/calls',
 				'REPORTS'            => $this->scratch . '/reports',
 				'SITE'               => '/runner/temp/plugin-check/site',
+				'PACKAGE'            => '/workspace/build/backups-for-restic',
 				'RUNNER_TEMP'        => $this->scratch,
 				'GITHUB_ACTION_PATH' => '/action',
 			]
