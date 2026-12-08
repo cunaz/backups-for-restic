@@ -482,6 +482,127 @@ final class ControlBeforeTheAnswerTest extends TestCase {
 	}
 
 	/**
+	 * A confirmation whose answer cannot set a cookie, as where another plugin's page has begun
+	 * its output and then dispatches the route (headers_sent()): the browser that presents the
+	 * control of its login session, which a review of the session set, gets no control_token,
+	 * and that control is the job's grant; one that presents none, or another value, gets a token
+	 * of the job in control_token, as before, and that token is the grant. Whoever holds the grant
+	 * passes the job's maintenance. A review in that state sets no cookie either: the browser keeps
+	 * what it held. The control of the login session is in no answer and no log.
+	 */
+	#[DependsExternal( WordPressSiteTest::class, self::SETUP )]
+	public function test_a_confirmation_that_cannot_set_a_cookie_takes_the_presented_control_of_the_session_or_else_answers_a_token(): void {
+		$restore = '20261208T100000Z-0a930c';
+		$live    = TestSite::root() . '/bfr-control-after-output.txt';
+		$plugin  = TestSite::root() . '/wp-content/mu-plugins/bfr-output-first.php';
+		$output  = "<p>Output first.</p>\n";
+		TestSite::staged_file( $restore, $live, "Staged for confirmations after output.\n" );
+		$jobs = [];
+		self::quiet();
+		try {
+			// A page that has sent its first output when it dispatches a route of the restore, the
+			// review (apply-plan) or the confirmation (apply), as one that renders a form's result
+			// around the route's answer.
+			file_put_contents( $plugin, '<?php add_action( "template_redirect", static function (): void { $route = $_GET["bfr_output_first"] ?? null; if ( ! in_array( $route, [ "apply-plan", "apply" ], true ) ) { return; } echo ' . var_export( $output, true ) . '; while ( ob_get_level() > 0 ) { ob_end_flush(); } flush(); $request = new WP_REST_Request( "POST", "/backups-for-restic/v1/restores/' . $restore . '/" . $route ); $request->set_header( "Content-Type", "application/json" ); $request->set_body( (string) file_get_contents( "php://input" ) ); $response = rest_do_request( $request ); echo wp_json_encode( [ "headers_sent" => headers_sent(), "status" => $response->get_status(), "data" => $response->get_data() ] ); exit; } );' );
+			$cases = [
+				'a browser that presents the control of its session' => 'its own',
+				'a browser that presents none'          => 'none',
+				'a browser that presents another value' => 'another',
+			];
+			foreach ( $cases as $case => $presents ) {
+				$browser                 = BrowserSession::login();
+				[ $status, $plan, $raw ] = self::review( $browser, $restore );
+				self::assertSame( 200, $status, $case . ': ' . $raw );
+				$session = $browser->cookie( 'bfr_file_control' );
+				self::assertIsString( $session, $case . ': the review set the control of the session.' );
+				// What the browser holds from now on: another value is as the control of an earlier
+				// login session, or the token of an earlier job.
+				$held = [
+					'its own' => $session,
+					'none'    => null,
+					'another' => bin2hex( random_bytes( 32 ) ),
+				][ $presents ];
+				$browser->set_cookie( 'bfr_file_control', $held );
+				// A review after output sets no cookie, and the browser keeps what it held.
+				[ $reviewed, $review ] = self::after_output(
+					$browser,
+					'apply-plan',
+					[
+						'plan_job' => null,
+						'offset'   => 0,
+					],
+					200,
+					$output,
+					$case
+				);
+				self::assertSame( $held, $browser->cookie( 'bfr_file_control' ), $case . ': the review changed nothing that the browser holds.' );
+				[ $answer, $printed ] = self::after_output( $browser, 'apply', self::confirmation( $reviewed ), 201, $output, $case );
+				self::assertSame( $held, $browser->cookie( 'bfr_file_control' ), $case . ': the confirmation changed nothing that the browser holds.' );
+				$jobs[ $case ] = $answer['job']['id'] ?? null;
+				self::assertIsString( $jobs[ $case ], $case . ': ' . $printed );
+				$grant = TestSite::job_document( $jobs[ $case ] )['data']['maintenance_grant'] ?? null;
+				if ( 'its own' === $presents ) {
+					self::assertArrayNotHasKey( 'control_token', $answer, $case . ': the browser holds the control already.' );
+					self::assertSame( hash( 'sha256', $session ), $grant, $case . ': the control of the session is the grant.' );
+				} else {
+					$token = $answer['control_token'] ?? null;
+					self::assertIsString( $token, $case . ': the answer carries a token of the job: ' . $printed );
+					self::assertNotContains( $token, [ $session, $held ], $case );
+					self::assertSame( hash( 'sha256', $token ), $grant, $case . ': the token is the grant.' );
+					// The client that reads the answer holds the token from now on.
+					$browser->set_cookie( 'bfr_file_control', $token );
+				}
+				self::in_maintenance( $jobs[ $case ] );
+				self::follow_and_cancel( $browser, $jobs[ $case ], 'apply', (string) $reviewed['digest'] );
+				self::nowhere( $session, $case, $review, $printed, TestSite::job_log( $jobs[ $case ] ) );
+			}
+		} finally {
+			foreach ( $jobs as $job ) {
+				self::end( $job );
+			}
+			self::loud();
+			@unlink( $plugin ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Absent where the test failed before it wrote it.
+			@unlink( $live ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Absent where the test passed.
+			foreach ( array_filter( [ $restore, ...array_values( $jobs ) ] ) as $id ) {
+				TempDir::remove( TestSite::private_dir() . '/jobs/' . $id );
+			}
+			TempDir::remove( TestSite::private_dir() . '/restores/' . $restore );
+		}
+	}
+
+	/**
+	 * Sends a request to the page that begins its output before it dispatches a route of the
+	 * restore, and reads the route's answer after that output, which sets no cookie.
+	 *
+	 * @param array<string, mixed> $body JSON body of the route.
+	 * @return array{array<mixed>, string} The data of the route's answer, and all that the page printed.
+	 */
+	private static function after_output( BrowserSession $browser, string $route, array $body, int $expected, string $output, string $label ): array {
+		[ $status, $printed ] = $browser->page( 'POST', '/?bfr_output_first=' . $route, (string) json_encode( $body ), [ 'Content-Type: application/json' ] );
+		self::assertSame( 200, $status, $label . ', ' . $route . ': ' . $printed );
+		self::assertStringStartsWith( $output, $printed, $label . ', ' . $route );
+		$answer = json_decode( substr( $printed, strlen( $output ) ), true );
+		self::assertIsArray( $answer, $label . ', ' . $route . ': ' . $printed );
+		self::assertSame( [ true, $expected ], [ $answer['headers_sent'] ?? null, $answer['status'] ?? null ], $label . ', ' . $route . ': ' . $printed );
+		self::assertIsArray( $answer['data'] ?? null, $label . ', ' . $route . ': ' . $printed );
+		self::assertSame( [], $browser->answer_cookies(), $label . ', ' . $route . ': the answer sets no cookie.' );
+		return [ $answer['data'], $printed ];
+	}
+
+	/**
+	 * That the control of a login session is in none of these texts, nor in the site's logs: the
+	 * PHP error log and the request log of bin/test-site.sh and WordPress's debug.log.
+	 */
+	private static function nowhere( string $control, string $label, string ...$texts ): void {
+		foreach ( [ TestSite::tools_dir() . '/php-errors.log', TestSite::tools_dir() . '/requests.log', TestSite::root() . '/wp-content/debug.log' ] as $log ) {
+			$texts[] = is_file( $log ) ? (string) file_get_contents( $log ) : '';
+		}
+		foreach ( $texts as $text ) {
+			self::assertStringNotContainsString( $control, $text, $label . ': the control of the session goes into no answer and no log.' );
+		}
+	}
+
+	/**
 	 * The review of an apply of a restore's files, as the page asks for it.
 	 *
 	 * @return array{int, array<mixed>, string} Status, decoded body, raw body.

@@ -127,6 +127,17 @@ final class BrowserSession {
 	}
 
 	/**
+	 * Sends a request to a page of the site with the browser's cookies, as a form or a script of
+	 * another plugin's page does, and keeps the cookies of the answer.
+	 *
+	 * @param list<string> $headers Further request headers.
+	 * @return array{int, string} Status and body.
+	 */
+	public function page( string $method, string $path, ?string $body = null, array $headers = [] ): array {
+		return $this->send( $method, $path, $body, $headers );
+	}
+
+	/**
 	 * Authenticates the REST requests from now on otherwise than with the login session's nonce,
 	 * as a client that keeps the cookies of a login from before in its jar: with an application
 	 * password, or with headers that a plugin of the site takes.
