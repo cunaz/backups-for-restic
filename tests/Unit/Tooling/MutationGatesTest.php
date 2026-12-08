@@ -63,6 +63,30 @@ final class MutationGatesTest extends TestCase {
 		);
 	}
 
+	/**
+	 * The initial run of a gate holds the coverage of every test of its suite in one process, in
+	 * a random order, so it needs the room that the unit suite's process has. A mutant's process
+	 * reads the same configuration: under a lower limit a test that passed in the initial run
+	 * could fail in it for want of memory, whatever the mutation, and count the mutant as killed.
+	 */
+	#[DataProvider( 'gates' )]
+	public function test_the_tests_of_each_gate_run_with_the_room_of_the_unit_suite( string $gate ): void {
+		$root = dirname( __DIR__, 3 );
+		self::assertSame( 1, preg_match( '/^\t\$room\s+= (\d+);$/m', (string) file_get_contents( $root . '/tests/bootstrap-unit.php' ), $room ), 'tests/bootstrap-unit.php names the room of the unit suite.' );
+
+		$config_dir = self::json5( $root . '/' . $gate )['phpUnit']['configDir'] ?? '';
+		self::assertIsString( $config_dir );
+		$phpunit = new DOMDocument();
+		self::assertTrue( @$phpunit->load( $root . '/' . $config_dir . '/phpunit.xml.dist' ), $gate . ': no phpunit.xml.dist in ' . $config_dir . '.' );
+		$limits = ( new DOMXPath( $phpunit ) )->query( '/phpunit/php/ini[@name="memory_limit"]/@value' );
+		self::assertSame( 1, false === $limits ? 0 : $limits->length, $gate . ': ' . $config_dir . '/phpunit.xml.dist sets no memory limit, or more than one.' );
+		self::assertSame(
+			(int) $room[1],
+			ini_parse_quantity( (string) $limits->item( 0 )?->nodeValue ),
+			$gate . ' runs its tests under another memory limit than the unit suite (' . $config_dir . '/phpunit.xml.dist).'
+		);
+	}
+
 	public function test_a_mutated_directory_outside_the_preload_is_reported(): void {
 		self::assertSame( [ 'src/Backend' ], self::uncovered( [ 'src/Restore', 'src/Backend', 'src/Restore/Planner/' ], MutationProcess::DIRECTORIES ) );
 		self::assertSame( [ 'src', 'src/RestoreLater' ], self::uncovered( [ 'src', './src/Restore', 'src/RestoreLater' ], [ 'src/Restore' ] ) );

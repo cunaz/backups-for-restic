@@ -11,7 +11,7 @@
         "excludes": ["ApplyJournal.php", "FileChanges.php", "FilePlans.php", "PlanBuild.php"]
     },
     "bootstrap": "tests/bootstrap.php",
-    // Its own PHPUnit configuration, for a higher memory limit than the other gates' 128M.
+    // Its own PHPUnit configuration, for its bootstrap: a database server for each mutant process.
     "phpUnit": {
         "configDir": "tests/Mutation/database"
     },

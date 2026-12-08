@@ -545,15 +545,28 @@ background when it ends in time, the site's server, keeps running.
 
 Infection runs in six gates, each with its own code, its own tests from
 `tests/Mutation/phpunit.xml.dist` and its own thresholds. The database gate's tests have a
-configuration of their own, `tests/Mutation/database/phpunit.xml.dist`, with a memory limit of
-256M instead of 128M: the initial run of a gate keeps the coverage of every test in one
-process, and beside it the 16 MiB row of `DatabaseDumpTest` does not always fit into 128M. Its
-bootstrap gives each mutant process a database server of its own ("One server per process",
-below). From 2026-11-23 until then the gate left out the test of a batch beyond
-`max_allowed_packet` in `DatabaseExchangeTest`, which lowers the server's limit for a moment: a
-mutant process stopped inside it at the timeout, or one that connected meanwhile, left or met a
-server on which large statements failed whatever the mutation, and on 2026-11-23 188 mutants
-counted as killed that way. The gate runs that test again.
+configuration of their own, `tests/Mutation/database/phpunit.xml.dist`. Its bootstrap gives
+each mutant process a database server of its own ("One server per process", below). From
+2026-11-23 until then the gate left out the test of a batch beyond `max_allowed_packet` in
+`DatabaseExchangeTest`, which lowers the server's limit for a moment: a mutant process stopped
+inside it at the timeout, or one that connected meanwhile, left or met a server on which large
+statements failed whatever the mutation, and on 2026-11-23 188 mutants counted as killed that
+way. The gate runs that test again.
+
+Both configurations set a memory limit of 256M, the room of the unit suite's process (§5.1),
+and not the 128M of `phpunit.xml.dist`. The initial run of a gate keeps the coverage of every
+test of its suite in one process and runs the tests in a random order, so what a test finds in
+use grows with the suite and differs from run to run. The database gate got the limit first,
+when the 16 MiB row of `DatabaseDumpTest` did not always fit into 128M beside that coverage.
+The other five got it on 2026-12-08: in a branch that merged the tests of two pull requests,
+the initial run of the gate for Crypto and Format had reserved 96 MiB when a test of
+`CompressionTest` asked the decoder for 32 MiB; the decoder refused, and the gate ended before
+its first mutant, over a test and a class that the branch had not touched. With 14 MiB more in
+use, a test that builds 20 MiB would have ended the run in PHP's fatal error instead. A
+mutant's process reads the same limit, and deliberately not a lower one: it runs the tests
+that cover one mutant, without a coverage collector, so it holds less than the initial run,
+and a test that passed there cannot fail in it for want of memory and count its mutant as
+killed. `Tooling\MutationGatesTest` holds the configuration of each gate to that room.
 
 | Gate (Composer script, configuration) | Mutated code | Runs in | MSI floor | Covered MSI |
 | --- | --- | --- | ---: | ---: |
