@@ -77,13 +77,21 @@ The site records each delivery. Store the file with the other offline recovery m
    enter their WordPress password to apply the files. The site's file modification policy
    must permit this operation. If the answer to the confirmation does not arrive, for example
    because a proxy timed out, the page looks for the job that it may have started and follows
-   it, also while that job keeps the site in maintenance: the review gave this browser the
-   control of the job, so the page shows its progress and its **Cancel** button. Where the page
-   cannot read the list of jobs, as after a review made before an update of the plugin, it asks
-   again every few seconds, for up to eleven minutes. If the page then says that it could not
-   read the list of jobs, the change may have run: once the site answers again (until then it
-   shows WordPress's maintenance page), load the page again or look at the **Logs** tab, where
-   every job is listed, and confirm again only if no job of that confirmation is listed. The
+   it, also while that job keeps the site in maintenance, where this browser holds the
+   control of the job: the answer to a review sets it as a cookie, the same for every review
+   of one login session, and the confirmation gives the job the same value, so the page shows
+   the job's progress and its **Cancel** button. The browser holds no control of the job
+   where no answer of this login session set the cookie, as after a review made before an
+   update of the plugin, after a review that found the browser holding the control of another
+   job at work, which it left in place, or on a site that prints something before the
+   plugin's answers, so that they cannot set cookies; nor where the cookie was removed since,
+   or replaced by the late answer to a review from an earlier login session in this browser.
+   Then, while the job keeps the site in maintenance, the page gets WordPress's maintenance
+   page instead of the list of jobs and asks again every few seconds, for up to eleven
+   minutes. If the page then says that it could not read the list of jobs, the change may
+   have run: once the site answers again (until then it shows WordPress's maintenance page),
+   load the page again or look at the **Logs** tab, where every job is listed, and confirm
+   again only if no job of that confirmation is listed. The
    same holds for the undo and for a database exchange. A large selection gets a background
    preview. Keep the tab
    open to advance it, or reopen the preview in the same tab to resume. Use **Next file
