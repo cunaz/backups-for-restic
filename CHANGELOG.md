@@ -516,12 +516,13 @@ All notable changes are documented here. The format follows
 ### Fixed
 - The check that the administrator who confirmed a live change still may reads the account and
   the roles as the database holds them, also in a worker that runs many ticks
-  (`wp backups-for-restic tick --until-idle`): a role taken from the account, an account deleted
-  or a capability taken from its role stops the job at its next check. Before, the check of a
-  database exchange read WordPress's object cache, and the check of a live file change kept the
-  role map that the worker had built. The request that exchanges the tables makes that check
-  after it waited for the requests from before maintenance, right before the exchange, and no
-  longer up to a minute earlier (GitHub issue #94).
+  (`wp backups-for-restic tick --until-idle`): a role taken from the account, an account deleted,
+  a capability taken from its role, or a role map emptied, deleted or damaged stops the job at
+  its next check. Before, the check of a database exchange read the account from WordPress's
+  object cache, and both checks kept the role map that the worker had built. The request that
+  exchanges the tables makes that check after it waited for the requests from before
+  maintenance, right before the exchange, and no longer up to a minute earlier (GitHub issue
+  #94).
 - A database restore and its undo no longer leave active another copy of Backups for restic that
   they can recognise. A list of active plugins that named a copy in another folder started it
   next to the running one, and the copy first in the list gave every class to both. Every such
