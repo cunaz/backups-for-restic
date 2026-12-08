@@ -1,11 +1,13 @@
 name: Check WordPress package
 description: >-
   Run Plugin Check, the scanner of the WordPress.org review team, against the exact plugin tree
-  built for distribution in build/backups-for-restic (docs/04 §5.8): once with nothing set aside
-  and once as WordPress.org runs it on a submission. Both must report exactly the findings that
-  findings.txt lists, and the second nothing that would block a submission. It runs through
-  WP-CLI in a WordPress set up by bin/test-site.sh. WordPress, WP-CLI and Plugin Check are pinned
-  and checked against recorded checksums, and nothing comes from npm or a container image.
+  built for distribution in build/backups-for-restic (docs/04 §5.8): once with nothing set aside,
+  once as WordPress.org runs it on a submission, and once on a copy with every annotation of
+  PHP_CodeSniffer switched off. The first two must report exactly the findings that findings.txt
+  lists, and the second nothing that would block a submission; what the annotations hide must be
+  exactly what annotated.txt lists. It runs through WP-CLI in a WordPress set up by
+  bin/test-site.sh. WordPress, WP-CLI and Plugin Check are pinned and checked against recorded
+  checksums, and nothing comes from npm or a container image.
 runs:
   using: composite
   steps:
@@ -83,11 +85,12 @@ runs:
           --require="$SITE/wp-content/plugins/plugin-check/cli.php" > "$RUNNER_TEMP/plugin-check-results.txt"
         python3 "$GITHUB_ACTION_PATH/report.py" full "$RUNNER_TEMP/plugin-check-results.txt" "$GITHUB_ACTION_PATH/findings.txt"
     # The command with which WordPress.org scans a submitted ZIP, from the plugin directory's
-    # Plugin_Scan::run_plugin_check() (meta repository, read at r15761): the checks of the
-    # plugin_repo category but the prefixing one, with every error below severity 7 marked
-    # ERROR_LOW_SEVERITY. An ERROR there refuses the upload and fails the job here. --require and
-    # --path stand in for WordPress.org's WP-CLI configuration. Its limit of 45 s is left out: a
-    # scan that it ends early passes the upload, and here the findings must be complete.
+    # Plugin_Scan::run_plugin_check() in jobs/class-plugin-scan.php (meta repository, read at
+    # r15761): the checks of the plugin_repo category but the prefixing one, with every error
+    # below severity 7 marked ERROR_LOW_SEVERITY. An ERROR there refuses the upload and fails the
+    # job here. --require and --path stand in for WordPress.org's WP-CLI configuration. Its limit
+    # of 45 s is left out: a scan that it ends early passes the upload, and here the findings
+    # must be complete.
     - name: Plugin Check as WordPress.org runs it on a submission
       shell: bash
       env:
@@ -101,3 +104,24 @@ runs:
           --require="$SITE/wp-content/plugins/plugin-check/cli.php" > "$RUNNER_TEMP/plugin-check-wordpress-org.txt"
         echo "The scan took $((SECONDS - start)) s; WordPress.org stops it after 45 s."
         python3 "$GITHUB_ACTION_PATH/report.py" wordpress-org "$RUNNER_TEMP/plugin-check-wordpress-org.txt" "$GITHUB_ACTION_PATH/findings.txt"
+    # The scan with the annotations switched off. bin/copy-without-annotations.php copies the
+    # package with every annotation of PHP_CodeSniffer turned into a plain comment, and checks
+    # that the copy differs from the package in nothing else. Plugin Check scans the copy as it
+    # scans the package, and report.py compares the two scans: the copy's must report every
+    # finding of the package's at the same place, and what it reports beyond them, what the
+    # annotations hide, must be exactly what annotated.txt lists (docs/04 §5.8).
+    - name: Plugin Check with the annotations switched off
+      shell: bash
+      env:
+        SITE: ${{ runner.temp }}/plugin-check/site
+        PACKAGE: ${{ github.workspace }}/build/backups-for-restic
+      run: |
+        wp() { php .tools/bin/wp "$@" --path="$SITE"; }
+        copy="$RUNNER_TEMP/without-annotations/backups-for-restic"
+        mkdir "$RUNNER_TEMP/without-annotations"
+        php bin/copy-without-annotations.php "$PACKAGE" "$copy"
+        php bin/copy-without-annotations.php --check "$PACKAGE" "$copy"
+        wp plugin check "$copy" --slug=backups-for-restic --format=strict-json --fields=file,line,column,type,severity,code,message \
+          --require="$SITE/wp-content/plugins/plugin-check/cli.php" > "$RUNNER_TEMP/plugin-check-without-annotations.txt"
+        python3 "$GITHUB_ACTION_PATH/report.py" without-annotations "$RUNNER_TEMP/plugin-check-without-annotations.txt" \
+          "$GITHUB_ACTION_PATH/annotated.txt" "$RUNNER_TEMP/plugin-check-results.txt"

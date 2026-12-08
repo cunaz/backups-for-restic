@@ -1,0 +1,43 @@
+# The findings of Plugin Check that a phpcs: annotation in the package hides (docs/04 §5.8):
+# what the scan of a copy with every annotation switched off reports beyond the scan of the
+# package. One line per file, code, type and severity, "<file> <code> <type> <severity>
+# <number>", with the number of findings and no line numbers. The reason for each stands at its
+# annotation in the code. report.py beside this list compares it with that scan in both
+# directions: a hidden finding that the list does not name fails the job, and so does a line
+# that no annotation hides any more.
+#
+# Without its annotation, WordPress.org's scan of a submission would refuse the upload for an
+# ERROR of severity 7 or more, show the reviewers an ERROR below 7 as "ERROR*" and a WARNING of
+# severity 6 or more, and leave out a WARNING below 6. It does not run the check "prefixing",
+# which reports the codes of WordPress.NamingConventions.PrefixAllGlobals.
+
+src/Exception/PluginException.php WordPress.Security.EscapeOutput.ExceptionNotEscaped ERROR 5 3
+src/Format/Compression.php WordPress.PHP.DevelopmentFunctions.error_log_set_error_handler WARNING 5 1
+src/Jobs/Apply/DatabaseReview.php WordPress.Security.EscapeOutput.ExceptionNotEscaped ERROR 5 1
+src/Restore/FileChange.php WordPress.WP.AlternativeFunctions.file_system_operations_chgrp ERROR 5 2
+src/Restore/FileMaintenance.php WordPress.PHP.DevelopmentFunctions.error_log_var_export WARNING 5 3
+src/WordPress/AdminPage.php WordPress.Security.NonceVerification.Recommended WARNING 5 3
+src/WordPress/CliCommand.php WordPress.WP.AlternativeFunctions.file_system_operations_fclose ERROR 5 1
+src/WordPress/Container.php WordPress.Security.NonceVerification.Missing WARNING 5 1
+src/WordPress/Container.php WordPress.Security.NonceVerification.Recommended WARNING 5 1
+src/WordPress/Cron.php Squiz.PHP.DiscouragedFunctions.Discouraged WARNING 5 1
+src/WordPress/Cron.php WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound WARNING 6 3
+src/WordPress/Cron.php WordPress.Security.NonceVerification.Recommended WARNING 5 4
+src/WordPress/Cron.php WordPress.Security.ValidatedSanitizedInput.InputNotSanitized WARNING 5 1
+src/WordPress/Cron.php WordPress.Security.ValidatedSanitizedInput.MissingUnslash WARNING 5 1
+src/WordPress/Downloads.php WordPress.Security.NonceVerification.Missing WARNING 5 6
+src/WordPress/Downloads.php WordPress.Security.ValidatedSanitizedInput.InputNotSanitized WARNING 5 2
+src/WordPress/Downloads.php WordPress.WP.AlternativeFunctions.file_system_operations_fclose ERROR 5 3
+src/WordPress/FileMaintenanceGate.php WordPress.Security.NonceVerification.Missing WARNING 5 1
+src/WordPress/FileMaintenanceGate.php WordPress.Security.NonceVerification.Recommended WARNING 5 1
+src/WordPress/FileMaintenanceGate.php WordPress.WP.AlternativeFunctions.parse_url_parse_url ERROR 5 4
+src/WordPress/PasswordConfirmation.php WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound WARNING 6 1
+src/WordPress/WpExposureCheck.php WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound WARNING 6 1
+src/WordPress/WpExposureCheck.php WordPress.Security.ValidatedSanitizedInput.InputNotSanitized WARNING 5 1
+src/WordPress/WpHttpClient.php WordPress.WP.AlternativeFunctions.curl_curl_setopt ERROR 5 4
+src/WordPress/WpOptions.php WordPress.DB.DirectDatabaseQuery.DirectQuery WARNING 5 1
+src/WordPress/WpOptions.php WordPress.DB.PreparedSQL.NotPrepared ERROR 5 1
+src/WordPress/WpdbConnection.php PluginCheck.Security.DirectDB.UnescapedDBParameter ERROR 5 1
+src/WordPress/WpdbConnection.php WordPress.DB.PreparedSQL.NotPrepared ERROR 5 1
+src/WordPress/WpdbConnection.php WordPress.DB.RestrictedFunctions.mysql_mysqli_init ERROR 7 1
+uninstall.php WordPress.Security.EscapeOutput.OutputNotEscaped ERROR 5 13

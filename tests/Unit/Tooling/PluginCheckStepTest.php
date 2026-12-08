@@ -7,15 +7,17 @@ use BackupsForRestic\Tests\Support\TempDir;
 use PHPUnit\Framework\TestCase;
 
 /**
- * The two steps of .github/actions/check-package that run Plugin Check (docs/04 §5.8). The test
- * runs each step's script with stand-ins for php and python3 and reads the arguments that WP-CLI
- * and report.py would get.
+ * The three steps of .github/actions/check-package that run Plugin Check (docs/04 §5.8). The
+ * test runs each step's script with stand-ins for php and python3 and reads the arguments that
+ * the scripts, WP-CLI and report.py would get.
  *
  * The scan with nothing set aside: Plugin Check 2.2.0 prepares its runtime checks before
  * WordPress loads the plugins only when WP-CLI's first two arguments are "plugin check"
  * (CLI_Runner::is_plugin_check()), and no option may narrow what it scans or reports. The scan
  * of WordPress.org: the arguments of the plugin directory's Plugin_Scan::run_plugin_check()
- * (meta repository, r15761), in their order, on the built package.
+ * (meta repository, r15761), in their order, on the built package. The scan with the
+ * annotations switched off: the same as the first, on a copy that is made and checked first,
+ * and compared with the first.
  */
 final class PluginCheckStepTest extends TestCase {
 
@@ -68,12 +70,32 @@ final class PluginCheckStepTest extends TestCase {
 		self::assertSame( [ '/action/report.py wordpress-org ' . $this->scratch . '/plugin-check-wordpress-org.txt /action/findings.txt' ], $reports );
 	}
 
+	public function test_the_scan_with_the_annotations_switched_off_scans_a_checked_copy_as_the_package_is_scanned(): void {
+		[ , $checks, $reports, $calls ] = $this->run_step( 'Plugin Check with the annotations switched off' );
+
+		$copy = $this->scratch . '/without-annotations/backups-for-restic';
+		self::assertSame(
+			[
+				'bin/copy-without-annotations.php /workspace/build/backups-for-restic ' . $copy,
+				'bin/copy-without-annotations.php --check /workspace/build/backups-for-restic ' . $copy,
+				'.tools/bin/wp plugin check ' . $copy . ' --slug=backups-for-restic --format=strict-json --fields=file,line,column,type,severity,code,message --require=/runner/temp/plugin-check/site/wp-content/plugins/plugin-check/cli.php --path=/runner/temp/plugin-check/site',
+			],
+			$calls
+		);
+		self::assertDirectoryExists( dirname( $copy ) );
+		foreach ( self::NARROWING as $option ) {
+			self::assertStringNotContainsString( ' ' . $option, $checks[0] );
+		}
+		self::assertSame( [ '/action/report.py without-annotations ' . $this->scratch . '/plugin-check-without-annotations.txt /action/annotated.txt ' . $this->scratch . '/plugin-check-results.txt' ], $reports );
+	}
+
 	/**
 	 * Runs the script of a step of the action with stand-ins for php and python3.
 	 *
 	 * @param string $name The step's name.
-	 * @return array{string, list<string>, list<string>} The step as the action writes it, the
-	 *         calls of WP-CLI that run Plugin Check, and the arguments of each call of python3.
+	 * @return array{string, list<string>, list<string>, list<string>} The step as the action
+	 *         writes it, the calls of WP-CLI that run Plugin Check, the arguments of each call of
+	 *         python3, and the arguments of each call of php.
 	 */
 	private function run_step( string $name ): array {
 		$action = (string) file_get_contents( dirname( __DIR__, 3 ) . '/.github/actions/check-package/action.yml' );
@@ -107,11 +129,12 @@ final class PluginCheckStepTest extends TestCase {
 		$output = (string) stream_get_contents( $pipes[1] );
 		fclose( $pipes[1] );
 		self::assertSame( 0, proc_close( $process ), $output );
-		$calls = is_file( $this->scratch . '/calls' ) ? (array) file( $this->scratch . '/calls', FILE_IGNORE_NEW_LINES ) : [];
+		$calls = is_file( $this->scratch . '/calls' ) ? array_map( 'strval', (array) file( $this->scratch . '/calls', FILE_IGNORE_NEW_LINES ) ) : [];
 		return [
 			$step[1],
-			array_values( array_filter( array_map( 'strval', $calls ), static fn ( string $call ): bool => str_contains( $call, 'plugin check' ) ) ),
+			array_values( array_filter( $calls, static fn ( string $call ): bool => str_contains( $call, 'plugin check' ) ) ),
 			is_file( $this->scratch . '/reports' ) ? array_map( 'strval', (array) file( $this->scratch . '/reports', FILE_IGNORE_NEW_LINES ) ) : [],
+			$calls,
 		];
 	}
 }
