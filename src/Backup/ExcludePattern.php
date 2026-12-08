@@ -9,6 +9,8 @@ declare( strict_types=1 );
 
 namespace BackupsForRestic\Backup;
 
+use BackupsForRestic\Support\Utf8;
+
 defined( 'ABSPATH' ) || exit;
 
 /**
@@ -286,7 +288,7 @@ final readonly class ExcludePattern {
 		}
 		return (string) preg_replace_callback(
 			'/(?:' . self::UTF8 . ')|(.)/s',
-			static fn ( array $found ): string => isset( $found[1] ) ? mb_chr( self::LONE_BYTES + ord( $found[1] ), 'UTF-8' ) : $found[0],
+			static fn ( array $found ): string => isset( $found[1] ) ? Utf8::chr( self::LONE_BYTES + ord( $found[1] ) ) : $found[0],
 			$text
 		);
 	}
@@ -455,7 +457,7 @@ final readonly class ExcludePattern {
 	 * @return int Code point.
 	 */
 	private static function code( string $character ): int {
-		return mb_ord( $character, 'UTF-8' );
+		return Utf8::ord( $character );
 	}
 
 	/**

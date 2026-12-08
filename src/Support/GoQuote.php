@@ -143,7 +143,7 @@ final class GoQuote {
 					if ( $codepoint > 0x10FFFF || ( $codepoint >= 0xD800 && $codepoint <= 0xDFFF ) ) {
 						throw new FormatException( 'Node name contains an invalid Unicode escape.' );
 					}
-					$result .= mb_chr( $codepoint, 'UTF-8' );
+					$result .= Utf8::chr( $codepoint );
 					break;
 				default:
 					if ( $escape >= '0' && $escape <= '7' ) {
@@ -173,7 +173,7 @@ final class GoQuote {
 			return '\\' . $character;
 		}
 
-		$codepoint = mb_ord( $character, 'UTF-8' );
+		$codepoint = Utf8::ord( $character );
 		if ( self::is_print( $codepoint, $character ) && ( '' === $also || 1 !== preg_match( '/\A[' . $also . ']\z/u', $character ) ) ) {
 			return $character;
 		}
