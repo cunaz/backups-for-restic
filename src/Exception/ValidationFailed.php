@@ -34,7 +34,6 @@ final class ValidationFailed extends PluginException {
 	public static function raise_for( array $errors ): never {
 		$exception         = new self( 'Input is invalid.', [ 'fields' => implode( ', ', array_keys( $errors ) ) ] );
 		$exception->errors = $errors;
-		// phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- The message is constant; the field errors are data for the caller, never printed raw.
 		throw $exception;
 	}
 
