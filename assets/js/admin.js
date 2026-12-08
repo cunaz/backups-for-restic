@@ -3542,7 +3542,7 @@
 				[ 'backup.database.table_scope', __( 'Tables', 'backups-for-restic' ), 'choice', { prefix: __( 'Tables of this site (with its prefix)', 'backups-for-restic' ), all: __( 'All tables of the database', 'backups-for-restic' ) } ],
 				[ 'backup.database.exclude_tables', __( 'Tables to leave out, one per line', 'backups-for-restic' ), 'list' ],
 				[ 'backup.extra_roots', __( 'Additional directories, one absolute path per line', 'backups-for-restic' ), 'list' ],
-				[ 'backup.excludes', __( 'Exclude patterns, one per line', 'backups-for-restic' ), 'list' ],
+				[ 'backup.excludes', __( 'Exclude patterns, one per line', 'backups-for-restic' ), 'list', null, __( 'A name such as cache or *.log leaves out each file or folder of that name; a path from /, such as /var/www/html/wp-content/uploads/videos, leaves out that folder; a path such as wp-content/cache leaves out a cache folder directly in a wp-content folder. * and ? stand for characters within one name, ** for any number of folders. A pattern that would leave out the WordPress, content or uploads folder, an additional directory or everything in one is refused. cache, upgrade and the backup folders of other plugins directly in the content folder are left out without a pattern.', 'backups-for-restic' ) ],
 				[ 'backup.exclude_caches', __( 'Skip directories marked as caches', 'backups-for-restic' ), 'boolean' ],
 			],
 		},

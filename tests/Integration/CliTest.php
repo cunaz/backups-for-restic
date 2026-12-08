@@ -505,6 +505,19 @@ final class CliTest extends TestCase {
 		}
 	}
 
+	public function test_settings_set_refuses_an_exclude_pattern_that_would_leave_out_a_folder_of_the_backup(): void {
+		[ $status, $before ] = self::command( [ 'settings', 'get', 'backup.excludes' ] );
+		self::assertSame( 0, $status, $before );
+
+		[ $status, $output ] = self::command( [ 'settings', 'set', 'backup.excludes', 'wp-content' ] );
+
+		self::assertSame( 1, $status, $output );
+		self::assertStringContainsString( 'Error: The pattern "wp-content" would leave out ' . realpath( TestSite::root() ) . '/wp-content, or everything in it.', $output );
+		[ $status, $after ] = self::command( [ 'settings', 'get', 'backup.excludes' ] );
+		self::assertSame( 0, $status, $after );
+		self::assertSame( $before, $after, 'Nothing was saved.' );
+	}
+
 	/**
 	 * @return non-empty-list<string> Recent jobs, newest first.
 	 */

@@ -9,6 +9,7 @@ use BackupsForRestic\Crypto\SystemRandom;
 use BackupsForRestic\Exception\BackendException;
 use BackupsForRestic\Exception\DatabaseFailed;
 use BackupsForRestic\Exception\IndexTooLarge;
+use BackupsForRestic\Exception\InvalidArgument;
 use BackupsForRestic\Exception\JobConflict;
 use BackupsForRestic\Exception\StorageFailed;
 use BackupsForRestic\Exception\WrongPassword;
@@ -256,6 +257,39 @@ final class RunnerTest extends TestCase {
 				'code'   => 'file_folder_changing',
 				'step'   => 'planning',
 				'folder' => '/srv/site/wp-content/uploads/2026/11',
+			],
+			$errors[0]['context'] ?? null
+		);
+	}
+
+	/**
+	 * A backup whose exclude pattern would leave out a folder of the backup fails before it
+	 * reads anything, and its log names the pattern and the folder (issue #92).
+	 */
+	public function test_the_log_of_a_failure_names_the_exclude_pattern_and_the_folder_it_would_leave_out(): void {
+		$store                      = $this->store();
+		$this->script['backing_up'] = [
+			new InvalidArgument(
+				'An exclude pattern would leave out a folder of the backup, or everything in it.',
+				[
+					'code'    => 'exclude_too_broad',
+					'pattern' => '/*',
+					'folder'  => '/srv/site',
+				]
+			),
+		];
+		$job                        = $store->create( JobType::Backup, 'manual', $this->clock->seconds );
+
+		$this->runner( $store )->tick( 10 );
+
+		self::assertSame( 'exclude_too_broad', $store->get( $job->id )?->error?->code );
+		$errors = array_values( array_filter( $store->log( $job )->read( 100 ), static fn ( array $event ): bool => 'error' === $event['level'] ) );
+		self::assertSame(
+			[
+				'code'    => 'exclude_too_broad',
+				'step'    => 'backing_up',
+				'folder'  => '/srv/site',
+				'pattern' => '/*',
 			],
 			$errors[0]['context'] ?? null
 		);

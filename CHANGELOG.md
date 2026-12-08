@@ -147,6 +147,19 @@ All notable changes are documented here. The format follows
   that keeps the engine core free of WordPress, and CI workflows.
 
 ### Changed
+- Exclude patterns are compared name by name, as restic compares them: each name of a pattern
+  with one name of a path, by the plugin's own comparison, which answers the same on every
+  server, where `fnmatch()` compared the whole path. `*` and `?` no longer reach across a `/`:
+  `wp-content/*.log` leaves out the logs directly in a `wp-content` folder and no longer those
+  of every plugin below it, and `themes/*/cache` the `cache` folder of each theme, not every
+  `cache` folder at any depth below `themes`. `**` stands for any number of folders, none
+  included, so `uploads/**/tmp` now also leaves out `uploads/tmp`. `?` stands for one character,
+  also where it takes more than one byte in UTF-8. Classes such as `[[:digit:]]` are not known
+  (write `[0-9]`), and a `/` between brackets ends a name. Patterns that name files or folders,
+  such as `cache`, `*.log`, `.htaccess`, `wp-content/cache` or a path from `/`, leave out what
+  they left out before. The settings page explains the patterns under the field, and
+  docs/02-architecture.md §6.1 describes them and how they differ from restic's `--exclude`
+  (issue #92).
 - The Restores tab lists the database restores whose private tables are on another database
   server or in another database (`GET /database-changes/foreign`) and offers the review and
   discard of their binding, also from the undo of such a restore, so that a site that moved to
@@ -567,6 +580,42 @@ All notable changes are documented here. The format follows
   with `ERROR 1064`. Line breaks in strings, in defaults, comments and expressions, were not
   affected: the servers write them escaped. The recovery guide says how to import a dump of
   an earlier version with such a name (docs/06).
+- A backup no longer runs with an exclude pattern that leaves out the WordPress folder, the
+  content or uploads folder or an additional directory, or everything in one of them. Before, a
+  pattern such as `/`, `/*`, `*` or `**`, in the settings or from a plugin's filter, made every
+  backup succeed with the database and the site manifest but without one file of the site.
+  Saving such a pattern is refused now, with a message that names the pattern and the folder;
+  a backup that meets one anyway, from the filter or stored before, fails with
+  `exclude_too_broad`, before it reads a file and without a snapshot where the pattern is
+  there when the backup starts, and its log names the pattern and the folder
+  (issue #92). Snapshots written while such a pattern was in effect hold no file of the site:
+  the Snapshots tab counts for them only the files of the database dump and the site manifest,
+  and lists the pattern under "Site in this snapshot". Keep an earlier snapshot for the site's
+  files until new backups have run.
+- The folders that a backup leaves out by default, `cache`, `upgrade`, `upgrade-temp-backup`
+  and the folders of other backup plugins (`updraft`, `ai1wm-backups`, `backups-dup-lite`,
+  `backups-dup-pro`) directly in the content folder, are compared as paths. Before, the path of
+  the content folder (`WP_CONTENT_DIR`) went into patterns as it is: spelled with a double
+  slash, as `ABSPATH . '/wp-content'` gives it, or with `[`, `]` or `\` in it, it made the
+  backup keep these folders, so that snapshots may hold caches and other plugins' backup
+  archives; nothing is missing from them. A `*` or `?` in that path also left out folders
+  elsewhere whose paths the pattern happened to match, such as the `cache` folder of an
+  additional directory; they are backed up now. Each snapshot's manifest lists under "Exclude
+  patterns" the default folders as the backup compared them (issue #92).
+- A root of a backup that lies inside another root is no longer listed as a path of its own in
+  the snapshot. Where the name of another root, or of the private working directory set
+  outside the site, starts with the name of the site's folder and goes on with a character such
+  as `-`, `.` or a space, as `/var/www/html-shared` beside `/var/www/html`, the content folder
+  was listed beside the site's folder. The files were read and stored once, and a restore
+  restores each once; only the list of paths was longer. A backup's parent is the newest
+  snapshot of the same paths, so the first backup after the update reads every file of such a
+  site again, which takes longer, and uploads only what changed. Where another computer runs
+  `restic forget` with its default grouping by host and paths, the snapshots from before the
+  update form a group of their own there, whose newest snapshots a rule such as `--keep-last`
+  keeps until they are forgotten by hand (issue #92).
+- During a backup, the working file of each finished folder is removed again where the path of
+  the private directory holds `[`, `]` or `\`. Before, these files were looked for with a
+  pattern of that path, found none, and stayed in the private directory until the job ended.
 - A database restore and its undo no longer leave active another copy of Backups for restic that
   they can recognise. A list of active plugins that named a copy in another folder started it
   next to the running one, and the copy first in the list gave every class to both. Every such

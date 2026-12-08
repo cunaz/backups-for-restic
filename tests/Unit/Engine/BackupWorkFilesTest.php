@@ -201,6 +201,45 @@ final class BackupWorkFilesTest extends TestCase {
 		}
 	}
 
+	/**
+	 * The working directory lies below the site's directories (issue #92). Its node files were
+	 * found with glob(), which read "[1]" in the path as a set of one character and matched
+	 * none of them: each finished directory left its file behind until the job's cleanup.
+	 */
+	public function test_node_files_are_removed_where_the_working_directory_holds_glob_characters(): void {
+		$this->run->abort();
+		for ( $i = 0; $i < 5; $i++ ) {
+			mkdir( $this->directory . '/site/folder' . $i . '/inner', 0700, true );
+			file_put_contents( $this->directory . '/site/folder' . $i . '/inner/file.txt', 'content ' . $i );
+		}
+		$work = $this->directory . '/site[1]*?\\b/run';
+		$run  = BackupRun::start( $this->repository, $this->plan, $work, $this->identity, $this->clock );
+		self::assertTrue( $run->advance( INF ) );
+		self::assertNotNull( $run->snapshot_id() );
+		self::assertSame( [ 'state.json' ], array_values( array_diff( (array) scandir( $work ), [ '.', '..' ] ) ), 'A finished run keeps only its checkpoint.' );
+
+		$second = $work . '-aborted';
+		$run    = BackupRun::start( $this->repository, $this->plan, $second, $this->identity, $this->clock );
+		for ( $tick = 0; $tick < 4; $tick++ ) {
+			self::assertFalse( $run->advance( 0 ) );
+		}
+		self::assertNotSame( [], array_filter( (array) scandir( $second ), static fn ( mixed $name ): bool => str_starts_with( (string) $name, 'nodes-' ) ), 'The run has node files open.' );
+		$run->abort();
+		self::assertSame( [], array_values( array_diff( (array) scandir( $second ), [ '.', '..' ] ) ), 'An aborted run leaves nothing behind.' );
+	}
+
+	/** Only the run's node files are removed: files whose names merely start or end like theirs stay. */
+	public function test_files_that_only_look_like_node_files_stay(): void {
+		$this->run->abort();
+		$work = $this->directory . '/other-run';
+		$run  = BackupRun::start( $this->repository, $this->plan, $work, $this->identity, $this->clock );
+		foreach ( [ 'nodes-notes.txt', 'notes.jsonl' ] as $name ) {
+			file_put_contents( $work . '/' . $name, 'not a node file' );
+		}
+		self::assertTrue( $run->advance( INF ) );
+		self::assertSame( [ 'nodes-notes.txt', 'notes.jsonl', 'state.json' ], array_values( array_diff( (array) scandir( $work ), [ '.', '..' ] ) ) );
+	}
+
 	public function test_checkpoint_and_node_files_are_owner_only(): void {
 		$node = $this->site_nodes( true );
 		foreach ( [ $node, $this->work . '/state.json' ] as $file ) {

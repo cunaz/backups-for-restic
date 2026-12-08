@@ -553,6 +553,10 @@ final class Messages {
 				'message' => __( 'The backup is not configured completely.', 'backups-for-restic' ),
 				'hint'    => __( 'Finish the setup wizard or check the settings.', 'backups-for-restic' ),
 			],
+			'exclude_too_broad'              => [
+				'message' => __( 'The backup stopped: an exclude pattern would leave out a folder of the backup, or everything in it.', 'backups-for-restic' ),
+				'hint'    => __( 'The log of the job names the pattern and the folder. A pattern may leave out files and folders inside the WordPress, content and uploads folders and the additional directories, but not one of these folders, nor everything in one. Remove the pattern or make it narrower under "What to back up" in the settings; if the settings do not list it, a plugin or theme adds it with the filter backups_for_restic_backup_excludes.', 'backups-for-restic' ),
+			],
 			'setup_incomplete'               => [
 				'message' => __( 'The setup is not finished yet.', 'backups-for-restic' ),
 				'hint'    => __( 'Finish the setup wizard and confirm that you stored the recovery kit. Backups, restores and maintenance start after that.', 'backups-for-restic' ),
@@ -895,6 +899,12 @@ final class Messages {
 			'invalid_duration'     => __( 'Enter a duration such as 2d for two days, 12h for twelve hours or 1y6m; it must not be zero.', 'backups-for-restic' ),
 			'retention_floor'      => __( 'Keep every snapshot of at least one day (1d or more), or always keep at least one newest snapshot.', 'backups-for-restic' ),
 			'invalid_email'        => __( 'Enter one valid e-mail address per line.', 'backups-for-restic' ),
+			'exclude_too_broad'    => sprintf(
+				/* translators: 1: exclude pattern, 2: path of a folder. */
+				__( 'The pattern "%1$s" would leave out %2$s, or everything in it. A pattern may leave out files and folders inside the WordPress, content and uploads folders and the additional directories, but not one of these folders, nor everything in one. Remove the pattern or make it narrower.', 'backups-for-restic' ),
+				(string) ( $error['pattern'] ?? '' ),
+				(string) ( $error['folder'] ?? '' )
+			),
 			default                => __( 'This value is not valid.', 'backups-for-restic' ),
 		};
 	}

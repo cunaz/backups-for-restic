@@ -623,9 +623,9 @@ Steps of a `backup` job (`Jobs\Backup\BackupSteps`):
    exists and so before the lock; a parent that another client removes in between is done
    without. It walks the roots from `Backup\PlanFactory` (distinct, non-nested set of
    `ABSPATH`, `WP_CONTENT_DIR`, the uploads directory and extra roots; excludes from the
-   defaults, the settings and the `backups_for_restic_backup_excludes` filter; `CACHEDIR.TAG`
-   and `.nobackup` markers). A file whose size, mtime, ctime and inode match the parent
-   reuses its blobs; others are chunked, deduplicated, encrypted and packed. Inside the
+   defaults, the settings and the `backups_for_restic_backup_excludes` filter, §6.1;
+   `CACHEDIR.TAG` and `.nobackup` markers). A file whose size, mtime, ctime and inode match the
+   parent reuses its blobs; others are chunked, deduplicated, encrypted and packed. Inside the
    private directory only `spool/` is walked: `spool/manifest.json` and the database files
    of §7 are virtual. A virtual file whose source cannot continue after its cursor, such as
    a table whose definition changed, starts over, and the chunks of its earlier parts are
@@ -643,6 +643,92 @@ job after every successful backup (`retention.run_forget_after_backup`, §8), an
 hears of every finished job (§14).
 Files that cannot be read (permission denied, vanished) are recorded as warnings and the
 snapshot is still written, matching restic's exit code 3 behaviour.
+
+### 6.1 Exclude patterns
+
+A backup leaves out what the patterns of `backup.excludes` and of the filter
+`backups_for_restic_backup_excludes` match; the folders `cache`, `upgrade`,
+`upgrade-temp-backup`, `updraft`, `ai1wm-backups`, `backups-dup-lite` and `backups-dup-pro`
+directly in `WP_CONTENT_DIR`; and, with `backup.exclude_caches`, folders marked as caches.
+`Backup\ExcludePattern` gives a pattern its meaning, which this section describes; the help
+text of the settings page says it in short.
+
+- A pattern is cut into names at `/`. A leading, repeated or trailing `/` adds no name, so
+  `cache/` means `cache`.
+- A pattern that starts with `/` is compared with the first names of a path: it matches the
+  path that it names and everything below it. `/var/www/html/wp-content/uploads/videos`
+  leaves out that folder, and not `videos2`.
+- Any other pattern is compared with the last names of a path. A pattern of one name, such as
+  `cache` or `*.log`, matches a file or folder of that name wherever it lies;
+  `wp-content/cache` matches a folder `cache` directly in a folder `wp-content`.
+- A name `**` stands for any number of names, none included: `uploads/**/tmp` matches
+  `uploads/tmp` and `uploads/2024/05/tmp`.
+- Each other name is compared with one name of the path, character by character: `*` stands
+  for any characters, `?` for one, `[abc]` or `[a-z]` for one of these, and `[!abc]` or
+  `[^abc]` for one that is none of them. Between brackets, a `]` right after `[`, `[!` or
+  `[^` and a `-` first or last stand for themselves, and a range backwards, such as `z-a`,
+  holds nothing. `\` takes the next character as it is, so `\*` matches a `*`; a `[` that no
+  `]` closes stands for itself. There are no classes such as `[[:digit:]]`: write `[0-9]`.
+  No character of a name is a `/`, so `*` and `?` never cross one, and a `/` between
+  brackets ends the name as anywhere else. A leading dot is a character like any other.
+  Names are read as UTF-8, and a byte that is no part of a UTF-8 character counts as one
+  character, so that `*` matches every name. Such a byte is read as the code point U+10FF00
+  plus the byte, one of the last 128 of the last private use plane, and a name with `*`, `?`,
+  `[` or `\` does not tell the two apart. The comparison is the plugin's own and the same
+  on every server; `fnmatch()`, which compared whole paths before 2026-12-07, answers
+  differently with the C library and the locale.
+- The empty pattern matches nothing.
+- The walk compares the patterns with the files and folders that it finds in the roots, never
+  with a root that lies inside no other root, nor with a folder above one: `html` leaves out
+  nothing of the root `/var/www/html`, and neither does `www`. A pattern of several names may
+  still name the folders of a root: `html/index.php` leaves out `/var/www/html/index.php`.
+- The folders left out by default are compared as paths, not as patterns, so that a `[`, `*`,
+  `?` or `\` in the path of `WP_CONTENT_DIR` means itself. One that is a root, or holds one,
+  is backed up. The site manifest lists them among its excludes as patterns that match each
+  folder alone, with such characters escaped.
+
+**Patterns that would leave out a root.** No pattern may leave out a root of the backup, or
+everything in one; the roots are `ABSPATH`, `WP_CONTENT_DIR`, the uploads directory and the
+additional directories (`backup.extra_roots` after the filter
+`backups_for_restic_backup_roots`). `ExcludePattern::leaves_out()` decides it by a rule, not by
+a list of patterns. The walk reaches a root that lies inside another one as an entry of the
+outer root, so a pattern that matches that root, or a folder between it and the outer root,
+leaves it out. And a pattern that matches every name directly in a root leaves out everything
+in it. A name of a pattern matches every name exactly when it holds a `*` and at most one other
+element, which then matches every character: a `?`, or brackets that hold every character. On a
+usual site `/`, `///`, `/*`, `*`, `?*`, `*/*`, `**`, `wp-content`, `uploads`, the path of
+`ABSPATH`, that path with `/*` and `[!.]*` are refused; `.*`, `?`, `*.php` and the name of the
+folder of `ABSPATH` are not. Saving the settings refuses such a pattern, on the settings page
+as with WP-CLI's `settings set`, with the field error `exclude_too_broad` on the field that
+changed, which names the pattern and the folder. The check runs when the patterns or the
+additional directories change. A pattern that reaches the plan in another way, from the filter
+or stored before the check existed, fails the backup with the job error `exclude_too_broad`,
+and the job's log names the pattern and the folder (§14). The plan is made at every tick of the
+step *backing up*: the backup fails before it reads a file and writes no snapshot, or, where a
+filter brings the pattern in while it runs, at its next tick. Then it writes no snapshot
+either, with one exception: a tick that saved the snapshot and was ended before the job
+recorded it, as when PHP is killed in that moment, has left the snapshot in the repository,
+made by the plan from before the pattern, and the job fails at its next tick all the same. So
+the job's text says that the backup stopped, not that no snapshot was written.
+
+**Compared with restic's `--exclude`.** restic also cuts a pattern into names at `/` and
+compares each name by itself, with Go's `filepath.Match`: `*` and `?` stay within a name, `?`
+stands for one character, `**` for any number of names, none included, a leading `/` anchors a
+pattern and a trailing `/` is ignored. Patterns that use these mean the same here. The
+differences are deliberate:
+
+- restic compares a pattern with each target it is given and with every name of a path, so
+  `--exclude www` with the target `/var/www/html` leaves out everything. The plugin compares
+  patterns only with what it finds in the roots, as above.
+- restic writes a snapshot without the target that a pattern leaves out; the plugin refuses
+  the pattern.
+- `[!abc]` is one character that is none of `a`, `b`, `c`, as in shell patterns. restic takes
+  only `[^abc]` so; `[!abc]` is one of `!`, `a`, `b`, `c` there.
+- A `[` that no `]` closes and a `\` at the end of a name stand for themselves, and so do a
+  `]` right after the opening `[` or `[^` and a `-` first or last between brackets; restic
+  refuses such a pattern.
+- A byte that is no part of a UTF-8 character is one character everywhere; between brackets
+  restic takes it for the replacement character U+FFFD, the plugin for U+10FF00 plus the byte.
 
 ## 7. Database backup and restore format
 
@@ -1695,6 +1781,7 @@ translated message and a hint. The codes:
 | `staging_write` | a file operation of a restore in the private directory failed (a write, flush, close, directory, permission or rename): a full disk, a quota or missing permissions |
 | `download_write` | a range of a pack that a restore or a check downloads could not be written to its private file in the working directory, read back from it or removed from it, or the directory has no free space for it, a little more than twice the range, which is asked for before every download because a chunked answer is decoded into a second copy: a full disk, a quota or missing permissions ([ADR 0036](adr/0036-selected-file-staging.md)) |
 | `restore_path_missing` | a path selected for a restore is not in the snapshot |
+| `exclude_too_broad` | an exclude pattern of the settings or of the filter `backups_for_restic_backup_excludes` would leave out a root of the backup, or everything in one (§6.1). The backup fails, without a snapshot but for the one case that §6.1 names, and its log names the pattern and the folder. Saving such a pattern is refused with the field error of the same code |
 | `database_dump_failed` | a query of the dump failed |
 | `database_dump_locked` | another connection kept a table locked for longer than the dump waits, five seconds; retryable ([ADR 0021](adr/0021-database-streaming.md)) |
 | `database_restore_too_large`, `database_restore_packet_limit` | the largest statement that the manifest records for a table is beyond the 16 MiB that the importer reads, or with the shadow's name beyond the session's `max_allowed_packet`, found before the first statement of a tick where the manifest records statement sizes; or a table's CREATE beyond `max_allowed_packet` (`database_restore_packet_limit`), found just before it is sent, after the tables before it are imported ([ADR 0035](adr/0035-transactional-shadow-import.md)) |

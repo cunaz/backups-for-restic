@@ -1234,12 +1234,16 @@ final class BackupRun {
 		foreach ( $this->frames() as $frame ) {
 			$live[ $this->nodes_file( Decoded::int( $frame['sequence'] ) ) ] = true;
 		}
-		$files = glob( $this->work_dir . '/nodes-*.jsonl' );
-		if ( false === $files ) {
+		// Listed by name, not with glob(): the working directory lies below the site's directories,
+		// whose names may hold "[", "*", "?" or "\", and a glob pattern would read those as
+		// wildcards and then find none of the files, or others.
+		$names = @scandir( $this->work_dir ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- A refused listing is reported below.
+		if ( false === $names ) {
 			StorageFailed::raise( 'The backup working files could not be listed.' );
 		}
-		foreach ( $files as $file ) {
-			if ( $everything || ! isset( $live[ $file ] ) ) {
+		foreach ( $names as $name ) {
+			$file = $this->work_dir . '/' . $name;
+			if ( str_starts_with( $name, 'nodes-' ) && str_ends_with( $name, '.jsonl' ) && ( $everything || ! isset( $live[ $file ] ) ) ) {
 				$this->remove_file( $file );
 			}
 		}

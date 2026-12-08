@@ -260,18 +260,20 @@ final class Runner {
 			} catch ( \Throwable $exception ) {
 				$error = JobError::from_throwable( $exception, $job->type );
 				// The table a database error is about, the folder that a file review could not read,
-				// and the moment at which a restore's blob was refused, which their messages cannot name.
+				// the moment at which a restore's blob was refused, and the exclude pattern that would
+				// have left out a folder of a backup, which their messages cannot name.
 				$context = $exception instanceof PluginException ? $exception->context() : [];
 				$table   = $context['table'] ?? null;
 				$folder  = $context['folder'] ?? null;
 				$moment  = $context['moment'] ?? null;
+				$pattern = $context['pattern'] ?? null;
 				$log->write(
 					'error',
 					$error->message,
 					[
 						'code' => $error->code,
 						'step' => $job->step,
-					] + ( is_string( $table ) ? [ 'table' => $table ] : [] ) + ( is_string( $folder ) ? [ 'folder' => $folder ] : [] ) + ( is_string( $moment ) ? [ 'moment' => $moment ] : [] )
+					] + ( is_string( $table ) ? [ 'table' => $table ] : [] ) + ( is_string( $folder ) ? [ 'folder' => $folder ] : [] ) + ( is_string( $moment ) ? [ 'moment' => $moment ] : [] ) + ( is_string( $pattern ) ? [ 'pattern' => $pattern ] : [] )
 				);
 				if ( $job->type->is_cleanup( $job->step ) ) {
 					// A failing cleanup step must not keep the job alive; the next one still runs.
