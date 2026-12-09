@@ -16,6 +16,7 @@ use BackupsForRestic\Exception\LockConflict;
 use BackupsForRestic\Exception\PluginException;
 use BackupsForRestic\Exception\RepositoryChanged;
 use BackupsForRestic\Exception\StorageFailed;
+use BackupsForRestic\Exception\WrongPassword;
 use BackupsForRestic\Jobs\JobError;
 use BackupsForRestic\Jobs\JobType;
 use BackupsForRestic\Settings\Settings;
@@ -215,6 +216,9 @@ final class JobTypeAndErrorTest extends TestCase {
 		yield 'a restore whose next blob does not fit the memory left' => [ new IndexTooLarge( 'The next blob of the restore does not fit beside the memory already in use.', [ 'code' => 'restore_blob_memory' ] ), JobType::Restore, 'restore_blob_memory', 'index_too_large' ];
 		yield 'a restore whose folder listing does not fit the memory left' => [ new IndexTooLarge( 'A folder listing of the snapshot does not fit beside the memory already in use.', [ 'code' => 'tree_memory' ] ), JobType::Restore, 'tree_memory', 'index_too_large' ];
 		yield 'a restore whose index names a blob larger than the plugin reads' => [ new FormatException( 'The index names a blob larger than the plugin reads.', [ 'code' => 'blob_too_large' ] ), JobType::Restore, 'blob_too_large', 'repository_damaged' ];
+		// The key search (#95): what it met where no key file opened.
+		yield 'an unlock whose key files the plugin cannot use' => [ new WrongPassword( 'No key file that the plugin can use accepts the password (key files: 2 listed, 1 tried, 1 damaged).', [ 'code' => 'keys_untried' ] ), JobType::Unlock, 'keys_untried', 'wrong_password' ];
+		yield 'a backup in a repository with more key files than are tried' => [ new WrongPassword( 'None of the first 20 key files that the server lists accepts the password (key files: 21 listed, 20 tried, 1 not read).', [ 'code' => 'too_many_keys' ] ), JobType::Backup, 'too_many_keys', 'wrong_password' ];
 	}
 
 	#[DataProvider( 'own_codes' )]
@@ -228,6 +232,19 @@ final class JobTypeAndErrorTest extends TestCase {
 		self::assertSame( $class_code, $plain->code );
 		self::assertSame( $plain->retryable, $classified->retryable );
 		self::assertFalse( $classified->retryable );
+	}
+
+	/**
+	 * An answer to a range that does not show that it holds the range is a fault of the
+	 * transport (#95): reported with a code of its own and tried again as a network error is,
+	 * which its class was reported as before.
+	 */
+	public function test_an_unverified_range_is_tried_again_as_the_transport_is(): void {
+		$classified = JobError::from_throwable( new BackendException( 'The server answered a range with the whole object.', [ 'code' => 'range_unverified' ] ), JobType::Restore );
+		$plain      = JobError::from_throwable( new BackendException( 'The same failure.' ), JobType::Restore );
+		self::assertSame( [ 'range_unverified', 'repository_unreachable' ], [ $classified->code, $plain->code ] );
+		self::assertTrue( $classified->retryable );
+		self::assertSame( $plain->retryable, $classified->retryable );
 	}
 
 	public function test_sessions_that_outlast_maintenance_are_retried_but_a_hidden_session_list_is_not(): void {

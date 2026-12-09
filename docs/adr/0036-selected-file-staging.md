@@ -198,8 +198,12 @@ Final-head CI remains the merge gate.
     that ignores the range alike (`BackendException`), and so are an answer whose
     `Content-Range` names another part of the object (since 2026-11-29, as for `load()`; an
     answer that names the range and holds other bytes is told by a restore when it opens its
-    blobs, and by a check by the pack's hash, also for a blob that it does not open), a
-    status that is not a success and a write that the disk refuses (`StorageFailed`). Every test
+    blobs, and by a check by the pack's hash, also for a blob that it does not open), an answer
+    that does not show that it holds the range (since 2026-12, as for `load()`: only a 206 whose
+    `Content-Range` names the range is read, and from offset 0 also a 200; the whole object of a
+    server that ignores the range, from another offset and exactly as long as the range, was
+    read until then, #95; `range_unverified`), a status that is not a success and a write that
+    the disk refuses (`StorageFailed`). Every test
     double implements it, the in-memory backend in the pieces that WordPress writes.
     Measured through the integration site with both transports: a range of 16 MiB takes no
     memory that grows with it (`HttpStreamingTest`).
@@ -211,7 +215,8 @@ Final-head CI remains the merge gate.
     any request as a programming error (`InvalidArgument`), and `RestBackend::expect_range()`
     compares a value with the range asked for alone. Until then it took for the rest only a
     partial answer (206) whose value, where it was in such a form, named an interval as long as
-    the body and, where it gave the object's length, ending at its last byte.
+    the body and, where it gave the object's length, ending at its last byte. Since #95 it also
+    reads a range only from a 206 whose value names it, and from offset 0 also from a 200.
   - `RangeFile` is that file: `pack-range` in the run's working directory, which is owner-only
     like the run's other files (a restore's working directory, a check's work directory). One
     file serves every range of a request and is made anew for each: what stands at its path is

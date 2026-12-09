@@ -442,9 +442,26 @@ The user key is `scrypt(password, salt, N, r, p, 64 B)`: bytes 0–31 become the
 accepts any power-of-two `N > 1`). Repositories created by restic typically carry
 `N = 32768…131072`; the plugin derives those too, once, with a file-backed ROMix table and
 checkpointing, then caches the master key ([ADR 0020](adr/0020-unlocking-and-kdf.md)). Key
-files come from the server, so their cost is capped (`Crypto\ScryptParameters`): `N` above
-2^20, `r` above 32, `p` above 16 or a table of more than 1 GiB (`128 · N · r` bytes) is
-refused with `repository_unsupported_version`.
+files come from the server, so their cost is capped (`Crypto\ScryptParameters`): a key file
+whose `N` is above 2^20, `r` above 32, `p` above 16 or whose table is above 1 GiB
+(`128 · N · r` bytes) is not tried.
+
+An unlock tries the password on the first 20 key files that the server lists, in its order,
+as restic 0.20.0 does (`maxKeys` in `internal/global/global.go`, `searchKey()` in
+`internal/repository/key.go`), and stops at the first that opens (`Engine\KeySearch`, #95).
+A key file that the plugin cannot use, one beyond these limits or a damaged one (not of
+restic's form, or with parameters that scrypt does not allow), is skipped and counted, where
+restic stops at it. Where none opens, the job ends with `too_many_keys` where the server lists
+more than 20, with `keys_untried` where a key file was skipped, and with `wrong_password`
+otherwise; the message counts the key files listed, tried, skipped for their parameters or
+as damaged, and not read. The counts tell nothing beyond what restic tells: anyone who may read
+the repository reads the key files without the password, and whether a key opened is what
+restic answers too. `KeyUnlock` keeps the names of the key files to try and the counts in its
+state and saves them after each key file; a state saved by an earlier version, with every
+name listed and no counts, goes on as the search of the first 20, with the key files before
+its index tried. A try keeps the scrypt table in its file: its memory does not grow with `N`
+(a peak of 286,608 bytes on PHP 8.3 with `r = 32, p = 16`). `Repository::unlock()`, which
+the tests and the live smoke use, searches the same way in one call with the table in memory.
 
 ### 5.4 Config and repository version
 
@@ -599,7 +616,7 @@ gives the run up. Locks are deletable even in append-only mode.
 | --- | --- |
 | Create repository layout | `POST {path}?create=true` → 200 |
 | Exists / size | `HEAD {path}/{type}/{name}` → 200 with `Content-Length`, or 404 |
-| Load | `GET {path}/{type}/{name}`; partial: `Range: bytes=a-b` → 206 |
+| Load | `GET {path}/{type}/{name}`; partial: `Range: bytes=a-b` → 206 with `Content-Range: bytes a-b/size`. A range is read only from a 206 whose `Content-Range` names it, and from offset 0 also from a 200, the whole object (RFC 9110 §14.2, §15.3.7.1); every other answer is refused with `range_unverified` |
 | Save | `POST {path}/{type}/{name}` with `Content-Type: binary/octet-stream`; the server verifies that SHA-256(body) equals the name (400 otherwise); 403 if the object exists |
 | Delete | `DELETE {path}/{type}/{name}` → 200; 403 in append-only mode for all types except `locks` |
 | List | `GET {path}/{type}/` with `Accept: application/vnd.x.restic.rest.v2` → `[{"name":…,"size":…}]` |
@@ -1411,10 +1428,10 @@ page shows the setup wizard instead
 repository is connected → Recovery kit → Schedule → First backup). The repository step
 offers an own restic REST server, which is preselected, and the BorgBase preset as the
 second option, takes the credentials and, for an own server, an optional CA certificate,
-tests authentication, listing and a ranged read, and detects append-only
-([ADR 0010](adr/0010-retention-and-append-only.md)). The dashboard shows how much
-the repository holds, as measured after the last backup or prune; how that grows over time
-is not shown yet and is planned for Milestone 3.
+tests authentication, listing and a ranged read, whose answer must show that it holds the
+range (§5.10), and detects append-only ([ADR 0010](adr/0010-retention-and-append-only.md)).
+The dashboard shows how much the repository holds, as measured after the last backup or
+prune; how that grows over time is not shown yet and is planned for Milestone 3.
 
 The whole UI is one classic script, `assets/js/admin.js`, on core's `wp-api-fetch`,
 `wp-i18n` and `wp-dom-ready`. The server renders only the frame of the page, and every view
@@ -1882,10 +1899,12 @@ translated message and a hint. The codes:
 
 | Code | Raised for |
 | --- | --- |
-| `wrong_password` | no key file accepts the repository password |
+| `wrong_password` | no key file accepts the repository password: the server lists at most 20, and the plugin could try each of them (§5.3) |
+| `keys_untried` | no key file that the plugin could try accepts the password, and it skipped key files: scrypt parameters beyond the limits of §5.3, or damaged; the message counts them |
+| `too_many_keys` | none of the first 20 key files that the server lists accepts the password, and it lists more (§5.3) |
 | `authentication_failed` | a MAC mismatch on an object (corruption or tampering), or a failure inside the cryptographic code (`CryptoException`); never retried |
 | `repository_damaged` | an object that does not match its name or cannot be parsed (`FormatException`) |
-| `repository_unsupported_version` | compressed data without `ext-zstd`, an unknown repository version, a key file that is not scrypt or beyond the limits of §5.3 |
+| `repository_unsupported_version` | compressed data without `ext-zstd`, an unknown repository version. A key file that is not scrypt or beyond the limits of §5.3 ended an unlock with this code until 2026-12; it is skipped since (`keys_untried`) |
 | `repository_locked` | a conflicting lock of another client; retryable |
 | `repository_changed` | another client removed what a backup or a check relied on while the job's lock did not hold, after a pause of more than 25 minutes or because the lock was removed, more than three times in one job (§5.9, [ADR 0030](adr/0030-lock-continuity.md)). The first three times the job starts the backup or the check over and logs a warning. A restore whose lock did not hold takes up its work again from its checkpoint, three times, and then fails with this code ([ADR 0037](adr/0037-restore-job.md)) |
 | `restore_snapshot_missing` | the repository does not hold the snapshot of a restore when the restore takes its lock, or when a database rehearsal reads the snapshot's site manifest before it stages a file: the request named an unknown ID, or another client forgot the snapshot. The restore fails in the tick that finds out and keeps no files. Before 2026-11-26 it was `repository_changed`, whose text said that the job "started over three times" |
@@ -1900,6 +1919,7 @@ translated message and a hint. The codes:
 | `backup_folder_too_large` | a backup would write the listing of a folder longer than the plugin reads back, 128 MiB as sealed, some 300,000 entries; refused with the folder's path before its entries are read (§6) |
 | `backup_folder_memory` | writing the listing of a folder does not fit into the memory that PHP has left: the listing and the three strings of sealing it, with Poly1305's pages (`MemoryBudget::tree_write()`), measured again after PHP gave back what it keeps; refused with the folder's path before its entries are read (§6) |
 | `repository_unreachable` | a network error or an unexpected status; retryable |
+| `range_unverified` | an answer to a range that does not show that it holds the range: a 200 from an offset other than 0, which holds the object from its first byte, a 206 without a `Content-Range` value that names the range, or another status of success (§5.10). A fault of the transport, such as a proxy that ignores ranges, not of the repository; retryable ([ADR 0025](adr/0025-repository-servers.md)) |
 | `repository_missing`, `repository_exists` | HTTP 404; a `config` that is already there |
 | `unauthorized` | HTTP 401, or 403 on anything but a deletion or an upload |
 | `quota_exceeded`, `upload_rejected` | HTTP 507; HTTP 400 (hash mismatch) |
@@ -2002,8 +2022,9 @@ certificates, or more than 64 of them), `ca_certificate_not_only` (the stored `c
 more than certificate blocks, as an upload before 2026-12-07 could store a private key after
 the first certificate: the recovery kit is not shown), `environment_blocked` (the setup cannot be completed
 while the Doctor has a critical finding), `invalid_settings` (with one message per field) and
-`invalid_url` for the connection test, which also covers a server without ranged reads
-(`server_incompatible`). The snapshot routes and the `ls` command add `invalid_snapshot_id`,
+`invalid_url` for the connection test, which also covers a server without ranged reads, or
+whose answer to a range does not show that it holds the range (`server_incompatible`). The
+snapshot routes and the `ls` command add `invalid_snapshot_id`,
 `invalid_snapshot_path`, `invalid_snapshot_query`, `snapshot_not_found` and
 `snapshot_path_not_found` (§13.2); `Restore\SnapshotBrowser::failure()` assigns them and
 their HTTP status. The messages of `invalid_settings` come from the validation codes

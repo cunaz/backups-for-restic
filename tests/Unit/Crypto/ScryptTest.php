@@ -110,6 +110,19 @@ final class ScryptTest extends TestCase {
 		self::assertSame( ScryptParameters::MAX_R, ( new ScryptParameters( 1024, ScryptParameters::MAX_R, 1 ) )->r );
 	}
 
+	/**
+	 * The smallest parameters that scrypt allows, N = 2 and r = p = 1, are valid and accepted, so
+	 * that a key file with them is tried (#95). Parameters beyond the plugin's limits are valid
+	 * for scrypt all the same; the constructor refuses them for the plugin.
+	 */
+	public function test_the_smallest_parameters_that_scrypt_allows_are_accepted(): void {
+		self::assertTrue( ScryptParameters::valid( 2, 1, 1 ) );
+		$smallest = new ScryptParameters( 2, 1, 1 );
+		self::assertSame( [ 2, 1, 1 ], [ $smallest->n, $smallest->r, $smallest->p ] );
+		self::assertFalse( ScryptParameters::valid( 1, 1, 1 ) );
+		self::assertTrue( ScryptParameters::valid( 1 << 21, 8, 1 ) );
+	}
+
 	public function test_new_keys_use_restics_default_cost(): void {
 		$parameters = ScryptParameters::for_new_keys();
 		self::assertSame( [ 16384, 8, 1 ], [ $parameters->n, $parameters->r, $parameters->p ] );

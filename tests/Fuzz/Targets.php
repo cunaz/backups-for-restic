@@ -26,9 +26,12 @@ use BackupsForRestic\Database\Restore\PluginList;
 use BackupsForRestic\Database\Restore\RoleMap;
 use BackupsForRestic\Database\Restore\SerializedValue;
 use BackupsForRestic\Engine\Forget\Duration;
+use BackupsForRestic\Engine\KeySearch;
 use BackupsForRestic\Engine\Restore\Selection;
 use BackupsForRestic\Engine\Snapshot\Manifest;
 use BackupsForRestic\Engine\Snapshot\Path;
+use BackupsForRestic\Exception\FormatException;
+use BackupsForRestic\Exception\PluginException;
 use BackupsForRestic\Format\BlobType;
 use BackupsForRestic\Format\Compression;
 use BackupsForRestic\Format\Config;
@@ -159,6 +162,41 @@ final class Targets {
 				true,
 				static function ( string $input ): void {
 					KeyFile::from_json( $input );
+				}
+			),
+			'key-search'         => static fn (): Target => new Target(
+				[
+					...self::raw( 'keys/*' ),
+					...array_map(
+						static fn ( string $key ): string => str_replace( '"N":32768,', '"N":2097152,', $key ),
+						self::raw( 'keys/*' )
+					),
+					...array_map(
+						static fn ( string $key ): string => str_replace( '"N":32768,', '"N":24,', $key ),
+						self::raw( 'keys/*' )
+					),
+				],
+				true,
+				static function ( string $input ): void {
+					// Also a finding: a key file that escapes the search, one that it skips without
+					// counting it once, and one that it tries but counted or with other parameters.
+					$search = new KeySearch( 1 );
+					try {
+						$read = $search->read( $input );
+					} catch ( PluginException $escaped ) {
+						throw new \LogicException( 'A key file escaped the search: ' . $escaped->getMessage(), 0, $escaped );
+					}
+					if ( null === $read ) {
+						if ( 1 !== $search->beyond + $search->damaged ) {
+							throw new \LogicException( 'The search skipped a key file without counting it once.' );
+						}
+						// A rejection of each kind, so that the fuzzer keeps inputs of both.
+						FormatException::raise( 0 === $search->beyond ? 'Skipped as damaged.' : 'Skipped as beyond what the plugin computes.' );
+					}
+					[ $key, $parameters ] = $read;
+					if ( 0 !== $search->beyond + $search->damaged || [ $key->n, $key->r, $key->p ] !== [ $parameters->n, $parameters->r, $parameters->p ] ) {
+						throw new \LogicException( 'The search tries a key file that it counted, or with other parameters.' );
+					}
 				}
 			),
 			'master-key'         => static fn (): Target => new Target(
@@ -322,6 +360,25 @@ final class Targets {
 					}
 				}
 			),
+			'range-answer'       => static fn (): Target => new Target(
+				// Per line: the first byte of a range of 4 bytes, the status of the server's answer,
+				// its Content-Range and its body.
+				[
+					"4096\n206\nbytes 4096-4099/8192\nabcd",
+					"0\n206\nbytes 0-3/4\nabcd",
+					"0\n200\n\nabcd",
+					"4096\n200\n\nabcd",
+					"4096\n206\n\nabcd",
+					"4096\n206\nbytes 4096-4099/*, bytes 4096-4099/8192\nabcd",
+					"4096\n206\nbytes 4092-4095/8192\nabcd",
+					"8192\n416\nbytes */8192\n",
+				],
+				false,
+				static function ( string $input ): void {
+					[ $offset, $status, $named, $body ] = array_pad( explode( "\n", $input, 4 ), 4, '' );
+					self::range( max( 0, min( (int) $offset, 1 << 40 ) ), new HttpResponse( (int) $status, [ 'content-range' => $named ], $body ) );
+				}
+			),
 			'go-quote'           => static fn (): Target => new Target(
 				[ '"hello"', '"ü\n\x00\\\\ \"quoted\""', '"\xff\xfe"', '"日本"' ],
 				false,
@@ -468,36 +525,93 @@ final class Targets {
 	}
 
 	/**
+	 * Reads a range of 4 bytes from an answer, into memory and into a file. Also a finding: the
+	 * two ways end differently, or a range is read from an answer that does not show that it
+	 * holds the range (RFC 9110): a 206 whose Content-Range does not name it, a 200 from another
+	 * offset than 0, or another status.
+	 *
+	 * @param int          $offset First byte of the range.
+	 * @param HttpResponse $answer The server's answer to every request.
+	 * @throws PluginException As both ways refuse the answer.
+	 */
+	private static function range( int $offset, HttpResponse $answer ): void {
+		$name  = str_repeat( 'ab', 32 );
+		$reads = [];
+		foreach ( [ false, true ] as $to_file ) {
+			$file = $to_file ? (string) tempnam( sys_get_temp_dir(), 'bfr-range-fuzz-' ) : null;
+			try {
+				if ( null === $file ) {
+					$reads[] = self::answering( $answer )->load( ObjectType::Data, $name, $offset, 4 );
+				} else {
+					self::answering( $answer )->load_to_file( ObjectType::Data, $name, $offset, 4, $file );
+					$reads[] = (string) file_get_contents( $file );
+				}
+			} catch ( PluginException $refusal ) {
+				$reads[] = $refusal;
+			} finally {
+				if ( null !== $file ) {
+					unlink( $file );
+				}
+			}
+		}
+		[ $in_memory, $in_file ] = $reads;
+		if ( $in_memory instanceof PluginException || $in_file instanceof PluginException ) {
+			if ( ! $in_memory instanceof PluginException || ! $in_file instanceof PluginException || $in_memory->getMessage() !== $in_file->getMessage() ) {
+				throw new \LogicException( 'A range read into memory and the same range read into a file end differently.' );
+			}
+			throw $in_memory;
+		}
+		// Whether the header names the range, numbers with leading zeros included.
+		$named = false !== stripos( (string) preg_replace( '/(?<!\d)0+(?=\d)/', '', $answer->header( 'Content-Range' ) ), 'bytes ' . $offset . '-' . ( $offset + 3 ) . '/' );
+		if ( 4 !== strlen( $in_memory ) || $in_memory !== $in_file || ! ( 206 === $answer->status ? $named : 200 === $answer->status && 0 === $offset ) ) {
+			throw new \LogicException( 'A range was read from an answer that does not show that it holds the range.' );
+		}
+	}
+
+	/**
 	 * A REST backend whose server answers every request with the given body.
 	 *
 	 * @param string $body Response body.
 	 * @return RestBackend Backend.
 	 */
 	private static function server( string $body ): RestBackend {
-		$client = new class( $body ) implements HttpClient {
+		return self::answering( new HttpResponse( 200, [ 'content-type' => 'application/vnd.x.restic.rest.v2' ], $body ) );
+	}
+
+	/**
+	 * A REST backend whose server answers every request with the given answer, its body
+	 * streamed into the file where the request gives one.
+	 *
+	 * @param HttpResponse $answer The answer.
+	 * @return RestBackend Backend.
+	 */
+	private static function answering( HttpResponse $answer ): RestBackend {
+		$client = new class( $answer ) implements HttpClient {
 			/**
-			 * Remembers the body.
+			 * Remembers the answer.
 			 *
-			 * @param string $body Response body.
+			 * @param HttpResponse $answer The answer.
 			 */
-			public function __construct( private readonly string $body ) {
+			public function __construct( private readonly HttpResponse $answer ) {
 			}
 
 			/**
-			 * Answers with the body.
+			 * Answers with the answer.
 			 *
 			 * @param string                $method  Method.
 			 * @param string                $url     URL.
 			 * @param array<string, string> $headers Headers.
 			 * @param string                $body    Body.
 			 * @param int                   $limit   Most bytes of response body.
+			 * @param string|null           $file    Destination of the body.
 			 * @return HttpResponse Response.
 			 */
 			public function request( string $method, string $url, array $headers = [], string $body = '', int $limit = 0, ?string $file = null ): HttpResponse {
-				if ( null !== $file ) {
-					file_put_contents( $file, $this->body );
+				if ( null === $file ) {
+					return $this->answer;
 				}
-				return new HttpResponse( 200, [ 'content-type' => 'application/vnd.x.restic.rest.v2' ], null === $file ? $this->body : '' );
+				file_put_contents( $file, $this->answer->body );
+				return new HttpResponse( $this->answer->status, $this->answer->headers, '' );
 			}
 		};
 		return new RestBackend( $client, 'https://repo.example.com/site/', 'user', 'secret', 'fuzz', 0, static function ( int $ms ): void {} );

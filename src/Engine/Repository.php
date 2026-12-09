@@ -126,26 +126,33 @@ final class Repository {
 	}
 
 	/**
-	 * Finds the master key for a password by trying every key file (synchronous; the plugin's
-	 * jobs use the resumable KeyUnlock instead).
+	 * Finds the master key for a password by trying the key files as KeyUnlock does, the first
+	 * KeySearch::MAX_KEYS that the server lists, skipping and counting those that it cannot
+	 * use (synchronous, with each table in memory; the plugin's jobs use the resumable
+	 * KeyUnlock instead).
 	 *
 	 * @param Backend      $backend  Storage.
 	 * @param string       $password Password.
 	 * @param RandomSource $random   Randomness.
 	 * @return MasterKey Master key.
-	 * @throws WrongPassword If no key file accepts the password.
+	 * @throws WrongPassword If no key file accepts the password (KeySearch::refuse()).
 	 */
 	public static function unlock( Backend $backend, #[\SensitiveParameter] string $password, RandomSource $random ): MasterKey {
-		foreach ( array_keys( $backend->list( ObjectType::Keys ) ) as $name ) {
-			$key = KeyFile::from_json( $backend->load( ObjectType::Keys, $name ) );
-			try {
-				$user_key = MasterKey::from_kdf_output( Scrypt::derive( $password, $key->salt, $key->scrypt_parameters() ) );
-				return $key->open( $user_key, $random );
-			} catch ( WrongPassword ) {
+		$listed = array_keys( $backend->list( ObjectType::Keys ) );
+		$search = new KeySearch( count( $listed ) );
+		foreach ( KeySearch::names( $listed ) as $name ) {
+			$read = $search->read( $backend->load( ObjectType::Keys, $name ) );
+			if ( null === $read ) {
 				continue;
 			}
+			[ $key, $parameters ] = $read;
+			try {
+				return $key->open( MasterKey::from_kdf_output( Scrypt::derive( $password, $key->salt, $parameters ) ), $random );
+			} catch ( WrongPassword ) {
+				++$search->wrong;
+			}
 		}
-		WrongPassword::raise( 'No key in the repository accepts the password.' );
+		$search->refuse();
 	}
 
 	/**

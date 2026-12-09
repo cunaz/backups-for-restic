@@ -153,7 +153,7 @@ final class RestBackend implements Backend {
 	 * @param int|null   $length Number of bytes, or null for the whole object.
 	 * @return string Bytes.
 	 * @throws InvalidArgument If an offset other than 0 comes without a length.
-	 * @throws BackendException If the request fails, the object does not exist (NotFound), or the answer is not the range asked for.
+	 * @throws BackendException If the request fails, the object does not exist (NotFound), or the answer is not the range asked for or does not show that it is (expect_range()).
 	 * @throws FormatException If the range is longer than a repository file of this kind can hold, or the server sends more than such a file can hold.
 	 */
 	public function load( ObjectType $type, string $name, int $offset = 0, ?int $length = null ): string {
@@ -206,7 +206,8 @@ final class RestBackend implements Backend {
 	 * Downloads a range of an object into a private file (Backend::load_to_file()). The answer
 	 * streams into the file as it arrives (HttpClient::request() with a file), so no copy of it
 	 * is held in memory; the client empties the file before each attempt. A server that sends
-	 * fewer or more bytes than the range, or the whole object for a range, is refused.
+	 * fewer or more bytes than the range, or an answer that does not show that it holds the range
+	 * (expect_range()), such as the whole object, is refused.
 	 *
 	 * @param ObjectType $type   Object type.
 	 * @param string     $name   Object name.
@@ -214,7 +215,7 @@ final class RestBackend implements Backend {
 	 * @param int        $length Number of bytes, at least one.
 	 * @param string     $file   Existing file in the private working directory.
 	 * @throws InvalidArgument If the range is empty or starts before the object.
-	 * @throws BackendException If the answer is not exactly the range.
+	 * @throws BackendException If the answer is not exactly the range or does not show that it is.
 	 * @throws StorageFailed If the file cannot be written or read back.
 	 */
 	public function load_to_file( ObjectType $type, string $name, int $offset, int $length, string $file ): void {
@@ -239,39 +240,65 @@ final class RestBackend implements Backend {
 	}
 
 	/**
-	 * Refuses an answer whose Content-Range says that it holds other bytes of the object than the
-	 * range asked for: a server or a proxy that served another part, which a restore would report
-	 * as damage of the repository. The header is read value by value, as a header sent more than
-	 * once arrives with its values joined by commas, and each value in the form of RFC 9110
-	 * (bytes first-last/length, the length or *) is compared: one that names other bytes refuses
-	 * the answer. A value in no such form tells nothing, and an answer whose values all are so is
-	 * judged as one without the header, by its length. An answer that names the range and holds
-	 * other bytes is told by a restore when its blobs are opened, and by a check by the pack's
-	 * hash. Every range asked for has a length (Backend::load()).
+	 * Refuses an answer that does not show that it holds the range asked for, before a restore
+	 * could report its bytes as damage of the repository (RFC 9110). A server may ignore a range
+	 * and answer with the whole object, 200 (§14.2), and a partial answer, 206, names the part
+	 * that it holds in Content-Range (§15.3.7.1), which means nothing in a 200 (§14.4). So only a
+	 * 206 whose Content-Range names the range is read, and from offset 0 also a 200, which holds
+	 * the range where the object is exactly as long, as the caller's count of its bytes requires.
+	 * Every other answer is refused as a fault of the transport (code range_unverified): a 200
+	 * from another offset, which holds the first bytes of the object, a 206 that names no part,
+	 * and any other success.
 	 *
-	 * @param HttpResponse $response The answer.
+	 * The header is read value by value, as a header sent more than once arrives with its values
+	 * joined by commas, and each value in the form of RFC 9110 (bytes first-last/length, the
+	 * length or *) is compared: one that names other bytes refuses the answer, whatever its
+	 * status, and one that names the range shows it in a 206. A value in no such form tells
+	 * nothing. An answer that names the range and holds other bytes is told by a restore when its
+	 * blobs are opened, and by a check by the pack's hash. Every range asked for has a length
+	 * (Backend::load()).
+	 *
+	 * @param HttpResponse $response The answer, of a status of success.
 	 * @param int          $offset   First byte asked for.
 	 * @param int          $length   Bytes asked for.
-	 * @throws BackendException If a value of the header says that the bytes are others.
+	 * @throws BackendException If a value of the header says that the bytes are others, or the answer does not show that it holds the range.
 	 */
 	private static function expect_range( HttpResponse $response, int $offset, int $length ): void {
 		$expected = 'bytes ' . $offset . '-' . ( $offset + $length - 1 );
 		$named    = $response->header( 'Content-Range' );
+		$received = substr( (string) preg_replace( '/[^\x20-\x7e]/', '', $named ), 0, 80 );
+		$shown    = false;
 		foreach ( explode( ',', $named ) as $value ) {
 			if ( 1 !== preg_match( '/\Abytes (\d{1,18})-(\d{1,18})\/(\d{1,18}|\*)\z/i', trim( $value ), $parts ) ) {
 				continue;
 			}
-			$right = (int) $parts[1] === $offset && (int) $parts[2] === $offset + $length - 1;
-			if ( ! $right ) {
+			$shown = (int) $parts[1] === $offset && (int) $parts[2] === $offset + $length - 1;
+			if ( ! $shown ) {
 				BackendException::raise(
 					'The server returned another part of the object than was requested.',
 					[
 						'expected' => $expected,
-						'received' => substr( (string) preg_replace( '/[^\x20-\x7e]/', '', $named ), 0, 80 ),
+						'received' => $received,
 					]
 				);
 			}
 		}
+		if ( 206 === $response->status ? $shown : ( 200 === $response->status && 0 === $offset ) ) {
+			return;
+		}
+		BackendException::raise(
+			match ( $response->status ) {
+				200     => 'The server answered a range with the whole object.',
+				206     => 'The server did not name the part of the object that it returned.',
+				default => 'The server answered a range with an unexpected status.',
+			},
+			[
+				'code'     => 'range_unverified',
+				'status'   => $response->status,
+				'expected' => $expected,
+				'received' => $received,
+			]
+		);
 	}
 
 	/**

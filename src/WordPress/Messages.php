@@ -149,6 +149,14 @@ final class Messages {
 				'message' => __( 'The repository password is wrong.', 'backups-for-restic' ),
 				'hint'    => __( 'Enter the password from your recovery kit in the settings.', 'backups-for-restic' ),
 			],
+			'keys_untried'                   => [
+				'message' => __( 'No key file of the repository that the plugin can use accepts the password.', 'backups-for-restic' ),
+				'hint'    => __( 'The plugin skips a key file that it cannot use: one whose scrypt parameters are beyond what the plugin computes on a web server, and a damaged one. The log of the job counts the key files of each kind. If the password belongs to such a key file, add a key for this password with "restic key add" on another computer, which chooses parameters that the plugin computes, or enter the password of another key in the settings.', 'backups-for-restic' ),
+			],
+			'too_many_keys'                  => [
+				'message' => __( 'None of the first 20 key files of the repository accepts the password.', 'backups-for-restic' ),
+				'hint'    => __( 'Like restic, the plugin tries the password on at most 20 key files, in the order in which the server lists them, and this repository has more. If the password is right, remove keys that are no longer used with "restic key remove" on another computer (with --key-hint, restic tries the key of the password first), so that at most 20 are left, then start the job again.', 'backups-for-restic' ),
+			],
 			'authentication_failed'          => [
 				'message' => __( 'A file in the repository failed its integrity check.', 'backups-for-restic' ),
 				'hint'    => __( 'The repository may be damaged or tampered with. Run "restic check" from another computer before you continue.', 'backups-for-restic' ),
@@ -316,6 +324,10 @@ final class Messages {
 			'repository_unreachable'         => [
 				'message' => __( 'The repository server could not be reached.', 'backups-for-restic' ),
 				'hint'    => __( 'The job has stopped and does not try again by itself. Check the URL and whether your host allows outgoing HTTPS connections to the server and its port, then start the job again.', 'backups-for-restic' ),
+			],
+			'range_unverified'               => [
+				'message' => __( 'The repository server did not show that it sent the part of a file that was asked for.', 'backups-for-restic' ),
+				'hint'    => __( 'The job has stopped and does not try again by itself. The plugin reads the files of the repository in parts. The server answered such a request with the whole file, or with a part that it did not name in a Content-Range header, as HTTP requires; the log names the answer. rest-server and rclone serve restic answer as required, a proxy or a web server in front of the repository may not. Let the proxy pass range requests and their answers through unchanged, or connect to the repository server directly, then start the job again.', 'backups-for-restic' ),
 			],
 			'secrets_undecryptable'          => [
 				'message' => __( 'The stored passwords can no longer be decrypted.', 'backups-for-restic' ),
@@ -798,9 +810,10 @@ final class Messages {
 	/**
 	 * Message and hint for a code of a request: of a read of snapshots (Restore\SnapshotBrowser),
 	 * and of every other REST answer that has no text of its own. A locked or unreachable
-	 * repository says what to do about the request, which nothing tries again; a folder listing
-	 * that does not fit into PHP's memory is named in the message, as a request has no log;
-	 * every other code is a job error.
+	 * repository, and a server whose answer to a range did not show that it holds the range,
+	 * say what to do about the request, which nothing tries again; a folder listing that does not
+	 * fit into PHP's memory is named in the message, as a request has no log; every other code
+	 * is a job error.
 	 *
 	 * @param string $code Error code.
 	 * @param string $tree ID of the folder listing that did not fit (tree_memory), or ''.
@@ -843,6 +856,10 @@ final class Messages {
 					/* translators: %s: ID of a folder listing in the repository, 64 hexadecimal digits. */
 					: sprintf( __( 'PHP has too little memory left to read the listing of a folder on this path, the listing %s.', 'backups-for-restic' ), $tree ),
 				'hint'    => __( 'A folder\'s listing is read whole. Its entries take about 1.5 KiB of PHP\'s memory each, and downloading and decrypting the listing takes about three times its size for a moment, so a folder of 50,000 files needs about 80 MiB. WordPress, the other plugins and the repository index share PHP\'s memory limit. Raise the memory limit for WordPress (WP_MAX_MEMORY_LIMIT) or ask your host to increase memory_limit, then try again. You can also use restic on another computer.', 'backups-for-restic' ),
+			],
+			'range_unverified'        => [
+				'message' => __( 'The repository server did not show that it sent the part of a file that was asked for.', 'backups-for-restic' ),
+				'hint'    => __( 'The plugin reads the files of the repository in parts. The server answered such a request with the whole file, or with a part that it did not name in a Content-Range header, as HTTP requires. rest-server and rclone serve restic answer as required, a proxy or a web server in front of the repository may not. Let the proxy pass range requests and their answers through unchanged, or connect to the repository server directly, then try again.', 'backups-for-restic' ),
 			],
 			default                   => self::job_error( $code ),
 		};

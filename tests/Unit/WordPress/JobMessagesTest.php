@@ -86,9 +86,26 @@ final class JobMessagesTest extends TestCase {
 		self::assertStringContainsString( 'at most ten minutes', self::text( 'maintenance_stuck' ) );
 	}
 
+	/**
+	 * A search for the key that met key files that it could not try, or more key files than it
+	 * tries, says so and what to do, apart from a wrong password (#95).
+	 */
+	#[RunInSeparateProcess]
+	public function test_a_key_search_that_could_not_try_the_key_files_says_why(): void {
+		$untried = self::text( 'keys_untried' );
+		self::assertStringContainsString( 'one whose scrypt parameters are beyond what the plugin computes on a web server, and a damaged one.', $untried );
+		self::assertStringContainsString( 'add a key for this password with "restic key add" on another computer', $untried );
+		$many = self::text( 'too_many_keys' );
+		self::assertStringContainsString( 'the plugin tries the password on at most 20 key files, in the order in which the server lists them', $many );
+		self::assertStringContainsString( 'remove keys that are no longer used with "restic key remove" on another computer', $many );
+		$wrong = self::text( 'wrong_password' );
+		self::assertNotSame( $wrong, $untried );
+		self::assertNotSame( $wrong, $many );
+	}
+
 	#[RunInSeparateProcess]
 	public function test_a_locked_or_unreachable_repository_promises_no_retry_that_the_runner_does_not_make(): void {
-		foreach ( [ 'repository_locked', 'repository_unreachable' ] as $code ) {
+		foreach ( [ 'repository_locked', 'repository_unreachable', 'range_unverified' ] as $code ) {
 			// A job's error is shown once the runner has stopped: after its last attempt, at once
 			// in a cleanup step, and never while it waits for the next attempt.
 			$job = self::text( $code );
@@ -102,6 +119,9 @@ final class JobMessagesTest extends TestCase {
 		}
 		self::assertStringContainsString( 'a stale lock expires 30 minutes after it was last refreshed', self::text( 'repository_locked' ) );
 		self::assertStringContainsString( 'outgoing HTTPS connections to the server and its port', self::text( 'repository_unreachable' ) );
+		// What the server did, and where the answer can be put right (#95).
+		self::assertStringContainsString( 'with the whole file, or with a part that it did not name in a Content-Range header', self::text( 'range_unverified' ) );
+		self::assertStringContainsString( 'rest-server and rclone serve restic answer as required, a proxy or a web server in front of the repository may not.', self::text( 'range_unverified' ) );
 	}
 
 	/**
@@ -130,12 +150,12 @@ final class JobMessagesTest extends TestCase {
 	 * database exchange wraps the database's errors in codes of its own.
 	 */
 	private const array KINDS = [
-		'backup'         => [ 'wrong_password', 'authentication_failed', 'repository_unsupported_version', 'repository_locked', 'repository_changed', 'index_too_large', 'quota_exceeded', 'upload_rejected', 'unauthorized', 'repository_missing', 'repository_exists', 'repository_unreachable', 'secrets_undecryptable', 'environment', 'database_dump_failed', 'configuration', 'repository_damaged', 'decompression_limit', 'key_missing', 'database_dump_session', 'database_dump_unstable', 'database_dump_row_memory', 'database_dump_locked', 'internal', 'constant_invalid', 'backup_folder_too_large', 'backup_folder_memory' ],
-		'unlock'         => [ 'wrong_password', 'authentication_failed', 'repository_unsupported_version', 'upload_rejected', 'unauthorized', 'repository_missing', 'repository_unreachable', 'secrets_undecryptable', 'environment', 'configuration', 'repository_damaged', 'internal', 'constant_invalid' ],
-		'forget'         => [ 'wrong_password', 'authentication_failed', 'repository_unsupported_version', 'repository_locked', 'index_too_large', 'quota_exceeded', 'upload_rejected', 'unauthorized', 'repository_missing', 'repository_exists', 'repository_unreachable', 'secrets_undecryptable', 'environment', 'configuration', 'repository_damaged', 'decompression_limit', 'key_missing', 'internal', 'constant_invalid' ],
-		'prune'          => [ 'wrong_password', 'authentication_failed', 'repository_unsupported_version', 'repository_locked', 'repository_changed', 'no_snapshots', 'index_too_large', 'quota_exceeded', 'upload_rejected', 'unauthorized', 'repository_missing', 'repository_exists', 'repository_unreachable', 'secrets_undecryptable', 'environment', 'configuration', 'repository_damaged', 'decompression_limit', 'key_missing', 'internal', 'constant_invalid', 'blob_too_large', 'tree_memory' ],
-		'check'          => [ 'wrong_password', 'authentication_failed', 'repository_unsupported_version', 'repository_locked', 'repository_changed', 'index_too_large', 'quota_exceeded', 'upload_rejected', 'unauthorized', 'repository_missing', 'repository_exists', 'repository_unreachable', 'secrets_undecryptable', 'environment', 'configuration', 'repository_damaged', 'decompression_limit', 'key_missing', 'internal', 'download_write', 'constant_invalid', 'tree_memory' ],
-		'restore'        => [ 'wrong_password', 'authentication_failed', 'repository_unsupported_version', 'repository_locked', 'repository_changed', 'index_too_large', 'quota_exceeded', 'upload_rejected', 'unauthorized', 'repository_missing', 'repository_exists', 'repository_unreachable', 'secrets_undecryptable', 'environment', 'database_dump_failed', 'configuration', 'repository_damaged', 'decompression_limit', 'key_missing', 'setup_incomplete', 'restore_snapshot_missing', 'staging_unverified', 'staging_space', 'staging_write', 'restore_path_missing', 'database_preview_missing', 'database_restore_prefix', 'database_restore_collation', 'database_restore_privilege', 'database_restore_format', 'database_restore_failed', 'database_restore_packet', 'database_restore_busy', 'database_restore_too_large', 'database_restore_packet_limit', 'database_restore_duplicate', 'database_restore_name', 'database_restore_line_break', 'database_restore_default', 'database_not_in_snapshot', 'database_restore_notes', 'internal', 'restore_blob_memory', 'download_write', 'staging_names_equated', 'staging_folder_unread', 'constant_invalid', 'database_server_unsupported', 'blob_too_large', 'tree_memory' ],
+		'backup'         => [ 'wrong_password', 'authentication_failed', 'repository_unsupported_version', 'repository_locked', 'repository_changed', 'index_too_large', 'quota_exceeded', 'upload_rejected', 'unauthorized', 'repository_missing', 'repository_exists', 'repository_unreachable', 'secrets_undecryptable', 'environment', 'database_dump_failed', 'configuration', 'repository_damaged', 'decompression_limit', 'key_missing', 'database_dump_session', 'database_dump_unstable', 'database_dump_row_memory', 'database_dump_locked', 'internal', 'constant_invalid', 'backup_folder_too_large', 'backup_folder_memory', 'range_unverified', 'keys_untried', 'too_many_keys' ],
+		'unlock'         => [ 'wrong_password', 'authentication_failed', 'repository_unsupported_version', 'upload_rejected', 'unauthorized', 'repository_missing', 'repository_unreachable', 'secrets_undecryptable', 'environment', 'configuration', 'repository_damaged', 'internal', 'constant_invalid', 'keys_untried', 'too_many_keys' ],
+		'forget'         => [ 'wrong_password', 'authentication_failed', 'repository_unsupported_version', 'repository_locked', 'index_too_large', 'quota_exceeded', 'upload_rejected', 'unauthorized', 'repository_missing', 'repository_exists', 'repository_unreachable', 'secrets_undecryptable', 'environment', 'configuration', 'repository_damaged', 'decompression_limit', 'key_missing', 'internal', 'constant_invalid', 'keys_untried', 'too_many_keys' ],
+		'prune'          => [ 'wrong_password', 'authentication_failed', 'repository_unsupported_version', 'repository_locked', 'repository_changed', 'no_snapshots', 'index_too_large', 'quota_exceeded', 'upload_rejected', 'unauthorized', 'repository_missing', 'repository_exists', 'repository_unreachable', 'secrets_undecryptable', 'environment', 'configuration', 'repository_damaged', 'decompression_limit', 'key_missing', 'internal', 'constant_invalid', 'blob_too_large', 'tree_memory', 'range_unverified', 'keys_untried', 'too_many_keys' ],
+		'check'          => [ 'wrong_password', 'authentication_failed', 'repository_unsupported_version', 'repository_locked', 'repository_changed', 'index_too_large', 'quota_exceeded', 'upload_rejected', 'unauthorized', 'repository_missing', 'repository_exists', 'repository_unreachable', 'secrets_undecryptable', 'environment', 'configuration', 'repository_damaged', 'decompression_limit', 'key_missing', 'internal', 'download_write', 'constant_invalid', 'tree_memory', 'range_unverified', 'keys_untried', 'too_many_keys' ],
+		'restore'        => [ 'wrong_password', 'authentication_failed', 'repository_unsupported_version', 'repository_locked', 'repository_changed', 'index_too_large', 'quota_exceeded', 'upload_rejected', 'unauthorized', 'repository_missing', 'repository_exists', 'repository_unreachable', 'secrets_undecryptable', 'environment', 'database_dump_failed', 'configuration', 'repository_damaged', 'decompression_limit', 'key_missing', 'setup_incomplete', 'restore_snapshot_missing', 'staging_unverified', 'staging_space', 'staging_write', 'restore_path_missing', 'database_preview_missing', 'database_restore_prefix', 'database_restore_collation', 'database_restore_privilege', 'database_restore_format', 'database_restore_failed', 'database_restore_packet', 'database_restore_busy', 'database_restore_too_large', 'database_restore_packet_limit', 'database_restore_duplicate', 'database_restore_name', 'database_restore_line_break', 'database_restore_default', 'database_not_in_snapshot', 'database_restore_notes', 'internal', 'restore_blob_memory', 'download_write', 'staging_names_equated', 'staging_folder_unread', 'constant_invalid', 'database_server_unsupported', 'blob_too_large', 'tree_memory', 'range_unverified', 'keys_untried', 'too_many_keys' ],
 		'file_plan'      => [ 'file_preview_failed', 'file_staging_gone', 'file_plan_too_large', 'file_folder_changing', 'protected_path_invalid', 'internal' ],
 		'undo_review'    => [ 'file_preview_failed', 'file_staging_gone', 'file_plan_too_large', 'protected_path_invalid', 'undo_unavailable', 'undo_records_unreadable', 'internal' ],
 		'apply'          => [ 'file_apply_failed', 'file_changed_after_review', 'file_staging_gone', 'file_plan_too_large', 'file_folder_changing', 'file_space', 'file_writes_refused', 'maintenance_opcache', 'maintenance_busy', 'maintenance_failed', 'maintenance_stuck', 'protected_path_invalid', 'internal' ],
