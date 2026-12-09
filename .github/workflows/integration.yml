@@ -65,8 +65,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { wordpress: '7.1.5', php: '8.3', memory: '128', large: true }
-          - { wordpress: '7.1.5', php: '8.6', memory: '128', large: false }
+          - { wordpress: '7.2', php: '8.3', memory: '128', large: true }
+          - { wordpress: '7.2', php: '8.6', memory: '128', large: false }
           - { wordpress: '6.7.12', php: '8.5', memory: '96', large: false }
     env:
       BFR_WP_VERSION: ${{ matrix.wordpress }}
@@ -141,7 +141,7 @@ jobs:
       - run: bin/test-site.sh install
         if: steps.changes.outputs.run == 'true'
       - name: Check private storage on Apache and nginx
-        if: steps.changes.outputs.run == 'true' && matrix.wordpress == '7.1.5' && matrix.php == '8.3'
+        if: steps.changes.outputs.run == 'true' && matrix.wordpress == '7.2' && matrix.php == '8.3'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends apache2-bin nginx
@@ -216,9 +216,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { wordpress: '7.1.5', php: '8.5', memory: '128', large: false }
-          - { wordpress: '7.0.9', php: '8.3', memory: '128', large: false }
-          - { wordpress: '7.0.9', php: '8.5', memory: '128', large: true }
+          - { wordpress: '7.2', php: '8.5', memory: '128', large: false }
+          - { wordpress: '7.1.5', php: '8.3', memory: '128', large: false }
+          - { wordpress: '7.1.5', php: '8.5', memory: '128', large: true }
           - { wordpress: '6.7.12', php: '8.3', memory: '128', large: true }
     env:
       BFR_WP_VERSION: ${{ matrix.wordpress }}

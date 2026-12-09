@@ -25,8 +25,8 @@ Mutation testing (file apply jobs)
 Mutation testing (ZIP downloads)
 
 # integration.yml
-WordPress 7.1.5 on PHP 8.3
-WordPress 7.1.5 on PHP 8.6
+WordPress 7.2 on PHP 8.3
+WordPress 7.2 on PHP 8.6
 WordPress 6.7.12 on PHP 8.5
 WordPress memory (500000 blobs)
 Admin page in a browser
