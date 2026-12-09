@@ -11,23 +11,22 @@ use PHPUnit\Framework\TestCase;
 
 /**
  * A mutation job that skips a pull request must not skip one that changes a file the job reads
- * (docs/04 §5.6): the `watched` patterns of the two jobs in ci.yml and the `paths` filter of
- * database-mutation.yml are compared with the files that each job's steps, gates, PHPUnit
- * configurations and preloaded classes name. Code that the tests reach beyond that is not
- * derived here; the lists name it by hand, wider than needed.
+ * (docs/04 §5.6): the `watched` patterns of the two jobs in ci.yml are compared with the files
+ * that each job's steps, gates, PHPUnit configurations and preloaded classes name. Code that the
+ * tests reach beyond that is not derived here; the lists name it by hand, wider than needed.
+ * database-mutation.yml runs on every push to main and on manual dispatch, never on pull requests.
  */
 final class MutationJobScopeTest extends TestCase {
 
 	/**
-	 * Each job: its workflow, its id, and how a pull request selects it.
+	 * Each pull-request mutation job: its workflow and its id.
 	 *
 	 * @return array<string, array{string, string}>
 	 */
 	public static function jobs(): array {
 		return [
-			'core gate in ci.yml'                    => [ '.github/workflows/ci.yml', 'mutation' ],
-			'restore gates in ci.yml'                => [ '.github/workflows/ci.yml', 'restore-mutation' ],
-			'database gate in database-mutation.yml' => [ '.github/workflows/database-mutation.yml', 'mutation' ],
+			'core gate in ci.yml'     => [ '.github/workflows/ci.yml', 'mutation' ],
+			'restore gates in ci.yml' => [ '.github/workflows/ci.yml', 'restore-mutation' ],
 		];
 	}
 
@@ -36,7 +35,7 @@ final class MutationJobScopeTest extends TestCase {
 		$root  = dirname( __DIR__, 3 );
 		$text  = (string) file_get_contents( $root . '/' . $workflow );
 		$block = self::job( $text, $job );
-		$runs  = self::selector( $text, $block );
+		$runs  = self::selector( $block );
 		$read  = self::read( $root, $workflow, $block );
 		self::assertNotEmpty( $read );
 		$missed = array_values( array_filter( $read, static fn ( string $path ): bool => ! $runs( $path ) ) );
@@ -47,10 +46,17 @@ final class MutationJobScopeTest extends TestCase {
 		$root = dirname( __DIR__, 3 );
 		foreach ( self::jobs() as [ $workflow, $job ] ) {
 			$text = (string) file_get_contents( $root . '/' . $workflow );
-			$runs = self::selector( $text, self::job( $text, $job ) );
+			$runs = self::selector( self::job( $text, $job ) );
 			self::assertFalse( $runs( 'docs/04-development-and-quality.md' ), $workflow . ' ' . $job );
+			self::assertFalse( $runs( 'tests/E2E/admin.spec.js' ), $workflow . ' ' . $job );
 			self::assertTrue( $runs( $workflow ), $workflow . ' ' . $job );
 		}
+	}
+
+	public function test_database_mutation_runs_unconditionally_on_main_and_not_on_pull_requests(): void {
+		$workflow = (string) file_get_contents( dirname( __DIR__, 3 ) . '/.github/workflows/database-mutation.yml' );
+		self::assertStringNotContainsString( "\n  pull_request:", $workflow, 'The multi-hour database mutation gate must not run on pull requests.' );
+		self::assertSame( 1, preg_match( "/^on:\n  push:\n    branches: \[main\]\n  workflow_dispatch:\n/m", $workflow ), 'database-mutation.yml must run unconditionally on pushes to main and on manual dispatch.' );
 	}
 
 	/**
@@ -62,36 +68,14 @@ final class MutationJobScopeTest extends TestCase {
 	}
 
 	/**
-	 * Whether a change to a path selects the job: the watched pattern of its scope step, or else
-	 * the workflow's paths filter for pull requests.
+	 * Whether a change to a path selects the job through the watched pattern of its scope step.
 	 *
 	 * @return callable(string): bool
 	 */
-	private static function selector( string $workflow, string $job ): callable {
-		if ( 1 === preg_match( "/^ +watched: '([^']+)'$/m", $job, $match ) ) {
-			$pattern = '#' . str_replace( '#', '\#', $match[1] ) . '#';
-			return static fn ( string $path ): bool => 1 === preg_match( $pattern, $path );
-		}
-		self::assertSame( 1, preg_match( "/^  pull_request:\n(?:    #.*\n)*    paths:\n((?:      - '[^']+'\n)+)/m", $workflow, $match ), 'Neither a watched pattern nor a paths filter.' );
-		preg_match_all( "/- '([^']+)'/", $match[1], $globs );
-		$patterns = array_map(
-			static fn ( string $glob ): string => '#^' . strtr(
-				preg_quote( $glob, '#' ),
-				[
-					'\*\*' => '.*',
-					'\*'   => '[^/]*',
-				]
-			) . '$#',
-			$globs[1]
-		);
-		return static function ( string $path ) use ( $patterns ): bool {
-			foreach ( $patterns as $pattern ) {
-				if ( 1 === preg_match( $pattern, $path ) ) {
-					return true;
-				}
-			}
-			return false;
-		};
+	private static function selector( string $job ): callable {
+		self::assertSame( 1, preg_match( "/^ +watched: '([^']+)'$/m", $job, $match ), 'No watched pattern.' );
+		$pattern = '#' . str_replace( '#', '\#', $match[1] ) . '#';
+		return static fn ( string $path ): bool => 1 === preg_match( $pattern, $path );
 	}
 
 	/**
@@ -125,8 +109,10 @@ final class MutationJobScopeTest extends TestCase {
 			$paths[]    = $config_dir . '/phpunit.xml.dist';
 			$phpunit    = new DOMDocument();
 			self::assertTrue( @$phpunit->load( $root . '/' . $config_dir . '/phpunit.xml.dist' ) );
-			$xpath = new DOMXPath( $phpunit );
-			foreach ( [ 'string(/phpunit/@bootstrap)', '//testsuite/directory', '//testsuite/file' ] as $query ) {
+			$xpath   = new DOMXPath( $phpunit );
+			$options = (string) ( $config['testFrameworkOptions'] ?? '' );
+			$suite   = 1 === preg_match( '/--testsuite=(\S+)/', $options, $matched ) ? '[@name="' . $matched[1] . '"]' : '';
+			foreach ( [ 'string(/phpunit/@bootstrap)', '//testsuite' . $suite . '/directory', '//testsuite' . $suite . '/file' ] as $query ) {
 				$found = $xpath->evaluate( $query );
 				$names = is_string( $found ) ? [ $found ] : array_map( static fn ( \DOMNode $node ): string => (string) $xpath->evaluate( 'string(.)', $node ), false === $found ? [] : iterator_to_array( $found ) );
 				foreach ( $names as $name ) {

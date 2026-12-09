@@ -227,6 +227,8 @@ class ReleaseGates(unittest.TestCase):
             with open(os.path.join(ROOT, ".github", "workflows", workflow), encoding="utf-8") as handle:
                 jobs = yaml.safe_load(handle)["jobs"]
             for job_id, job in jobs.items():
+                if job.get("if") == "github.event_name != 'pull_request'":
+                    continue
                 for combination in matrix(job.get("strategy", {}).get("matrix")):
                     names.add(job_name(job.get("name", job_id), combination))
         listed = required_checks()

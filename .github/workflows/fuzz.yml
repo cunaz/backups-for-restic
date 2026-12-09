@@ -1,9 +1,9 @@
-# Nightly fuzzing of every parser that reads server data (ADR 0024).
+# Weekly fuzzing of every parser that reads server data (ADR 0024); dispatch before a release.
 name: Fuzzing
 
 on:
   schedule:
-    - cron: '41 2 * * *'
+    - cron: '41 2 * * 0'
   workflow_dispatch:
     inputs:
       seconds:
@@ -33,6 +33,12 @@ jobs:
           php-version: '8.3'
           coverage: none
           tools: ${{ env.PHP_TOOLS }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/composer
+          key: composer-${{ runner.os }}-${{ hashFiles('composer.lock') }}
+          restore-keys: |
+            composer-${{ runner.os }}-
       - run: composer install --no-interaction --no-progress --prefer-dist
       - name: Fuzz
         env:

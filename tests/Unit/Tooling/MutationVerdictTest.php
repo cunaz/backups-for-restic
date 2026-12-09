@@ -220,9 +220,8 @@ final class MutationVerdictTest extends TestCase {
 		self::assertStringContainsString( "        if: always()\n        env:\n          PARTS: \${{ needs.mutation.result }}\n", $verdict[1] );
 		self::assertStringContainsString( "          test \"\$PARTS\" = success\n", $verdict[1] );
 
-		self::assertSame( 1, preg_match( "/^  pull_request:\n(?:    #.*\n)*    paths:\n((?:      - '[^']+'\n)+)/m", $workflow, $paths ) );
-		self::assertStringContainsString( "      - 'bin/mutation-verdict.sh'\n", $paths[1] );
-		self::assertStringContainsString( "      - 'infection-database.json5.dist'\n", $paths[1] );
+		self::assertStringNotContainsString( "\n  pull_request:", $workflow );
+		self::assertSame( 1, preg_match( "/^on:\n  push:\n    branches: \[main\]\n  workflow_dispatch:\n/m", $workflow ) );
 	}
 
 	/** The text of the database gate's workflow. */

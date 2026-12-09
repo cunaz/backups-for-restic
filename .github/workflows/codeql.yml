@@ -15,6 +15,12 @@ on:
 permissions:
   contents: read
 
+# A pull request cancels its superseded runs. Runs on main never cancel each other: every commit
+# keeps the results that the release gate reads (docs/04 §7).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   javascript:
     runs-on: ubuntu-24.04
