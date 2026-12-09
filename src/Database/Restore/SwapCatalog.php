@@ -271,8 +271,10 @@ final readonly class SwapCatalog {
 		}
 		$rows = $this->connection->rows( 'SELECT ID FROM performance_schema.processlist WHERE USER=' . Session::literal( $account ) . ' AND DB=' . Session::literal( $database ) . ' AND ID<>CONNECTION_ID() ORDER BY ID LIMIT ' . ( self::MAX_SESSIONS + 1 ) );
 		// A session that connected without a thread instance after the check above is missing
-		// from these rows. It is still connected now, so the check finds it afterwards.
-		if ( ! $this->complete() ) {
+		// from these rows. It is still connected now, so the check finds it afterwards. Do not
+		// pause between post-read retries: waiting 50 ms here could let a newly connecting site
+		// client finish authenticating and pass a later reading while returning stale $rows.
+		if ( ! $this->complete( false ) ) {
 			return null;
 		}
 		if ( count( $rows ) > self::MAX_SESSIONS ) {
@@ -310,17 +312,19 @@ final readonly class SwapCatalog {
 	 * that counter proves nothing. A connection that opens or closes between the two counts
 	 * can spoil one reading, and on MySQL 8.0 an authenticating client stays out of
 	 * performance_schema.processlist for its TLS handshake while Threads_connected already
-	 * counts it, so three readings are taken with a brief pause before the second and third.
+	 * counts it, so three readings are taken, pausing before the second and third when $pause
+	 * is true (preflight and pre-read checks, never the post-read check of a captured list).
 	 * Needs PROCESS to count other accounts. Every call asks the server again, so two calls
 	 * can answer differently.
 	 *
 	 * @phpstan-impure
+	 * @param bool $pause Whether to pause before the second and third readings.
 	 * @return bool Whether at least as many sessions are listed as are connected.
 	 * @throws DatabaseFailed If the server reports unreadable counts.
 	 */
-	private function complete(): bool {
+	private function complete( bool $pause = true ): bool {
 		for ( $reading = 0; $reading < 3; ++$reading ) {
-			if ( $reading > 0 ) {
+			if ( $pause && $reading > 0 ) {
 				( $this->pause )( self::RETRY_PAUSE );
 			}
 			$row       = $this->connection->rows( "SELECT (SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME='Threads_connected') AS connected,(SELECT COUNT(*) FROM performance_schema.processlist WHERE COMMAND<>'Daemon') AS listed" )[0] ?? [];
