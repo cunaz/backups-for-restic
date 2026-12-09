@@ -10,12 +10,14 @@ use BackupsForRestic\Crypto\SystemRandom;
 use BackupsForRestic\Engine\BlobStore;
 use BackupsForRestic\Engine\Identity;
 use BackupsForRestic\Engine\IndexCache;
+use BackupsForRestic\Engine\MemoryBudget;
 use BackupsForRestic\Engine\Repository;
 use BackupsForRestic\Engine\TreeCache;
 use BackupsForRestic\Exception\StorageFailed;
 use BackupsForRestic\Format\BlobType;
 use BackupsForRestic\Format\Id;
 use BackupsForRestic\Format\Index\IndexSet;
+use BackupsForRestic\Format\Pack\PackEntry;
 use BackupsForRestic\Format\Tree\Node;
 use BackupsForRestic\Format\Tree\NodeType;
 use BackupsForRestic\Format\Tree\TreeCodec;
@@ -43,6 +45,38 @@ final class TreeCacheTest extends TestCase {
 
 	private function file( Id $id ): string {
 		return $this->directory . '/trees/' . $id->hex() . '.bin';
+	}
+
+	/**
+	 * A budget that leaves the given room beside the memory now reserved (MemoryBudget::measure()).
+	 */
+	private static function budget( int $room ): MemoryBudget {
+		return new MemoryBudget( memory_get_usage( true ) + MemoryBudget::MARGIN + $room );
+	}
+
+	/**
+	 * With the repository's budget, a tree is sealed into the cache, and read from it, only where
+	 * that fits into the memory left: what opening a stored blob of the sealed length takes
+	 * (MemoryBudget::blob()). A cached tree that does not fit is a miss.
+	 */
+	public function test_the_cache_seals_and_opens_a_tree_only_where_that_fits_into_the_memory_left(): void {
+		$plain = $this->plain();
+		$id    = Id::of( $plain );
+		$cache = new TreeCache( $this->directory, 1048576 );
+		$need  = MemoryBudget::blob( new PackEntry( BlobType::Tree, $id, 0, strlen( $plain ) + Cipher::OVERHEAD, 0 ) );
+		$this->repository->limit_memory( self::budget( $need - 1 ) );
+		$cache->write( $this->repository, $id, $plain );
+		self::assertFileDoesNotExist( $this->file( $id ), 'Sealing takes more than the room left.' );
+		$this->repository->limit_memory( self::budget( $need ) );
+		$cache->write( $this->repository, $id, $plain );
+		self::assertFileExists( $this->file( $id ) );
+		self::assertSame( strlen( $plain ) + Cipher::OVERHEAD, filesize( $this->file( $id ) ) );
+		$this->repository->limit_memory( self::budget( $need - 1 ) );
+		self::assertNull( $cache->read( $this->repository, $id ), 'Opening takes more than the room left.' );
+		$this->repository->limit_memory( self::budget( $need ) );
+		self::assertSame( $plain, $cache->read( $this->repository, $id ) );
+		$this->repository->limit_memory( null );
+		self::assertSame( $plain, $cache->read( $this->repository, $id ) );
 	}
 
 	public function test_only_private_ciphertext_is_kept(): void {

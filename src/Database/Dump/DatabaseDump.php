@@ -9,6 +9,7 @@ declare( strict_types=1 );
 
 namespace BackupsForRestic\Database\Dump;
 
+use BackupsForRestic\Database\Restore\ServerFloor;
 use BackupsForRestic\Engine\Backup\VirtualFile;
 use BackupsForRestic\Exception\DatabaseFailed;
 use BackupsForRestic\Storage\Files;
@@ -91,7 +92,7 @@ final class DatabaseDump {
 
 		$header  = '-- ' . TableSource::FORMAT . "\n";
 		$header .= "-- Database dump written by the backup plugin. Import every .sql file of this directory in name order,\n";
-		$header .= "-- for example: cat *.sql | mariadb <database>\n";
+		$header .= "-- for example: cat *.sql | mariadb --binary-mode <database>\n";
 		$files[] = $this->file( '000-header.sql', static fn (): ByteSource => new StringByteSource( $header . $preamble ) );
 
 		foreach ( $state['tables'] as $name ) {
@@ -187,7 +188,9 @@ final class DatabaseDump {
 	 * The database manifest: format, server, and per file the table, rows and bytes, with how
 	 * the rows were read where the whole manifest stays within MANIFEST_BYTES.
 	 *
-	 * @return ByteSource JSON; with a warning for the job if even the table list is larger.
+	 * @return ByteSource JSON; with a warning for the job if even the table list is larger, and one on
+	 *                    a server older than the oldest releases that a database rehearsal and a
+	 *                    table exchange run on (ServerFloor).
 	 * @throws DatabaseFailed If the state cannot be read.
 	 */
 	private function manifest(): ByteSource {
@@ -238,11 +241,23 @@ final class DatabaseDump {
 			$manifest['tables'] = array_map( static fn ( array $entry ): array => array_intersect_key( $entry, array_flip( [ 'name', 'file', 'rows', 'bytes' ] ) ), $tables );
 			$json               = (string) json_encode( $manifest, $flags ) . "\n";
 		}
-		if ( strlen( $json ) <= self::MANIFEST_BYTES ) {
-			return new StringByteSource( $json );
+		$warnings = [];
+		$server   = ServerFloor::of( $state['server'] );
+		if ( $server->below() ) {
+			// Each backup says it where the administrator reads its result, not only the Environment tab.
+			$warnings[] = sprintf(
+				'The database server reports version %1$s, which is older than MySQL %2$s and MariaDB %3$s: this backup keeps the database as plain SQL files, which the command-line client imports as the recovery guide describes%4$s. A database rehearsal and a table exchange need MySQL %2$s or MariaDB %3$s or later, and the table exchange needs MySQL 8.0.22 or later.',
+				$server->server,
+				ServerFloor::MYSQL,
+				ServerFloor::MARIADB,
+				ServerFloor::UNTESTED === $server->standing ? sprintf( ', but the database dump is not tested on this release; it is tested from MySQL %s and MariaDB %s on', ServerFloor::MYSQL_DUMP, ServerFloor::MARIADB ) : ''
+			);
 		}
-		// Thousands of tables with long names: the files still import with the command-line client.
-		return new WarnedSource( $json, [ sprintf( 'The database manifest of this backup has %d bytes, more than the %d that the plugin\'s restore reads: its database can be restored with the command-line client only.', strlen( $json ), self::MANIFEST_BYTES ) ] );
+		if ( strlen( $json ) > self::MANIFEST_BYTES ) {
+			// Thousands of tables with long names: the files still import with the command-line client.
+			$warnings[] = sprintf( 'The database manifest of this backup has %d bytes, more than the %d that the plugin\'s restore reads: its database can be restored with the command-line client only.', strlen( $json ), self::MANIFEST_BYTES );
+		}
+		return [] === $warnings ? new StringByteSource( $json ) : new WarnedSource( $json, $warnings );
 	}
 
 	/**

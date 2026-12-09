@@ -9,6 +9,7 @@ use BackupsForRestic\Crypto\ScryptParameters;
 use BackupsForRestic\Crypto\SystemRandom;
 use BackupsForRestic\Engine\Identity;
 use BackupsForRestic\Engine\Repository;
+use BackupsForRestic\Exception\InvalidArgument;
 use BackupsForRestic\Secrets\ConstantOverrideStore;
 use BackupsForRestic\Secrets\EncryptedOptionStore;
 use BackupsForRestic\Secrets\Secret;
@@ -108,5 +109,49 @@ final class RepositoryAccessTest extends TestCase {
 
 		$rotated->cache_master_key( $repository->config(), $repository->master_key() );
 		self::assertSame( $repository->config()->id, $this->access( 'other salts', $constants )->open_cached()?->config()->id );
+	}
+
+	public function test_no_job_reaches_the_server_while_a_constant_of_the_connection_fails_its_checks(): void {
+		$cases = [
+			// The stored address would apply, with no user: a request without the credentials the constant was meant to give.
+			'BACKUPS_FOR_RESTIC_REST_USERNAME'  => "backup\nuser",
+			// Without the refusal, the empty address would say that no repository is configured.
+			'BACKUPS_FOR_RESTIC_REPOSITORY_URL' => self::URL . "\r",
+		];
+		foreach ( $cases as $constant => $value ) {
+			$access = new RepositoryAccess(
+				Settings::from_stored(
+					[
+						'repository.url'           => self::URL,
+						'repository.rest_username' => 'stored',
+					],
+					[ $constant => $value ]
+				),
+				new ConstantOverrideStore( new EncryptedOptionStore( $this->options, new Secret( 'salts' ), new SystemRandom() ), [] ),
+				$this->server,
+				new SystemRandom(),
+				'backups-for-restic-tests'
+			);
+			$ways   = [
+				'backend' => static fn (): mixed => $access->backend(),
+				'probe'   => fn (): mixed => $access->probe_backend( $this->server ),
+			];
+			foreach ( $ways as $way => $reach ) {
+				try {
+					$reach();
+					self::fail( $constant . ', ' . $way . ': expected a refusal.' );
+				} catch ( InvalidArgument $e ) {
+					self::assertSame(
+						[
+							'code'      => 'constant_invalid',
+							'constants' => $constant,
+						],
+						$e->context(),
+						$constant . ', ' . $way
+					);
+				}
+			}
+		}
+		self::assertSame( [], $this->server->requests );
 	}
 }

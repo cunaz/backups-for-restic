@@ -56,6 +56,78 @@ final class FilesRemovalTest extends TestCase {
 		self::assertSame( 'keep', file_get_contents( $this->root . '/outside/keep' ) );
 	}
 
+	/**
+	 * A FIFO and a socket are neither files nor directories. They were left in place, and the
+	 * removal of their folder failed; now they are unlinked, which opens neither: a FIFO, once
+	 * opened, would wait for a writer.
+	 */
+	public function test_a_fifo_and_a_socket_are_removed_with_their_folder(): void {
+		if ( ! function_exists( 'posix_mkfifo' ) ) {
+			self::markTestSkipped( 'Needs the posix extension for a named pipe.' );
+		}
+		$folder = $this->root . '/special';
+		mkdir( $folder );
+		self::assertTrue( posix_mkfifo( $folder . '/fifo', 0600 ) );
+		// A socket's path is limited to about a hundred bytes, so it is made with a relative name.
+		$directory = (string) getcwd();
+		chdir( $folder );
+		try {
+			$socket = stream_socket_server( 'unix://socket' );
+		} finally {
+			chdir( $directory );
+		}
+		self::assertNotFalse( $socket );
+		try {
+			Files::remove_tree( $folder );
+		} finally {
+			fclose( $socket );
+		}
+		clearstatcache();
+		self::assertFalse( file_exists( $folder ) );
+	}
+
+	public function test_a_fifo_given_by_itself_is_removed(): void {
+		if ( ! function_exists( 'posix_mkfifo' ) ) {
+			self::markTestSkipped( 'Needs the posix extension for a named pipe.' );
+		}
+		self::assertTrue( posix_mkfifo( $this->root . '/fifo', 0600 ) );
+		Files::remove_tree( $this->root . '/fifo' );
+		clearstatcache();
+		self::assertSame( [ '.', '..' ], scandir( $this->root ) );
+	}
+
+	/**
+	 * Another process swaps a folder for a link to another folder after PHP looked at it. PHP's
+	 * stat cache still held the folder, so the removal went through the link and deleted what it
+	 * found there. It asks lstat() afresh now and removes the link alone.
+	 */
+	public function test_a_folder_that_another_process_swaps_for_a_link_is_not_followed(): void {
+		mkdir( $this->root . '/outside' );
+		file_put_contents( $this->root . '/outside/keep', 'keep' );
+		$remove = $this->root . '/remove';
+		mkdir( $remove );
+		// Loading a class clears the stat cache; proc_open() leaves it as it is.
+		self::assertTrue( class_exists( Files::class ) && class_exists( StorageFailed::class ) );
+		self::assertFalse( is_link( $remove ) );
+		self::assertTrue( is_dir( $remove ) );
+		$swap  = 'rename( $argv[1], $argv[1] . "-old" ) && symlink( $argv[2], $argv[1] ) || exit( 1 );';
+		$child = proc_open( [ PHP_BINARY, '-r', $swap, '--', $remove, $this->root . '/outside' ], [], $pipes );
+		self::assertIsResource( $child );
+		self::assertSame( 0, proc_close( $child ) );
+
+		$error = null;
+		try {
+			Files::remove_tree( $remove );
+		} catch ( StorageFailed $caught ) {
+			$error = $caught;
+		}
+		self::assertFileExists( $this->root . '/outside/keep', 'The removal went through the link.' );
+		self::assertNull( $error );
+		clearstatcache();
+		self::assertFalse( is_link( $remove ) );
+		self::assertDirectoryExists( $remove . '-old' );
+	}
+
 	public function test_a_refused_unlink_is_reported(): void {
 		$this->require_permissions();
 		mkdir( $this->root . '/locked' );

@@ -224,6 +224,20 @@ final class DumpColumnsTest extends TestCase {
 		self::assertSame( [ 'SELECT `id` FROM `wp_rows` WHERE (`id` > 17) ORDER BY `wp_rows`.`id` LIMIT 64' ], $db->queries );
 	}
 
+	/**
+	 * MySQL 8 names a GEOMETRYCOLLECTION column geomcollection, in SHOW COLUMNS as in SHOW CREATE
+	 * TABLE; its value is the server's binary form of the geometry, as under the other name. Before,
+	 * the dump wrote it as text, and an empty collection, whose bytes are valid UTF-8, as a string
+	 * of escapes.
+	 */
+	public function test_a_geometry_collection_is_written_as_binary_under_both_names(): void {
+		$empty = "\0\0\0\0\x01\x07\0\0\0\0\0\0\0";
+		foreach ( [ 'geometrycollection', 'geomcollection' ] as $type ) {
+			self::assertSame( SqlFormatter::BINARY, SqlFormatter::kind( $type ), $type );
+			self::assertSame( '0x00000000010700000000000000', SqlFormatter::value( $empty, SqlFormatter::kind( $type ) ), $type );
+		}
+	}
+
 	public function test_a_float_column_is_read_as_the_double_it_holds_and_written_with_every_digit(): void {
 		self::assertSame( SqlFormatter::FLOAT, SqlFormatter::kind( 'float' ) );
 		self::assertSame( SqlFormatter::FLOAT, SqlFormatter::kind( 'float(7,4) unsigned' ) );

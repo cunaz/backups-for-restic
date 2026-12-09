@@ -500,7 +500,20 @@ final class RestoreJobTest extends TestCase {
 				$handle       = $wpdb->dbh;
 				$wpdb->dbhost = "127.0.0.1:1";
 				$wpdb->dbh    = mysqli_init();
-				$broken[]     = $answer( $review() );
+				// The review takes this broken handle as its connection before it checks the
+				// confirming account. The check reads the account and the role map from the database
+				// again through $wpdb (user_still_can(), GitHub issue #94), so the handle of $wpdb
+				// must be whole for it: an unconnected handle throws in the escaping of WordPress,
+				// where a lost connection would make wpdb connect again. WordPress gets the working
+				// handle back where the check begins, and only the statements of the plugin after
+				// the check meet the broken one.
+				$working = static function () use ( $wpdb, $host, $handle ): void {
+					$wpdb->dbhost = $host;
+					$wpdb->dbh    = $handle;
+				};
+				add_action( "clean_user_cache", $working );
+				$broken[] = $answer( $review() );
+				remove_action( "clean_user_cache", $working );
 				$wpdb->dbhost = $host;
 				$wpdb->dbh    = $handle;
 				$wpdb->ready  = true;
@@ -621,10 +634,14 @@ final class RestoreJobTest extends TestCase {
 	 */
 	#[Depends( 'test_a_database_preview_verifies_the_dump_and_removes_its_private_tables' )]
 	public function test_a_review_whose_jobs_cannot_be_listed_answers_as_a_failed_review( string $restore ): void {
-		[ , $settings ] = TestSite::api( 'GET', '/settings' );
-		$chaining       = (string) ( $settings['values']['advanced.loopback_chaining'] ?? 'auto' );
-		$jobs           = TestSite::private_dir() . '/jobs';
-		$moved          = $jobs . '.moved';
+		// The setting is read before the test changes it, or the test does not run. Before, a
+		// reading that failed gave "auto", which the cleanup wrote to a site that may have had "off".
+		[ $status, $settings, $raw ] = TestSite::api( 'GET', '/settings' );
+		self::assertSame( 200, $status, 'The settings could not be read before the test: ' . $raw );
+		$chaining = $settings['values']['advanced.loopback_chaining'] ?? null;
+		self::assertIsString( $chaining, 'The settings name loopback chaining: ' . $raw );
+		$jobs  = TestSite::private_dir() . '/jobs';
+		$moved = $jobs . '.moved';
 		// The review asks only where chaining is on and nothing is known.
 		[ $status, , $raw ] = TestSite::api( 'PUT', '/settings', [ 'values' => [ 'advanced.loopback_chaining' => 'auto' ] ] );
 		self::assertSame( 200, $status, $raw );
@@ -636,7 +653,10 @@ final class RestoreJobTest extends TestCase {
 				$jobs   = $arguments[1];
 				$moved  = $arguments[2];
 				$put_back = static function () use ( $jobs, $moved ): void {
-					if ( is_link( $jobs ) && unlink( $jobs ) ) {
+					if ( is_link( $jobs ) ) {
+						unlink( $jobs );
+					}
+					if ( ! file_exists( $jobs ) && ! is_link( $jobs ) && is_dir( $moved ) ) {
 						rename( $moved, $jobs );
 					}
 				};
@@ -647,14 +667,21 @@ final class RestoreJobTest extends TestCase {
 				'$put_back();'
 			);
 		} finally {
-			// Should the request have died before it put the directory back.
-			if ( is_link( $jobs ) && unlink( $jobs ) ) {
+			// Should the request have died before it put the directory back: also where it died
+			// between the move and the link, or the link failed, so that no link stands. A directory
+			// that took the place of the jobs is left alone. Before, the directory came back only
+			// from behind a link, and the job records stayed in jobs.moved for the tests after this.
+			if ( is_link( $jobs ) ) {
+				unlink( $jobs );
+			}
+			if ( ! file_exists( $jobs ) && ! is_link( $jobs ) && is_dir( $moved ) ) {
 				rename( $moved, $jobs );
 			}
 			TestSite::api( 'PUT', '/settings', [ 'values' => [ 'advanced.loopback_chaining' => $chaining ] ] );
 		}
 		self::assertFalse( is_link( $jobs ) );
 		self::assertDirectoryExists( $jobs );
+		self::assertFileDoesNotExist( $moved, 'The job records are back in their directory.' );
 		self::assertSame( [ 500, 'backups_for_restic_database_review_failed' ], [ $answer[0], $answer[1] ], $answer[2] );
 		[ $status, , $raw ] = TestSite::api( 'POST', '/restores/' . $restore . '/database/plan' );
 		self::assertSame( 200, $status, $raw );
@@ -694,11 +721,15 @@ final class RestoreJobTest extends TestCase {
 	#[Depends( 'test_a_backup_for_the_restore' )]
 	public function test_a_schedule_slot_waits_while_a_restore_is_active( string $snapshot ): void {
 		TestSite::idle( 600 );
-		[ , $settings ] = TestSite::api( 'GET', '/settings' );
-		$before         = [
-			'schedule.backup.frequency'  => (string) ( $settings['values']['schedule.backup.frequency'] ?? 'daily' ),
-			'advanced.loopback_chaining' => (string) ( $settings['values']['advanced.loopback_chaining'] ?? 'auto' ),
+		// Both settings are read before the test changes them, or the test does not run. Before, a
+		// reading that failed gave defaults, which the cleanup wrote to a site that had others.
+		[ $status, $settings, $raw ] = TestSite::api( 'GET', '/settings' );
+		self::assertSame( 200, $status, 'The settings could not be read before the test: ' . $raw );
+		$before = [
+			'schedule.backup.frequency'  => $settings['values']['schedule.backup.frequency'] ?? null,
+			'advanced.loopback_chaining' => $settings['values']['advanced.loopback_chaining'] ?? null,
 		];
+		self::assertContainsOnlyString( $before, 'The settings name the schedule and loopback chaining: ' . $raw );
 		// Without chaining a new job schedules no tick event and takes no cron lock: nothing but
 		// a heartbeat advances it, and a heartbeat looks at the schedule before it does.
 		[ $status, , $raw ] = TestSite::api(
@@ -833,6 +864,118 @@ final class RestoreJobTest extends TestCase {
 			self::assertStringContainsString( 'Error: This snapshot holds no database dump, so there is no database to rehearse or restore.', $printed );
 			TestSite::idle( 600 );
 		}
+	}
+
+	/**
+	 * A database server older than the oldest releases that a database rehearsal and a table
+	 * exchange run on (ServerFloor, ADR 0044): the Environment tab and `wp backups-for-restic
+	 * status` say so before a restore is asked for, a rehearsal is refused before it stages a
+	 * file, and so is the review of a database rehearsed before, each with the version that the
+	 * server reports. A plugin of the site makes the server answer the plugin's question of the
+	 * version with MySQL 5.7.44, on the site's connection ($wpdb) as on the restore's (its mysqli
+	 * handle). Without it, the Environment tab names the server's own version and finds nothing.
+	 *
+	 * @param string $snapshot A snapshot with the database, whose rehearsal works.
+	 * @param string $restore  Restore job with the rehearsal.
+	 */
+	#[Depends( 'test_a_backup_for_the_restore' )]
+	#[Depends( 'test_a_database_preview_verifies_the_dump_and_removes_its_private_tables' )]
+	public function test_a_server_below_the_floor_is_named_before_a_restore_and_refuses_the_rehearsal_and_the_review( string $snapshot, string $restore ): void {
+		TestSite::idle( 600 );
+		$finding = static function (): array {
+			[ $status, $environment, $raw ] = TestSite::api( 'GET', '/environment' );
+			self::assertSame( 200, $status, $raw );
+			$found = array_values( array_filter( (array) ( $environment['checks'] ?? [] ), static fn ( mixed $check ): bool => is_array( $check ) && 'database_server' === ( $check['id'] ?? null ) ) );
+			self::assertCount( 1, $found, $raw );
+			return $found[0];
+		};
+		$own     = TestSite::last_line( TestSite::php( 'echo "\n", $GLOBALS["wpdb"]->get_var( "SELECT VERSION()" );' ) );
+		$check   = $finding();
+		self::assertSame( [ 'good', 'supported', [ 'server' => $own ] ], [ $check['status'] ?? null, $check['code'] ?? null, $check['values'] ?? null ] );
+		self::assertSame( 'It reports version ' . $own . '.', $check['description'] ?? null );
+		if ( TestSite::has_wp_cli() ) {
+			[ $exit, $printed ] = TestSite::wp( [ 'backups-for-restic', 'status' ] );
+			self::assertSame( 0, $exit, $printed );
+			self::assertStringContainsString( 'Database server: ' . $own, $printed );
+			self::assertStringNotContainsString( 'older than MySQL 8.0', $printed );
+		}
+
+		$plugin = TestSite::root() . '/wp-content/mu-plugins/bfr-older-server.php';
+		self::assertFileDoesNotExist( $plugin );
+		try {
+			file_put_contents(
+				$plugin,
+				'<?php
+				// The plugin\'s question of the version gets MySQL 5.7.44: through $wpdb and on the handle that the restore uses.
+				// WP-CLI loads WordPress in a method, where $wpdb is a global only where it is named.
+				global $wpdb;
+				add_filter( "query", static fn ( $sql ) => "SELECT VERSION() AS version LIMIT 1" === $sql ? "SELECT \'5.7.44-log\' AS version LIMIT 1" : $sql );
+				final class BFR_Older_Server extends mysqli {
+					public function query( string $query, int $result_mode = MYSQLI_STORE_RESULT ): mysqli_result|bool {
+						return parent::query( "SELECT VERSION() AS version LIMIT 1" === $query ? "SELECT \'5.7.44-log\' AS version LIMIT 1" : $query, $result_mode );
+					}
+				}
+				$bfr_host   = $wpdb->parse_db_host( DB_HOST );
+				$bfr_older  = new BFR_Older_Server();
+				$bfr_before = $wpdb->dbh;
+				if ( is_array( $bfr_host ) && $bfr_older->real_connect( $bfr_host[0], DB_USER, DB_PASSWORD, null, $bfr_host[1], $bfr_host[2] ) ) {
+					$wpdb->set_charset( $bfr_older );
+					$wpdb->dbh = $bfr_older;
+					$wpdb->set_sql_mode();
+					$wpdb->select( DB_NAME, $bfr_older );
+					mysqli_close( $bfr_before );
+				}
+				'
+			);
+			$check = $finding();
+			self::assertSame( [ 'recommended', 'dump_only', [ 'server' => '5.7.44-log' ] ], [ $check['status'] ?? null, $check['code'] ?? null, $check['values'] ?? null ] );
+			self::assertSame( 'The database server is older than MySQL 8.0 and MariaDB 10.6', $check['label'] ?? null );
+			self::assertStringStartsWith( 'It reports version 5.7.44-log. Backups go on and keep the database as plain SQL files', (string) ( $check['description'] ?? '' ) );
+			if ( TestSite::has_wp_cli() ) {
+				[ $exit, $printed ] = TestSite::wp( [ 'backups-for-restic', 'status' ] );
+				self::assertSame( 0, $exit, $printed );
+				self::assertStringContainsString( 'Database server: 5.7.44-log', $printed );
+				self::assertStringContainsString( 'Warning: The database server is older than MySQL 8.0 and MariaDB 10.6. It reports version 5.7.44-log. Backups go on', $printed );
+			}
+
+			[ $status, $started, $raw ] = TestSite::api(
+				'POST',
+				'/jobs',
+				[
+					'type'             => 'restore',
+					'snapshot'         => $snapshot,
+					'paths'            => [ TestSite::private_dir() . '/spool/database' ],
+					'database_preview' => true,
+				]
+			);
+			self::assertSame( 201, $status, $raw );
+			$id  = (string) $started['job']['id'];
+			$job = TestSite::wait_for( $id, 1800 );
+			self::assertSame( 'failed', $job['state'] );
+			self::assertSame( 'database_server_unsupported', $job['error']['code'] ?? null, (string) json_encode( $job['error'] ) );
+			self::assertSame( 'The database server of this site reports version 5.7.44-log, which is older than MySQL 8.0 and MariaDB 10.6, the oldest releases on which the plugin rehearses and exchanges a database.', $job['error']['message'] ?? null );
+			self::assertStringStartsWith( 'Nothing was written to the database.', (string) ( $job['error']['hint'] ?? '' ) );
+			self::assertStringNotContainsString( 'Restore started.', TestSite::job_log( $id ), 'Nothing was staged for the rehearsal.' );
+			self::assertDirectoryDoesNotExist( TestSite::private_dir() . '/restores/' . $id );
+
+			// The review of the database that was rehearsed on the server before.
+			[ $status, $review, $raw ] = TestSite::api( 'POST', '/restores/' . $restore . '/database/plan' );
+			self::assertSame( 409, $status, $raw );
+			self::assertSame( 'backups_for_restic_database_server_unsupported', $review['code'] ?? null, $raw );
+			self::assertSame( $job['error']['message'], $review['message'] ?? null, $raw );
+			self::assertSame( $job['error']['hint'], $review['data']['hint'] ?? null, $raw );
+			if ( TestSite::has_wp_cli() ) {
+				[ $exit, $printed ] = TestSite::wp( [ 'backups-for-restic', 'restore', $snapshot, '--database-preview', '--wait' ] );
+				self::assertNotSame( 0, $exit, $printed );
+				self::assertStringContainsString( 'Error: ' . $job['error']['message'], $printed );
+				TestSite::idle( 600 );
+			}
+		} finally {
+			if ( is_file( $plugin ) ) {
+				unlink( $plugin );
+			}
+		}
+		self::assertSame( 'supported', $finding()['code'] ?? null );
 	}
 
 	/**

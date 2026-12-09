@@ -4,6 +4,7 @@ declare( strict_types=1 );
 namespace BackupsForRestic\Tests\Unit\Doctor;
 
 use PHPUnit\Framework\TestCase;
+use BackupsForRestic\Database\Restore\ServerFloor;
 use BackupsForRestic\Doctor\Check;
 use BackupsForRestic\Doctor\Doctor;
 use BackupsForRestic\Doctor\Environment;
@@ -59,12 +60,27 @@ final class DoctorTest extends TestCase {
 			'private_directory' => [ 'exposed' => true ],
 			'secrets'           => [ 'secrets_readable' => false ],
 			'zstd'              => [ 'repository_format' => 2 ],
+			'constants'         => [ 'invalid_constants' => [ 'BACKUPS_FOR_RESTIC_REPOSITORY_URL' => 'too_long' ] ],
 		];
 		foreach ( $cases as $id => $changes ) {
 			$checks = Doctor::check( self::environment( $changes ) );
 			self::assertTrue( Doctor::blocked( $checks ), $id );
 			self::assertStringStartsWith( Check::CRITICAL . ':', self::statuses( self::environment( $changes ) )[ $id ], $id );
 		}
+	}
+
+	public function test_constants_that_fail_their_checks_are_named_with_the_code_of_the_check(): void {
+		$constants = [
+			'BACKUPS_FOR_RESTIC_REPOSITORY_URL' => 'invalid_characters',
+			'BACKUPS_FOR_RESTIC_REST_USERNAME'  => 'not_text',
+		];
+		$checks    = array_values( array_filter( Doctor::check( self::environment( [ 'invalid_constants' => $constants ] ) ), static fn ( Check $check ): bool => 'constants' === $check->id ) );
+		self::assertCount( 1, $checks );
+		self::assertSame( Check::CRITICAL, $checks[0]->status );
+		self::assertSame( 'invalid', $checks[0]->code );
+		self::assertSame( $constants, $checks[0]->values );
+
+		self::assertSame( 'good:valid', self::statuses( self::environment() )['constants'] );
 	}
 
 	public function test_an_unusable_directory_outside_the_web_root_blocks_setup(): void {
@@ -116,5 +132,20 @@ final class DoctorTest extends TestCase {
 				)
 			)['zstd']
 		);
+	}
+
+	public function test_a_database_server_below_the_floor_is_a_recommendation_that_blocks_nothing(): void {
+		$cases = [
+			'8.0.46'                => [ Check::GOOD, 'supported' ],
+			'10.6.8-MariaDB'        => [ Check::GOOD, 'supported' ],
+			'5.7.44-log'            => [ Check::RECOMMENDED, 'dump_only' ],
+			'5.5.5-10.5.29-MariaDB' => [ Check::RECOMMENDED, 'untested' ],
+			''                      => [ Check::GOOD, 'unknown' ],
+		];
+		foreach ( $cases as $version => [ $status, $code ] ) {
+			$check = Doctor::database_server( ServerFloor::of( (string) $version ) );
+			self::assertSame( [ 'database_server', $status, $code, [ 'server' => (string) $version ] ], [ $check->id, $check->status, $check->code, $check->values ], (string) $version );
+			self::assertFalse( Doctor::blocked( [ $check ] ), 'Backups go on below the floor.' );
+		}
 	}
 }

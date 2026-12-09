@@ -52,8 +52,9 @@ if [[ ! "$MEMORY_MIB" =~ ^[1-9][0-9]*$ ]]; then
 	echo "BFR_SITE_MEMORY_MIB must be a positive number of MiB." >&2
 	exit 2
 fi
-WP_VERSION="${BFR_WP_VERSION:-7.1.5}"
+WP_VERSION="${BFR_WP_VERSION:-7.2}"
 case "$WP_VERSION" in
+	7.2) WP_SHA256=acacf7a3a824549863e0815ad0f6b2733af8e57483957d44144bf1ba0fa8fc40 ;;
 	7.1.5) WP_SHA256=053857d980eaee8702c617c685948becb9be2523ba0dcbc98e4dbb2300367c79 ;;
 	7.0.9) WP_SHA256=786bf2fc7b2dfa0e2cc5d7833b1e360bfec304d56bae841626b5bb9863e5ac8c ;;
 	6.7.12) WP_SHA256=6a04d2e7f63a01c36f4ad042acb8d70064d5f29db443c18fb10577bbd23c85bc ;;

@@ -111,13 +111,18 @@ final class BackupSteps implements StepProvider {
 
 	/**
 	 * The part of the preflight that every job with a repository needs before anything else:
-	 * an address, a repository password that can be read, and the private directory.
+	 * an address, a repository password that can be read, and the private directory. Before the
+	 * address it asks whether a wp-config.php constant fails the checks of its setting: such a
+	 * constant leaves its setting empty (Settings), and a job that the schedule created, which
+	 * nothing refused before (JobType::refusal() is asked for a job that an administrator or the
+	 * command line starts), would end with "no repository" where the constant is the cause.
 	 *
-	 * @throws InvalidArgument If no repository is configured.
+	 * @throws InvalidArgument If a wp-config.php constant fails its checks (constant_invalid), or no repository is configured.
 	 * @throws StorageFailed If the private directory cannot be created.
 	 */
 	public function require_configured(): void {
 		$services = $this->services;
+		$services->settings->refuse_invalid_constants();
 		if ( '' === $services->settings->string( 'repository.url' ) ) {
 			InvalidArgument::raise( 'No repository is configured.', [ 'code' => 'no_repository' ] );
 		}

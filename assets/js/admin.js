@@ -20,9 +20,13 @@
 	const FAILED_READINGS = 10;
 	// How long a confirmation whose answer was lost goes on looking for the job that it may have
 	// started while its lookups get no answer about the job, POLL_MS after each (reviewConfirmation()).
-	// While a live job keeps the site in maintenance, WordPress answers every request of a browser
-	// without the job's control token, which came with the lost answer, with its maintenance page.
-	// Ten minutes and one to spare: a database exchange keeps the site in maintenance for about two
+	// The review set the control of this browser's login session as a cookie, the same for all of
+	// its reviews, which the job that its confirmation starts takes, so its lookups get through that
+	// job's maintenance. While a live job keeps the site in maintenance, WordPress answers every
+	// request of a browser without that job's control with its maintenance page: where no answer of
+	// the login session set the cookie, as after a review of an earlier version or one made while
+	// this browser held the control of another job at work. Ten
+	// minutes and one to spare: a database exchange keeps the site in maintenance for about two
 	// minutes at most (the request that runs the exchange begins within a minute of the entry and
 	// waits up to a minute for the requests from before maintenance, SessionDrain), and a file apply
 	// or undo renews its marker in every tick, which WordPress honours until ten minutes after the
@@ -75,6 +79,28 @@
 			return error.message + hint;
 		}
 		return __( 'Something went wrong. Please reload the page.', 'backups-for-restic' );
+	}
+
+	/**
+	 * The HTTP status of a JSON error from the REST API, or null when no REST error arrived
+	 * (a network failure, a proxy error page or WordPress's maintenance page). WordPress 7.2's
+	 * apiFetch adds data.status to invalid_json and to JSON objects without a code or data,
+	 * where earlier versions left data unset.
+	 *
+	 * @param {Object|null|undefined} error Error rejected by api().
+	 * @return {number|null} HTTP status of a REST error, or null.
+	 */
+	function restStatus( error ) {
+		if (
+			! error ||
+			'string' !== typeof error.code ||
+			[ 'invalid_json', 'fetch_error', 'offline_error' ].includes( error.code ) ||
+			! error.data ||
+			'number' !== typeof error.data.status
+		) {
+			return null;
+		}
+		return error.data.status;
 	}
 
 	function notice( type, text, announce = true ) {
@@ -634,7 +660,7 @@
 				} )
 				.catch( function ( error ) {
 					replace( activity, [ notice( 'error', errorText( error ) ) ] );
-					if ( ! error.data || ! [ 401, 403, 404 ].includes( error.data.status ) ) {
+					if ( ! [ 401, 403, 404 ].includes( restStatus( error ) ) ) {
 						window.setTimeout( poll, POLL_MS * 3 );
 					} else if ( unavailable ) {
 						unavailable( error );
@@ -777,6 +803,31 @@
 	}
 
 	/**
+	 * What the last check downloaded, what memory kept it from verifying, and the two ways out
+	 * (ADR 0022), in the sentences that Site Health, the command line and the e-mail use too.
+	 *
+	 * @param {Object} check The last check: packs_read, bytes_read, packs_unverified_memory, and blobs_unverified_memory where known.
+	 * @return {string} Sentences.
+	 */
+	function checkUnverified( check ) {
+		const packs = check.packs_unverified_memory;
+		const blobs = check.blobs_unverified_memory;
+		let opened = _n( 'Its blobs were not opened and may still be damaged.', 'Their blobs were not opened and may still be damaged.', packs, 'backups-for-restic' );
+		if ( 'number' === typeof blobs ) {
+			/* translators: %d: number of blobs. */
+			opened = sprintf( _n( '%d blob was not opened and may still be damaged.', '%d blobs were not opened and may still be damaged.', blobs, 'backups-for-restic' ), blobs );
+		}
+		return [
+			/* translators: 1: number of packs, 2: amount of data such as 15 MB. */
+			sprintf( _n( '%1$d pack with %2$s was downloaded.', '%1$d packs with %2$s were downloaded.', check.packs_read, 'backups-for-restic' ), check.packs_read, formatBytes( check.bytes_read ) ),
+			/* translators: %d: number of packs. */
+			sprintf( _n( '%d of the packs that the check downloaded could not be verified in the memory that PHP had left.', '%d of the packs that the check downloaded could not be verified in the memory that PHP had left.', packs, 'backups-for-restic' ), packs ),
+			opened,
+			__( 'Raise PHP\'s memory limit and check again, or verify the repository with "restic check --read-data" on another computer.', 'backups-for-restic' ),
+		].join( ' ' );
+	}
+
+	/**
 	 * The three maintenance cards: old snapshots, unused data, repository check.
 	 *
 	 * @param {Object}                                       status Dashboard data.
@@ -829,9 +880,17 @@
 		}
 
 		let checkLast = __( 'Not checked yet.', 'backups-for-restic' );
+		// What memory kept the last check from verifying is said apart from its other warnings,
+		// and those packs are not called verified (ADR 0022).
+		const unverified = check.packs_unverified_memory > 0;
+		/* translators: 1: number of packs, 2: amount of data such as 15 MB. */
+		const checkRead = unverified ? '' : sprintf( __( '%1$d packs with %2$s were downloaded and verified.', 'backups-for-restic' ), check.packs_read, formatBytes( check.bytes_read ) );
 		if ( check.finished && check.errors > 0 ) {
 			/* translators: 1: number of errors, 2: date and time. */
 			checkLast = sprintf( _n( 'Last check on %2$s: %1$d error.', 'Last check on %2$s: %1$d errors.', check.errors, 'backups-for-restic' ), check.errors, formatTime( check.finished ) );
+		} else if ( check.finished && unverified ) {
+			/* translators: %s: date and time. */
+			checkLast = sprintf( __( 'Last check on %s: no errors, but it could not verify all the data it sampled.', 'backups-for-restic' ), formatTime( check.finished ) );
 		} else if ( check.finished ) {
 			/* translators: %s: date and time. */
 			checkLast = sprintf( __( 'Last check on %s: no errors.', 'backups-for-restic' ), formatTime( check.finished ) );
@@ -864,10 +923,7 @@
 				] ),
 				description( checkLast ),
 				check.finished && 'number' === typeof check.packs_read
-					? description(
-						/* translators: 1: number of packs, 2: amount of data such as 15 MB. */
-						sprintf( __( '%1$d packs with %2$s were downloaded and verified.', 'backups-for-restic' ), check.packs_read, formatBytes( check.bytes_read ) ),
-					)
+					? description( unverified ? checkUnverified( check ) : checkRead )
 					: null,
 				action( 'check', __( 'Check now', 'backups-for-restic' ) ),
 			] ),
@@ -1606,6 +1662,9 @@
 			type_conflict: __( 'Staged and live file types differ', 'backups-for-restic' ),
 			ambiguous_destination: __( 'Conflicting names at the destination', 'backups-for-restic' ),
 			destination_changing: __( 'The folder kept changing while the review read its names', 'backups-for-restic' ),
+			equated_destination: __( 'The file system takes this path for one that the live site holds in another spelling', 'backups-for-restic' ),
+			equatable_destinations: __( 'Another new path of this restore differs only in a way that some file systems ignore', 'backups-for-restic' ),
+			uncompared_destination: __( 'Its folder and those above it hold too many new paths to compare this one with those that follow it', 'backups-for-restic' ),
 			linked_destination: __( 'Destination contains a symbolic link', 'backups-for-restic' ),
 			unwritable_destination: __( 'Destination is read-only', 'backups-for-restic' ),
 			foreign_owner: __( 'The live file belongs to another user than PHP, so its owner could not be kept', 'backups-for-restic' ),
@@ -1640,6 +1699,18 @@
 		function localPage( offset ) {
 			return { entries: plan.entries.slice( offset, offset + 50 ), offset, next_offset: offset + 50 < total ? offset + 50 : null };
 		}
+		// A refusal because of a name that the file system takes for another names both spellings,
+		// which the server quotes with every character outside ASCII escaped.
+		function spellings( entry ) {
+			if ( ! entry.spelling ) {
+				return [];
+			}
+			const other = 'equated_destination' === entry.reason ? __( 'The live site holds:', 'backups-for-restic' ) : __( 'The other new path:', 'backups-for-restic' );
+			return [
+				el( 'br' ), __( 'This path:', 'backups-for-restic' ), ' ', el( 'code', {}, [ el( 'bdi', {}, [ entry.spelled ] ) ] ),
+				el( 'br' ), other, ' ', el( 'code', {}, [ el( 'bdi', {}, [ entry.spelling ] ) ] ),
+			];
+		}
 		function render( page ) {
 			// The server quotes the paths as Go does; they only keep their direction to themselves.
 			replace( rows, page.entries.map( function ( entry ) {
@@ -1647,7 +1718,7 @@
 					el( 'td', {}, [ actions[ entry.action ] || entry.action ] ),
 					mapped ? el( 'td', {}, [ el( 'code', {}, [ el( 'bdi', {}, [ entry.source ] ) ] ) ] ) : null,
 					el( 'td', {}, [ el( 'code', {}, [ el( 'bdi', {}, [ mapped ? ( entry.destination || '–' ) : entry.path ] ) ] ) ] ),
-					el( 'td', {}, [ reasons[ entry.reason ] || entry.reason ] ),
+					el( 'td', {}, [ reasons[ entry.reason ] || entry.reason, ...spellings( entry ) ] ),
 				] );
 			} ) );
 		}
@@ -1714,9 +1785,11 @@
 	 * Confirms a reviewed live change without retaining a password or exposing it in a URL.
 	 * When the server's answer is lost or is not one of the REST API, as behind a proxy that
 	 * timed out, the job may have started all the same: the form looks for it and follows it,
-	 * and otherwise says that the request may have been accepted. It looks again while it gets
-	 * no list of jobs, as while that job keeps the site in maintenance, for up to LOOKUP_MS, and
-	 * then says that it could not read the list. A confirmation that starts no
+	 * and otherwise says that the request may have been accepted. The review set the control of
+	 * the browser's login session, which the job takes, so the lookups get through the job's
+	 * maintenance. It looks again while it gets no list of jobs, as while a job whose control this
+	 * browser does not hold keeps the site in maintenance, for up to LOOKUP_MS, and then says that
+	 * it could not read the list. A confirmation that starts no
 	 * job, as the discard of a database binding, passes `done`, which gets the answer, and
 	 * `lost`, the text for an answer that did not arrive.
 	 *
@@ -1841,7 +1914,8 @@
 				started( response.job.id );
 			} ).catch( function ( error ) {
 				password.value = '';
-				if ( ( ! error || ! error.data || 'number' !== typeof error.data.status ) && options.lost ) {
+				const status = restStatus( error );
+				if ( null === status && options.lost ) {
 					// No answer of the REST API, and no job to look for: the page asks again what is the
 					// case. Until it knows, the form offers nothing, as the review stays busy: a second
 					// confirmation could meet the first one still at work. Where the page cannot find
@@ -1861,7 +1935,7 @@
 					}
 					return;
 				}
-				if ( ! error || ! error.data || 'number' !== typeof error.data.status ) {
+				if ( null === status ) {
 					// No answer of the REST API: the request may have reached the server.
 					replace( message, [ notice( 'info', __( 'The answer to the confirmation did not arrive. Looking for the job that it may have started…', 'backups-for-restic' ), false ) ] );
 					if ( 'number' === typeof plan.reviewed_at && 'string' === typeof plan.digest ) {
@@ -1875,7 +1949,7 @@
 				// A refusal that leaves the review valid, such as a lock held for a moment, keeps the form.
 				// One that says that the binding is gone or not as the review showed it ends the review,
 				// also where it is answered with 500, as a record that cannot be read is.
-				if ( ( 409 === error.data.status || BINDING_CHANGED.includes( error.code ) ) && ! ( options.retry || [] ).includes( error.code ) ) {
+				if ( ( 409 === status || BINDING_CHANGED.includes( error.code ) ) && ! ( options.retry || [] ).includes( error.code ) ) {
 					options.stale( error );
 				} else {
 					submit.disabled = false;
@@ -2069,7 +2143,7 @@
 				} else if ( 'succeeded' === job.state ) {
 					fetchPage( resume ).then( ( plan ) => display( plan, job.finished_at ) ).catch( function ( error ) {
 						// A preview that expired or whose staging is gone: the live site is inspected now.
-						if ( error.data && [ 400, 409 ].includes( error.data.status ) ) {
+						if ( [ 400, 409 ].includes( restStatus( error ) ) ) {
 							anew();
 						} else {
 							failed( error );
@@ -2138,6 +2212,7 @@
 			database_roles_too_large: __( 'The user roles of the backup are larger than 1 MiB, the most that the review reads, so the live table exchange is not available for this backup. Restore the database by hand with the staged SQL files.', 'backups-for-restic' ),
 			database_plugins_invalid: __( 'The list of active plugins of the backup is not stored the way WordPress stores it, so the restore cannot keep Backups for restic active in it. Restore the database by hand with the staged SQL files.', 'backups-for-restic' ),
 			database_plugins_too_large: __( 'The list of active plugins of the backup is larger than 256 KiB, the most that the review reads, or would be with Backups for restic added to it, so the live table exchange is not available for this backup. Restore the database by hand with the staged SQL files.', 'backups-for-restic' ),
+			database_charset_lossy: __( 'The user roles or the list of active plugins of the backup, or your account’s own record of roles and capabilities on this site (user meta such as wp_capabilities), hold a character that the character set of the site’s database connection lacks. WordPress receives each such character on this site as a question mark, so the review cannot read the value as stored, and the exchange would store the change. Where it is your account’s record, a review with another administrator account does not meet it; otherwise restore the database by hand with the staged SQL files.', 'backups-for-restic' ),
 			database_wordpress_version: __( 'The source and destination WordPress database schema versions differ.', 'backups-for-restic' ),
 			database_exchange_changed: __( 'The destination table generations or administrator no longer match this review.', 'backups-for-restic' ),
 			snapshot_check: __( 'The snapshot contains a CHECK constraint that needs manual handling.', 'backups-for-restic' ),
@@ -2147,7 +2222,7 @@
 			persistent_object_cache: __( 'A persistent object cache prevents a verified database exchange on this site.', 'backups-for-restic' ),
 			check_constraints: __( 'Named CHECK constraints require manual handling.', 'backups-for-restic' ),
 			live_definition: __( 'The definitions of live tables require manual review.', 'backups-for-restic' ),
-			server_configuration: __( 'The database server configuration does not support a safe swap.', 'backups-for-restic' ),
+			server_configuration: __( 'The database server does not support a safe swap of the tables. The table exchange needs MySQL 8.0.22 or later, not a server that only speaks its protocol such as TiDB, with lower_case_table_names set to 0, a server_uuid and read_only switched off.', 'backups-for-restic' ),
 			performance_schema: __( 'The database server does not list every connection, so the exchange cannot wait for requests that are still running. It needs MySQL 8.0.22 or later with the Performance Schema enabled and enough of its thread instances.', 'backups-for-restic' ),
 			innodb_table_locks: __( 'InnoDB table locks are switched off for the database connection (innodb_table_locks).', 'backups-for-restic' ),
 			binlog_format: __( 'Binary logging uses the statement format for the database connection (binlog_format), under which the exchange cannot copy the protected tables.', 'backups-for-restic' ),
@@ -2192,6 +2267,7 @@
 			database_roles_too_large: __( 'The user roles of the earlier database are larger than 1 MiB, the most that the review reads, so the undo is not available. Until the undo window ends, a database administrator can recover the earlier tables, which the plugin keeps under private names.', 'backups-for-restic' ),
 			database_plugins_invalid: __( 'The list of active plugins of the earlier database, which the undo brings back, is not stored the way WordPress stores it, so the undo cannot keep Backups for restic active in it. Until the undo window ends, a database administrator can recover the earlier tables, which the plugin keeps under private names.', 'backups-for-restic' ),
 			database_plugins_too_large: __( 'The list of active plugins of the earlier database is larger than 256 KiB, the most that the review reads, or would be with Backups for restic added to it, so the undo is not available. Until the undo window ends, a database administrator can recover the earlier tables, which the plugin keeps under private names.', 'backups-for-restic' ),
+			database_charset_lossy: __( 'The user roles or the list of active plugins of the earlier database, which the undo brings back, or your account’s own record of roles and capabilities on this site (user meta such as wp_capabilities), hold a character that the character set of the site’s database connection lacks. WordPress receives each such character on this site as a question mark, so the review cannot read the value as stored, and the undo would store the change. Where it is your account’s record, a review with another administrator account does not meet it. Until the undo window ends, a database administrator can recover the earlier tables, which the plugin keeps under private names.', 'backups-for-restic' ),
 		};
 	}
 
@@ -2714,7 +2790,7 @@
 			done.disabled = true;
 			api( '/database-changes/' + encodeURIComponent( entry.job ) + '/discarded-done', { method: 'POST' } ).then( reloaded ).catch( function ( error ) {
 				done.disabled = false;
-				const lost = ! error || ! error.data || 'number' !== typeof error.data.status;
+				const lost = null === restStatus( error );
 				replace( message, [ notice( 'error', lost ? __( 'The answer did not arrive, so the tables may or may not be marked as taken care of. This tab asks the server again: if they were, this binding is no longer listed; if not, mark them again.', 'backups-for-restic' ) : errorText( error ), false ) ] );
 				// A lost answer, or an end that another request made: the lists say what is the case.
 				if ( lost || 'backups_for_restic_database_discarded_missing' === error.code ) {
@@ -2792,7 +2868,7 @@
 			api( '/database-changes/' + encodeURIComponent( entry.job ) + '/left-done', { method: 'POST', data: { digest: entry.digest } } ).then( reloaded ).catch( function ( error ) {
 				confirmed.disabled = false;
 				done.disabled = ! confirmed.checked;
-				const lost = ! error || ! error.data || 'number' !== typeof error.data.status;
+				const lost = null === restStatus( error );
 				const text = lost ? __( 'The answer did not arrive, so the tables may or may not be marked as taken care of. This tab asks the server again: if they were, this restore is no longer listed; if not, mark them again.', 'backups-for-restic' ) : errorText( error );
 				replace( message, [ notice( 'error', text, false ) ] );
 				// Names that the job gained since the list was read: the card of the list read again
@@ -2870,7 +2946,7 @@
 					.then( submitDownload )
 					.catch( function ( error ) {
 						replace( message, [ notice( 'error', errorText( error ) ) ] );
-						if ( content && error.data && [ 403, 429 ].includes( error.data.status ) ) {
+						if ( content && [ 403, 429 ].includes( restStatus( error ) ) ) {
 							password.focus();
 						}
 					} )
@@ -3226,7 +3302,7 @@
 					place( foreignHistory, [ notice( 'error', errorText( error ) ) ] );
 					place( leftHistory, [] );
 				}
-				if ( error && error.data && [ 401, 403, 404 ].includes( error.data.status ) ) {
+				if ( [ 401, 403, 404 ].includes( restStatus( error ) ) ) {
 					refused();
 				}
 				return error || {};
@@ -3542,7 +3618,7 @@
 				[ 'backup.database.table_scope', __( 'Tables', 'backups-for-restic' ), 'choice', { prefix: __( 'Tables of this site (with its prefix)', 'backups-for-restic' ), all: __( 'All tables of the database', 'backups-for-restic' ) } ],
 				[ 'backup.database.exclude_tables', __( 'Tables to leave out, one per line', 'backups-for-restic' ), 'list' ],
 				[ 'backup.extra_roots', __( 'Additional directories, one absolute path per line', 'backups-for-restic' ), 'list' ],
-				[ 'backup.excludes', __( 'Exclude patterns, one per line', 'backups-for-restic' ), 'list' ],
+				[ 'backup.excludes', __( 'Exclude patterns, one per line', 'backups-for-restic' ), 'list', null, __( 'A name such as cache or *.log leaves out each file or folder of that name; a path from /, such as /var/www/html/wp-content/uploads/videos, leaves out that folder; a path such as wp-content/cache leaves out a cache folder directly in a wp-content folder. * and ? stand for characters within one name, ** for any number of folders. A pattern that would leave out the WordPress, content or uploads folder, an additional directory or everything in one is refused. cache, upgrade and the backup folders of other plugins directly in the content folder are left out without a pattern.', 'backups-for-restic' ) ],
 				[ 'backup.exclude_caches', __( 'Skip directories marked as caches', 'backups-for-restic' ), 'boolean' ],
 			],
 		},

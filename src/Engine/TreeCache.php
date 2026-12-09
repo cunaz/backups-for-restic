@@ -12,6 +12,8 @@ namespace BackupsForRestic\Engine;
 use BackupsForRestic\Crypto\Cipher;
 use BackupsForRestic\Exception\AuthenticationFailed;
 use BackupsForRestic\Exception\CryptoException;
+use BackupsForRestic\Format\BlobType;
+use BackupsForRestic\Format\Pack\PackEntry;
 use BackupsForRestic\Exception\StorageFailed;
 use BackupsForRestic\Format\Id;
 
@@ -48,6 +50,9 @@ final class TreeCache {
 
 	/**
 	 * Returns authenticated bytes with the requested hash, or a miss for absent/corrupt data.
+	 * With the repository's memory budget, a file whose reading and opening does not fit into
+	 * the memory left is a miss as well (fits()): the tree is then downloaded where that fits,
+	 * and refused before where it does not (Repository::load_blob()).
 	 *
 	 * @param Repository $repository Repository whose key protects the cache.
 	 * @param Id         $id         Plaintext tree ID.
@@ -65,8 +70,9 @@ final class TreeCache {
 		if ( is_link( $file ) || ! is_file( $file ) ) {
 			return null;
 		}
-		$cap = min( $this->limit, self::MAX_PLAIN_BYTES + Cipher::OVERHEAD );
-		if ( $cap < Cipher::OVERHEAD || (int) filesize( $file ) > $cap ) {
+		$cap  = min( $this->limit, self::MAX_PLAIN_BYTES + Cipher::OVERHEAD );
+		$size = (int) filesize( $file );
+		if ( $cap < Cipher::OVERHEAD || $size > $cap || ! self::fits( $repository, $id, $size ) ) {
 			return null;
 		}
 		// A different request may evict the file after it was found. Treat that as a miss.
@@ -83,7 +89,8 @@ final class TreeCache {
 	}
 
 	/**
-	 * Caches a tree only when it fits beside the index. All temporary bytes are ciphertext.
+	 * Caches a tree only when it fits beside the index, and where sealing it fits into the memory
+	 * that the repository's budget leaves (fits()). All temporary bytes are ciphertext.
 	 *
 	 * @param Repository $repository Repository key.
 	 * @param Id         $id         Verified plaintext ID.
@@ -92,7 +99,7 @@ final class TreeCache {
 	 */
 	public function write( Repository $repository, Id $id, string $plain ): void {
 		$bytes = strlen( $plain ) + Cipher::OVERHEAD;
-		if ( strlen( $plain ) > self::MAX_PLAIN_BYTES || $bytes > $this->limit - $this->index_bytes() ) {
+		if ( strlen( $plain ) > self::MAX_PLAIN_BYTES || $bytes > $this->limit - $this->index_bytes() || ! self::fits( $repository, $id, $bytes ) ) {
 			$this->trim();
 			return;
 		}
@@ -104,6 +111,27 @@ final class TreeCache {
 		$this->publish( $directory . '/' . $id->hex() . '.bin', $repository->cipher()->seal( $plain ) );
 		// Other readers or an index writer may have populated the cache meanwhile.
 		$this->trim();
+	}
+
+	/**
+	 * Whether reading and opening a cached tree, or sealing one, fits into the memory that the
+	 * repository's budget leaves (MemoryBudget::measure()): opening holds the file's bytes, its
+	 * ciphertext, Poly1305's pages and the plaintext, as opening a stored blob of that length
+	 * does (MemoryBudget::blob()); sealing holds the ciphertext, Poly1305's pages and the sealed
+	 * bytes beside the plaintext, no more. Without a budget anything fits.
+	 *
+	 * @param Repository $repository Repository with its budget.
+	 * @param Id         $id         Plaintext tree ID.
+	 * @param int        $sealed     Length of the encrypted tree.
+	 * @return bool Whether it fits.
+	 */
+	private static function fits( Repository $repository, Id $id, int $sealed ): bool {
+		$memory = $repository->memory();
+		if ( null === $memory ) {
+			return true;
+		}
+		$room = $memory->measure();
+		return MemoryBudget::blob( new PackEntry( BlobType::Tree, $id, 0, $sealed, 0 ), $room ) <= $room;
 	}
 
 	/**

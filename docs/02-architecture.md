@@ -92,11 +92,12 @@ Participants:
    repositories that restic wrote and checks.
 3. **Everything streams, and memory does not grow with file sizes.** Files are read in
    512 KiB buffers and cut into chunks of at most 8 MiB, blobs are encrypted one at a time,
-   packs are built in memory up to the pack size (16 MiB by default) and uploaded with one
-   request each, index files follow restic's limit of 50 000 blobs. A file or a database
-   table of any size therefore costs the same memory. What does grow is the index: every run
-   holds the merged index of the whole repository, as records of 48 bytes in buckets, 60 to
-   80 bytes per blob with the buckets' own cost (`Format\Index\IndexSet`,
+   packs are built in memory up to the pack size (16 MiB by default) or up to 2 000 blobs and
+   uploaded with one request each, index files follow restic's limit of 50 000 blobs. A file
+   or a database table of any size therefore costs the same memory, and so does the record of
+   a pack of many small files, which every job decodes whole. What does grow is the index:
+   every run holds the merged index of the whole repository, as records of 48 bytes in
+   buckets, 60 to 80 bytes per blob with the buckets' own cost (`Format\Index\IndexSet`,
    [ADR 0031](adr/0031-compact-index-and-memory-budget.md)): 33 MB for half a million
    blobs, 61 MB for a million. A job knows PHP's memory limit (`Engine\MemoryBudget`). The
    index stops loading with the error `index_too_large` when a backup with the smallest
@@ -141,7 +142,7 @@ src/
 ├── Support/                       GoJson (Go-compatible JSON), GoQuote, Rfc3339, Bytes (strict base64, base64url, integers), Decoded, RawJson, ByteSource (+ Stream, String, Resumable), Clock (+ SystemClock), Redactor, Throttle (gentle CPU mode)
 ├── Exception/                     PluginException and one subclass per failure the UI explains
 ├── Settings/                      Schema (every field once), Field, Settings (immutable), SettingsStore (option + wp-config.php overrides)
-├── Secrets/                       Secret (value hidden in a closure), SecretName, SecretStore, EncryptedOptionStore (HKDF over the salts + secretbox), ConstantOverrideStore
+├── Secrets/                       Secret (value hidden in a closure), SecretName, SecretStore, EncryptedOptionStore (HKDF over the salts + secretbox), ConstantOverrideStore, SessionControl (the control of a login session over the live jobs that it confirms, an HMAC of the session; §13.2, ADR 0041)
 ├── Storage/                       Options port, PrivateDirectory, SiteState, SchemaVersion (layout number of the options, §18), Files, CacheDirectory, ExposureCheck port, BrowserProbe, ConfirmationThrottle (counts wrong WordPress passwords per user, §13.2), DownloadTokens (one-time tokens for downloads, hashed in a file; ADR 0038), Zip/ (ZipWriter: a stored zip of a directory tree in resumable calls; ZipRecords; Crc32)
 ├── Crypto/                        restic primitives
 │   ├── Cipher.php                 seal()/open(): nonce ‖ AES-256-CTR ‖ Poly1305-AES tag
@@ -170,14 +171,14 @@ src/
 │   └── Check/                     CheckRun: structural check plus a sampled share of packs read
 ├── Jobs/                          Job, JobState, JobType, JobError (stable codes), JobStore, EventLog, RunnerLock, Runner, JobObserver, Step, ClosureStep, StepProvider, JobSteps, TickReport
 │   ├── Backup/                    BackupSteps (preflight, unlocking, backing_up, recording, releasing, cleaning_up), BackupServices
-│   ├── Maintenance/               MaintenanceSteps (detecting, forgetting, pruning, checking, recording), MaintenanceServices, RetentionGuard (ADR 0010), RetentionSettings (the policy of the settings, for the forget job and the preview)
+│   ├── Maintenance/               MaintenanceSteps (detecting, forgetting, pruning, checking, recording), MaintenanceServices, RetentionGuard (ADR 0010), RetentionSettings (the policy of the settings, for the forget job and the preview), CheckUnverified (what memory kept a check from verifying, ADR 0022)
 │   └── Restore/                   RestoreSteps (preflight, planning, restoring, recording, releasing, cleaning_up), RestoreServices, RestoreRequest (ADR 0037)
 ├── Backup/                        PlanFactory (roots, excludes, spool/ with site manifest and dump), SitePaths
 ├── Database/Dump/                 Connection port, SharedConnection and DedicatedConnection (the dump's session settings and snapshots), Catalog, Table, KeyColumn, SqlFormatter, TableSource (resumable per page), DatabaseDump
 ├── Doctor/                        Environment, Check, Doctor (pure checks; texts in WordPress\Messages)
 ├── Scheduling/                    SchedulePolicy (slots in the site's time zone)
 ├── Restore/                       SnapshotBrowser (snapshot lists with the retention preview, details and directory pages as response data, §13.2); Staging (list, expiry and removal, ADR 0040), StagedRestore; (M3) Selection, Apply, database Importer
-└── Notifications/                 Notifier (first failure, stale once, recovery once; outbox with retries), Notice, NoticeKind, Mailer port
+└── Notifications/                 Notifier (first failure, stale once, recovery once, a check left unverified once; outbox with retries), Notice, NoticeKind, Mailer port
 ```
 
 The entries marked (M3) arrive with that milestone. Dependency rules:
@@ -441,9 +442,26 @@ The user key is `scrypt(password, salt, N, r, p, 64 B)`: bytes 0–31 become the
 accepts any power-of-two `N > 1`). Repositories created by restic typically carry
 `N = 32768…131072`; the plugin derives those too, once, with a file-backed ROMix table and
 checkpointing, then caches the master key ([ADR 0020](adr/0020-unlocking-and-kdf.md)). Key
-files come from the server, so their cost is capped (`Crypto\ScryptParameters`): `N` above
-2^20, `r` above 32, `p` above 16 or a table of more than 1 GiB (`128 · N · r` bytes) is
-refused with `repository_unsupported_version`.
+files come from the server, so their cost is capped (`Crypto\ScryptParameters`): a key file
+whose `N` is above 2^20, `r` above 32, `p` above 16 or whose table is above 1 GiB
+(`128 · N · r` bytes) is not tried.
+
+An unlock tries the password on the first 20 key files that the server lists, in its order,
+as restic 0.20.0 does (`maxKeys` in `internal/global/global.go`, `searchKey()` in
+`internal/repository/key.go`), and stops at the first that opens (`Engine\KeySearch`, #95).
+A key file that the plugin cannot use, one beyond these limits or a damaged one (not of
+restic's form, or with parameters that scrypt does not allow), is skipped and counted, where
+restic stops at it. Where none opens, the job ends with `too_many_keys` where the server lists
+more than 20, with `keys_untried` where a key file was skipped, and with `wrong_password`
+otherwise; the message counts the key files listed, tried, skipped for their parameters or
+as damaged, and not read. The counts tell nothing beyond what restic tells: anyone who may read
+the repository reads the key files without the password, and whether a key opened is what
+restic answers too. `KeyUnlock` keeps the names of the key files to try and the counts in its
+state and saves them after each key file; a state saved by an earlier version, with every
+name listed and no counts, goes on as the search of the first 20, with the key files before
+its index tried. A try keeps the scrypt table in its file: its memory does not grow with `N`
+(a peak of 286,608 bytes on PHP 8.3 with `r = 32, p = 16`). `Repository::unlock()`, which
+the tests and the live smoke use, searches the same way in one call with the table in memory.
 
 ### 5.4 Config and repository version
 
@@ -481,9 +499,16 @@ header entry (v1) = type(1: 0 = data, 1 = tree) ‖ uint32_le(encrypted blob len
 ```
 
 Pack id = SHA-256 of the whole file. Target pack size 16 MiB (restic: minimum 4, maximum
-128), header at most 16 MiB. Data blobs and tree blobs never share a pack. Packs are
-assembled in memory as ciphertext, uploaded with one `POST`, and only then recorded in the
-checkpoint as unindexed; the index file follows in the same or a later tick.
+128), header at most 16 MiB. A pack is also closed once it holds 2 000 blobs
+(`Engine\BlobStore::MAX_PACK_ENTRIES`), where restic closes one only at its size or once its
+header is full, at 409 199 entries: every job decodes a pack's record in the index whole, and
+a check holds every entry of the pack's header, so the number of small blobs in a pack, not
+its size, sets what reading it takes. 2 000 files of 100 bytes make a pack of about 340 KB;
+the bound closes a pack before its size only where its stored blobs average less than about
+8 KiB ([ADR 0031](adr/0031-compact-index-and-memory-budget.md), As built 2026-12). Data
+blobs and tree blobs never share a pack. Packs are assembled in memory as ciphertext,
+uploaded with one `POST`, and only then recorded in the checkpoint as unindexed; the index
+file follows in the same or a later tick.
 
 ### 5.7 Index
 
@@ -533,6 +558,18 @@ comparison uses the decoded name bytes, including non-UTF-8 names, rather than t
 or Go escapes. An unordered or duplicate name makes the whole tree unreadable; the
 repository check reports it and restore refuses it before using its entries.
 
+A tree is one blob, however many entries its folder has. restic bounds it only by the 32-bit
+length of a pack header entry; the plugin reads a tree of up to 128 MiB as stored and a data
+blob of up to 64 MiB (restic's chunks are at most 8 MiB), and an index entry beyond these is
+refused before the blob is asked for (`blob_too_large`, `Format\Pack\PackReader::max_length()`).
+At about 400 bytes per entry, 128 MiB is the listing of some 300,000 entries; a larger one
+that restic wrote is read with restic. A tree is downloaded and opened within the job's
+memory budget as a data blob is (ADR 0031), and its nodes are then decoded one after the
+other from the text, each only where what decoding it takes fits beside the memory in use
+(`TreeCodec::decode()`, `Repository::tree_guard()`): the text, the nodes made and one node's
+decoded form are held at once, not the decoded document as a whole. A tree that does not fit
+is `tree_memory` (§14), with the tree's ID, before the memory is taken.
+
 ### 5.9 Snapshots and locks
 
 Snapshot: `{"time","parent","tree","paths","hostname","username","uid","gid","excludes","tags","program_version","summary":{…}}`
@@ -579,7 +616,7 @@ gives the run up. Locks are deletable even in append-only mode.
 | --- | --- |
 | Create repository layout | `POST {path}?create=true` → 200 |
 | Exists / size | `HEAD {path}/{type}/{name}` → 200 with `Content-Length`, or 404 |
-| Load | `GET {path}/{type}/{name}`; partial: `Range: bytes=a-b` → 206 |
+| Load | `GET {path}/{type}/{name}`; partial: `Range: bytes=a-b` → 206 with `Content-Range: bytes a-b/size`. A range is read only from a 206 whose `Content-Range` names it, and from offset 0 also from a 200, the whole object (RFC 9110 §14.2, §15.3.7.1); every other answer is refused with `range_unverified` |
 | Save | `POST {path}/{type}/{name}` with `Content-Type: binary/octet-stream`; the server verifies that SHA-256(body) equals the name (400 otherwise); 403 if the object exists |
 | Delete | `DELETE {path}/{type}/{name}` → 200; 403 in append-only mode for all types except `locks` |
 | List | `GET {path}/{type}/` with `Accept: application/vnd.x.restic.rest.v2` → `[{"name":…,"size":…}]` |
@@ -623,16 +660,27 @@ Steps of a `backup` job (`Jobs\Backup\BackupSteps`):
    exists and so before the lock; a parent that another client removes in between is done
    without. It walks the roots from `Backup\PlanFactory` (distinct, non-nested set of
    `ABSPATH`, `WP_CONTENT_DIR`, the uploads directory and extra roots; excludes from the
-   defaults, the settings and the `backups_for_restic_backup_excludes` filter; `CACHEDIR.TAG`
-   and `.nobackup` markers). A file whose size, mtime, ctime and inode match the parent
-   reuses its blobs; others are chunked, deduplicated, encrypted and packed. Inside the
+   defaults, the settings and the `backups_for_restic_backup_excludes` filter, §6.1;
+   `CACHEDIR.TAG` and `.nobackup` markers). A file whose size, mtime, ctime and inode match the
+   parent reuses its blobs; others are chunked, deduplicated, encrypted and packed. Inside the
    private directory only `spool/` is walked: `spool/manifest.json` and the database files
    of §7 are virtual. A virtual file whose source cannot continue after its cursor, such as
    a table whose definition changed, starts over, and the chunks of its earlier parts are
    dropped; a complete source hands its warnings to the run. Directories become tree blobs
    bottom-up, then the snapshot is written with `summary` and tags `backups-for-restic`,
-   `site:<hash>` and `run:<job>`. The lock is refreshed every five minutes and released at
-   the end.
+   `site:<hash>` and `run:<job>`. The run keeps a folder's entries a line each in a file of its
+   directory and writes the folder's listing once its files are saved, in one string that it
+   changes in place. Before it reads the entries, a listing longer than the plugin reads back
+   (128 MiB as sealed, §5.8) is refused with `backup_folder_too_large`, an open pack of listings
+   that the listing would not join is uploaded, and writing the listing must fit into the memory
+   left (`MemoryBudget::tree_write()`: the listing and the three strings of sealing it), or the
+   job ends with `backup_folder_memory`; both name the folder. The folder's listing in the parent
+   snapshot is read only where three packs of the run's size still fit beside its nodes, and let
+   go once the folder is written; a listing that is damaged or does not fit is no listing, and the
+   folder's files are read again with one warning, which names the folder where the listing does
+   not fit. The checkpoint then keeps no listing of the parent for the folder, so that the next
+   slices neither download it again nor warn again. The lock is refreshed every five minutes and
+   released at the end.
 4. **Recording**: last result in `backups_for_restic_state` for the dashboard and Site Health.
 5. **Releasing** and **cleaning up** run on every path to the end: an unfinished run releases
    its lock, the scrypt files and the checkpoint are deleted, old jobs are pruned to
@@ -643,6 +691,92 @@ job after every successful backup (`retention.run_forget_after_backup`, §8), an
 hears of every finished job (§14).
 Files that cannot be read (permission denied, vanished) are recorded as warnings and the
 snapshot is still written, matching restic's exit code 3 behaviour.
+
+### 6.1 Exclude patterns
+
+A backup leaves out what the patterns of `backup.excludes` and of the filter
+`backups_for_restic_backup_excludes` match; the folders `cache`, `upgrade`,
+`upgrade-temp-backup`, `updraft`, `ai1wm-backups`, `backups-dup-lite` and `backups-dup-pro`
+directly in `WP_CONTENT_DIR`; and, with `backup.exclude_caches`, folders marked as caches.
+`Backup\ExcludePattern` gives a pattern its meaning, which this section describes; the help
+text of the settings page says it in short.
+
+- A pattern is cut into names at `/`. A leading, repeated or trailing `/` adds no name, so
+  `cache/` means `cache`.
+- A pattern that starts with `/` is compared with the first names of a path: it matches the
+  path that it names and everything below it. `/var/www/html/wp-content/uploads/videos`
+  leaves out that folder, and not `videos2`.
+- Any other pattern is compared with the last names of a path. A pattern of one name, such as
+  `cache` or `*.log`, matches a file or folder of that name wherever it lies;
+  `wp-content/cache` matches a folder `cache` directly in a folder `wp-content`.
+- A name `**` stands for any number of names, none included: `uploads/**/tmp` matches
+  `uploads/tmp` and `uploads/2024/05/tmp`.
+- Each other name is compared with one name of the path, character by character: `*` stands
+  for any characters, `?` for one, `[abc]` or `[a-z]` for one of these, and `[!abc]` or
+  `[^abc]` for one that is none of them. Between brackets, a `]` right after `[`, `[!` or
+  `[^` and a `-` first or last stand for themselves, and a range backwards, such as `z-a`,
+  holds nothing. `\` takes the next character as it is, so `\*` matches a `*`; a `[` that no
+  `]` closes stands for itself. There are no classes such as `[[:digit:]]`: write `[0-9]`.
+  No character of a name is a `/`, so `*` and `?` never cross one, and a `/` between
+  brackets ends the name as anywhere else. A leading dot is a character like any other.
+  Names are read as UTF-8, and a byte that is no part of a UTF-8 character counts as one
+  character, so that `*` matches every name. Such a byte is read as the code point U+10FF00
+  plus the byte, one of the last 128 of the last private use plane, and a name with `*`, `?`,
+  `[` or `\` does not tell the two apart. The comparison is the plugin's own and the same
+  on every server; `fnmatch()`, which compared whole paths before 2026-12-07, answers
+  differently with the C library and the locale.
+- The empty pattern matches nothing.
+- The walk compares the patterns with the files and folders that it finds in the roots, never
+  with a root that lies inside no other root, nor with a folder above one: `html` leaves out
+  nothing of the root `/var/www/html`, and neither does `www`. A pattern of several names may
+  still name the folders of a root: `html/index.php` leaves out `/var/www/html/index.php`.
+- The folders left out by default are compared as paths, not as patterns, so that a `[`, `*`,
+  `?` or `\` in the path of `WP_CONTENT_DIR` means itself. One that is a root, or holds one,
+  is backed up. The site manifest lists them among its excludes as patterns that match each
+  folder alone, with such characters escaped.
+
+**Patterns that would leave out a root.** No pattern may leave out a root of the backup, or
+everything in one; the roots are `ABSPATH`, `WP_CONTENT_DIR`, the uploads directory and the
+additional directories (`backup.extra_roots` after the filter
+`backups_for_restic_backup_roots`). `ExcludePattern::leaves_out()` decides it by a rule, not by
+a list of patterns. The walk reaches a root that lies inside another one as an entry of the
+outer root, so a pattern that matches that root, or a folder between it and the outer root,
+leaves it out. And a pattern that matches every name directly in a root leaves out everything
+in it. A name of a pattern matches every name exactly when it holds a `*` and at most one other
+element, which then matches every character: a `?`, or brackets that hold every character. On a
+usual site `/`, `///`, `/*`, `*`, `?*`, `*/*`, `**`, `wp-content`, `uploads`, the path of
+`ABSPATH`, that path with `/*` and `[!.]*` are refused; `.*`, `?`, `*.php` and the name of the
+folder of `ABSPATH` are not. Saving the settings refuses such a pattern, on the settings page
+as with WP-CLI's `settings set`, with the field error `exclude_too_broad` on the field that
+changed, which names the pattern and the folder. The check runs when the patterns or the
+additional directories change. A pattern that reaches the plan in another way, from the filter
+or stored before the check existed, fails the backup with the job error `exclude_too_broad`,
+and the job's log names the pattern and the folder (§14). The plan is made at every tick of the
+step *backing up*: the backup fails before it reads a file and writes no snapshot, or, where a
+filter brings the pattern in while it runs, at its next tick. Then it writes no snapshot
+either, with one exception: a tick that saved the snapshot and was ended before the job
+recorded it, as when PHP is killed in that moment, has left the snapshot in the repository,
+made by the plan from before the pattern, and the job fails at its next tick all the same. So
+the job's text says that the backup stopped, not that no snapshot was written.
+
+**Compared with restic's `--exclude`.** restic also cuts a pattern into names at `/` and
+compares each name by itself, with Go's `filepath.Match`: `*` and `?` stay within a name, `?`
+stands for one character, `**` for any number of names, none included, a leading `/` anchors a
+pattern and a trailing `/` is ignored. Patterns that use these mean the same here. The
+differences are deliberate:
+
+- restic compares a pattern with each target it is given and with every name of a path, so
+  `--exclude www` with the target `/var/www/html` leaves out everything. The plugin compares
+  patterns only with what it finds in the roots, as above.
+- restic writes a snapshot without the target that a pattern leaves out; the plugin refuses
+  the pattern.
+- `[!abc]` is one character that is none of `a`, `b`, `c`, as in shell patterns. restic takes
+  only `[^abc]` so; `[!abc]` is one of `!`, `a`, `b`, `c` there.
+- A `[` that no `]` closes and a `\` at the end of a name stand for themselves, and so do a
+  `]` right after the opening `[` or `[^` and a `-` first or last between brackets; restic
+  refuses such a pattern.
+- A byte that is no part of a UTF-8 character is one character everywhere; between brackets
+  restic takes it for the replacement character U+FFFD, the plugin for U+10FF00 plus the byte.
 
 ## 7. Database backup and restore format
 
@@ -670,11 +804,39 @@ maps each name to its file, and the restore accepts only the file that the name 
 
 Format `backups-for-restic-dump/1`: one SQL statement per line, escaped values, hex-encoded
 binary, ≈ 1 MiB `INSERT` batches, and a trailer line `-- end table rows=<n> bytes=<n>` per
-file ([ADR 0021](adr/0021-database-streaming.md)). Rows and definitions are read in
-utf8mb4 and with the session time zone `+00:00`, whatever `DB_CHARSET` and the site's
-session use; the files and the manifest say so. The importer reads bounded lines and
-validates a constrained CREATE/INSERT grammar; it never executes an arbitrary SQL script
-([ADR 0035](adr/0035-transactional-shadow-import.md)).
+file ([ADR 0021](adr/0021-database-streaming.md)). A name that holds a line break is the
+exception: SQL has no escape for it, so the dump writes it as it is and that table's
+statements span lines; the backup warns about such a table, and the importer refuses it
+(`database_restore_line_break`). `SqlScanner` reads what SHOW CREATE writes, so that a line
+break between tokens becomes a space and one inside a string its escape, the engine comes
+from the options after the definitions, and a view's definer goes whatever its names hold.
+Rows and definitions are read in utf8mb4 and with the session time zone `+00:00`, whatever
+`DB_CHARSET` and the site's session use; the files and the manifest say so. The importer
+reads bounded lines and validates a constrained CREATE/INSERT grammar; it never executes an
+arbitrary SQL script ([ADR 0035](adr/0035-transactional-shadow-import.md)).
+
+That grammar is a list of what MySQL 8.0 and 8.4 and MariaDB 10.6, 10.11 and 11.4 write in SHOW
+CREATE TABLE, each construct in the exact form that a server writes it: their column types,
+the executable comments that they write (an invisible column or key, a CHECK that is not
+enforced, a column's SRID, the growth of a table's tablespace, MariaDB's compressed column),
+MariaDB's ignored key, and the table options that InnoDB stores. A column's default is a
+value, or an expression of the table's columns, of the clock, of chance or of functions of
+their arguments. A default that reads the session that inserts a row, or takes a sequence's
+next value, would give another value in the restore's session; it is refused with
+`database_restore_default`, which names the column. When the backup has read a table, it
+passes the table's CREATE through the importer's parser and names a table that the parser
+refuses in its warnings, with the parser's reason. Besides such a default, the parser refuses
+partitions, MySQL's attributes of a secondary engine, and MariaDB's system versioning and
+options of an engine that the server's plugins provide. Such a table is restored with a
+database client (docs/06). The dump holds the site's base tables and views, not its triggers,
+routines and events ([ADR 0021](adr/0021-database-streaming.md)) or MariaDB's sequences. A
+default that takes a sequence's next value names the sequence with the site's database, and
+the backup does not hold the sequence itself: where the warning says that a database client
+imports the table, that holds once a sequence of that name exists, and docs/06 says how to
+create it before the import and restart it beyond the column's highest value.
+`DumpRestoreListsTest` holds the dump's and the importer's lists
+against each other and against what the five servers wrote
+([ADR 0035](adr/0035-transactional-shadow-import.md), "What the five servers write").
 
 The importer reads statements up to 16 MiB, including the semicolon and excluding LF. The
 writer does not refuse a larger one: a row too large to share a statement is written as one
@@ -686,7 +848,8 @@ values of any size fetch only as many rows per page as fit into the memory left,
 server has reported their sizes, so a row that fits on its own is backed up and one that
 does not stops the dump before it is fetched. Generated-only
 tables use empty INSERT tuples to preserve their row counts without assigning generated
-values. These files remain importable by a normal MySQL/MariaDB client.
+values. These files remain importable by a normal MySQL/MariaDB client, in its binary mode
+(`--binary-mode`, docs/06), which keeps a carriage return before a line break in a name.
 
 Streaming and resumability: a table is produced page by page and fed to the chunker like a
 file; chunk boundaries are content-defined, so unchanged parts of a table deduplicate against
@@ -733,7 +896,11 @@ than one moment; and the report names a table read by position at more than one 
 (`read_by_position`). A table or view name with a character that does not print as itself,
 such as a right-to-left override or a zero-width space, or with a dot, a slash or a
 backslash, is refused before the import (`database_restore_name`), and a snapshot without a
-database dump before anything is staged (`database_not_in_snapshot`). Every part of the
+database dump before anything is staged (`database_not_in_snapshot`). On a server older than
+MySQL 8.0 and MariaDB 10.6, as its `VERSION()` reports it (`ServerFloor`), a rehearsal is
+refused before anything is staged and again when it binds, and the review of a table exchange
+before it asks the server anything else (`database_server_unsupported`); the dump runs there,
+and its manifest adds a warning to the backup's result ([ADR 0044](adr/0044-oldest-supported-database-servers.md)). Every part of the
 restore runs in one `Session`, which sets what the site's session could otherwise change
 without an error: the row limit, the completion type, whether notes count as warnings (on
 MariaDB through `note_verbosity`, and `sql_notes` where it is off), the safe-updates mode and,
@@ -787,9 +954,10 @@ is not on the site is not told from another plugin's, and docs/06 says what to d
 goes back); under the backup's roles the administrator must keep the
 capabilities of a database restore. The role map, the list of active plugins and the
 administrator's own record are read in the character set of the site's connection, the bytes
-that WordPress reads; a value that this connection cannot receive as stored, a character of four
-bytes for utf8mb3 or one that MariaDB does not convert into the site's character set, is refused
-with the code of the value, as WordPress cannot read it either.
+that WordPress reads; a value that this connection cannot carry as stored, a character of four
+bytes for utf8mb3, one that MariaDB does not convert into the site's character set, or one that
+MySQL turns into a question mark without a warning, which the read counts in the same statement,
+is refused with `database_charset_lossy`, as WordPress would read it changed.
 The previous generation remains available for undo for 24 hours. Undo retains the entire
 post-apply generation for another 24 hours and supports manual recovery of later edits.
 MariaDB sites and sites with unsupported grants or table dependencies can export the SQL
@@ -894,11 +1062,16 @@ and import it into a separate database. [Database exchange](adr/0043-atomic-mysq
   `pack_memory`; they are not verified and may still be damaged. The header and the index's
   entries for the pack must be the same set, compared from both sides as restic compares them:
   the same number, and the same digest of the entries, taken while the index is walked. A pack
-  whose reading ends the request three times is the warning `pack_unverified` (ADR 0022). An index file, a snapshot or a tree that cannot be decoded
-  in the memory left stops the check with `decompression_limit`; none of these is reported as
-  damage. Monthly by
+  whose reading ends the request three times is the warning `pack_unverified` (ADR 0022). An index file or a snapshot that cannot be decoded
+  in the memory left stops the check with `decompression_limit`, and a tree that does not fit
+  with `tree_memory` (§5.8); none of these is reported as damage. Monthly by
   default; errors raise a persistent critical notice and are reported in Site Health,
-  warnings only appear with the result (ADR 0022). The check counts every finding and keeps
+  warnings only appear with the result (ADR 0022), except the sampled packs that memory kept
+  from being verified: the result counts them apart, `packs_unverified_memory`, with the blobs
+  not opened in them, `blobs_unverified_memory`, where they are known, and the log line, the
+  dashboard's card, Site Health (`recommended`), the command line and one notice say so with the
+  two ways out, raising PHP's memory limit or `restic check --read-data` on another computer;
+  none of them calls those packs verified. The check counts every finding and keeps
   the details of at most 50; when that list is full, an error takes the place of the newest
   warning. The alert and the record of the last check list up to ten findings, errors
   before warnings, each kind in the order found, so that warnings of an early phase cannot
@@ -975,7 +1148,8 @@ a request left behind is removed once it is a minute old.
 ├── jobs/create.lock                       flock target while a job is created, and while the setup changes the server or a password (§4.4)
 ├── jobs/<job-id>/                         job.json (atomic and synchronised), events.log (redacted, capped at 1 MiB), cancel-requested (marker of a cancel request, §4.4), backup/ (backup checkpoint), database.json (dump state), maintenance/ (checkpoint of forget, prune or check), restore/ (checkpoint, local lock and growing report of a restore run; deleted when the job ends)
 ├── spool/, spool/database/                empty directories the backup walks into; their content is virtual
-├── tmp/, logs/                            reserved, empty
+├── tmp/                                   download-tokens.json with its .lock file (SHA-256 of one-time download tokens), and a CA certificate under test
+├── logs/                                  reserved, empty
 ├── restores/.htaccess, web.config, index.php   the deny files and empty index of the root, so that a server that lists directories does not list the job IDs
 ├── restores/<job-id>/                     staging of a restore job that succeeded (ADR 0037); a failed or cancelled job leaves none
 │   ├── .htaccess, web.config, index.php   the same, written when the job creates the directory and by every later request that finds them missing
@@ -1028,7 +1202,7 @@ deliveries of the recovery kit, the last twenty grants of restored files and arc
 download, the count of wrong WordPress passwords per user (§13.2), and the number and size
 of the repository's packs as a backup or a prune last listed them),
 `backups_for_restic_notifications` (autoload no: failure streaks, the stale marker, the
-repository both are counted for, and the outbox of unsent notices; streaks and marker start
+streak of checks left unverified, the repository they are counted for, and the outbox of unsent notices; streaks and marker start
 anew when the jobs turn to another repository), and `backups_for_restic_schema_version`
 (autoload yes: the layout number of the other options, §18). State and notifications are
 documents that several requests change: a job's tick, the heartbeat and a request of the
@@ -1105,6 +1279,33 @@ secret: `Settings::with()` rejects the change (`defined_in_wp_config`), the wiza
 skips such fields, and `GET /settings` reports which ones are overridden. The admin UI does
 not read those flags yet: the wizard shows empty, editable fields for them and the
 constant's value wins. Read-only fields in the UI are planned for Milestone 3.
+
+- `BACKUPS_FOR_RESTIC_REPOSITORY_URL` and `BACKUPS_FOR_RESTIC_REST_USERNAME` set the settings
+  `repository.url` and `repository.rest_username` (`Schema::CONSTANTS`). Each passes the
+  checks of its field, as a value saved on the settings page does (`Field::normalize()`): a
+  text of at most 2,048 or 255 bytes, valid UTF-8 without control characters; the text is
+  not trimmed, on the settings page neither. A scalar value is taken as its text; an empty
+  text and null count as not defined.
+- Such a constant that fails a check still wins over the stored value. The setting stays
+  empty, the constant is listed in `Settings::$invalid_constants`, and every job that needs
+  the repository, the access to the repository and the recovery kit refuse with
+  `constant_invalid` (§14): a backup, forget, prune, check, restore to staging or unlock that
+  an administrator or the command line starts (`JobType::refusal()`), the connect of the
+  setup, before it stores the entered password or creates its unlock job
+  (`Setup::connect()`), and a job that the schedule created at its first step, before it
+  looks for the address, which the constant left empty (`BackupSteps::require_configured()`).
+  The preview, the apply and the undo of live file and database changes are not refused.
+  Their reviews create them, they work on what a restore staged on this site and read
+  neither setting, and an undo has to stay possible where the applied files brought a
+  `wp-config.php` with such a constant. The Environment tab shows the critical check
+  `constants`, which names the constant and what is wrong with it, never its value; as every
+  critical check, it also keeps the setup from being completed. Before 2026-12-07 the
+  constant's value was taken as it was, and a value that is not scalar counted as not
+  defined, so the stored setting applied.
+- The two passwords are secrets, not settings: a constant with a text that is not empty wins
+  over the stored secret ([ADR 0006](adr/0006-secrets-at-rest.md)), and any other value
+  counts as not defined. `BACKUPS_FOR_RESTIC_PRIVATE_DIR` is checked where the private
+  directory is set up (§10).
 
 ## 12. Core interfaces
 
@@ -1212,7 +1413,8 @@ with six tabs (`AdminPage::TABS`): Dashboard (cards for the last backup, the nex
 the repository host with its append-only status, the running job with progress and a "keep this
 tab open" hint, recent jobs, Back up now; maintenance cards for old snapshots, unused data
 with the space only a full prune reclaims, and the repository check, each with its last
-result, next run and a button; notices that stay until their cause is gone: check findings,
+result, next run and a button, where a check that memory kept from verifying sampled packs
+says how many and what to do instead of calling them verified; notices that stay until their cause is gone: check findings,
 a switch to retention mode `external`, and the proposal to switch back), Snapshots (the
 snapshot browser described below), Restores (private staging, downloads, rehearsals,
 live reviews and undo, and the discard of a database restore's binding whose private tables
@@ -1226,10 +1428,10 @@ page shows the setup wizard instead
 repository is connected → Recovery kit → Schedule → First backup). The repository step
 offers an own restic REST server, which is preselected, and the BorgBase preset as the
 second option, takes the credentials and, for an own server, an optional CA certificate,
-tests authentication, listing and a ranged read, and detects append-only
-([ADR 0010](adr/0010-retention-and-append-only.md)). The dashboard shows how much
-the repository holds, as measured after the last backup or prune; how that grows over time
-is not shown yet and is planned for Milestone 3.
+tests authentication, listing and a ranged read, whose answer must show that it holds the
+range (§5.10), and detects append-only ([ADR 0010](adr/0010-retention-and-append-only.md)).
+The dashboard shows how much the repository holds, as measured after the last backup or
+prune; how that grows over time is not shown yet and is planned for Milestone 3.
 
 The whole UI is one classic script, `assets/js/admin.js`, on core's `wp-api-fetch`,
 `wp-i18n` and `wp-dom-ready`. The server renders only the frame of the page, and every view
@@ -1250,10 +1452,10 @@ first backup: an estimate needs a backup to measure against (§14).
 
 | Route | Purpose |
 | --- | --- |
-| `GET /status` | dashboard: last backup, next slot, active and recent jobs, the stored jobs that cannot be read (`unreadable_jobs`: `id`, `code`, `message` and `hint` of each, newest first and at most 100, with their number as `unreadable_total`; the page shows the newest five as notices and says how many more there are: they keep every new job, scheduled backups included, from starting, and no list of jobs shows them. The job history keeps at most 500 jobs, `advanced.keep_jobs`, and while a job cannot be read none is pruned and no new one starts, so after a downgrade every job of the history can be one), repository host and how much it holds (`usage`, from the listing of its packs after the last backup or prune; a job asks for that listing once, so a listing that outlasts the request cannot keep a finished job from ending), retention mode with switch and proposal, last and next maintenance runs, check alert with translated findings |
+| `GET /status` | dashboard: last backup, next slot, active and recent jobs, the stored jobs that cannot be read (`unreadable_jobs`: `id`, `code`, `message` and `hint` of each, newest first and at most 100, with their number as `unreadable_total`; the page shows the newest five as notices and says how many more there are: they keep every new job, scheduled backups included, from starting, and no list of jobs shows them. The job history keeps at most 500 jobs, `advanced.keep_jobs`, and while a job cannot be read none is pruned and no new one starts, so after a downgrade every job of the history can be one), repository host and how much it holds (`usage`, from the listing of its packs after the last backup or prune; a job asks for that listing once, so a listing that outlasts the request cannot keep a finished job from ending), retention mode with switch and proposal, last and next maintenance runs (the check's with `packs_unverified_memory` and `blobs_unverified_memory`, null where not known, ADR 0022), check alert with translated findings |
 | `GET /environment?fresh=1` | Doctor results with translated texts, and `browser_probe`: whether the site's own probe of the private directory got no answer |
 | `POST /environment/probe`, `POST /environment/probe/report` | the probe of the private directory from the administrator's browser (§13.4): a probe file's name and URL (URL null if the directory is outside the web root) and as `control` the URL of the plugin's stylesheet at the same origin (null if there is none); then that name with the status and body the browser got for both, the stylesheet's as `control_status` and `control_body`, answered with `exposed` true, false, or null for a report that says nothing (not the pending probe, older than five minutes, a failed request, or a refusal without the stylesheet) |
-| `GET /jobs`, `POST /jobs` | recent jobs, with `unreadable_jobs` and `unreadable_total` as `GET /status` gives them, each route from one reading of the job documents (`JobStore::overview()`), so that a document that turns readable or unreadable meanwhile is in one of its two lists; start a backup, or with `type` a forget, prune or check job, or with `type: restore` a restore to staging: `snapshot` is the full 64-character ID, `paths` a list of at most 256 absolute paths as the snapshot holds them, the whole snapshot without it. Refused with 400 `invalid_job_type`, `invalid_snapshot` or `invalid_paths`, or with 409 and, in this order, `setup_incomplete` until the setup is completed, `configuration` without a repository address, `retention_external` for forget and prune in that mode, `job_conflict` while another job is active, whose texts name a database apply or undo at its exchange and what it waits for, `job_unreadable` or `job_inaccessible` with the job's ID as `job` while a stored job cannot be read (§18) |
+| `GET /jobs`, `POST /jobs` | recent jobs, with `unreadable_jobs` and `unreadable_total` as `GET /status` gives them, each route from one reading of the job documents (`JobStore::overview()`), so that a document that turns readable or unreadable meanwhile is in one of its two lists; start a backup, or with `type` a forget, prune or check job, or with `type: restore` a restore to staging: `snapshot` is the full 64-character ID, `paths` a list of at most 256 absolute paths as the snapshot holds them, the whole snapshot without it. Refused with 400 `invalid_job_type`, `invalid_snapshot` or `invalid_paths`, or with 409 and, in this order, `constant_invalid` while a constant of a setting in `wp-config.php` fails its checks (§11), `setup_incomplete` until the setup is completed, `configuration` without a repository address, `retention_external` for forget and prune in that mode, `job_conflict` while another job is active, whose texts name a database apply or undo at its exchange and what it waits for, `job_unreadable` or `job_inaccessible` with the job's ID as `job` while a stored job cannot be read (§18) |
 | `GET /jobs/{id}` | one job; while it runs, the request advances it for up to 5 s (admin polling), and a request that the job's maintenance admitted for its database exchange at once, for a whole tick. A database change also answers `exchange` (`waiting`, with the site up, for a request that can run the exchange, `maintenance` while it is on its way, or `exchanging` once such a request began the attempt), `requests_itself` (true where a request that the site sent to itself arrived during the job, false where chaining is off or the last that the plugin sent for an exchange did not arrive, null where neither is known) and `control`, whether this request carries the job's control token, whose tab can run its exchange; `step_label` then says what the job waits for. 404 `not_found` only for an ID that no job has; a stored job whose document cannot be read answers as the refusal of a new job does (§18): 409 `job_inaccessible` or `job_unreadable`, with the job's ID as `job` in the error data |
 | `POST /jobs/{id}/cancel`, `GET /jobs/{id}/log` | request to cancel, recorded as a marker file (§4.4); redacted events. Their answers for an ID that no job has, and for a stored job whose document cannot be read, are those of `GET /jobs/{id}` |
 | `GET /jobs/{id}/kept-entries?offset=0` | one page of up to 100 entries that an ended file undo kept, with their reasons, and `total`, `offset` and `next_offset` ([ADR 0041](adr/0041-guarded-file-changes.md)); an ended undo that kept nothing has an empty list. 404 `not_found` only for an ID that no job has; a job that exists says why it has no list: 404 `not_an_undo` for a job of another type, 409 `undo_not_ended` for an undo that is queued or running, 409 `job_unreadable` for a document that this version cannot read and `job_inaccessible` for one that the PHP user cannot open, as for `GET /jobs/{id}` (before 2026-11-26 each of them was "The job does not exist."); 400 `invalid_plan_page` for an offset outside the list, 409 `kept_list_unavailable` for an undo that kept entries but could not seal their list (its log says why), or whose sealed list is missing a part or was changed since; the undo's counts stay in its result, and why it kept each entry is recorded nowhere else. A file undo reviews every entry on its own: `GET /undo` also lists partly undone applies with `state` and `kept`, and with `state` `unreadable` an apply within its window whose undo records cannot be looked up, which it keeps and whose undo it refuses with 409 `undo_records_unreadable` until they can be read, and an undo review has `totals` by action and, when it finds nothing left to revert and records the apply as undone, `undone: true`. A review that reverts nothing while it keeps an entry is not applicable and has no `review_token`: a client shows its totals and does not confirm it, and `POST /undo/{id}` without the token of an applicable review answers 409 `live_plan_changed`, as for any confirmation that was not reviewed. `undo_nothing_to_revert` is the refusal of the service behind the route for a confirmed review with nothing to revert, which WP-CLI reports after its own review; the route would pass it on as 409, but issues no token that leads there |
@@ -1263,20 +1465,20 @@ first backup: an estimate needs a backup to measure against (§14).
 | `GET /restores` | what finished restores staged, newest first (§10, [ADR 0040](adr/0040-restore-staging-expiry.md)): for each `job`, `snapshot`, `finished`, `expires`, `files`, `bytes`, `staging` and `report`, the last two as names relative to the private directory. Snapshot, counts and `finished` come from the job document and are null once it was pruned. Also `expiry_hours`, the setting, and `removing`, the number of directories that are due or being deleted (while a stored job cannot be read, only those being deleted: what is due stays). Staging that expired and the directory of a restore that has not ended are not listed |
 | `DELETE /restores/{id}` | removes the staging directory of one job, whatever became of the job. It leaves the list at once; `removed.complete` is false when deleting takes longer than ten seconds, and the heartbeat finishes it. The answer carries the list as `GET /restores` gives it. 400 `invalid_job_id` for a name that is no job ID, 404 `restore_not_found` if nothing is staged for the job, 409 `restore_active` while the job is a restore that has not ended (an active job of another type has no staging and answers 404), 409 `restore_in_use` while a file preview, apply, undo or database apply that uses the staging has not ended, 409 `restore_kept_for_undo` while the undo of an apply needs it, until the end of the apply's recovery window, which the message names and the error data carries as `until` (Unix time), 409 `job_unreadable` or `job_inaccessible` if its document, or that of any other stored job, cannot be read, with the ID of that job as `job` in the error data: while a stored job cannot be read, no staging is removed on request, since that job may be an apply whose undo needs it (refused before anything is renamed; nothing staged under the ID is still 404) |
 | `POST /restores/{id}/download` | Issues a single-use browser POST form for a file, ZIP, restore report or database rehearsal report. The browser submits the grant to WordPress for streaming. A file (`kind: file` with `path`) or the ZIP (`archive`) is restored site content, possibly `wp-config.php` and the database dump: its grant needs the WordPress password of the current user as `user_password` in the JSON body (403 `wrong_user_password`, 429 `user_password_throttled`), and it is recorded before the token is issued. The two reports (`report`, `database_report`) hold names, counts and table metadata, the database report also the snapshot's role map and list of active plugins (`wordpress_state`, base64 of the stored values), and need the capability alone. Every other kind counts as content. 404 `download_not_found` for what the restore does not hold |
-| `POST /restores/{id}/database/plan`, `POST /restores/{id}/database/apply` | Review a rehearsed database exchange and confirm the exact table generations. The review answers `entries` (each table with `replace`, `create` or `keep`), `blockers`, `missing_privileges`, `kept` (what the exchange keeps from the running site: `site_address`, `database_version`, `cron_lock`, `plugin_data`, `administrator`), `restored` (what comes with the backup: `roles`, `active_plugins`, `scheduled_events`), `plugin` (this plugin's path in `active_plugins` and whether the exchange adds it), `plugins` (`deactivated`, active now and not afterwards, `activated`, the other way round, and `copies`, the other copies of this plugin that the other generation lists and that stay inactive, each entry with `plugin` and `file`, whether WordPress would find its file, and `readable`), `roles` (each role that only one generation has or whose stored capabilities differ, with `change` `added`, `removed` or `changed`, the capabilities granted only afterwards, `added`, and only now, `removed`, the denials stored only afterwards, `denials_added`, and only now, `denials_removed`, and `readable`), `missing_capabilities`, `invisible_primary_key`, true where the server gives every table that it creates without a primary key an invisible one (`sql_generate_invisible_primary_key`), which the site's account cannot switch off, and `implicit_timestamp_defaults`, true where the apply's import keeps the server's implicit TIMESTAMP defaults because the server does not let the session switch `explicit_defaults_for_timestamp` on; neither blocks anything; and `requests_itself`, whether the site requests itself, so that the request that runs the exchange comes without the page or the command: true where a request that the site sent to itself arrived in the last day, false where chaining is off or the last request that the plugin sent for an exchange did not arrive, null where neither is known. `readable` is false where the running site's list or role map cannot be read: it is then not compared, everything of the other generation is listed, and the review does not refuse for it. Each list holds at most 50 `entries` and counts the rest in `more`. `digest` covers all of it, every copy of this plugin also beyond the 50 shown, `applicable` is false with a blocker. A finished database restore that keeps private tables blocks by what the connected server says now: `database_exchange_foreign` on another server or database, `database_binding_unverified` where the server does not say which one it is, `database_binding_unreadable` for a record that cannot be read, and `database_exchange_cleanup` for an interrupted import on this server, until the heartbeat has removed its tables ([ADR 0043](adr/0043-atomic-mysql-database-exchange.md)); a server that cannot be asked who it is then ends the review, and the confirmation, with 500 `database_binding_unasked`. A restore whose rehearsal found that its snapshot holds no database dump answers 409 `database_not_in_snapshot`, and one whose staged dump has a table name that does not print as itself 500 `database_restore_name`, whose answer names the table, escaped, since a review has no job whose log could. Every other failure of the review or the confirmation, here and for an undo, is answered with 500 and the code that names it where it has one with texts of its own, such as the refusals of the importer's session or `database_exchange_foreign` for an undo, and otherwise with 500 `database_review_failed`, which says that nothing recorded it, since a review has no job and no log: a database statement that the server refused or did not answer, a lost connection that could not be opened again, a staged manifest or a private record that could not be read. Until 2026-11-28 these were answered with the texts of a failed backup (`database_dump_failed`, "The log of the job contains the database error") or of their class (`repository_damaged`, `environment`). A rehearsal from before the comparison of roles and plugins answers 409 `database_review_required`; one whose report says that the backup has no role map or list of active plugins (`null`) gets the blocker that names it. Without one of the live options, users and user meta tables the review answers the blocker `wordpress_tables` and compares nothing. The confirmation answers 201 with the job and a `control_token`, which it also sets as the cookie of a file change; a confirmation without the digest and token of a review, for a restore that the review refuses, such as the rehearsal of a snapshot without a database (`database_not_in_snapshot`), is answered with that refusal, otherwise with 409 `database_exchange_changed`. |
+| `POST /restores/{id}/database/plan`, `POST /restores/{id}/database/apply` | Review a rehearsed database exchange and confirm the exact table generations. The review answers `entries` (each table with `replace`, `create` or `keep`), `blockers`, `missing_privileges`, `kept` (what the exchange keeps from the running site: `site_address`, `database_version`, `cron_lock`, `plugin_data`, `administrator`), `restored` (what comes with the backup: `roles`, `active_plugins`, `scheduled_events`), `plugin` (this plugin's path in `active_plugins` and whether the exchange adds it), `plugins` (`deactivated`, active now and not afterwards, `activated`, the other way round, and `copies`, the other copies of this plugin that the other generation lists and that stay inactive, each entry with `plugin` and `file`, whether WordPress would find its file, and `readable`), `roles` (each role that only one generation has or whose stored capabilities differ, with `change` `added`, `removed` or `changed`, the capabilities granted only afterwards, `added`, and only now, `removed`, the denials stored only afterwards, `denials_added`, and only now, `denials_removed`, and `readable`), `missing_capabilities`, `invisible_primary_key`, true where the server gives every table that it creates without a primary key an invisible one (`sql_generate_invisible_primary_key`), which the site's account cannot switch off, and `implicit_timestamp_defaults`, true where the apply's import keeps the server's implicit TIMESTAMP defaults because the server does not let the session switch `explicit_defaults_for_timestamp` on; neither blocks anything; and `requests_itself`, whether the site requests itself, so that the request that runs the exchange comes without the page or the command: true where a request that the site sent to itself arrived in the last day, false where chaining is off or the last request that the plugin sent for an exchange did not arrive, null where neither is known. `readable` is false where the running site's list or role map cannot be read: it is then not compared, everything of the other generation is listed, and the review does not refuse for it. Each list holds at most 50 `entries` and counts the rest in `more`. `digest` covers all of it, every copy of this plugin also beyond the 50 shown, `applicable` is false with a blocker. A finished database restore that keeps private tables blocks by what the connected server says now: `database_exchange_foreign` on another server or database, `database_binding_unverified` where the server does not say which one it is, `database_binding_unreadable` for a record that cannot be read, and `database_exchange_cleanup` for an interrupted import on this server, until the heartbeat has removed its tables ([ADR 0043](adr/0043-atomic-mysql-database-exchange.md)); a server that cannot be asked who it is then ends the review, and the confirmation, with 500 `database_binding_unasked`. A restore whose rehearsal found that its snapshot holds no database dump answers 409 `database_not_in_snapshot`, and one whose staged dump has a table name that does not print as itself 500 `database_restore_name`, whose answer names the table, escaped, since a review has no job whose log could. Every other failure of the review or the confirmation, here and for an undo, is answered with 500 and the code that names it where it has one with texts of its own, such as the refusals of the importer's session or `database_exchange_foreign` for an undo, and otherwise with 500 `database_review_failed`, which says that nothing recorded it, since a review has no job and no log: a database statement that the server refused or did not answer, a lost connection that could not be opened again, a staged manifest or a private record that could not be read. Until 2026-11-28 these were answered with the texts of a failed backup (`database_dump_failed`, "The log of the job contains the database error") or of their class (`repository_damaged`, `environment`). A rehearsal from before the comparison of roles and plugins answers 409 `database_review_required`; one whose report says that the backup has no role map or list of active plugins (`null`) gets the blocker that names it. Without one of the live options, users and user meta tables the review answers the blocker `wordpress_tables` and compares nothing. The confirmation answers 201 with the job and sets the job's control as the cookie of a file change: the control of the login session, and the answer carries no `control_token`; or a token of the job, which the answer returns as `control_token` too, for a client without a login session and for a confirmation whose answer cannot set a cookie, as output has begun before it, and whose request does not present the session's control (§13.2); a confirmation without the digest and token of a review, for a restore that the review refuses, such as the rehearsal of a snapshot without a database (`database_not_in_snapshot`), is answered with that refusal, otherwise with 409 `database_exchange_changed`. |
 | `GET /database-changes`, `POST /database-changes/{id}/undo-plan`, `POST /database-changes/{id}/undo` | Discover retained database generations, review an undo and queue it. The undo review has the fields of the database review; `restored` and the differences then concern the earlier generation that comes back. In every database review, a name that the database reports in bytes that are not UTF-8, such as a database name through a connection in latin1, has U+FFFD in place of each byte that is not part of a valid sequence, as the snapshot routes answer names; the digest is that of the bytes. |
 | `GET /database-changes/foreign` | The finished database applies whose binding the connected server places on another database server or in another database, each with `job`, `restore`, `generation` and `retained_until`, and `complete`: false where a server could not be asked or identified; the list then holds the jobs that recorded `database_foreign` ([ADR 0043](adr/0043-atomic-mysql-database-exchange.md)). A binding whose record cannot be read, which its review refuses as `database_binding_unreadable`, is not listed. `discarded` lists the bindings discarded in the last 90 days whose tables are not marked as taken care of, newest first, from the same reading of the jobs, which is made before the server is asked, so that a discard that another request records meanwhile shows in one of the two lists, each with `job`, `restore`, `at`, `via`, `database`, `server`, `tables` and `until`, the end of its listing; the job history keeps their jobs until then. `left` lists, from the same reading, the database applies whose cleanup left private tables that their job still names (`database_left`, `database_rebuilt`), newest first, each with `job`, `restore`, `database` and `server`, those that held the tables (empty where no record says), `tables`, and `digest`, over the job, the database, the server and the names, which the mark names: until the heartbeat sees none of them in that database on that server, or until they are marked as taken care of; the job history keeps their jobs until then. `write_allowed` says whether the account may discard a binding and mark its tables as taken care of, `write_lacking` and `file_mods_disallowed` why not, as in the review of a discard; 500 `database_discard_storage` if the jobs could not be read. |
 | `POST /database-changes/{id}/discard-review` | Reviews the discard of such a binding and changes nothing: `job`, `restore`, the database and server UUID of the private tables (`database`, `server`), those that the site uses now (`connected`), the private table names (`tables`), `generation`, `retained_until`, `undo_until` (the end of an undo that the discard ends, or null), `kept` (`live_database`, `private_tables`, `job_record`) and `digest`, with `site_url`, `write_allowed`, `review_token` and `reviewed_at` as in every review, and why an account may not confirm it: `write_lacking`, the capabilities of a database restore that it lacks, and `file_mods_disallowed`, whether the site's file modification policy (`DISALLOW_FILE_MODS` or the `file_mod_allowed` filter) is the reason, for which WordPress gives no account `update_core`. 409 `database_binding_missing` if no database apply with this ID holds a binding, `job_unreadable` or `job_inaccessible` with the ID of a stored job whose document cannot be read, this one's or any other's, `database_binding_discarded`, `database_binding_busy` while the job or an undo of it has not ended, `database_binding_verified` if the connected database holds the tables, `database_binding_unverified` for a server without a server UUID; 500 `database_binding_unreadable` for a damaged record, also one whose saved server UUID or database name is missing or malformed or whose saved exchange plan is not one that the plugin saves for it, `database_cleanup_unreadable` for a binding of the connected database whose record of its cleanup cannot be read or no longer matches its tables, as where its witness carries the ownership comment of another owner or was converted to another engine, which the heartbeat cannot clean up either, `database_discard_failed` for a database failure, which the log of that job names where its entry could be written: a log that has reached its size limit of 1 MiB records nothing more, and the answer is then the one record of the failure, `database_discard_storage` if the jobs in the private directory could not be read, and `database_discard_unexpected` for any other failure, which nothing records. |
 | `POST /database-changes/{id}/discard` | Forgets the binding as its review showed it, confirmed as an undo is: `reviewed` and `site_url` (400 `live_confirmation`), `digest` and `review_token` (409 `database_discard_changed`) and the WordPress password as `user_password` (403 `wrong_user_password`, 429 `user_password_throttled`). Under the runner lock (409 `database_discard_busy`) the review is made again: 409 `database_discard_changed` if the binding is no longer as it showed it, the codes of the review otherwise; 500 `database_discard_storage` if the jobs could not be read or the decision could not be recorded. Nothing is dropped; the answer names the database, the server UUID and the private table names to remove there, and `until`, the end of their listing (until 2026-11-26 the password alone confirmed it). |
 | `POST /database-changes/{id}/discarded-done` | Ends the listing of the tables of a discarded binding: the administrator says that they are taken care of. Needs the capabilities of `database_writes_allowed`. The job records who did and when (`database_discarded.done`), and the job history then prunes it as any other. Takes the runner lock, as every write of a job document does, so that the pruning of the job history cannot remove the job meanwhile (409 `database_discarded_busy` while another request holds it). Answers `done`, the entry that is no longer listed; 409 `database_discarded_missing` if the job lists no such tables, 500 `database_discard_storage` if the jobs could not be read or the decision could not be recorded. |
 | `POST /database-changes/{id}/left-done` | Ends the listing of the private tables that the cleanup of a database apply left (`left` above): the administrator says that they are taken care of, for example dropped on a server that the site no longer uses, where the heartbeat cannot see them gone, or kept as tables that are not the restore's. The body names the `digest` of the entry that the list showed, and the mark covers that entry only: where the job names other tables by then, as a cleanup that runs over several ticks adds them, or another database or server, or no digest is given, it is refused with 409 `database_left_changed` and nothing is marked; the Restores tab then reads the list again. Needs the capabilities of `database_writes_allowed` and takes the runner lock (409 `database_discarded_busy`), as `discarded-done` does; the digest is compared under it, and the cleanups add names under it too. The job records who did and when (`database_left_done`), and the job history then prunes it as any other. Answers `done`, the entry that is no longer listed; 409 `database_left_missing` if the job lists no such tables, 500 `database_discard_storage` if the jobs could not be read or the decision could not be recorded. |
-| `POST /restores/{id}/apply-plan`, `POST /restores/{id}/apply` | Inspect live file changes, then queue the reviewed plan. The optional JSON boolean `include_config` includes configuration in the detailed review. Startup files, including wp-config.php, require offline recovery. A review has `actions`, its entries by action (`create`, `replace`, `mkdir`, `keep`, `skip`, `refuse`), on every page of a background review; null for one sealed by an earlier version. |
+| `POST /restores/{id}/apply-plan`, `POST /restores/{id}/apply` | Inspect live file changes, then queue the reviewed plan. The confirmation answers 201 with the job and gives it its control as a database confirmation does: the control of the login session, as the cookie, with no `control_token` in the answer; or a token of the job in `control_token` for a client without a login session and where the answer cannot set a cookie and the request does not present the session's control (§13.2). The optional JSON boolean `include_config` includes configuration in the detailed review. Startup files, including wp-config.php, require offline recovery. A review has `actions`, its entries by action (`create`, `replace`, `mkdir`, `keep`, `skip`, `refuse`), on every page of a background review; null for one sealed by an earlier version. An entry refused because the file system takes its name for another (`equated_destination`), or because another new entry differs from it only in a way that some file systems ignore (`equatable_destinations`), has `spelling`, the other path, and `spelled`, its own path as far as the other goes, both quoted with every character outside ASCII escaped; `spelling` is missing where the review could not find the other entry (ADR 0041). |
 | `GET /undo`, `POST /undo/{id}/plan`, `POST /undo/{id}` | List reversible apply jobs, review the original files to recover, then queue the reviewed undo. A review or an undo of an apply whose document is stored but cannot be read is refused with 409 `job_inaccessible` or `job_unreadable` and the job's ID as `job`, as by `GET /jobs/{id}`, not with `undo_unavailable` (before 2026-11-26), which is left for an apply past its window, undone completely, or an ID that no job has; the list cannot show such an apply, since its document does not say that it is one |
 | `GET /settings`, `PUT /settings` | settings; secrets only as set/overridden flags; PUT accepts schedule, retention, backup, restore, notifications and advanced fields; GET also reports the cache size, the latest five deliveries of the recovery kit (`kit_views`) and the latest five grants of restored content (`downloads`: time, login, job, kind and the path in Go's quoting) |
 | `DELETE /cache` | clears the local cache (409 while a job runs) |
 | `POST /repository/test`, `POST /repository/save` | connection test; test and save. For an own server both take an optional `ca_certificate` (PEM): the test uses it from a file of its own under `tmp/` in the private directory, removed after the test, `save` stores it as the server's certificate once the server is saved, and saving a server of the preset removes a stored one. A request without `password` uses the stored REST password, but only for the host, port and user name it was saved for; for another server or user name it is refused with 400 `password_required` before anything is sent. `save` changes nothing while a job is active (409 `job_conflict`). A save that fails half way, also because the options table refused a write without an error (`Options::set()` answers false, `SettingsStore::update()` and `SiteState::bind()` raise `StorageFailed`), tries to put back what it changed: the settings, the REST password, the cached key and the certificate. Each part is tried on its own; while the database keeps refusing writes, a part can stay as the failed save left it, and the request answers with the error either way. Where `wp-config.php` defines the address, the certificate of a tested address that is another one is not stored; saving another address empties `repository.id` and drops the results remembered for the old repository |
 | `POST /repository/create`, `POST /repository/connect` | new repository, or the password of an existing one plus an unlock job. Both answer with the recovery kit: without further proof until the setup is completed, afterwards only if the request carries the administrator's WordPress password as `user_password`, else 403 `wrong_user_password`. `create` refuses a chosen repository password of fewer than 12 characters with 400 `password_too_short`; neither stores anything while a job is active (409 `job_conflict`). `create` stores the repository password before the repository exists and puts the earlier one back if the repository does not come to exist; `connect` keeps an entered password apart until the unlock job has opened the repository with it, and only then replaces the stored password and the cached key; a wrong password leaves both in place, and the kit in its answer names the entered one. `connect` without a password unlocks with the stored one. Both answer 409 `ca_certificate_missing` if the settings name an uploaded CA certificate that is not in the private directory |
-| `POST`/`DELETE /repository/ca-certificate` | CA certificate of a self-hosted server |
+| `POST`/`DELETE /repository/ca-certificate` | CA certificate of a self-hosted server. `pem` and the `ca_certificate` of `POST /repository/test` and `save` hold certificate blocks alone (`Connection\CaCertificate`): at most 64 KiB and 64 blocks from `-----BEGIN CERTIFICATE-----` to `-----END CERTIFICATE-----`, with only blank lines between them, each read by OpenSSL. Refused with 400 `certificate_private_key` for a text that names a private key, `certificate_not_only` for a block of another kind or text outside the blocks next to certificates, `certificate_too_many` beyond 64 blocks, and `invalid_certificate` otherwise, also for a text without a certificate block; the refusal names what the text holds, never a part of it. The blocks alone are stored as `ca.pem`, each line without blanks or carriage returns. Before 2026-12-07 a text was taken whose first certificate OpenSSL could read, whatever stood around it, a private key included |
 | `POST /setup/complete` | finish the wizard after the recovery kit is acknowledged; 409 `environment_blocked` while the Doctor has a critical finding |
 | `POST /recovery-kit` | the recovery kit, only with the administrator's WordPress password as `user_password` (403 `wrong_user_password`, 429 `user_password_throttled`); 409 `ca_certificate_missing` as above |
 
@@ -1325,20 +1527,23 @@ confirmation starts is created then or later, and the admin page looks for it by
 the review's `digest`, which the job summary gives, and that time when the answer to the
 confirmation is lost or is not JSON. A job that another session started from another review
 is not taken for it, and the time stays, since the same review of the same state can have
-been confirmed and undone before. A lookup that gets no list of jobs is no answer about the
-job: while the job keeps the site in maintenance, WordPress answers each request of that page
-with its maintenance page, since the control token came with the lost answer. The page then
-looks again every three seconds, for at most eleven minutes: WordPress honours a file job's
-marker for ten minutes after its last renewal, a database exchange keeps the site in
-maintenance for about two, and one is to spare. A lookup that has not answered within thirty
-seconds is given up and the next one sent, whatever its requests do, as the one with which
-apiFetch renews a nonce that the site no longer takes; at the bound a lookup still under way is
-aborted, so that its answer changes nothing. Then the page says that it could not read the list
-and that the change may have been started. A search whose review is no longer on the page, as
-after "Inspect again" of a stored preview, ends without a word. Other refusals
-of the file routes: 409 `live_plan_changed` when a file changed after the review, 409
-`undo_unavailable` for an apply past its recovery window or undone completely, 409
-`undo_records_unreadable` for one whose undo records cannot be looked up, 400
+been confirmed and undone before. The review set the control of the browser's login session,
+which the job that its confirmation starts takes (below), so that the lookups get through the
+job's maintenance and find it at once, and the page follows it and can cancel it. A lookup that
+gets no list of jobs is no answer about the job: where the browser holds no control of the job
+that keeps the site in maintenance, as where no answer of its login session set the cookie,
+WordPress answers each request of that page with its maintenance page. The page then looks
+again every three seconds, for at most eleven
+minutes: WordPress honours a file job's marker for ten minutes after its last renewal, a
+database exchange keeps the site in maintenance for about two, and one is to spare. A lookup
+that has not answered within thirty seconds is given up and the next one sent, whatever its
+requests do, as the one with which apiFetch renews a nonce that the site no longer takes; at
+the bound a lookup still under way is aborted, so that its answer changes nothing. Then the
+page says that it could not read the list and that the change may have been started. A search
+whose review is no longer on the page, as after "Inspect again" of a stored preview, ends
+without a word. Other refusals of the file routes: 409 `live_plan_changed` when a file changed
+after the review, 409 `undo_unavailable` for an apply past its recovery window or undone
+completely, 409 `undo_records_unreadable` for one whose undo records cannot be looked up, 400
 `file_staging_gone` when the staged files expired or were deleted, and 500
 `live_plan_failed` when a file changed while it was read or a private record of the
 restore or apply could not be read or written.
@@ -1349,22 +1554,53 @@ confirming user. Preview reports list actions and their reasons.
 Confirmation uses the preview digest, a review token bound to the authenticated session,
 source job, site URL and configuration choice, explicit acknowledgment, the site's exact
 home URL and the account's WordPress password. Send those fields in a JSON POST body.
-The initiating response returns a short-lived `control_token` and sets it in an HttpOnly,
-SameSite=Strict cookie. HTTPS adds Secure. During the job's maintenance window the
-initiating client can poll or cancel the job using the cookie or the
-`X-Backups-For-Restic-Control` header. The normal WordPress capability and nonce checks
-also apply. Such a request cannot name a `rest_route` in a form body. It boots, like the
-job's workers, with only this plugin and without the theme.
+The review that hands out a review token sets, for the browser that asked for it, the control of
+the job that a confirmation of this review starts, before the confirmation is sent, where the
+cookies of a user's login session authenticated the request: the control of that login session,
+64 hexadecimal digits, as the cookie `bfr_file_control`, HttpOnly and SameSite=Strict, for the
+whole site; HTTPS adds Secure. The cookie goes with the other cookies of the answer
+(`setcookie()`); until 2026-12-07 the confirmation's answer sent it as a header that took the
+place of every cookie that other code had set in the same request. The control is derived and
+stored nowhere (`Secrets\SessionControl`): an HMAC-SHA256 over a label of its own, the user ID
+and the token of the login session, keyed with the key material of the secret store (the salt
+constants of `wp-config.php`, as they are, empty where none is defined), so that every review
+and every confirmation of one session sets the same value. A review sets it, except where the
+cookie that the request presents is another value and the control of the job that is queued or
+running, which the browser would lose: such a review sets none. The value admits nothing until a
+confirmation by the login session takes it as the job's grant, whether or not the request
+presents it; the answer to the confirmation sets the cookie again and carries no
+`control_token`, where a script of the page could read it. One job after another of the session
+has the value as its grant, and between two jobs it admits nothing. The cookie expires a day
+after the answer that set it last, as a review's token does. A client that no login session
+authenticated, such as one with an application password, whatever cookies it keeps from a login
+before, gets none from its review: its confirmation makes the job's token, sets it as the cookie
+and returns it as `control_token`, for a client that sends it as the
+`X-Backups-For-Restic-Control` header. Where output has begun before the answer to a
+confirmation (`headers_sent()`), as where another plugin's page dispatches the route, no cookie
+can be sent: a confirmation by a login session then takes the session's value as the job's grant
+only where the request presents it, compared in constant time with the value derived for this
+session, since the browser holds it already, and its answer carries no `control_token`;
+otherwise the job gets a token of its own, as for a client without a login session, and the
+answer carries it as `control_token`. The session's value goes into no body of an answer, no URL
+and no log in either case. A review whose answer cannot set the cookie sets none: the next
+review or confirmation of the session that can sets it, or the confirmation's token applies.
+During the job's
+maintenance window the client that holds its control can poll or cancel the job using the cookie
+or the header. The normal WordPress capability and nonce checks also apply. Such a request
+cannot name a `rest_route` in a form body. It boots, like the job's workers, with only this
+plugin and without the theme.
 
 Live database apply and undo require the configured backup capability plus
 `manage_options`, `edit_users`, `promote_users` and `update_core`. The worker checks the
 confirming user again before exchanging the tables, in a request that WordPress started in the
-job's maintenance, where only filters of `wp-config.php` and must-use plugins apply: a
+job's maintenance, after its wait for the requests from before maintenance and as the database
+holds the account and the roles then, not as a process that ran many ticks had cached them (ADR
+0043), where only filters of `wp-config.php` and must-use plugins apply: a
 capability that only a regular plugin or the theme grants stops the job there with
-`database_exchange_changed`, as for a file change. The confirmation returns a `control_token`
-and sets the cookie of a file change, so that the page's polls are admitted while the job
-holds maintenance; the page's tick with the token is one that may put the site into
-maintenance, and the job's answer says so (`exchange`: `waiting`, `maintenance` or
+`database_exchange_changed`, as for a file change. The job gets the control of a file change,
+that of the login session or the confirmation's token, so that the page's polls are admitted
+while the job holds maintenance; the page's tick with the token is one that may put the site
+into maintenance, and the job's answer says so (`exchange`: `waiting`, `maintenance` or
 `exchanging`), after which the page sends its next tick at once. The review answers
 `requests_itself`, and the job's answer of a database change too: where the site is not known
 to request itself, the page says before the confirmation that the tab has to stay open until
@@ -1530,7 +1766,9 @@ completed, without a repository address, and `forget` and `prune` in retention m
 it failed ends with the message of the job's error code for that kind of job, as the admin
 page shows it (§14). A refused file preview, apply or undo (`apply-plan`, `undo`) prints the
 texts with which the file routes answer it (`RestRoutes::file_refusal()`), not the
-exception's technical message. `status` prints the last backup, the active job, and the
+exception's technical message. `status` prints the last backup, the active job, the version
+of the database server with the finding `database_server` of §13.4 as a warning below the
+oldest supported releases, and the
 newest five stored jobs that cannot be read with the texts that name them, as the page shows
 them, and how many more there are: each keeps every new job from starting.
 
@@ -1539,7 +1777,16 @@ or selected paths into private staging, with `--database-preview` and a rehearsa
 database; with `--wait` a rehearsal of a snapshot without a database dump ends with the
 message of `database_not_in_snapshot`, and one refused for a table name with that name,
 escaped. `apply-plan <job> [--include-wp-config]` prints file actions as JSON
-records. Configuration and startup files require offline recovery. `undo <apply-job>
+records: the decision on each entry, also `equated_destination` with `spelling`, the live
+path that the file system takes the entry's for, where the record's paths escape every
+character outside ASCII. It compares the new entries of each folder with one another as it
+lists them: of two that a file system may take for one, it refuses the later with
+`equatable_destinations` and the earlier as `spelling`, as a background review does, and does
+not enter a refused folder (ADR 0041). It holds up to 16,384 new names at a time, of a folder
+and the folders above it, and refuses a further one with `uncompared_destination`, which no
+review gives. `overlapping_destinations`, which compares the destinations of all entries, is
+the review's, which the Restores tab and `POST /restores/{id}/apply-plan` show. Configuration
+and startup files require offline recovery. `undo <apply-job>
 [--digest=<digest>]` reviews the reversal of live file changes, entry by entry, prints the
 review with its totals and its digest, and lists the entries it kept. Where its input and its
 output are both a terminal it asks, and any answer but `y` ends it with exit status 0 and
@@ -1592,11 +1839,15 @@ Use the admin page to initiate live changes, configure a repository or review re
 ### 13.4 Site Health
 
 Three tests (`WordPress\SiteHealth`): backup freshness; the environment, which is the
-Doctor's result from cached probes; and the last check result. The Doctor (`Doctor\Doctor`)
+Doctor's result from cached probes; and the last check result, `critical` while its alert
+stands, `recommended` while the last check left sampled packs unverified for memory, with the
+two ways out (ADR 0022), and `good` otherwise. The Doctor (`Doctor\Doctor`)
 checks the required extensions (OpenSSL, JSON, mbstring, hash), the memory limit, the time
 limit, free disk space, the protection of the private directory, that the two passwords can
 be read (a password defined in `wp-config.php` always can; the cached key does not count,
-because jobs derive it again) and that all eight salt constants are defined, loopback requests and WP-Cron, and
+because jobs derive it again) and that all eight salt constants are defined, that the
+constants of settings in `wp-config.php` pass the checks of their settings (`constants`,
+critical otherwise, §11), loopback requests and WP-Cron, and
 `zstd` when `repository.format_version` is 2. A private directory inside the web root whose
 HTTP probe could not run is reported as `unverified` with the status `recommended`; only a
 probe that read the file back is `critical`. In that case the admin page lets the browser
@@ -1615,7 +1866,12 @@ compiler is on (with it PHP has crashed in backup ticks, §4.2), and `repository
 when the repository server did not answer a request from this host. The latter is asked
 only when the checks are run afresh, with one request that waits ten seconds at most, and
 is cached for a day for the address it was asked of; any answer counts, also a refusal of
-the credentials or an error status. The Doctor has no check of the PHP version, and before a
+the credentials or an error status. A third, `database_server`, is not one of the Doctor's
+pure checks: `Container::doctor()` reads `VERSION()` through the site's connection and adds
+where the server stands against the oldest releases that a rehearsal and an exchange run on
+(`supported`; below them `dump_only` on MySQL 5.7, whose dump CI tests, and `untested` on older
+releases and MariaDB before 10.6, both `recommended`; `unknown` where no version can be read,
+which refuses nothing) ([ADR 0044](adr/0044-oldest-supported-database-servers.md)). The Doctor has no check of the PHP version, and before a
 repository is configured none of outbound HTTPS: it asks no third party, and the wizard's
 connection test is what shows that the repository server can be reached. Debug information:
 plugin version, repository host and format version, append-only status, cache size, working
@@ -1643,10 +1899,12 @@ translated message and a hint. The codes:
 
 | Code | Raised for |
 | --- | --- |
-| `wrong_password` | no key file accepts the repository password |
+| `wrong_password` | no key file accepts the repository password: the server lists at most 20, and the plugin could try each of them (§5.3) |
+| `keys_untried` | no key file that the plugin could try accepts the password, and it skipped key files: scrypt parameters beyond the limits of §5.3, or damaged; the message counts them |
+| `too_many_keys` | none of the first 20 key files that the server lists accepts the password, and it lists more (§5.3) |
 | `authentication_failed` | a MAC mismatch on an object (corruption or tampering), or a failure inside the cryptographic code (`CryptoException`); never retried |
 | `repository_damaged` | an object that does not match its name or cannot be parsed (`FormatException`) |
-| `repository_unsupported_version` | compressed data without `ext-zstd`, an unknown repository version, a key file that is not scrypt or beyond the limits of §5.3 |
+| `repository_unsupported_version` | compressed data without `ext-zstd`, an unknown repository version. A key file that is not scrypt or beyond the limits of §5.3 ended an unlock with this code until 2026-12; it is skipped since (`keys_untried`) |
 | `repository_locked` | a conflicting lock of another client; retryable |
 | `repository_changed` | another client removed what a backup or a check relied on while the job's lock did not hold, after a pause of more than 25 minutes or because the lock was removed, more than three times in one job (§5.9, [ADR 0030](adr/0030-lock-continuity.md)). The first three times the job starts the backup or the check over and logs a warning. A restore whose lock did not hold takes up its work again from its checkpoint, three times, and then fails with this code ([ADR 0037](adr/0037-restore-job.md)) |
 | `restore_snapshot_missing` | the repository does not hold the snapshot of a restore when the restore takes its lock, or when a database rehearsal reads the snapshot's site manifest before it stages a file: the request named an unknown ID, or another client forgot the snapshot. The restore fails in the tick that finds out and keeps no files. Before 2026-11-26 it was `repository_changed`, whose text said that the job "started over three times" |
@@ -1655,8 +1913,13 @@ translated message and a hint. The codes:
 | `repository_append_only` | the server refused a deletion |
 | `index_too_large` | the repository's index does not fit into PHP's memory limit with room for a backup beside it, or a compressed index file cannot be decoded beside the memory in use ([ADR 0031](adr/0031-compact-index-and-memory-budget.md)) |
 | `restore_blob_memory` | a restore cannot open the next blob of a file in the memory that PHP has left beside the index: its stored bytes, its ciphertext and its plaintext at once while it is decrypted, and for a compressed blob its frame beside twice its decoded size and the decoder's 2 MiB, or the decoder's buffers where they take more (three times the decoded size with ext-zstd 0.15), counted as PHP reserves them at most, with the strings smaller than a block in new blocks of 2 MiB (26.0 MiB for a full chunk stored uncompressed; 22.5 MiB for a full chunk that restic stored compressed in 2.5 MiB; about 4 MiB for a small compressed one, 2 MiB for a small one stored uncompressed), and one block of 2 MiB that a read keeps free beyond that. The group of blobs is downloaded into a private file, never into memory. Refused before the group is downloaded when its first blob does not fit, or after it when the memory left no longer takes what opening a blob takes, or the decoder finds that decoding takes more, as for a frame without a declared size and with a large window ([ADR 0036](adr/0036-selected-file-staging.md)) |
-| `decompression_limit` | a compressed object that would decode to more than 128 MiB, or whose decoding does not fit into the memory PHP has left, such as a tree or a snapshot read beside a large index. No data blob reaches the 128 MiB: one that claims more than restic's chunks of 8 MiB is damage, `repository_damaged` in a restore and `blob_corrupt` in a check. A data blob whose decoding does not fit is `restore_blob_memory` in a restore, and a check leaves it unverified, the warning `pack_memory` ([ADR 0019](adr/0019-repository-format-and-chunker.md)) |
+| `decompression_limit` | a compressed object that would decode to more than 128 MiB or whose zstd frame declares a window beyond it, or whose decoding does not fit into the memory PHP has left, such as a snapshot read beside a large index; a tree that does not fit is `tree_memory`. No data blob reaches the 128 MiB: one that claims more than restic's chunks of 8 MiB is damage, `repository_damaged` in a restore and `blob_corrupt` in a check. A data blob whose decoding does not fit is `restore_blob_memory` in a restore, and a check leaves it unverified, the warning `pack_memory` ([ADR 0019](adr/0019-repository-format-and-chunker.md)) |
+| `blob_too_large` | the index names a blob whose stored bytes are longer than the plugin reads for its type, 64 MiB for the data of a file and 128 MiB for the listing of a folder (§5.8), or that claims more content than the plugin decompresses, 128 MiB: refused with the blob's ID before the blob is asked for (T-19 of [docs/03](03-security-and-threat-model.md)). A damaged or foreign repository, or the listing of a folder with some 300,000 entries or more, which restic reads on another computer |
+| `tree_memory` | the listing of a folder in a snapshot, a tree, does not fit into the memory that PHP has left: downloading and opening it, counted as a data blob's (`MemoryBudget::loaded_blob()`), or decoding its next node, counted from the node's text (`TreeCodec::parsing()`), each measured again after PHP gave back what it keeps (§5.8). A restore, check or prune stops with it and its log names the tree; the snapshot browser's answer names it. A backup reads the files of a folder whose listing in the parent snapshot does not fit again instead, with a warning that names the folder (§6) |
+| `backup_folder_too_large` | a backup would write the listing of a folder longer than the plugin reads back, 128 MiB as sealed, some 300,000 entries; refused with the folder's path before its entries are read (§6) |
+| `backup_folder_memory` | writing the listing of a folder does not fit into the memory that PHP has left: the listing and the three strings of sealing it, with Poly1305's pages (`MemoryBudget::tree_write()`), measured again after PHP gave back what it keeps; refused with the folder's path before its entries are read (§6) |
 | `repository_unreachable` | a network error or an unexpected status; retryable |
+| `range_unverified` | an answer to a range that does not show that it holds the range: a 200 from an offset other than 0, which holds the object from its first byte, a 206 without a `Content-Range` value that names the range, or another status of success (§5.10). A fault of the transport, such as a proxy that ignores ranges, not of the repository; retryable ([ADR 0025](adr/0025-repository-servers.md)) |
 | `repository_missing`, `repository_exists` | HTTP 404; a `config` that is already there |
 | `unauthorized` | HTTP 401, or 403 on anything but a deletion or an upload |
 | `quota_exceeded`, `upload_rejected` | HTTP 507; HTTP 400 (hash mismatch) |
@@ -1666,15 +1929,19 @@ translated message and a hint. The codes:
 | `staging_write` | a file operation of a restore in the private directory failed (a write, flush, close, directory, permission or rename): a full disk, a quota or missing permissions |
 | `download_write` | a range of a pack that a restore or a check downloads could not be written to its private file in the working directory, read back from it or removed from it, or the directory has no free space for it, a little more than twice the range, which is asked for before every download because a chunked answer is decoded into a second copy: a full disk, a quota or missing permissions ([ADR 0036](adr/0036-selected-file-staging.md)) |
 | `restore_path_missing` | a path selected for a restore is not in the snapshot |
+| `exclude_too_broad` | an exclude pattern of the settings or of the filter `backups_for_restic_backup_excludes` would leave out a root of the backup, or everything in one (§6.1). The backup fails, without a snapshot but for the one case that §6.1 names, and its log names the pattern and the folder. Saving such a pattern is refused with the field error of the same code |
 | `database_dump_failed` | a query of the dump failed |
 | `database_dump_locked` | another connection kept a table locked for longer than the dump waits, five seconds; retryable ([ADR 0021](adr/0021-database-streaming.md)) |
 | `database_restore_too_large`, `database_restore_packet_limit` | the largest statement that the manifest records for a table is beyond the 16 MiB that the importer reads, or with the shadow's name beyond the session's `max_allowed_packet`, found before the first statement of a tick where the manifest records statement sizes; or a table's CREATE beyond `max_allowed_packet` (`database_restore_packet_limit`), found just before it is sent, after the tables before it are imported ([ADR 0035](adr/0035-transactional-shadow-import.md)) |
 | `database_restore_duplicate` | the server refused a batch of the import with a duplicate key (1062); the log names the table and whether the dump read it at more than one moment |
 | `database_restore_name` | a table or view name of the staged dump has a character that does not print as itself, or a dot, a slash or a backslash; the texts of the rehearsal name it escaped |
+| `database_restore_line_break` | a column, key or constraint name of a table of the staged dump holds a line break, so that the table's statements span lines, which the importer does not read; the log names the table, and the texts say how to import such a dump by hand, also one of an earlier version whose CREATE TABLE has a space for the line break ([ADR 0035](adr/0035-transactional-shadow-import.md)) |
+| `database_restore_default` | a column of a table of the staged dump has a default that reads the session that inserts a row (the account, the database, the connection or a variable), takes a sequence's next value, or calls a function that the importer's list does not name; the job's log names the table and the column, and the backup named the table in its warnings when it was taken ([ADR 0035](adr/0035-transactional-shadow-import.md)) |
 | `database_not_in_snapshot` | a rehearsal of a snapshot without a site manifest, or whose manifest says that its backup left the database out; found before the first file is staged |
 | `database_restore_notes` | an import cannot make notes count as warnings: the server reports neither `sql_notes` nor `note_verbosity`, or an unexpected value, or `sql_notes` does not read back as on once the restore has switched it on; found before a rehearsal records its binding, and by each `Session` that has the dump's manifest: an import tick, the rehearsal's report and the plan of an exchange. A `Session` without one, for a cleanup, a review, an exchange, an undo or an expiry, does not refuse for notes; a failure of the server or of the connection while the notes are set keeps its own code ([ADR 0043](adr/0043-atomic-mysql-database-exchange.md), "Session settings") |
 | `configuration` | something a job or a request needs is not configured: no repository address, no repository password, no cached key for a request, or a stored retention policy without `keep-within` or below the floor (`Schema::retention_floor()`): a forget job that finds one fails with this code and deletes nothing. It is also the code of an `InvalidArgument` without a code of its own, such as a restore whose stored request is not valid or whose snapshot lacks the site manifest that a restore for a new installation needs |
 | `key_missing` | the repository key that the job's unlocking step stored is gone when a later step of a backup, forget, prune, check or restore needs it: the plugin discards it when the stored secrets do not decrypt, when it no longer opens the repository, and when another repository address is saved. Before 2026-11-26 such a job ended with `configuration`, "The backup is not configured completely" |
+| `constant_invalid` | a constant in `wp-config.php` that sets a setting fails the checks of that setting (§11). `JobType::refusal()`, which the job routes and the command line ask before they create a backup, forget, prune, check, restore or unlock job, gives it before `setup_incomplete`, and `Setup::connect()` raises it before it stores anything; the preflight of every job with a repository raises it before it looks for the address (`BackupSteps::require_configured()`), so a job that the schedule creates ends with it at its first step and not with `configuration`; the access to the repository and the recovery kit raise it as well, so a job that reaches the repository when the constant changes ends with it. The jobs of a live change (file preview, apply, undo, database apply and undo), which their reviews create and which need neither setting, are not refused |
 | `setup_incomplete` | a backup, forget, prune, check or restore was asked for before the setup is completed, that is, before the recovery kit is acknowledged. It comes from `JobType::refusal()`, not from an exception: the job is not created. A restore whose preflight finds the setup incomplete ends with it as well (before 2026-11-26 with `configuration`) |
 | `job_conflict` | another job is active |
 | `no_snapshots`, `retention_external` | prune found no snapshots; forget or prune asked for in retention mode `external` |
@@ -1749,10 +2016,15 @@ of this user came before, and the password is not checked until the wait is over
 names a server or user name that the stored REST password is not for and carries no
 password), `password_too_short` (a chosen repository password of fewer than 12 characters),
 `ca_certificate_missing` (the settings name an uploaded CA certificate that is not there, so
-a recovery kit would be incomplete), `environment_blocked` (the setup cannot be completed
+a recovery kit would be incomplete), `certificate_private_key`, `certificate_not_only` and
+`certificate_too_many` (a CA certificate to upload or test holds a private key, more than
+certificates, or more than 64 of them), `ca_certificate_not_only` (the stored `ca.pem` holds
+more than certificate blocks, as an upload before 2026-12-07 could store a private key after
+the first certificate: the recovery kit is not shown), `environment_blocked` (the setup cannot be completed
 while the Doctor has a critical finding), `invalid_settings` (with one message per field) and
-`invalid_url` for the connection test, which also covers a server without ranged reads
-(`server_incompatible`). The snapshot routes and the `ls` command add `invalid_snapshot_id`,
+`invalid_url` for the connection test, which also covers a server without ranged reads, or
+whose answer to a range does not show that it holds the range (`server_incompatible`). The
+snapshot routes and the `ls` command add `invalid_snapshot_id`,
 `invalid_snapshot_path`, `invalid_snapshot_query`, `snapshot_not_found` and
 `snapshot_path_not_found` (§13.2); `Restore\SnapshotBrowser::failure()` assigns them and
 their HTTP status. The messages of `invalid_settings` come from the validation codes
@@ -1785,6 +2057,7 @@ filter:
 | Stale | once, when no backup succeeded for `stale_after_hours` (default 36), but at least one and a half backup intervals; never with manual backups only | `on_stale` |
 | Recovery | once, when that job type succeeds again after a failure or stale notice; a check that finishes with errors sends the check-findings notice instead | follows the notice it answers |
 | Check findings | every check that finds errors | `on_failure` |
+| Check unverified | once, when a check leaves sampled packs unverified because they did not fit into the memory PHP had left (`pack_memory`, `pack_header_memory`); not again until a check verifies all it sampled, or the jobs turn to another repository; a failed check ends nothing ([ADR 0022](adr/0022-maintenance-scope.md)) | `on_failure` |
 | Retention external | when retention switches to `external`: the probe of a forget or prune job or of the heartbeat found the server append-only, or the server refused a deletion (ADR 0010) | `on_failure` |
 | Clock | once, when the heartbeat finds a handled schedule slot or the time the stale notice counts from more than an hour after the current time: the server clock was ahead and has been set back. The slot is put back to the current slot of its schedule, and the age of the backups counts from the moment this was found, until a newer backup replaces the record that lay ahead ([ADR 0011](adr/0011-scheduling.md)) | `on_failure` |
 

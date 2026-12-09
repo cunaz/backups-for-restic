@@ -40,6 +40,28 @@ final class Messages {
 			/* translators: %s: name of a database table in double quotes, with what does not print escaped, such as "wp_po\u202ests". */
 			$texts['message'] = sprintf( __( 'The database dump of this backup has a table or view named %s, with a character that does not print as itself or with a dot, a slash or a backslash, so the database rehearsal did not import it.', 'backups-for-restic' ), $name );
 		}
+		$server = $job->data['database_server'] ?? null;
+		if ( 'database_server_unsupported' === $code && is_string( $server ) ) {
+			$texts['message'] = self::unsupported_server( $server )['message'];
+		}
+		return $texts;
+	}
+
+	/**
+	 * Message and hint of a database rehearsal or table exchange that was refused because the
+	 * database server is older than the oldest releases they run on (Database\Restore\ServerFloor),
+	 * with the version that the server reports: a rehearsal keeps it in its job, and the refusal
+	 * of a review carries it. Without a version, the texts of the code.
+	 *
+	 * @param string $server The version as the server reports it, in printable characters; empty where it is not known.
+	 * @return array{message: string, hint: string} Texts.
+	 */
+	public static function unsupported_server( string $server ): array {
+		$texts = self::job_error( 'database_server_unsupported' );
+		if ( '' !== $server ) {
+			/* translators: %s: version of the database server as the server reports it, such as 5.7.44-log or 10.5.29-MariaDB. */
+			$texts['message'] = sprintf( __( 'The database server of this site reports version %s, which is older than MySQL 8.0 and MariaDB 10.6, the oldest releases on which the plugin rehearses and exchanges a database.', 'backups-for-restic' ), $server );
+		}
 		return $texts;
 	}
 
@@ -126,6 +148,14 @@ final class Messages {
 			'wrong_password'                 => [
 				'message' => __( 'The repository password is wrong.', 'backups-for-restic' ),
 				'hint'    => __( 'Enter the password from your recovery kit in the settings.', 'backups-for-restic' ),
+			],
+			'keys_untried'                   => [
+				'message' => __( 'No key file of the repository that the plugin can use accepts the password.', 'backups-for-restic' ),
+				'hint'    => __( 'The plugin skips a key file that it cannot use: one whose scrypt parameters are beyond what the plugin computes on a web server, and a damaged one. The log of the job counts the key files of each kind. If the password belongs to such a key file, add a key for this password with "restic key add" on another computer, which chooses parameters that the plugin computes, or enter the password of another key in the settings.', 'backups-for-restic' ),
+			],
+			'too_many_keys'                  => [
+				'message' => __( 'None of the first 20 key files of the repository accepts the password.', 'backups-for-restic' ),
+				'hint'    => __( 'Like restic, the plugin tries the password on at most 20 key files, in the order in which the server lists them, and this repository has more. If the password is right, remove keys that are no longer used with "restic key remove" on another computer (with --key-hint, restic tries the key of the password first), so that at most 20 are left, then start the job again.', 'backups-for-restic' ),
 			],
 			'authentication_failed'          => [
 				'message' => __( 'A file in the repository failed its integrity check.', 'backups-for-restic' ),
@@ -255,6 +285,22 @@ final class Messages {
 				'message' => __( 'A repository object is too large for PHP to decompress safely.', 'backups-for-restic' ),
 				'hint'    => __( 'For a trusted repository, ask your host to increase the PHP memory limit. You can also use restic on another computer to verify the repository and restore the snapshot.', 'backups-for-restic' ),
 			],
+			'tree_memory'                    => [
+				'message' => __( 'PHP has too little memory left to read the listing of a folder in the snapshot.', 'backups-for-restic' ),
+				'hint'    => __( 'A folder\'s listing is read whole. Its entries take about 1.5 KiB of PHP\'s memory each, and downloading and decrypting the listing takes about three times its size for a moment, so a folder of 50,000 files needs about 80 MiB. WordPress, the other plugins and the repository index share PHP\'s memory limit. The log names the listing by its ID. Raise the memory limit for WordPress (WP_MAX_MEMORY_LIMIT) or ask your host to increase memory_limit, then try again. You can also use restic on another computer.', 'backups-for-restic' ),
+			],
+			'blob_too_large'                 => [
+				'message' => __( 'The repository holds a blob that is larger than the plugin reads.', 'backups-for-restic' ),
+				'hint'    => __( 'The plugin reads the data of a file in blobs of up to 64 MiB as stored, the listing of a folder in a blob of up to 128 MiB, and up to 128 MiB decompressed. restic stores the data of files in blobs of at most 8 MiB, so only the listing of a folder with about 300,000 entries or more comes near these limits, or a damaged repository claims such a size. The log names the blob. Run "restic check" on another computer to find out which it is; restic there also reads such a listing.', 'backups-for-restic' ),
+			],
+			'backup_folder_memory'           => [
+				'message' => __( 'PHP has too little memory left to write the listing of a folder of the backup.', 'backups-for-restic' ),
+				'hint'    => __( 'The backup writes the listing of each folder whole, once the folder\'s files are saved. Its entries take about 400 bytes each in it, and writing and uploading it takes about four times its size for a moment, so a folder of 50,000 files needs about 80 MiB. WordPress, the other plugins and the repository index share PHP\'s memory limit. The log names the folder. Raise the memory limit for WordPress (WP_MAX_MEMORY_LIMIT) or ask your host to increase memory_limit, then start the backup again. You can also leave the folder out with an exclude pattern in the backup settings, or back it up with restic on another computer.', 'backups-for-restic' ),
+			],
+			'backup_folder_too_large'        => [
+				'message' => __( 'A folder of the backup has more entries than the plugin can list in one snapshot.', 'backups-for-restic' ),
+				'hint'    => __( 'The plugin writes the listing of a folder as one piece of up to 128 MiB, about 300,000 entries, the most that it reads back. The log names the folder. Leave the folder out with an exclude pattern in the backup settings, or spread its files over several folders, or back it up with restic on another computer, which has no such limit.', 'backups-for-restic' ),
+			],
 			'quota_exceeded'                 => [
 				'message' => __( 'The repository server has no space left.', 'backups-for-restic' ),
 				'hint'    => __( 'Increase the quota of the repository or remove old snapshots.', 'backups-for-restic' ),
@@ -279,6 +325,10 @@ final class Messages {
 				'message' => __( 'The repository server could not be reached.', 'backups-for-restic' ),
 				'hint'    => __( 'The job has stopped and does not try again by itself. Check the URL and whether your host allows outgoing HTTPS connections to the server and its port, then start the job again.', 'backups-for-restic' ),
 			],
+			'range_unverified'               => [
+				'message' => __( 'The repository server did not show that it sent the part of a file that was asked for.', 'backups-for-restic' ),
+				'hint'    => __( 'The job has stopped and does not try again by itself. The plugin reads the files of the repository in parts. The server answered such a request with the whole file, or with a part that it did not name in a Content-Range header, as HTTP requires; the log names the answer. rest-server and rclone serve restic answer as required, a proxy or a web server in front of the repository may not. Let the proxy pass range requests and their answers through unchanged, or connect to the repository server directly, then start the job again.', 'backups-for-restic' ),
+			],
 			'secrets_undecryptable'          => [
 				'message' => __( 'The stored passwords can no longer be decrypted.', 'backups-for-restic' ),
 				'hint'    => __( 'The security keys in wp-config.php probably changed. Enter the passwords again.', 'backups-for-restic' ),
@@ -295,9 +345,17 @@ final class Messages {
 				'message' => __( 'The restore could not write its files to the working directory.', 'backups-for-restic' ),
 				'hint'    => __( 'The disk may be full or the account over its quota, or PHP may not write there. Check the free disk space and the quota with your host and the working directory on the Environment tab, then start the restore again.', 'backups-for-restic' ),
 			],
+			'staging_names_equated'          => [
+				'message' => __( 'The restore stopped because the file system of the working directory takes two paths of the snapshot for one.', 'backups-for-restic' ),
+				'hint'    => __( 'Some file systems hold names to be the same that differ only in case, in an accent written as one character or as two, or in a character that does not print: on Windows and macOS, and in folders with case folding on Linux. The job\'s log names both paths. Nothing was written over the first of them. Restore each of the two in a restore of its own. A working directory that keeps such names apart would stage both, but changing BACKUPS_FOR_RESTIC_PRIVATE_DIR leaves the jobs, staged files and undo records of the current one behind, and from another file system than the site\'s the files can only be downloaded: change it only as the recovery guide describes.', 'backups-for-restic' ),
+			],
+			'staging_folder_unread'          => [
+				'message' => __( 'The restore stopped at an entry in its working directory that it had not written, in a folder that it could not read to its end in time.', 'backups-for-restic' ),
+				'hint'    => __( 'An entry existed at a path of the snapshot before the restore wrote it. The usual cause is a file system that takes two paths of the snapshot for one, which the restore names where it can read the folder to its end within one run of the worker; this folder holds too many entries for that on this host. The job\'s log names the path. Nothing was written over the entry, and the repository is not damaged and needs no check. Look in the snapshot for another path in the same folder that differs only in case, in an accent written as one character or as two, or in a character that does not print, and restore each of the two in a restore of its own.', 'backups-for-restic' ),
+			],
 			'download_write'                 => [
 				'message' => __( 'The data downloaded from the repository could not be written to the plugin\'s private working directory, read back from it, or removed from it.', 'backups-for-restic' ),
-				'hint'    => __( 'A restore and a check download each part of a pack into a private file in the working directory before they read it: up to 16 MiB at a time for a restore, about 8 MiB for a check, or one blob of up to 64 MiB where a blob is larger. Before each download the plugin asks for a little more than twice that of free space there, because an answer that the server sends in chunks is decoded into a second copy for a moment. The disk may be full or the account over its quota, or PHP may not write, read or delete there. Check the free disk space and the quota with your host and the working directory on the Environment tab, then start the job again.', 'backups-for-restic' ),
+				'hint'    => __( 'A restore and a check download each part of a pack into a private file in the working directory before they read it: up to 16 MiB at a time for a restore, about 8 MiB for a check, or one blob where a blob is larger: up to 64 MiB of a file\'s data, up to 128 MiB of a folder\'s listing. Before each download the plugin asks for a little more than twice that of free space there, because an answer that the server sends in chunks is decoded into a second copy for a moment. The disk may be full or the account over its quota, or PHP may not write, read or delete there. Check the free disk space and the quota with your host and the working directory on the Environment tab, then start the job again.', 'backups-for-restic' ),
 			],
 			'restore_path_missing'           => [
 				'message' => __( 'A selected file or directory does not exist in this snapshot.', 'backups-for-restic' ),
@@ -314,6 +372,10 @@ final class Messages {
 			'database_not_in_snapshot'       => [
 				'message' => __( 'This snapshot holds no database dump, so there is no database to rehearse or restore.', 'backups-for-restic' ),
 				'hint'    => __( 'The backup that made it ran with the database switched off in its settings, or another program made the snapshot. The details of a snapshot say whether it includes the database. Restore its files without the database rehearsal, or choose a snapshot that includes the database.', 'backups-for-restic' ),
+			],
+			'database_server_unsupported'    => [
+				'message' => __( 'The database server of this site is older than MySQL 8.0 and MariaDB 10.6, the oldest releases on which the plugin rehearses and exchanges a database.', 'backups-for-restic' ),
+				'hint'    => __( 'Nothing was written to the database. Backups go on and keep the database as plain SQL files. To restore the database on this server, do it by hand with the command-line client, as the recovery guide describes: open the snapshot again, stage its database directory with the rehearsal switched off, and download the SQL files or request a ZIP. Or move the site to MySQL 8.0 or MariaDB 10.6 or later, where the rehearsal runs; the table exchange needs MySQL 8.0.22 or later.', 'backups-for-restic' ),
 			],
 			'database_restore_prefix'        => [
 				'message' => __( 'The database dump uses another table prefix.', 'backups-for-restic' ),
@@ -355,6 +417,14 @@ final class Messages {
 				'message' => __( 'The database dump of this backup has a table or view whose name has a character that does not print as itself, or a dot, a slash or a backslash, so the plugin does not import it.', 'backups-for-restic' ),
 				'hint'    => __( 'Such a character, a right-to-left override, an invisible or a control character among them, can make a name read as another one wherever it is shown; a dot, a slash or a backslash, which MySQL accepts in a name, the plugin does not restore either. The job log names the table, escaped. If the site needs that table, restore the database by hand with the command-line client, as the recovery guide describes: open the snapshot again, stage its database directory with the rehearsal switched off, and download the SQL files or request a ZIP. Otherwise rename the table on the site, or leave it out of the backup in the database settings, so that later backups can be restored here.', 'backups-for-restic' ),
 			],
+			'database_restore_line_break' => [
+				'message' => __( 'A table in the database dump of this backup has a line break in the name of a column, a key or a constraint, so its statements span lines, which the plugin’s database import does not read; the import stopped at that table.', 'backups-for-restic' ),
+				'hint'    => __( 'The job log names the table. Restore this database by hand with the command-line client, as the recovery guide describes: open the snapshot again, stage its database directory with the rehearsal switched off, and download the SQL files or request a ZIP. A dump written by an earlier version of the plugin has a space for the line break in that table’s CREATE statement; the guide says how to import it. Rename the column, key or constraint on the site so that later backups can be restored here.', 'backups-for-restic' ),
+			],
+			'database_restore_default' => [
+				'message' => __( 'A table in the database dump of this backup has a column whose default is an expression that the plugin’s database import does not read, so the import stopped at that table.', 'backups-for-restic' ),
+				'hint'    => __( 'The import reads a default that is a value or an expression of the table’s columns, the clock or chance. One that reads the account, the database, the connection or a variable of the session that inserts a row, or takes the next value of a sequence, would give another value in the restore’s session, and the import calls no function outside its list. The job log names the table and the column. Restore this database by hand with the command-line client, as the recovery guide describes: open the snapshot again, stage its database directory with the rehearsal switched off, and download the SQL files or request a ZIP. Change the column’s default on the site so that later backups can be restored here; a backup names such a table in its warnings when it is taken.', 'backups-for-restic' ),
+			],
 			'database_restore_notes' => [
 				'message' => __( 'The database server does not record notes on this site’s connection, and it did not let the plugin switch them on, so the database import stopped before its next statement.', 'backups-for-restic' ),
 				'hint'    => __( 'A note is how the server reports a value that it changed, as a time that a date column drops, and the import refuses such a value. The plugin removes the tables that the import created, and other jobs, backups included, go on meanwhile. Ask the host to let the connection record notes (sql_notes on, in the server’s configuration or its init_connect), then start the restore again; or restore the database by hand with the command-line client, as the recovery guide describes: open the snapshot again, stage its database directory with the rehearsal switched off, and download the SQL files or request a ZIP.', 'backups-for-restic' ),
@@ -390,6 +460,10 @@ final class Messages {
 			'database_plugins_too_large' => [
 				'message' => __( 'The list of active plugins of the backup is larger than 256 KiB, the most that a database review reads, or would be with Backups for restic added to it.', 'backups-for-restic' ),
 				'hint'    => __( 'The live table exchange is not available for this backup. Restore the database by hand with the staged SQL files.', 'backups-for-restic' ),
+			],
+			'database_charset_lossy' => [
+				'message' => __( 'The user roles or the list of active plugins of the backup, or your account’s own record of roles and capabilities, hold a character that the character set of the site’s database connection lacks.', 'backups-for-restic' ),
+				'hint'    => __( 'WordPress receives each such character on this site as a question mark (DB_CHARSET in wp-config.php sets the character set), so the restore would read the value changed, and the exchange would store the change. Restore the database by hand with the staged SQL files.', 'backups-for-restic' ),
 			],
 			'database_wordpress_version' => [
 				'message' => __( 'The snapshot and destination use different WordPress database versions.', 'backups-for-restic' ),
@@ -545,6 +619,14 @@ final class Messages {
 				'message' => __( 'The backup is not configured completely.', 'backups-for-restic' ),
 				'hint'    => __( 'Finish the setup wizard or check the settings.', 'backups-for-restic' ),
 			],
+			'exclude_too_broad'              => [
+				'message' => __( 'The backup stopped: an exclude pattern would leave out a folder of the backup, or everything in it.', 'backups-for-restic' ),
+				'hint'    => __( 'The log of the job names the pattern and the folder. A pattern may leave out files and folders inside the WordPress, content and uploads folders and the additional directories, but not one of these folders, nor everything in one. Remove the pattern or make it narrower under "What to back up" in the settings; if the settings do not list it, a plugin or theme adds it with the filter backups_for_restic_backup_excludes.', 'backups-for-restic' ),
+			],
+			'constant_invalid'               => [
+				'message' => __( 'A constant in wp-config.php is not valid.', 'backups-for-restic' ),
+				'hint'    => __( 'The Environment tab names it and says what is wrong with it. Correct or remove it in wp-config.php. Until then a job that needs the repository is refused, a scheduled one stops at its first step, and the recovery kit is not shown, as the plugin takes the setting neither from the constant nor from the settings page.', 'backups-for-restic' ),
+			],
 			'setup_incomplete'               => [
 				'message' => __( 'The setup is not finished yet.', 'backups-for-restic' ),
 				'hint'    => __( 'Finish the setup wizard and confirm that you stored the recovery kit. Backups, restores and maintenance start after that.', 'backups-for-restic' ),
@@ -676,6 +758,10 @@ final class Messages {
 				'message' => __( 'The list of active plugins of the earlier database is larger than 256 KiB, the most that a database review reads, or would be with Backups for restic added to it.', 'backups-for-restic' ),
 				'hint'    => $retained,
 			],
+			'database_charset_lossy' => [
+				'message' => __( 'The user roles or the list of active plugins of the earlier database, which the undo brings back, or your account’s own record of roles and capabilities, hold a character that the character set of the site’s database connection lacks.', 'backups-for-restic' ),
+				'hint'    => __( 'WordPress receives each such character on this site as a question mark (DB_CHARSET in wp-config.php sets the character set), so the undo would read the value changed, and the exchange would store the change.', 'backups-for-restic' ) . ' ' . $retained,
+			],
 			default => null,
 		};
 	}
@@ -724,13 +810,16 @@ final class Messages {
 	/**
 	 * Message and hint for a code of a request: of a read of snapshots (Restore\SnapshotBrowser),
 	 * and of every other REST answer that has no text of its own. A locked or unreachable
-	 * repository says what to do about the request, which nothing tries again; every other
-	 * code is a job error.
+	 * repository, and a server whose answer to a range did not show that it holds the range,
+	 * say what to do about the request, which nothing tries again; a folder listing that does not
+	 * fit into PHP's memory is named in the message, as a request has no log; every other code
+	 * is a job error.
 	 *
 	 * @param string $code Error code.
+	 * @param string $tree ID of the folder listing that did not fit (tree_memory), or ''.
 	 * @return array{message: string, hint: string} Texts.
 	 */
-	public static function snapshot_error( string $code ): array {
+	public static function snapshot_error( string $code, string $tree = '' ): array {
 		return match ( $code ) {
 			'invalid_snapshot_id'     => [
 				'message' => __( 'This is not a snapshot ID.', 'backups-for-restic' ),
@@ -760,6 +849,17 @@ final class Messages {
 			'repository_unreachable'  => [
 				'message' => __( 'The repository server could not be reached.', 'backups-for-restic' ),
 				'hint'    => __( 'Check the URL and whether your host allows outgoing HTTPS connections to the server and its port, then try again.', 'backups-for-restic' ),
+			],
+			'tree_memory'             => [
+				'message' => '' === $tree
+					? __( 'PHP has too little memory left to read the listing of a folder on this path.', 'backups-for-restic' )
+					/* translators: %s: ID of a folder listing in the repository, 64 hexadecimal digits. */
+					: sprintf( __( 'PHP has too little memory left to read the listing of a folder on this path, the listing %s.', 'backups-for-restic' ), $tree ),
+				'hint'    => __( 'A folder\'s listing is read whole. Its entries take about 1.5 KiB of PHP\'s memory each, and downloading and decrypting the listing takes about three times its size for a moment, so a folder of 50,000 files needs about 80 MiB. WordPress, the other plugins and the repository index share PHP\'s memory limit. Raise the memory limit for WordPress (WP_MAX_MEMORY_LIMIT) or ask your host to increase memory_limit, then try again. You can also use restic on another computer.', 'backups-for-restic' ),
+			],
+			'range_unverified'        => [
+				'message' => __( 'The repository server did not show that it sent the part of a file that was asked for.', 'backups-for-restic' ),
+				'hint'    => __( 'The plugin reads the files of the repository in parts. The server answered such a request with the whole file, or with a part that it did not name in a Content-Range header, as HTTP requires. rest-server and rclone serve restic answer as required, a proxy or a web server in front of the repository may not. Let the proxy pass range requests and their answers through unchanged, or connect to the repository server directly, then try again.', 'backups-for-restic' ),
 			],
 			default                   => self::job_error( $code ),
 		};
@@ -833,6 +933,12 @@ final class Messages {
 				__( 'Without them, a copy of the database is enough to read the stored passwords. Add all eight keys and salts to wp-config.php.', 'backups-for-restic' )
 			),
 			'secrets/protected'                          => self::pair( __( 'The stored passwords are encrypted', 'backups-for-restic' ), '' ),
+			'constants/invalid'                          => self::pair(
+				__( 'A constant in wp-config.php is not valid', 'backups-for-restic' ),
+				/* translators: %s: one or more sentences such as "BACKUPS_FOR_RESTIC_REPOSITORY_URL is too long." */
+				sprintf( __( '%s Correct or remove it in wp-config.php. Until then a job that needs the repository is refused, a scheduled one stops at its first step, and the recovery kit is not shown, as the plugin takes the setting neither from the constant nor from the settings page.', 'backups-for-restic' ), self::invalid_constants( $check->values ) )
+			),
+			'constants/valid'                            => self::pair( __( 'The constants in wp-config.php are valid', 'backups-for-restic' ), '' ),
 			'cron/loopback_blocked'                      => self::pair(
 				__( 'The site cannot call itself', 'backups-for-restic' ),
 				__( 'Backups then advance only on visits. Set up a cron job in your hosting control panel that requests wp-cron.php every few minutes.', 'backups-for-restic' )
@@ -857,8 +963,38 @@ final class Messages {
 			),
 			'repository_server/reached'                  => self::pair( __( 'The repository server answers', 'backups-for-restic' ), '' ),
 			'repository_server/not_tested'               => self::pair( __( 'The repository server was not tested yet', 'backups-for-restic' ), '' ),
+			'database_server/supported'                  => self::pair(
+				__( 'The database server is supported', 'backups-for-restic' ),
+				/* translators: %s: version of the database server as the server reports it, such as 8.0.46 or 10.11.6-MariaDB. */
+				sprintf( __( 'It reports version %s.', 'backups-for-restic' ), self::server( $check ) )
+			),
+			'database_server/dump_only'                  => self::pair(
+				__( 'The database server is older than MySQL 8.0 and MariaDB 10.6', 'backups-for-restic' ),
+				/* translators: %s: version of the database server as the server reports it, such as 5.7.44-log. */
+				sprintf( __( 'It reports version %s. Backups go on and keep the database as plain SQL files, which the command-line client imports as the recovery guide describes; the database dump is tested on this release. A database rehearsal and a table exchange need MySQL 8.0 or MariaDB 10.6 or later, and the table exchange needs MySQL 8.0.22 or later.', 'backups-for-restic' ), self::server( $check ) )
+			),
+			'database_server/untested'                   => self::pair(
+				__( 'The database server is older than MySQL 8.0 and MariaDB 10.6', 'backups-for-restic' ),
+				/* translators: %s: version of the database server as the server reports it, such as 5.6.51-log or 10.5.29-MariaDB. */
+				sprintf( __( 'It reports version %s. Backups go on and keep the database as plain SQL files, which the command-line client imports as the recovery guide describes, but the database dump is not tested on this release; it is tested from MySQL 5.7 and MariaDB 10.6 on. A database rehearsal and a table exchange need MySQL 8.0 or MariaDB 10.6 or later, and the table exchange needs MySQL 8.0.22 or later.', 'backups-for-restic' ), self::server( $check ) )
+			),
+			'database_server/unknown'                    => self::pair(
+				__( 'The version of the database server is not known', 'backups-for-restic' ),
+				__( 'The server did not report a version that the plugin can read, so database rehearsals and table exchanges are not refused for it. They need MySQL 8.0 or MariaDB 10.6 or later, and the table exchange needs MySQL 8.0.22 or later.', 'backups-for-restic' )
+			),
 			default                                      => self::pair( __( 'Compression support is not needed', 'backups-for-restic' ), '' ),
 		};
+	}
+
+	/**
+	 * The version that the database server reported, as the check of the server carries it.
+	 *
+	 * @param Check $check Result of the check database_server.
+	 * @return string Version, in printable characters.
+	 */
+	private static function server( Check $check ): string {
+		$server = $check->values['server'] ?? null;
+		return is_string( $server ) ? $server : '';
 	}
 
 	/**
@@ -887,6 +1023,12 @@ final class Messages {
 			'invalid_duration'     => __( 'Enter a duration such as 2d for two days, 12h for twelve hours or 1y6m; it must not be zero.', 'backups-for-restic' ),
 			'retention_floor'      => __( 'Keep every snapshot of at least one day (1d or more), or always keep at least one newest snapshot.', 'backups-for-restic' ),
 			'invalid_email'        => __( 'Enter one valid e-mail address per line.', 'backups-for-restic' ),
+			'exclude_too_broad'    => sprintf(
+				/* translators: 1: exclude pattern, 2: path of a folder. */
+				__( 'The pattern "%1$s" would leave out %2$s, or everything in it. A pattern may leave out files and folders inside the WordPress, content and uploads folders and the additional directories, but not one of these folders, nor everything in one. Remove the pattern or make it narrower.', 'backups-for-restic' ),
+				(string) ( $error['pattern'] ?? '' ),
+				(string) ( $error['folder'] ?? '' )
+			),
 			default                => __( 'This value is not valid.', 'backups-for-restic' ),
 		};
 	}
@@ -1000,6 +1142,29 @@ final class Messages {
 	}
 
 	/**
+	 * What memory kept a check from verifying, and the two ways out (ADR 0022): the sentences that
+	 * Site Health, the command line and the notice say of it, as the dashboard does.
+	 *
+	 * @param int      $packs Sampled packs that were not verified.
+	 * @param int|null $blobs Blobs in them that were not opened; null where not known.
+	 * @return string Sentences.
+	 */
+	public static function check_unverified( int $packs, ?int $blobs ): string {
+		return implode(
+			' ',
+			[
+				/* translators: %d: number of packs. */
+				sprintf( _n( '%d of the packs that the check downloaded could not be verified in the memory that PHP had left.', '%d of the packs that the check downloaded could not be verified in the memory that PHP had left.', $packs, 'backups-for-restic' ), $packs ),
+				null === $blobs
+					? _n( 'Its blobs were not opened and may still be damaged.', 'Their blobs were not opened and may still be damaged.', $packs, 'backups-for-restic' )
+					/* translators: %d: number of blobs. */
+					: sprintf( _n( '%d blob was not opened and may still be damaged.', '%d blobs were not opened and may still be damaged.', $blobs, 'backups-for-restic' ), $blobs ),
+				__( 'Raise PHP\'s memory limit and check again, or verify the repository with "restic check --read-data" on another computer.', 'backups-for-restic' ),
+			]
+		);
+	}
+
+	/**
 	 * Name of a job type.
 	 *
 	 * @param string $type Type.
@@ -1056,6 +1221,30 @@ final class Messages {
 				$minutes
 			),
 		];
+	}
+
+	/**
+	 * What is wrong with each constant of the Doctor's check: a sentence for each, with the
+	 * constant's name and not its value, which may hold a password in the address.
+	 *
+	 * @param array<string, scalar|null> $constants Error codes of the checks of the settings, by constant name.
+	 * @return string Sentences.
+	 */
+	private static function invalid_constants( array $constants ): string {
+		$sentences = [];
+		foreach ( $constants as $name => $code ) {
+			$sentences[] = match ( $code ) {
+				/* translators: %s: name of a constant in wp-config.php. */
+				'not_text'           => sprintf( __( '%s is not a text.', 'backups-for-restic' ), $name ),
+				/* translators: %s: name of a constant in wp-config.php. */
+				'too_long'           => sprintf( __( '%s is longer than the setting allows.', 'backups-for-restic' ), $name ),
+				/* translators: %s: name of a constant in wp-config.php. */
+				'invalid_characters' => sprintf( __( '%s holds a line break, another control character or bytes that are not UTF-8.', 'backups-for-restic' ), $name ),
+				/* translators: %s: name of a constant in wp-config.php. */
+				default              => sprintf( __( '%s is not valid for its setting.', 'backups-for-restic' ), $name ),
+			};
+		}
+		return implode( ' ', $sentences );
 	}
 
 	/**

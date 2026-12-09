@@ -13,11 +13,13 @@ and makes an interrupted dump start from zero.
   and `manifest.json`. Names sort in import order, and the backup reads them in that order.
   Nothing is written to disk except a small state file with the table list and the row
   counts of finished tables.
-- Format `backups-for-restic-dump/1`: one SQL statement per line; values escaped, binary data
-  and text that is not valid UTF-8 as hex literals, `BIT` values as numbers, `FLOAT` values
-  as the exact `DOUBLE` they convert to; INSERT statements of about 1 MiB; every file starts
-  with the session settings (character set utf8mb4, `sql_mode`, time zone `+00:00`) so that
-  it also imports on its own. Each table file ends with `-- end table rows=<n> bytes=<n>`.
+- Format `backups-for-restic-dump/1`: one SQL statement per line (a name with a line break
+  excepted, amended 2026-12-07, see "Statements over several lines" below); values escaped,
+  binary data and text that is not valid UTF-8 as hex literals, `BIT` values as numbers,
+  `FLOAT` values as the exact `DOUBLE` they convert to; INSERT statements of about 1 MiB;
+  every file starts with the session settings (character set utf8mb4, `sql_mode`, time zone
+  `+00:00`) so that it also imports on its own. Each table file ends with
+  `-- end table rows=<n> bytes=<n>`.
   Views lose their `DEFINER` clause so that they import on other servers; generated columns
   are left out of the INSERT statements and computed again on import. Generated-only tables
   select a constant to count rows and emit one empty INSERT tuple per row.
@@ -155,7 +157,9 @@ and makes an interrupted dump start from zero.
 - Restore: database files are restored to staging and executed through `$wpdb` in budgeted
   batches with maintenance mode and plugin state preserved (Milestone 3). The manual path is
   `cat *.sql | mariadb`, verified in the database test suite.
-- Not dumped in 1.0: triggers, routines, events (rare in WordPress; documented).
+- Not dumped in 1.0: triggers, routines, events (rare in WordPress; documented), and
+  MariaDB's sequences, which are named here since 2026-12-07 (see "What the restore reads,
+  said at backup time").
 
 ### Revised during Milestone 1
 - The trailer carries rows and bytes but no SHA-256. A running hash cannot survive the tick
@@ -228,6 +232,68 @@ falls between characters, and a name that is not UTF-8 is cut between its bytes.
 maps each name to its file as before, and the restore accepts for a table only the file name
 that `Table::file()` gives its name. A snapshot of an earlier version with such a name still
 cannot be staged with its database directory (docs/06).
+
+## Statements over several lines (2026-12-07)
+
+`SqlFormatter::one_line()` replaced every line break of what SHOW CREATE wrote, with the
+blanks around it, by a space, wherever it stood (issue #88). The servers write a line break
+inside a string escaped, but MySQL 8 writes one in the comment of a partition as it is,
+inside the executable comment of the partitions; and they write a name, which SQL cannot
+escape, as it is. So a partition's comment came back with spaces, and a column whose name
+holds a line break was created under the joined name while the INSERT statements named it
+as it is: the client stopped at the first one with error 1054, and the name of a key, a
+constraint, a view or a view's column came back changed without an error. The engine was
+read from the first line that started with `) ENGINE=`, which such a name could provide,
+while MySQL writes `AUTOEXTEND_SIZE` in an executable comment before `ENGINE=`: such an
+InnoDB table was read outside the snapshot. `DEFINER=\S+` left the rest of a definer with a
+space in the view's statement, and the comment that starts a table's file ended at a line
+break in the table's name, so that a client ran the rest of the name as SQL.
+
+`SqlScanner` now reads a statement as the server does under the dump's SQL mode: strings,
+names, comments, executable comments, blanks and code. `one_line()` makes each blank that
+holds a line break one space, writes a line break inside a string as its escape, `\n` or
+`\r`, and keeps a name and a comment as they are, with the line break after a comment that
+runs to the end of its line. The engine is the `ENGINE=` among the options after the
+parenthesis that closes the definitions, outside parentheses and executable comments, and
+the counter that the definition's digest leaves out is the `AUTO_INCREMENT=` there. The
+definer goes in each of its quoted forms, a role without a host among them, and the heading
+of a table's file writes a line break of the name as `\n` or `\r`.
+
+A table with a line break in a name has statements over several lines. The command-line
+client imports them as they are in its binary mode; without `--binary-mode` it turns a CR LF
+into LF, inside a name too, so the dump's header, the recovery kit and docs/06 give the
+option. The plugin's import reads one statement per line and refuses such a table with
+`database_restore_line_break` (ADR 0035), and the backup warns about it when it is taken.
+Leaving such a table out of the dump would lose its rows, and renaming a name is not the
+dump's to do. The review and the exchange read live tables as before: there a line break in a
+name still counts as a space (`SwapCatalog::definition()`).
+
+The fixtures under `tests/Fixtures/Database/show-create/` keep what MySQL 8.0 and 8.4 and
+MariaDB 10.6, 10.11 and 11.4 write for each case, and `DumpStatementLinesRoundTripTest`
+takes each case through a dump and back on the server of the database suite.
+
+## What the restore reads, said at backup time (2026-12-07)
+
+The dump writes a table as the server writes it in SHOW CREATE TABLE, also one that the plugin's
+restore does not read: leaving such a table out would lose its rows, and the backup holds it
+for a database client. When a table is read to its end, `TableSource` passes its CREATE
+through the restore's parser (`CreateStatement`) and names a table that the parser refuses in
+the backup's warnings, with the parser's reason. Partitioned tables, a default that reads the
+session or a sequence, and the constructs that ADR 0035 ("What the five servers write") lists
+are refused this way. A backup thus says when it is taken which tables a rehearsal will stop
+at, instead of the rehearsal saying so when the backup is needed. The warning says that a
+database client imports such a table. For a default that takes a sequence's next value, that
+holds once the sequence exists: the catalog lists base tables and views, so the dump does not
+hold the sequence, and the table's CREATE names it with the database of the site. A client
+then stops at that CREATE where no sequence has that name, and on the site's server a copy
+under another name takes its values from the site's sequence. docs/06 says how to create the
+sequence, or change that one line, before an import by hand, and how to restart the sequence
+beyond the highest value that the column holds after it. `DumpRestoreListsTest` holds
+the dump's lists of types, options, executable comments and functions against the restore's.
+MySQL 8 names a GEOMETRYCOLLECTION column `geomcollection`, which the dump did not know as
+binary: it wrote such values as text, as hex where their bytes are not UTF-8 and otherwise as a
+string of escapes, as for an empty collection. It now writes them as hex, as every other
+geometry, and a dump of an earlier version gives the same bytes.
 
 ## Alternatives considered
 - **Single dump file spooled to disk** (ADR 0005): plaintext on disk, restart from zero,

@@ -250,6 +250,39 @@ final class CliTest extends TestCase {
 	}
 
 	#[DependsExternal( WordPressSiteTest::class, self::SETUP )]
+	public function test_a_constant_that_fails_the_checks_of_its_setting_stops_jobs_and_the_recovery_kit_and_is_named(): void {
+		$fixture = TempDir::create( 'cli-invalid-constant' );
+		try {
+			// Before, a value that is no text counted as not defined, and the stored user applied.
+			$override = $fixture . '/constant.php';
+			file_put_contents( $override, '<?php define( "BACKUPS_FOR_RESTIC_REST_USERNAME", [ "backup" ] );' );
+			$kits = TestSite::state( 'recovery_kit' );
+
+			[ $status, $output ] = self::command( [ 'backup', '--require=' . $override ] );
+			self::assertSame( 1, $status, $output );
+			self::assertSame( 'Error: A constant in wp-config.php is not valid.', TestSite::last_line( $output ) );
+
+			[ $status, $output ] = self::command( [ 'recovery-kit', '--force', '--require=' . $override ] );
+			self::assertSame( 1, $status, $output );
+			self::assertSame( 'Error: A constant in wp-config.php fails the checks of its setting.', TestSite::last_line( $output ) );
+			self::assertStringNotContainsString( TestSite::$repository_password, $output );
+			self::assertSame( $kits, TestSite::state( 'recovery_kit' ), 'No delivery is recorded.' );
+
+			[ $status, $output ] = self::command( [ 'doctor', '--require=' . $override ] );
+			self::assertSame( 1, $status, $output );
+			self::assertStringContainsString( '[critical] A constant in wp-config.php is not valid BACKUPS_FOR_RESTIC_REST_USERNAME is not a text. Correct or remove it in wp-config.php.', $output );
+			self::assertSame( 'Error: This server cannot run backups yet.', TestSite::last_line( $output ) );
+
+			// Without the file the site is as it was.
+			[ $status, $output ] = self::command( [ 'doctor' ] );
+			self::assertSame( 0, $status, $output );
+			self::assertStringContainsString( '[good] The constants in wp-config.php are valid', $output );
+		} finally {
+			TempDir::remove( $fixture );
+		}
+	}
+
+	#[DependsExternal( WordPressSiteTest::class, self::SETUP )]
 	public function test_recovery_kit_requires_explicit_redirect_and_records_delivery_without_credentials(): void {
 		$before            = TestSite::state( 'recovery_kit' );
 		[ $exit, $output ] = self::command( [ 'recovery-kit' ] );
@@ -503,6 +536,19 @@ final class CliTest extends TestCase {
 			self::command( [ 'settings', 'set', 'retention.keep.daily', TestSite::last_line( $before ) ] );
 			TestSite::api( 'PUT', '/settings', [ 'values' => [ 'backup.extra_roots' => [] ] ] );
 		}
+	}
+
+	public function test_settings_set_refuses_an_exclude_pattern_that_would_leave_out_a_folder_of_the_backup(): void {
+		[ $status, $before ] = self::command( [ 'settings', 'get', 'backup.excludes' ] );
+		self::assertSame( 0, $status, $before );
+
+		[ $status, $output ] = self::command( [ 'settings', 'set', 'backup.excludes', 'wp-content' ] );
+
+		self::assertSame( 1, $status, $output );
+		self::assertStringContainsString( 'Error: The pattern "wp-content" would leave out ' . realpath( TestSite::root() ) . '/wp-content, or everything in it.', $output );
+		[ $status, $after ] = self::command( [ 'settings', 'get', 'backup.excludes' ] );
+		self::assertSame( 0, $status, $after );
+		self::assertSame( $before, $after, 'Nothing was saved.' );
 	}
 
 	/**

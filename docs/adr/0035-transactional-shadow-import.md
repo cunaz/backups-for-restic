@@ -32,8 +32,10 @@ implicitly commits, and reconnecting and retrying an INSERT can lose its transac
   and 256 KiB per CREATE. INSERTs contain only the expected quoted table/columns and
   literal tuples. CREATE admits local columns, indexes and checks with an explicit builtin
   function list. Qualified names, unknown functions, external engines, paths and additional
-  statements are refused. MySQL's exact `/*!80023 INVISIBLE */` marker becomes the ordinary
-  `INVISIBLE` keyword; executable comments are never passed through to the server.
+  statements are refused. The grammar is a list of what the servers write in SHOW CREATE
+  TABLE, each construct in the form that a server writes it: the exact executable comments
+  that they write become the clauses that they hold, and none is passed through to the server
+  ("What the five servers write" below).
   The importer's limit is 16 MiB per statement (semicolon included, LF excluded). The dump
   writer fills statements with several rows up to about 1 MiB, far below it, and never
   omits a row: a row too large to share a statement is written as a statement of its own,
@@ -72,6 +74,7 @@ implicitly commits, and reconnecting and retrying an INSERT can lose its transac
   `MysqliConnection` uses an existing handle and reports numeric error codes or warning
   counts, never SQL, values or a chained server exception. Driver warnings are suppressed
   and checked. A warning, including truncation, refuses the batch and its progress.
+  The CREATE of a shadow goes on after the warnings of a table created as written (below).
 - A tick requires autocommit and uses `SET TRANSACTION READ WRITE` without SESSION as a
   guard before DDL. [MySQL](https://dev.mysql.com/doc/refman/8.4/en/set-transaction.html)
   and [MariaDB](https://mariadb.com/docs/server/reference/sql-statements/administrative-sql-statements/set-commands/set-transaction)
@@ -92,10 +95,24 @@ and distinguishes expression defaults (`DEFAULT_GENERATED`) from virtual/stored 
 columns. Otherwise a new importer would reproduce an already incomplete dump. This fixes
 future backups; it cannot recover values omitted from older snapshots.
 
-The transactional shadow omits engine-specific physical options: `ROW_FORMAT=FIXED` or
-`PAGE`, MyISAM's `CHECKSUM` and `DELAY_KEY_WRITE`, and `KEY_BLOCK_SIZE` from non-InnoDB
-tables. Compatible InnoDB row formats are retained. This component preserves logical data,
-the original engine and table comment, not a guarantee of identical physical storage.
+The transactional shadow omits only the physical layouts that InnoDB cannot take:
+`ROW_FORMAT=FIXED` or `PAGE`, and `KEY_BLOCK_SIZE` from non-InnoDB tables. It keeps the other
+options that the servers write. InnoDB stores them without using them and writes them back in
+SHOW CREATE TABLE: `CHECKSUM`, `DELAY_KEY_WRITE`, `MIN_ROWS`, `MAX_ROWS`, `AVG_ROW_LENGTH`,
+`PACK_KEYS`, MariaDB's `PAGE_CHECKSUM` and `TRANSACTIONAL`, and MySQL's `COMPRESSION`
+(`'zlib'`, `'lz4'` or `'none'`) and `AUTOEXTEND_SIZE`. An InnoDB table therefore comes back
+with the options it had. Until 2026-12-07 the shadow dropped `CHECKSUM` and `DELAY_KEY_WRITE`
+and the parser refused the others. The structure digests of the review cover the options. A
+review made by an earlier version, of a table with `CHECKSUM` or `DELAY_KEY_WRITE`, therefore
+no longer matches what this version reads, and the exchange refuses it before it changes
+anything: rehearse and review again. An exchange's saved plan says which reading its digests
+hold (ADR 0043, "Plans saved before a change of the reading"): a plan that an earlier version
+saved is compared without the two options, so that an exchange that such a version prepared goes
+on and one that it applied can still be undone. A table of another engine is read into an InnoDB shadow
+with the same options, but without such a layout, and the exchange does not apply it
+(`snapshot_engine`). Compatible InnoDB row formats are retained. This component preserves
+logical data, the original engine and table comment, not a guarantee of identical physical
+storage.
 The catalog temporarily enables `sql_quote_show_create` and the dump's SQL mode for each
 SHOW CREATE TABLE/VIEW, then restores both original values even when the read fails. Otherwise a server
 with quoting disabled can produce a complete dump the strict importer cannot read. Both
@@ -244,6 +261,75 @@ command-line client, which imports any name that MySQL accepts, or renames the t
 leaves it out of its backups, before the next backup (docs/06). Confusable letters of
 different scripts, a Cyrillic "а" for a Latin "a", print as themselves and are not refused;
 the page isolates each name's writing direction (`<bdi>`) and shows it as text.
+
+## A line break in a name (2026-12-07)
+
+The dump keeps a line break in a name as it is, since SQL has no escape for one, so that the
+statements of such a table span lines (ADR 0021, "Statements over several lines"). The
+import reads one statement per line, and the first line of such a statement ends inside the
+name. `TableFile` refuses it with `database_restore_line_break` and the table's name when the
+line that the parser refuses has a CR in a name or ends inside one (`SqlScanner::broken_name()`),
+which also finds the INSERT of a dump of an earlier version, whose CREATE TABLE has a space
+for the line break. Any other line that the parser refuses keeps its refusal. Before, the
+rehearsal stopped at such an INSERT as a dump that it could not read
+(`database_restore_format`), and restored a table without rows under the joined names.
+
+## What the five servers write (2026-12-07)
+
+The parser of the restore is a list of what MySQL 8.0 and 8.4 and MariaDB 10.6, 10.11 and 11.4
+write in SHOW CREATE TABLE, each construct in the exact form that a server writes it, never a
+pattern that lets other SQL through. `tests/Fixtures/Database/show-create` records what each of
+the five wrote for each construct.
+
+- **Executable comments.** Each exact comment becomes the clause that it holds: MySQL's
+  `/*!80023 INVISIBLE */` of a column, `/*!80000 INVISIBLE */` of a key,
+  `/*!80016 NOT ENFORCED */` of a CHECK, `/*!80003 SRID <n> */` of a column and
+  `/*!80023 AUTOEXTEND_SIZE=<n> */` of a table, and MariaDB's `/*M!100301 COMPRESSED*/` of a
+  column. Any other executable comment is refused, also one of these with another version or
+  without its space.
+- **Types and words.** MySQL's `geomcollection`, which the dump now writes as binary like the
+  other geometries, and MariaDB's `UUID`, `INET4` and `INET6` and its `IGNORED` key.
+- **Defaults.** A column's default may in addition call the functions of the clock, of chance
+  and of values built from their arguments (`CreateStatement::DEFAULTS`: `NOW()`, `CURDATE()`,
+  `RAND()`, `UUID()`, `JSON_OBJECT()`, `DATE_ADD()` and the like), in MySQL's form
+  `DEFAULT (<expression>)` and in MariaDB's `DEFAULT <call>`. Such a default runs only for a
+  row inserted without its column. The import names every column of its rows, so none runs
+  there. `WordPressState` names the columns of the rows that it carries into the restored
+  tables, so a default runs there only for a column that those rows leave out, where the clock
+  and chance give a new value on the site as well. A default that reads the session that
+  inserts the row would give the restore's value, not the site's: the account
+  (`CURRENT_USER()`, `USER()`, MariaDB's `CURRENT_ROLE()`), the database, the connection or a
+  variable. One that takes a sequence's next value would change that sequence. Both are
+  refused with `database_restore_default` and the table, and the text names the column, as is
+  every call that the list does not name.
+- **Refused on purpose.** Partitioned tables; MySQL's attributes of a secondary engine, which
+  belong to the server that has that engine; MariaDB's system versioning, whose history the
+  dump does not hold; and MariaDB's options of an engine that the server's plugins provide
+  (page compression, encryption, written as quoted names): kept, they could fail or mean
+  something else on another server, and dropped, the restored table would not be the one
+  taken. These keep the parser's text, which the rehearsal reports as
+  `database_restore_format`.
+- **Said when the backup is taken.** When the backup has read a table, `TableSource` passes its
+  CREATE through this parser and names a table that the parser refuses in the backup's
+  warnings, with the parser's reason. `DumpRestoreListsTest` holds the dump's and the
+  restore's lists against each other and against the recorded answers: a construct that a
+  server writes and the restore cannot read fails the suite, unless its table is in the test's
+  list of refusals and the backup names it.
+- **Warnings of the shadow's CREATE.** The CREATE of a shadow goes on only after warnings that
+  say that the server created the table as written, as it created the table that the dump was
+  taken from (`TableImporter::AS_WRITTEN`). These are syntax that MySQL 8 deprecates but
+  writes itself: `tinyint(1)` for a BOOLEAN, a display width with ZEROFILL, digits or UNSIGNED
+  of a floating point type (1681), utf8mb3 (1287, 3778) and the utf8 alias of MySQL 8.0 before
+  8.0.30 (3719). They also include a second index on the same columns (1831, a note on
+  MariaDB) and a spatial index on a column without an SRID, which MySQL's optimizer does not use
+  (3674). It goes on only when the session lists each warning that the server counted. Any
+  other warning, such as an option that InnoDB ignored (1478), refuses the shadow. Before, every
+  warning refused it, so every MySQL 8 table with a BOOLEAN column stopped a rehearsal with
+  `database_restore_failed`.
+
+`DumpConstructsRoundTripTest` carries each construct through the dump and the import on the
+server where it exists. CI runs it on MySQL 8.4 and MariaDB 11.4; on MySQL 8.0 and MariaDB 10.6
+and 10.11 it ran locally.
 
 ## Verification
 Unit tests cover the SQL grammar and limits, unsafe commands, trailer and source replacement

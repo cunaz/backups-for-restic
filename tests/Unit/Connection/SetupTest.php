@@ -387,6 +387,24 @@ final class SetupTest extends TestCase {
 		}
 	}
 
+	public function test_connecting_while_a_constant_of_wp_config_fails_its_checks_stores_nothing_and_creates_no_job(): void {
+		$this->stored->set( SecretName::RepositoryPassword, new Secret( 'the stored password' ) );
+		$this->stored->set( SecretName::RepositoryPasswordCandidate, new Secret( 'left by an earlier attempt' ) );
+
+		try {
+			// A line break in the user's name: the setting stays empty, and the unlock would
+			// stop at the repository's access, after the entered password was stored.
+			$this->wizard( [ 'BACKUPS_FOR_RESTIC_REST_USERNAME' => "back\nup" ] )->connect( new Secret( 'the entered password' ), self::NOW );
+			self::fail( 'A connect must be refused while a constant fails its checks.' );
+		} catch ( InvalidArgument $refused ) {
+			self::assertSame( [ 'constant_invalid', 'BACKUPS_FOR_RESTIC_REST_USERNAME' ], [ $refused->context()['code'] ?? null, $refused->context()['constants'] ?? null ] );
+		}
+		self::assertNull( $this->jobs()->active(), 'No unlock job was created.' );
+		self::assertCount( 0, $this->jobs()->latest( 10 ) );
+		self::assertSame( 'left by an earlier attempt', $this->stored->get( SecretName::RepositoryPasswordCandidate )?->reveal(), 'Nothing was stored and nothing removed.' );
+		self::assertSame( 'the stored password', $this->stored->get( SecretName::RepositoryPassword )?->reveal() );
+	}
+
 	public function test_connecting_without_a_password_needs_one_from_wp_config_or_a_stored_one(): void {
 		try {
 			$this->wizard()->connect( null, self::NOW );

@@ -5,6 +5,7 @@ namespace BackupsForRestic\Tests\Unit\Settings;
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use BackupsForRestic\Exception\InvalidArgument;
 use BackupsForRestic\Exception\StorageFailed;
 use BackupsForRestic\Exception\ValidationFailed;
 use BackupsForRestic\Settings\Schema;
@@ -125,6 +126,51 @@ final class SettingsTest extends TestCase {
 		self::assertSame( 'external', $saved->string( 'retention.mode' ) );
 		self::assertSame( 'external', $options->values[ SettingsStore::OPTION ]['retention.mode'] );
 		self::assertSame( 3, $saved->int( 'schedule.backup.hour' ) );
+	}
+
+	/**
+	 * The check of a change that needs more than the schema, such as the exclude patterns
+	 * against the site's directories (issue #92), sees the stored settings with the change,
+	 * and a refusal saves nothing.
+	 */
+	public function test_a_check_sees_the_settings_with_the_change_and_its_refusal_saves_nothing(): void {
+		$options = new InMemoryOptions();
+		$store   = new SettingsStore( $options );
+		$store->update( [ 'schedule.backup.hour' => 4 ] );
+
+		$seen  = [];
+		$saved = $store->update(
+			[ 'backup.excludes' => "cache\n*.log" ],
+			static function ( Settings $settings ) use ( &$seen ): void {
+				$seen[] = $settings;
+			}
+		);
+		self::assertCount( 1, $seen );
+		self::assertSame( [ 'cache', '*.log' ], $seen[0]->list( 'backup.excludes' ) );
+		self::assertSame( 4, $seen[0]->int( 'schedule.backup.hour' ), 'The stored settings, with the change.' );
+		self::assertEquals( $saved, $seen[0] );
+
+		try {
+			$store->update(
+				[ 'backup.excludes' => '/*' ],
+				static function ( Settings $settings ): never {
+					ValidationFailed::raise_for(
+						[
+							'backup.excludes' => [
+								'code'    => 'exclude_too_broad',
+								'pattern' => $settings->list( 'backup.excludes' )[0] ?? '',
+								'folder'  => '/srv/site',
+							],
+						]
+					);
+				}
+			);
+			self::fail( 'The refused change was saved.' );
+		} catch ( ValidationFailed $error ) {
+			self::assertSame( '/*', $error->errors()['backup.excludes']['pattern'] ?? null );
+		}
+		self::assertSame( [ 'cache', '*.log' ], $store->load( true )->list( 'backup.excludes' ) );
+		self::assertSame( [ 'cache', '*.log' ], $options->values[ SettingsStore::OPTION ]['backup.excludes'] ?? null );
 	}
 
 	public function test_durations_and_e_mail_addresses_are_normalized(): void {
@@ -255,6 +301,124 @@ final class SettingsTest extends TestCase {
 
 		$store->update( [ 'repository.rest_username' => 'abc123' ] );
 		self::assertArrayNotHasKey( 'repository.url', $options->values[ SettingsStore::OPTION ], 'Overridden values are not stored.' );
+
+		try {
+			$store->update( [ 'repository.url' => 'https://other.example/' ] );
+			self::fail( 'Expected a validation error.' );
+		} catch ( ValidationFailed $e ) {
+			self::assertSame( 'defined_in_wp_config', $e->errors()['repository.url']['code'] );
+		}
+	}
+
+	/**
+	 * A constant, its value and the code of the check of its setting that refuses it.
+	 *
+	 * @return iterable<string, array{string, mixed, string}>
+	 */
+	public static function invalid_constants(): iterable {
+		yield 'an address with a line break' => [ 'BACKUPS_FOR_RESTIC_REPOSITORY_URL', "https://backup.example.net/\nX-Other: 1", 'invalid_characters' ];
+		yield 'an address with a NUL byte' => [ 'BACKUPS_FOR_RESTIC_REPOSITORY_URL', "https://backup.example.net/\0", 'invalid_characters' ];
+		yield 'an address one byte too long' => [ 'BACKUPS_FOR_RESTIC_REPOSITORY_URL', str_pad( 'https://backup.example.net/', 2049, 'a' ), 'too_long' ];
+		yield 'a user name with a tab' => [ 'BACKUPS_FOR_RESTIC_REST_USERNAME', "backup\tuser", 'invalid_characters' ];
+		yield 'a user name that is no UTF-8' => [ 'BACKUPS_FOR_RESTIC_REST_USERNAME', "caf\xe9", 'invalid_characters' ];
+		yield 'a user name one byte too long' => [ 'BACKUPS_FOR_RESTIC_REST_USERNAME', str_repeat( 'u', 256 ), 'too_long' ];
+		yield 'a user name given as a list' => [ 'BACKUPS_FOR_RESTIC_REST_USERNAME', [ 'backup' ], 'not_text' ];
+	}
+
+	#[DataProvider( 'invalid_constants' )]
+	public function test_a_constant_that_fails_the_checks_of_its_setting_still_wins_leaves_it_empty_and_is_named( string $constant, mixed $value, string $code ): void {
+		$stored   = [
+			'repository.url'           => 'https://stored.example.org/',
+			'repository.rest_username' => 'stored',
+		];
+		$settings = Settings::from_stored( $stored, [ $constant => $value ] );
+		$path     = (string) array_search( $constant, Schema::CONSTANTS, true );
+		$other    = 'repository.url' === $path ? 'repository.rest_username' : 'repository.url';
+
+		self::assertSame( '', $settings->string( $path ), 'Neither the constant nor the stored value.' );
+		self::assertTrue( $settings->is_overridden( $path ), 'The constant still wins: the settings page cannot set it.' );
+		self::assertSame( [ $constant => $code ], $settings->invalid_constants );
+		self::assertSame( $stored[ $other ], $settings->string( $other ), 'The other setting is not touched.' );
+		self::assertSame( [ $constant => $code ], $settings->with( [ 'schedule.backup.hour' => 4 ] )->invalid_constants, 'A change of other settings keeps the finding.' );
+
+		try {
+			$settings->refuse_invalid_constants();
+			self::fail( 'Expected a refusal.' );
+		} catch ( InvalidArgument $e ) {
+			self::assertSame(
+				[
+					'code'      => 'constant_invalid',
+					'constants' => $constant,
+				],
+				$e->context()
+			);
+			if ( is_string( $value ) ) {
+				self::assertStringNotContainsString( $value, $e->getMessage(), 'The value may hold a password in the address.' );
+			}
+		}
+	}
+
+	public function test_valid_empty_and_null_constants_are_not_named(): void {
+		$at_the_limits = Settings::from_stored(
+			[ 'repository.rest_username' => 'stored' ],
+			[
+				'BACKUPS_FOR_RESTIC_REPOSITORY_URL' => str_pad( 'https://backup.example.net/', 2048, 'a' ),
+				'BACKUPS_FOR_RESTIC_REST_USERNAME'  => str_repeat( 'u', 255 ),
+			]
+		);
+		self::assertSame( [], $at_the_limits->invalid_constants );
+		self::assertSame( str_repeat( 'u', 255 ), $at_the_limits->string( 'repository.rest_username' ) );
+		self::assertSame( 2048, strlen( $at_the_limits->string( 'repository.url' ) ) );
+		$at_the_limits->refuse_invalid_constants();
+
+		foreach ( [ '', null ] as $unset ) {
+			$settings = Settings::from_stored(
+				[ 'repository.rest_username' => 'stored' ],
+				[
+					'BACKUPS_FOR_RESTIC_REPOSITORY_URL' => $unset,
+					'BACKUPS_FOR_RESTIC_REST_USERNAME'  => $unset,
+				]
+			);
+			self::assertSame( [], $settings->invalid_constants, var_export( $unset, true ) . ' counts as not defined.' );
+			self::assertSame( [], $settings->overridden );
+			self::assertSame( 'stored', $settings->string( 'repository.rest_username' ) );
+			$settings->refuse_invalid_constants();
+		}
+	}
+
+	public function test_every_constant_that_fails_its_checks_is_named(): void {
+		$settings = Settings::from_stored(
+			[],
+			[
+				'BACKUPS_FOR_RESTIC_REST_USERNAME'  => [],
+				'BACKUPS_FOR_RESTIC_REPOSITORY_URL' => "https://backup.example.net/\r",
+			]
+		);
+		self::assertSame(
+			[
+				'BACKUPS_FOR_RESTIC_REPOSITORY_URL' => 'invalid_characters',
+				'BACKUPS_FOR_RESTIC_REST_USERNAME'  => 'not_text',
+			],
+			$settings->invalid_constants
+		);
+		try {
+			$settings->refuse_invalid_constants();
+			self::fail( 'Expected a refusal.' );
+		} catch ( InvalidArgument $e ) {
+			self::assertSame( 'BACKUPS_FOR_RESTIC_REPOSITORY_URL, BACKUPS_FOR_RESTIC_REST_USERNAME', $e->context()['constants'] );
+		}
+	}
+
+	public function test_an_invalid_constant_still_wins_over_the_settings_page_and_is_not_stored(): void {
+		$options                                  = new InMemoryOptions();
+		$options->values[ SettingsStore::OPTION ] = [ 'repository.url' => 'https://stored.example.org/' ];
+		$store                                    = new SettingsStore( $options, [ 'BACKUPS_FOR_RESTIC_REPOSITORY_URL' => "https://backup.example.net/\n" ] );
+
+		$saved = $store->update( [ 'schedule.backup.hour' => 4 ] );
+		self::assertSame( [ 'BACKUPS_FOR_RESTIC_REPOSITORY_URL' => 'invalid_characters' ], $saved->invalid_constants );
+		self::assertSame( '', $saved->string( 'repository.url' ) );
+		self::assertArrayNotHasKey( 'repository.url', $options->values[ SettingsStore::OPTION ], 'Neither the empty value nor the constant is stored.' );
+		self::assertSame( [ 'BACKUPS_FOR_RESTIC_REPOSITORY_URL' => 'invalid_characters' ], $store->load()->invalid_constants );
 
 		try {
 			$store->update( [ 'repository.url' => 'https://other.example/' ] );

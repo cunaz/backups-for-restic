@@ -1585,7 +1585,7 @@ final class CheckTest extends TestCase {
 	 *
 	 * @param (\Closure(): MemoryBudget)|null $budget       Budget for the pack.
 	 * @param bool                            $after_header Whether the budget is given once the header is read.
-	 * @return array{list<string>, int, int, list<string>, list<int>, int} Severity:code of the findings about it and its blobs, ranges read, peak, the findings' messages, the lengths of the ranges, and the blobs verified in the whole check.
+	 * @return array{list<string>, int, int, list<string>, list<int>, int, array<string, int>, string} Severity:code of the findings about it and its blobs, ranges read, peak, the findings' messages, the lengths of the ranges, the blobs verified in the whole check, the statistics of the whole check, and its working directory.
 	 */
 	private function read_one_pack( string $name, ?\Closure $budget = null, int $piece = CheckRun::READ_PIECE, bool $after_header = false ): array {
 		$before  = null;
@@ -1626,7 +1626,8 @@ final class CheckTest extends TestCase {
 			}
 		);
 		$repository = Repository::open( $backend, $this->repository->master_key(), new SystemRandom() );
-		$run        = CheckRun::start( $repository, $this->work_dir(), $this->identity, new SystemClock(), new SystemRandom(), 100, null, $piece );
+		$work       = $this->work_dir();
+		$run        = CheckRun::start( $repository, $work, $this->identity, new SystemClock(), new SystemRandom(), 100, null, $piece );
 		while ( ! $run->advance( INF ) ) {
 			continue;
 		}
@@ -1646,7 +1647,7 @@ final class CheckTest extends TestCase {
 			}
 		}
 		$about = array_values( array_filter( $run->result()['findings'], static fn ( array $finding ): bool => $name === $finding['object'] || isset( $blobs[ $finding['object'] ] ) ) );
-		return [ array_map( static fn ( array $finding ): string => $finding['severity'] . ':' . $finding['code'], $about ), $ranges, $peak, array_column( $about, 'message' ), $lengths, $run->result()['stats']['blobs_verified'] ?? 0 ];
+		return [ array_map( static fn ( array $finding ): string => $finding['severity'] . ':' . $finding['code'], $about ), $ranges, $peak, array_column( $about, 'message' ), $lengths, $run->result()['stats']['blobs_verified'] ?? 0, $run->result()['stats'], $work ];
 	}
 
 	/**
@@ -2645,6 +2646,58 @@ final class CheckTest extends TestCase {
 	}
 
 	/**
+	 * What memory kept from being verified is counted apart from the other warnings, in packs and
+	 * in blobs (ADR 0022): a pack whose header was not read with the blobs that the index lists
+	 * for it, a pack of which some blobs were not opened with those blobs. A check that verified
+	 * all it sampled counts none.
+	 */
+	public function test_what_memory_kept_from_being_verified_is_counted_in_packs_and_blobs(): void {
+		$header = $this->add_pack( array_fill( 0, 3000, 100 ) );
+		$blobs  = $this->add_pack( [ 3 * 1048576, 3 * 1048576 + 1, 100 ] );
+		try {
+			[ $findings, , , , , , $stats ] = $this->read_one_pack( $header, static fn (): MemoryBudget => self::leaving( 1048576 ) );
+			self::assertSame( [ 'warning:pack_header_memory' ], $findings );
+			self::assertSame( [ 1, 3000 ], [ $stats['packs_unverified_memory'], $stats['blobs_unverified_memory'] ], 'The pack, and every blob the index lists for it.' );
+			[ $findings, , , $messages, , , $stats ] = $this->read_one_pack( $blobs, static fn (): MemoryBudget => self::leaving( 4 * 1048576 ) );
+			self::assertSame( [ 'warning:pack_memory' ], $findings );
+			self::assertStringStartsWith( '2 of the 3 blobs of the pack could not be opened', $messages[0] );
+			self::assertSame( [ 1, 2 ], [ $stats['packs_unverified_memory'], $stats['blobs_unverified_memory'] ], 'The pack, and its two blobs that were not opened.' );
+			[ $findings, , , , , , $stats ] = $this->read_one_pack( $blobs, static fn (): MemoryBudget => self::leaving( 64 * 1048576 ) );
+			self::assertSame( [], $findings );
+			self::assertSame( [ 0, 0 ], [ $stats['packs_unverified_memory'], $stats['blobs_unverified_memory'] ], 'Everything sampled was verified.' );
+			self::assertArrayNotHasKey( 'packs_blobs_counted_memory', $stats, 'What the check counts for itself stays with it.' );
+		} finally {
+			unset( $this->backend->objects['data'][ $header ], $this->backend->objects['data'][ $blobs ] );
+		}
+	}
+
+	/**
+	 * A check that the version before began, and that met a pack which memory kept from being
+	 * verified before it was resumed, knows that pack from its findings but not the blobs that
+	 * were not opened in it: their number is left out rather than given too low.
+	 */
+	public function test_a_check_begun_before_the_blobs_were_counted_gives_no_number_of_blobs(): void {
+		$header = $this->add_pack( array_fill( 0, 3000, 100 ) );
+		try {
+			[ $findings, , , , , , $stats, $work ] = $this->read_one_pack( $header, static fn (): MemoryBudget => self::leaving( 1048576 ) );
+			self::assertSame( [ 'warning:pack_header_memory' ], $findings );
+			self::assertSame( [ 1, 3000 ], [ $stats['packs_unverified_memory'], $stats['blobs_unverified_memory'] ] );
+			// One memory warning more than packs whose blobs were counted: the blobs that were
+			// counted are not all of them.
+			$state = json_decode( (string) file_get_contents( $work . '/state.json' ), true, flags: JSON_THROW_ON_ERROR );
+			self::assertIsArray( $state );
+			self::assertSame( 1, $state['stats']['packs_blobs_counted_memory'] ?? null );
+			unset( $state['stats']['packs_blobs_counted_memory'] );
+			file_put_contents( $work . '/state.json', json_encode( $state, JSON_THROW_ON_ERROR ) );
+			$stats = CheckRun::resume( $this->repository, $work, $this->identity, new SystemClock() )->result()['stats'];
+			self::assertSame( 1, $stats['packs_unverified_memory'] );
+			self::assertArrayNotHasKey( 'blobs_unverified_memory', $stats, 'Not known, so not given.' );
+		} finally {
+			unset( $this->backend->objects['data'][ $header ] );
+		}
+	}
+
+	/**
 	 * With no room left a pack is still read whole for its hash. Since 2026-12 its header is not
 	 * read either, as what reading it takes is counted first: the pack is the warning
 	 * pack_header_memory, read in the requests of a pack whose header cannot be read; once the
@@ -2972,7 +3025,8 @@ final class CheckTest extends TestCase {
 	/**
 	 * An index file, a snapshot or a tree that the decoder cannot decode in the memory that PHP's
 	 * limit leaves ends the check, as an index that does not fit does: it is no damage, and a
-	 * job reports the decoder's refusal as decompression_limit.
+	 * job reports the decoder's refusal as decompression_limit, and that of a tree as a folder
+	 * listing that does not fit, with the tree's ID (tree_memory).
 	 */
 	#[DataProvider( 'undecodable' )]
 	public function test_what_the_check_cannot_decode_in_the_memory_left_ends_it_and_is_no_damage( string $kind ): void {
@@ -2999,8 +3053,17 @@ final class CheckTest extends TestCase {
 				continue;
 			}
 			self::fail( 'The check cannot go on without it.' );
-		} catch ( InsufficientDecodingMemory $refusal ) {
-			self::assertSame( 'decompression_limit', JobError::from_throwable( $refusal )->code );
+		} catch ( InsufficientDecodingMemory | IndexTooLarge $refusal ) {
+			if ( 'tree' === $kind ) {
+				self::assertInstanceOf( IndexTooLarge::class, $refusal );
+				self::assertInstanceOf( InsufficientDecodingMemory::class, $refusal->getPrevious() );
+				self::assertSame( 'tree_memory', JobError::from_throwable( $refusal )->code );
+				self::assertSame( Id::of( $tree )->hex(), $refusal->context()['tree'] ?? null );
+				self::assertSame( 'decoding', $refusal->context()['moment'] ?? null );
+			} else {
+				self::assertInstanceOf( InsufficientDecodingMemory::class, $refusal );
+				self::assertSame( 'decompression_limit', JobError::from_throwable( $refusal )->code );
+			}
 			self::assertSame( [], $run->result()['findings'], 'Nothing was reported as damage.' );
 		} finally {
 			unset( $this->backend->objects['data'][ $pack ] );

@@ -101,9 +101,22 @@ final class LiveSpellings {
 	 * @return bool Whether no other spelling of this name exists.
 	 */
 	public function unique( string $directory, string $name ): bool {
+		return Spelling::Other !== $this->spelling( $directory, $name );
+	}
+
+	/**
+	 * Tells what a folder lists of a name: exactly its bytes, nothing of it, or another spelling
+	 * of it by simple case folding, as ApplyPlan's own listing does. A folder that is gone or
+	 * cannot be read answers another spelling.
+	 *
+	 * @param string $directory Existing canonical directory.
+	 * @param string $name Requested spelling.
+	 * @return Spelling What the folder lists.
+	 */
+	public function spelling( string $directory, string $name ): Spelling {
 		$before = self::observe( $directory );
 		if ( null === $before ) {
-			return false;
+			return Spelling::Other;
 		}
 		$folder = $this->folders[ $directory ] ?? null;
 		if ( null !== $folder && ( $folder['identity'] !== $before['key'] || ( null !== $folder['until'] && $before['now'] >= $folder['until'] + 1 + self::CLOCK_MARGIN ) ) ) {
@@ -116,8 +129,11 @@ final class LiveSpellings {
 		// The most recently used folder moves to the end, so the oldest leaves first.
 		unset( $this->folders[ $directory ] );
 		$this->folders[ $directory ] = $folder;
-		$spelling                    = $folder['names'][ $this->code( ApplyPlan::fold( $name ) ) ] ?? null;
-		return null === $spelling || $spelling === $this->code( $name );
+		$kept                        = $folder['names'][ $this->code( ApplyPlan::fold( $name ) ) ] ?? null;
+		if ( null === $kept ) {
+			return Spelling::Absent;
+		}
+		return $kept === $this->code( $name ) ? Spelling::Exact : Spelling::Other;
 	}
 
 	/**
@@ -182,25 +198,26 @@ final class LiveSpellings {
 	 * @param string      $directory Folder.
 	 * @param string      $name Requested spelling.
 	 * @param Observation $before Folder identity just before the listing.
-	 * @return bool Whether no other spelling of this name exists.
+	 * @return Spelling What the folder lists of the name.
 	 */
-	private function scan( string $directory, string $name, array $before ): bool {
+	private function scan( string $directory, string $name, array $before ): Spelling {
 		$handle = @opendir( $directory ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- A folder that cannot be read is answered by the return value.
 		if ( false === $handle ) {
-			return false;
+			return Spelling::Other;
 		}
 		$this->listings[ $directory ] = ( $this->listings[ $directory ] ?? 0 ) + 1;
 
-		$key   = ApplyPlan::fold( $name );
-		$valid = true;
-		$names = [];
-		$count = 0;
-		$keep  = true;
+		$key    = ApplyPlan::fold( $name );
+		$answer = Spelling::Absent;
+		$names  = [];
+		$count  = 0;
+		$keep   = true;
 		try {
 			for ( $entry = readdir( $handle ); false !== $entry; $entry = readdir( $handle ) ) {
 				$folded = ApplyPlan::fold( $entry );
-				if ( $folded === $key && $entry !== $name ) {
-					$valid = false;
+				// Another spelling stays the answer, whichever comes first.
+				if ( $folded === $key && Spelling::Other !== $answer ) {
+					$answer = $entry === $name ? Spelling::Exact : Spelling::Other;
 				}
 				if ( ! $keep ) {
 					continue;
@@ -221,7 +238,7 @@ final class LiveSpellings {
 		if ( $keep && null !== $after && $after['key'] === $before['key'] && ( $settled || $count > $this->wide ) ) {
 			$this->retain( $directory, $before['key'], $settled ? null : $before['ctime'], $names );
 		}
-		return $valid;
+		return $answer;
 	}
 
 	/**

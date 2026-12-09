@@ -31,7 +31,8 @@ final readonly class Notice {
 	 * @param int        $since    Unix time the problem started (recovery), of the last
 	 *                             successful backup or the setup (stale), or the recorded time
 	 *                             that lay ahead of the clock (clock).
-	 * @param int        $count    Errors a check found.
+	 * @param int        $count    Errors a check found, or the packs that memory kept it from
+	 *                             verifying (check_unverified).
 	 */
 	public function __construct(
 		public NoticeKind $kind,

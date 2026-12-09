@@ -24,7 +24,7 @@ final class SqlFormatter {
 	public const string NUMERIC = 'numeric';
 	public const string TEXT    = 'text';
 
-	private const string BINARY_TYPES  = '/\A(binary|varbinary|tinyblob|blob|mediumblob|longblob|geometry|point|linestring|polygon|multipoint|multilinestring|multipolygon|geometrycollection)\b/i';
+	private const string BINARY_TYPES  = '/\A(binary|varbinary|tinyblob|blob|mediumblob|longblob|geometry|point|linestring|polygon|multipoint|multilinestring|multipolygon|geometrycollection|geomcollection)\b/i';
 	private const string NUMERIC_TYPES = '/\A(tinyint|smallint|mediumint|int|integer|bigint|decimal|numeric|dec|fixed|float|double|real)\b/i';
 
 	/**
@@ -134,18 +134,51 @@ final class SqlFormatter {
 	}
 
 	/**
-	 * Puts a statement from SHOW CREATE on one line. Line breaks there are only whitespace
-	 * between clauses: the server escapes them inside string literals.
+	 * Puts a statement from SHOW CREATE on one line as far as SQL can write it there, read by
+	 * SqlScanner: blanks between tokens that hold a line break become one space, and a CR or LF
+	 * inside a string becomes its escape, \r or \n, which reads back as the same byte under the
+	 * dump's SQL mode. The servers write a line break escaped in every string of SHOW CREATE but
+	 * one: MySQL 8 writes it as it is in the COMMENT of a partition, inside the executable comment
+	 * of the partitions. A name has no escape; the servers write one that holds a line break as it
+	 * is, and so does this, and a comment stays as it is with the line break after it if it runs to
+	 * the end of its line, so that it does not take in what follows. Such a statement spans lines,
+	 * which a client imports as it is and the plugin's restore refuses (database_restore_line_break).
 	 *
-	 * The pattern names its bytes instead of using \s or \R: without the u modifier those
-	 * also match 0x85 (and, under some locales, 0xA0), which are continuation bytes of
-	 * UTF-8 characters such as "х" (D1 85), "内" (E5 86 85) or "Å" (C3 85). With the u
-	 * modifier, a definition that is not valid UTF-8 would make preg_replace() fail.
-	 *
-	 * @param string $statement Statement.
-	 * @return string One line.
+	 * @param string $statement Statement as the server wrote it.
+	 * @return string The statement, on one line unless a name or a comment holds a line break.
 	 */
 	public static function one_line( string $statement ): string {
-		return trim( (string) preg_replace( '/[ \t]*(?:(?:\r\n|\r|\n)[ \t]*)+/', ' ', $statement ) );
+		$line    = '';
+		$comment = false;
+		$blank   = '';
+		foreach ( SqlScanner::spans( $statement ) as [ $kind, $offset, $end ] ) {
+			$text = substr( $statement, $offset, $end - $offset );
+			if ( SqlScanner::BLANK === $kind ) {
+				// It stands before the next piece; the statement's last blank goes.
+				$blank = match ( true ) {
+					'' === $line                       => '',
+					$comment                           => "\n",
+					false === strpbrk( $text, "\r\n" ) => $text,
+					default                            => ' ',
+				};
+				continue;
+			}
+			if ( SqlScanner::STRING === $kind ) {
+				// A backslash takes the byte after it along: an escaped line break is escaped as a letter.
+				$text = (string) preg_replace_callback(
+					'/\\\\.?|[\r\n]/s',
+					static fn ( array $found ): string => match ( $found[0] ) {
+						"\n", "\\\n" => '\n',
+						"\r", "\\\r" => '\r',
+						default      => $found[0],
+					},
+					$text
+				);
+			}
+			$line   .= $blank . $text;
+			$blank   = '';
+			$comment = SqlScanner::COMMENT === $kind && ! str_starts_with( $text, '/*' );
+		}
+		return $comment ? $line . "\n" : $line;
 	}
 }

@@ -34,7 +34,7 @@ backups-for-restic/
 │   ├── Integration/                 a real WordPress from bin/test-site.sh: who may call the routes, wizard over REST, backups through wp-cron.php, a killed tick, cancelling, deactivation, schedules, an append-only server, WP-CLI, the multisite refusal, uninstall
 │   ├── E2E/                         browser tests with Playwright against the test site: wizard, first backup, dashboard, settings, recovery kit, cancel
 │   └── Fixtures/                    restic vectors per version, Go and libsodium vectors, fuzz regressions
-├── bin/                             install-test-tools.sh, test-site.sh with its router, diagnostics and the filters that switch TLS verification off for a test, record-vectors.sh, record-forget-vectors.sh, bench.php, fuzz.php, build-package.sh
+├── bin/                             install-test-tools.sh, test-site.sh with its router, diagnostics and the filters that switch TLS verification off for a test, record-vectors.sh, record-forget-vectors.sh, record-zstd-vectors.sh, bench.php, fuzz.php, build-package.sh
 ├── docs/                            design documents, ADRs, guides/, benchmarks/
 └── .github/                         workflows ci.yml, conformance.yml, integration.yml, fuzz.yml; dependabot.yml; pull_request_template.md; ISSUE_TEMPLATE/bug_report.md; codeql.yml; live-servers.yml; deploy-wordpress-org.yml
 ```
@@ -56,7 +56,7 @@ The [release-candidate report](benchmarks/2026-11-20-release-candidate.md) recor
 | Built-in fuzzer (`bin/fuzz.php`, `tests/Fuzz/`) | structure-aware fuzzing of every parser that reads server data ([ADR 0028](adr/0028-built-in-fuzzer.md)) |
 | **restic CLI** 0.20.0, 0.19.1, 0.18.1 and 0.14.0 (upstream releases, checksum-verified by `bin/install-test-tools.sh`) | conformance oracle ([ADR 0023](adr/0023-restic-cli-as-conformance-oracle.md)); never shipped |
 | **rest-server** 0.14.0 (upstream release, checksum-verified), with TLS, normal, `--append-only` and `--max-size` | local repository server for conformance and integration tests |
-| WordPress 7.1.5, 7.0.9 and 6.7.12 (checksum-pinned in `bin/test-site.sh`, selectable with `BFR_WP_VERSION`) | the real WordPress of the integration suite, served by PHP's built-in server. The project uses no WordPress test library, no function mocking and no `@wordpress/env`: the adapters are tested against a running WordPress or not at all ([ADR 0029](adr/0029-wordpress-free-core.md)) |
+| WordPress 7.2, 7.1.5, 7.0.9 and 6.7.12 (checksum-pinned in `bin/test-site.sh`, selectable with `BFR_WP_VERSION`) | the real WordPress of the integration suite, served by PHP's built-in server. The project uses no WordPress test library, no function mocking and no `@wordpress/env`: the adapters are tested against a running WordPress or not at all ([ADR 0029](adr/0029-wordpress-free-core.md)) |
 | Plugin Check 2.2.0 (pinned and checked file by file by `.github/actions/check-package`) | the WordPress.org review team's scanner, in CI on the built package, through WP-CLI in a test site (§5.8) |
 | WP-CLI 2.12.0 (PHAR, pinned and checksum-verified by `bin/install-test-tools.sh wp-cli`) | `wp i18n make-pot` for the translation template (§5.8); it needs no WordPress for that |
 | `@playwright/test` 1.63.0 (pinned in `package.json`) | the browser tests of §5.5; its browser is installed in CI by the same version |
@@ -174,8 +174,8 @@ no subject any more, because all adapters live in the one namespace `WordPress`.
 | `Engine\Forget` | parity with 11 recorded `restic forget --dry-run --json` results over 150 snapshots in four time zones. The recorded policies use `--keep-last`, `--keep-hourly`, `--keep-daily`, `--keep-weekly`, `--keep-monthly`, `--keep-yearly`, `--keep-within`, `--keep-within-daily`, `--keep-within-weekly` and `--keep-tag`. `--keep-within-hourly` has a hand-written case; `--keep-within-monthly` and `--keep-within-yearly` have none |
 | `Engine\Prune`, `Engine\Check` | against `InMemoryBackend`: unreferenced packs deleted, index rewritten, partially used packs kept; corrupted pack detected |
 | `Engine\Backup` and `Restore` | an interrupted backup produces the same snapshot tree as an uninterrupted one; unchanged files are reused, changed ones read again, identical files share blobs; restore refuses names that leave the target |
-| `Engine\Locking`, `KeyUnlock`, `IndexCache` | leftovers of a dead refresh, conflicts between runs and hosts; unlock resumed across ticks and key files; the cache fetches only new index files and respects its limit |
-| `Backend\RestBackend` | request methods, paths, headers and ranges, status mapping, credential handling, retry of reads and streamed listings, identical upload bytes across five attempts and delays of 0.5, 1, 2 and 4 seconds. Ambiguous uploads, configuration writes and quota errors are checked for a single attempt |
+| `Engine\Locking`, `KeyUnlock`, `KeySearch`, `IndexCache` | leftovers of a dead refresh, conflicts between runs and hosts; unlock resumed across ticks and key files; the first 20 key files that the server lists tried, in its order, both ways; a key file beyond the scrypt limits or damaged skipped and counted, the counts in the refusal; a state saved before the bound continued from its checkpoint; a try's memory below a 16th of its table; the cache fetches only new index files and respects its limit |
+| `Backend\RestBackend` | request methods, paths, headers and ranges, a range read only from an answer that shows that it holds it (a 206 that names it, from offset 0 also a 200), status mapping, credential handling, retry of reads and streamed listings, identical upload bytes across five attempts and delays of 0.5, 1, 2 and 4 seconds. Ambiguous uploads, configuration writes and quota errors are checked for a single attempt |
 | `Jobs\Runner`, `JobType`, `JobError`, `TickReport`, `RetentionGuard` | steps in order across ticks; cleanup after success, failure and cancellation; back-off of retryable errors; lease and runner lock; one active job; redacted job files; the error codes; which ticks chain; the switching rules of the retention modes |
 | `Storage\Zip\ZipWriter`, `ZipRecords`, `Crc32`, `Storage\DownloadTokens` | archives read back by `unzip -t`, `unzip -l` and an unpacking where `unzip` is installed, by `ZipArchive` where the extension is loaded, and always by a reader of the central directory in the test; the same bytes whether written in one call, in calls that stop at once, by a new object per call or after a kill between two checkpoints; zip64 with lowered limits; links, second hard links and unsafe names refused. Tokens: redeemed once, wrong token or subject, expiry, a full and a damaged store, no token in the file, every access under the lock |
 | `Secrets`, `Settings`, `Storage`, `Support`, `Doctor`, `Scheduling\SchedulePolicy`, `Notifications\Notifier`, `Connection\ServerProfile` | their own test classes under `tests/Unit/` |
@@ -186,6 +186,21 @@ credentials, including Basic authentication. The conformance and database suites
 backup roots, exclusions and the database dump. The database suite also imports into
 shadow tables. The file-plan tests exercise path policy and preconditions, and the
 WordPress integration suite verifies live application and undo (§5.2–5.3).
+
+Names that a file system takes for one entry (ADR 0041, ADR 0036) are tested twice. On a real
+file system, the `EquatingFolder…Test` classes and `EquatingStagingTest` run in the folder that
+`BFR_TEST_EQUATING_DIR` names (`tests/Support/EquatingFolder.php`): a folder with the casefold
+attribute on ext4 made with `-O casefold`, whose parent, on the same file system, keeps every
+spelling apart. Every unit job of CI prepares one, a 64 MiB image on a loop device
+(`.github/actions/equating-folder`), so they skip nowhere in CI; on a machine without such a
+folder they skip with their reason. As root, where the kernel has `CONFIG_UNICODE`:
+`mkfs.ext4 -O casefold -E encoding=utf8` on an image, `mount -o loop`, `mkdir folded`,
+`chattr +F folded` while it is empty, and hand both folders to the user that runs the tests.
+On any file system, `tests/Support/EquatingHost.php` stands in for the lookups of the review
+and of the staging with the rules of casefold, NTFS (with its short names) and APFS: it
+defines functions of the same names in the namespaces of that code, which PHP binds at their
+first call, so those tests (`EquatingHost…Test`, `PlannerEquatingHostTest`) each run in a
+process of their own.
 
 The suite runs in one process, and with opcache off that process keeps the compiled code of
 every class it has loaded: about 50 MiB before the first test, and more with every test class
@@ -232,8 +247,9 @@ chunker's parity with the restic CLI is tested here indirectly: after restic bac
 fixture, a plugin backup of the same files must add no data blob, which holds only if both
 cut the same chunks. Runs on every change under `src/` and `tests/`, and nightly. Vectors
 recorded with restic 0.19.1 can be regenerated with `bin/record-vectors.sh` and
-`bin/record-forget-vectors.sh`. The live conformance matrix uses the versions pinned in
-`bin/install-test-tools.sh`.
+`bin/record-forget-vectors.sh`, the zstd frames that restic 0.20.0 writes at
+`--compression max` with `bin/record-zstd-vectors.sh`. The live conformance matrix uses the
+versions pinned in `bin/install-test-tools.sh`.
 
 ### 5.3 Database and integration tests
 
@@ -266,7 +282,17 @@ stand-in for `wpdb`, its encryption, the end of a table's transaction under ever
 `BackupJobTest` runs the whole backup job without WordPress against a TLS rest-server and
 the database.
 
-The CI database matrix uses MySQL 8.4.13 and MariaDB 11.4.13, pinned by image digest. Every
+The CI database matrix uses MySQL 8.4.13 and MariaDB 11.4.13, and the oldest supported
+releases ([ADR 0044](adr/0044-oldest-supported-database-servers.md)): MySQL 8.0.46 and MariaDB
+10.6.28 and 10.11.20, all pinned by image digest. The MariaDB 10.x images start without TLS:
+their jobs give the server a self-signed certificate and restart it, so that
+`DedicatedConnectionTest`'s encrypted case runs there too. One more job, "Database dump only,
+no restore (MySQL 5.7)", runs `DatabaseDumpTest` and `DedicatedConnectionTest` alone on MySQL
+5.7.44 with the server's `max_allowed_packet` raised from 4 to 64 MiB: there the plugin backs
+the database up and refuses a rehearsal and an exchange. `ServerFloorRefusalTest` runs those
+refusals in each job of the whole suite, with the site's connection reporting MySQL 5.7.44
+(`tests/Support/ReportsOlderVersion.php`); on a server below the floor, such as a local MySQL
+5.7.37, its rehearsal's case runs against the server's own version. Every
 test of the suite skips when no server answers, so CI compares the skipped tests with
 `tests/Skips` (§6): none may skip on MySQL, and on MariaDB exactly the cases that
 `tests/Skips/database-mariadb.txt` lists, which need the atomic exchange, MySQL-only by
@@ -359,6 +385,36 @@ warning or deprecation reaches neither a response nor a test, only these logs. T
   refusal counts only with the plugin's stylesheet requested beside it; a setup
   that is not completed, and a backup that does not run, while the private directory is
   served.
+- **`ControlBeforeTheAnswerTest`**: a browser logged in through the login form
+  (`tests/Support/BrowserSession`) reviews a live apply and an undo, sends the confirmation and
+  drops its answer; with only what it held before, it finds the job in its maintenance, cancels
+  it and follows it to its end, while only the test ticks jobs. Where the answer to a review
+  arrives only after the confirmation of a later review has taken that review's job into
+  maintenance, and the answer to that confirmation is lost, the late answer leaves the browser
+  the control of the job. Every review of a login session sets the same control, also one that
+  presents no cookie or a value of no job, and a confirmation whose answer arrives sets it again
+  and carries no token; another login session of the user and a login of another administrator
+  get values of their own, which admit nothing to a job of the first session. A browser that
+  previews two restores follows and cancels each with the one control; a review while a job is
+  queued whose control is another value that the browser presents, that of a login session
+  before or the token of a client, sets nothing, and one while a backup is queued sets the
+  control of the session. A client that an application password or a plugin's header
+  authenticated next to the cookies of a login gets the token of its job in the answer; the
+  control cookie leaves a cookie that a must-use plugin sets in the same answer. Where a
+  must-use plugin's page begins its output and then dispatches the review and the confirmation,
+  so that neither answer can set a cookie, a browser that presents the control of its login
+  session gets no token, and that control is the job's grant; one that presents none, or another
+  value, gets a token of the job in the answer, which is the grant; the review sets nothing, and
+  whoever holds the grant follows and cancels the job in its maintenance. The control of the
+  session is in no answer, no job log and none of the site's logs (GitHub issue #93).
+- **`StoredUserCheckTest`**: in one process that read an administrator's account and roles,
+  as a worker that runs many ticks does at its first, the checks of a database exchange and of a
+  live file change see what another connection took away since: the role of the account, the
+  account itself, and a capability of its role, also where the role map is not autoloaded,
+  and a role map emptied, deleted or damaged, which grants nothing; where the site's code
+  defines the roles in the global `$wp_user_roles`, a deleted stored map changes nothing. The
+  other connection writes the stored map back right after each such check, and the test
+  writes back the row it found, whatever happened (GitHub issue #94).
 - **`RestoreJobTest`**: after a backup of its own, a restore job started with `POST /jobs`
   stages one directory with bytes identical to the source, leaves no lock in the repository
   and nothing that the web server hands out; invalid snapshot IDs and paths are refused
@@ -506,11 +562,17 @@ The restore tests download the selected file, ZIP and report, and a restore of a
 that another client forgot after the page listed it says so in the restore's own words. On a
 disposable site they
 exercise rejected and accepted live-file confirmations, a stale preview, undo and staged
-deletion. After a confirmation whose answer is lost, the page looks for the job again while
-its lookups get no list of jobs: once while the apply keeps the site in maintenance, which a
-process of the test holds there with the runner lock from the moment the marker appears, until
-the page follows the job when the maintenance has ended; and on the page's clock, where every
-lookup gets WordPress's maintenance page, until the page says after eleven minutes that it
+deletion. After a confirmation whose answer is lost, with the control that the review set, the
+page follows the job at once while the apply keeps the site in maintenance, which a process of
+the test holds there with the runner lock from the moment the marker appears: on the page's
+clock, without a timer, and it cancels the job there; the route that loses the answer gives the
+browser back the cookies that it held before. Where its lookups get no list of jobs, the page
+looks for the job again: once where the test removes the cookie that the review set before it
+confirms, and the one that the answer to the confirmation sets, so that the browser holds no
+control while the apply keeps the site in maintenance, held in the same way, until the page
+follows the job when the maintenance has ended; and on the page's clock, where the test aborts
+the confirmation, so that no job starts, and answers every lookup with WordPress's maintenance
+page itself, until the page says after eleven minutes that it
 could not read the list of jobs and asks no more, also where the last lookup before that fails
 only a second before it. On the page's clock too: where no lookup ever answers, each is given
 up after thirty seconds and the next one sent, up to the same end, and so is one whose renewal
@@ -545,15 +607,28 @@ background when it ends in time, the site's server, keeps running.
 
 Infection runs in six gates, each with its own code, its own tests from
 `tests/Mutation/phpunit.xml.dist` and its own thresholds. The database gate's tests have a
-configuration of their own, `tests/Mutation/database/phpunit.xml.dist`, with a memory limit of
-256M instead of 128M: the initial run of a gate keeps the coverage of every test in one
-process, and beside it the 16 MiB row of `DatabaseDumpTest` does not always fit into 128M. Its
-bootstrap gives each mutant process a database server of its own ("One server per process",
-below). From 2026-11-23 until then the gate left out the test of a batch beyond
-`max_allowed_packet` in `DatabaseExchangeTest`, which lowers the server's limit for a moment: a
-mutant process stopped inside it at the timeout, or one that connected meanwhile, left or met a
-server on which large statements failed whatever the mutation, and on 2026-11-23 188 mutants
-counted as killed that way. The gate runs that test again.
+configuration of their own, `tests/Mutation/database/phpunit.xml.dist`. Its bootstrap gives
+each mutant process a database server of its own ("One server per process", below). From
+2026-11-23 until then the gate left out the test of a batch beyond `max_allowed_packet` in
+`DatabaseExchangeTest`, which lowers the server's limit for a moment: a mutant process stopped
+inside it at the timeout, or one that connected meanwhile, left or met a server on which large
+statements failed whatever the mutation, and on 2026-11-23 188 mutants counted as killed that
+way. The gate runs that test again.
+
+Both configurations set a memory limit of 256M, the room of the unit suite's process (§5.1),
+and not the 128M of `phpunit.xml.dist`. The initial run of a gate keeps the coverage of every
+test of its suite in one process and runs the tests in a random order, so what a test finds in
+use grows with the suite and differs from run to run. The database gate got the limit first,
+when the 16 MiB row of `DatabaseDumpTest` did not always fit into 128M beside that coverage.
+The other five got it on 2026-12-08: in a branch that merged the tests of two pull requests,
+the initial run of the gate for Crypto and Format had reserved 96 MiB when a test of
+`CompressionTest` asked the decoder for 32 MiB; the decoder refused, and the gate ended before
+its first mutant, over a test and a class that the branch had not touched. With 14 MiB more in
+use, a test that builds 20 MiB would have ended the run in PHP's fatal error instead. A
+mutant's process reads the same limit, and deliberately not a lower one: it runs the tests
+that cover one mutant, without a coverage collector, so it holds less than the initial run,
+and a test that passed there cannot fail in it for want of memory and count its mutant as
+killed. `Tooling\MutationGatesTest` holds the configuration of each gate to that room.
 
 | Gate (Composer script, configuration) | Mutated code | Runs in | MSI floor | Covered MSI |
 | --- | --- | --- | ---: | ---: |
@@ -574,16 +649,21 @@ down, and never above the score over the mutants that every run of the gate kill
 Since 2026-12-01 a pull request that raises a floor sets it to the whole percent below the
 measured score that leaves at least five mutants to spare, or to the percent below that where it
 would leave fewer: one mutant that flips between runs must not fail a required check of a pull
-request that changed nothing of the gate's. The file restore floor of 89 % left one mutant
-(3,370 detected, 3,369 needed). On 2026-12-02 the floors set before that rule were aligned to it
-once, with the figures of CI's runs of `main` at `8b77cfd` and, for file restore and ZIP
-downloads, whose floors the tests of 2026-12-01 raised, of #83's head: the core's 89 % and 92 %
-leave 92 and 43 mutants to spare; the planner's 96 % leaves 6, and its covered floor went from
-97 %, which left none (731 detected of 753 covered mutants, 731 needed), to 96 %, which leaves
-8; file restore's 93 % and 94 % leave 14 and 31; the apply gate's 94 % leaves 14, and its
-covered floor went from 95 %, which left four (1,708 of 1,793, 1,704 needed), to 94 %, which
-leaves 22; ZIP downloads' 83 % and 85 % leave 8 and 14; and the database gate's 80 % and 84 %
-leave 263 and 193 of its 5,052 mutants. From then on floors only rise, each by the rule.
+request that changed nothing of the gate's. A detected mutant is to spare when the gate would
+meet its floor without it; Infection 0.35.10 rounds a score half up to hundredths before it
+compares it with the floor, so that 3,520 detected of 3,785 mutants, 92.9987 %, meet 93 %, and
+file restore's 3,534 leave 14 (`ceil()` of the floor's share would ask for 3,521). The file
+restore floor of 89 % left one mutant (3,370 detected, 3,369 needed). On 2026-12-02 the floors
+set before that rule were aligned to it once, with the figures of CI's runs of `main` at
+`8b77cfd` and, for file restore and ZIP downloads, whose floors the tests of 2026-12-01 raised,
+of #83's head: the core's 89 % and 92 % leave 92 and 43 mutants to spare; the planner's 96 %
+leaves 6, and its covered floor went from 97 %, which left none (731 detected of 753 covered
+mutants, 731 needed), to 96 %, which leaves 8; file restore's 93 % and 94 % leave 14 and 31; the
+apply gate's 94 % leaves 14, and its covered floor went from 95 %, which left four (1,708 of
+1,793, 1,704 needed), to 94 %, which leaves 22; ZIP downloads' 83 % and 85 % leave 8 and 14; and
+the database gate's 80 % and 84 % leave 263 and 193 of its 5,052 mutants. From then on floors
+only rise, each by the rule, but for the one way down that ADR 0024 names: a change of its own
+that measures the same commit again and shows that the measurement was at fault.
 Pull requests merged after that keep them: a floor may only rise, and the pull request that adds
 the tests raises it, as for the apply jobs on 2026-11-27, the planner and file restore on
 2026-11-30 and file restore and the ZIP downloads on 2026-12-01 (below). ADR 0024's 90 % is the
@@ -891,9 +971,9 @@ leaves connections out of `performance_schema.processlist` while `Threads_connec
 them, and the exchange's session check (`SwapCatalog::complete()`) then fails whatever the
 mutation. Both counters start at zero with the server, so the check asks the gate's own servers,
 and `FLUSH STATUS` would reset them; no test runs it. Each failed check fails the gate. In CI,
-`database-mutation.yml` starts four services of the MySQL image of the database job in `ci.yml`,
-by digest, each with its data on tmpfs, and `DatabaseServersTest` checks that the services and
-the list agree.
+`database-mutation.yml` starts four services of the MySQL image of the database job in `ci.yml`
+for each of the gate's two parts (below), by digest, each with its data on tmpfs, and
+`DatabaseServersTest` checks that the services and the list agree.
 
 Measured so on 2026-11-26 with `main` at `932d979`, whose code under mutation and whose tests
 are those of `e40ab18`: PHP 8.3.37 with ext-zstd and pcov, three threads on three MySQL 8.4.11
@@ -1054,43 +1134,127 @@ on 2026-11-23. The core and the four restore gates run on every push to `main`, 
 pull request that changes a file their result can depend on (`.github/actions/mutation-scope`):
 for the core anything under `src/Crypto`, `src/Format`, `src/Engine`, `src/Support`,
 `src/Exception`, `src/Backend`, `src/Storage`, `src/Secrets`, `src/Database`, `src/Restore`,
-`src/Jobs` (whose classes every mutant process loads first) or `tests/`, or one of
-`infection.json5.dist`, `composer.json`, `composer.lock`, `phpunit.xml.dist`,
+`src/Jobs` (whose classes every mutant process loads first) or its mutation/fuzz/support tests,
+or one of `infection.json5.dist`, `composer.json`, `composer.lock`, `phpunit.xml.dist`,
 `bin/install-test-tools.sh`, `bin/mutation-gate.sh`, the actions `mutation-scope` and
-`mutation-tmpdir` and `.github/workflows/ci.yml`; for the restore gates anything under `src/` or
-`tests/`, their configurations and the same tool files. The list is wider than the mutated code
-on purpose, and `tests/Unit/Tooling/MutationJobScopeTest.php` checks that it holds every file
-that the job's steps, gates, PHPUnit configurations and preloaded classes name. On any other
-pull request a job says in a notice that it skipped the run, and ends green, so that it can stay
-a required check. When the job cannot list the files of a pull request, or cannot match them
-against the list, it runs. Each job checks for a nonempty report and uploads its logs.
+`mutation-tmpdir` and `.github/workflows/ci.yml`; for the restore gates the same `src/` trees
+plus `src/WordPress/FileMaintenanceGate.php`, the restore/apply/storage/support tests, their
+configurations and the same tool files. Unrelated changes (such as `docs/`, `assets/`,
+`tests/E2E/`, `tests/Integration/`, `tests/Database/` or `src/WordPress/` outside
+`FileMaintenanceGate.php`) skip the mutation gates cleanly. `tests/Unit/Tooling/MutationJobScopeTest.php`
+checks that each `watched` pattern holds every file that the job's steps, gates, PHPUnit
+configurations and preloaded classes name. On any other pull request a job says in a notice
+that it skipped the run, and ends green, so that it can stay a required check. When the job
+cannot list the files of a pull request, or cannot match them against the list, it runs. Each
+job checks for a nonempty report and uploads its logs.
 
 The database gate needs one server per thread and takes longer than a pull request should
 wait: on a runner with three threads on one server it took 1 h 51 min to 2 h 25 min on
 2026-11-26, and 3 h 18 min on a slow one; on the machine of the measurement above, three threads
-on three servers took 4 h 14 min. In CI it runs four threads on four servers: 2 h 13 min on
-2026-12-02 with 5,052 mutants, and since the database exchange runs in a request of its own
-(5,395 mutants, and tests that take longer) about 4 h 10 min, 4 h 56 min on a slow runner. The
-gate's step has a limit of 340 minutes and the job one of 350, as GitHub ends a job after 360:
-the step's limit fails the step and lets the steps after it print the summary and upload the
-logs, where the job's limit would cancel them with it. A run that ends at a limit has measured
-nothing and is run again. It runs in
-`database-mutation.yml` on every push to `main`, on pull requests that change `src/`, `tests/`
-or a file the job reads (its configuration, `phpunit.xml.dist`, the scripts it runs, Composer's
-files and the workflow; the same test checks that list), and on request. It is not a required
-check of a pull request; the release gate requires a successful run for the release commit (§7).
+on three servers took 4 h 14 min. In one job with four threads on four servers it took 2 h 13
+min on 2026-12-02 with 5,052 mutants, and once the database exchange ran in a request of its
+own, with 5,395 mutants, 4 h 10 min to 4 h 56 min; the slowest run ended a minute before the
+job's limit of 300 minutes.
 
-The [built-in fuzzer](adr/0028-built-in-fuzzer.md) exercises 29 parsers. It covers
-repository metadata, pack framing and decryption, REST listings, persisted listings and
-chunks, Go quoting, timestamps, durations and IDs. Restore targets cover selections,
-snapshot paths, manifest locators, site manifests, SQL dump schemas, rows and manifests,
-and the serialized values, roles and active plugins that a database exchange reads from the
-backup. The unit suite runs 2,000 deterministic inputs per target. The nightly
-workflow runs each target for two minutes. It saves each finding with a replay command
-so that a reproducible input can be added to `tests/Fixtures/fuzz/<target>/`. The job's name
-states the seconds per target, and a run seeds the fuzzer with its run ID, so re-running a
-run that found a crash finds it again. The release gate requires a run of at least 120
-seconds per target for the release commit, and no run of that commit with a finding (§7).
+Where that time went, measured on 2026-12-07: CI's run of `745e732` took 4 h 26 min, of which
+the database suite before the gate took 1 min 52 s, Infection's initial run 2 min 2 s and the
+mutant processes 4 h 20 min 54 s on four threads, 62,616 seconds of processes. They killed 4,634
+mutants, let 593 escape, timed out 10 and errored on 2; 156 were not covered. Infection runs a
+mutant's covering tests class by class, the quickest class of the initial run first, and stops
+at the first failure: a killed mutant ends with its first failing test, an escaped one runs
+every covering test. The local measurements ran with `main` at `21d564d`, whose database code
+and tests differ from `745e732`'s in three lines of `TableFile` and one test class more, on a
+machine about 2.3 times slower than a runner for these tests (the gate's suite took 258 s there,
+nearly all of it the database suite, which took 112 s in CI). 174 mutant processes ran there as
+Infection runs them, with three threads on three servers: 24 escaped ones spread over the time
+of their covering tests and 150 killed ones at random. Each came out as in CI. The killed ones
+took 1.8 s on average, 0.2 s in the median and at most 53 s; the escaped ones 0.4 s to 333 s, as
+long as their covering tests take without a mutant. `DatabaseExchangeTest` covers 4,923 of the
+5,240 covered mutants and took 211 s of the suite's 258 s, and 34.5 s of it were pauses of the
+session drains, which take as long on a runner: a drain waits for the other sessions of the
+site's account with pauses of 20 to 50 ms between its looks, and its grace and its quiet
+interval are pauses as well. Over the covering tests of the escaped mutants the drains paused
+14,434 s. Fitted to CI's 62,616 s, with the pauses at their length and the rest of the tests'
+time at 0.55 of the plain run on that machine, the escaped mutants took about 53,000 s of CI's
+processes, 14,434 s of it in pauses; the 10 timed-out ones 6,000 s, 600 s each, as they loop for
+good; the killed ones about 3,500 s. The factor is plausible: CI's plain suite, which runs
+alone, gives 0.34, and four threads that share a runner with their four servers take longer
+each. Infection already runs the quicker classes first, and the killed mutants, whose time the
+order of the tests decides, take about 6 % of the whole: the order is not where the time goes.
+
+Two changes of 2026-12-07 bring the gate under 2 h 30 min on a runner of usual speed, by the
+estimate below, without leaving out a mutant, a source file or a test:
+
+- The drains of `DatabaseExchangeTest` pause on a `JumpingClock` (`tests/Support/`): the real
+  clock plus the pauses so far, where a pause moves the clock on by its length at once. A drain
+  then looks at the sessions as often and in the same order as one that sleeps, and measures its
+  grace, its quiet interval and its bound on that clock, against the entry into maintenance and
+  the tick's deadline that the job gives it on the real one; the tests that read the age of the
+  maintenance marker during the wait read it on that clock. The pauses add up over the waits of
+  a test, so that a later wait finds the clock ahead of the real one and less of its grace left,
+  as if its request had come later after the entry. The two tests whose drain waits for a
+  session that a program of their own ends after a second of real time keep a drain that sleeps
+  (`tests/Fixtures/Database/exchange-writer.php`). In two plain runs of the gate's suite one
+  after the other on the same machine, both at a load of 3 to 4, the class took 226 s before the
+  change and 201 s after it, and its drains slept 34.5 s before and 2.5 s after. Two escaped
+  mutants, which run 85 and 94 of its cases, took 159 s and 166 s before and 117 s and 131 s
+  after, run as Infection runs them at a load of 1.4 to 3.1. Run one by one, before and after,
+  against the mutants that they cover of the 46 of `SessionDrain` and the 140 of
+  `DatabaseChanges::swap()` and the steps that it calls, each of the 13 tests whose drain was
+  built anew kills every mutant that it killed before. These 186 mutants, run as Infection runs
+  them, and the 174 processes above came out as on the unchanged tests, each killed one by the
+  same first failing test. CI's runs of 2026-12-07 counted one of them killed that escapes here
+  before and after the change, as it did in CI's run of 2026-12-02: the mutant that rounds up
+  the seconds logged at `DatabaseChanges.php:1437`, which the only test of the gate that reads
+  them holds between 0 and 60.
+- In CI the gate runs in two parts (`database-mutation.yml`), each a job with four servers of
+  its own: part 1 mutates the source files whose names begin with A to M, part 2 every other
+  one, by Infection's `--filter` on their real paths, so that each file lies in exactly one part
+  (`tests/Unit/Tooling/MutationVerdictTest.php`). Each part's initial run is the whole suite, so
+  that it finds a file's covering tests and orders them as one run of the whole gate does. On
+  one tree, the dry runs of both parts and three dry runs of the whole gate generated the same
+  5,395 mutants, none in both parts, each with the same diff, the same 155 not covered and the
+  same covering test classes. Which cases of `DatabaseExchangeTest` cover a mutant, and the
+  order of its covering classes, which Infection takes from the initial run's times, vary from
+  one initial run to the next: between two of the whole runs in 18 to 262 mutants and in 0 to
+  109, between the parts and a whole run in 70 to 262 and in 167 to 276. A dry run of the whole
+  gate with the jumping clock had the same covering classes in the same order as the two whole
+  runs of the same hour, and other covering cases for 20 mutants against each, where those two
+  had 18 against each other; two of the 20 are the mutants of the sleep of `SessionDrain`
+  itself, which only the two tests that keep a drain that sleeps still reach. A part runs with
+  Infection's floors at 0. The job that keeps the gate's name, "Mutation testing (database code,
+  MySQL 8.4)", adds up the counts of both summaries and holds the sum to the floors of
+  `infection-database.json5.dist` as Infection 0.35.10 and `bin/mutation-gate.sh` hold one run
+  (`bin/mutation-verdict.sh`): the MSI and the covered code MSI rounded half up to hundredths,
+  and the lower bound where more than 5 % of the mutant processes timed out or a mutant was
+  skipped. It fails as well when a part failed its checks of the mutant processes and of the
+  servers, which each part runs as one run would. The letter divides the time of the mutants of
+  2026-12-07 about in half.
+
+With the pauses at their new length and the rest as measured, one job would take about
+3 h 30 min, and the parts take about 1 h 49 min and 1 h 45 min, each with its own
+database suite, initial run and checks of the servers; without the jumping clock they would
+take about 2 h 19 min and 2 h 10 min. A part's job has a limit of 350 minutes and its gate step
+one of 340, as GitHub ends a job after 360: the step's limit fails the step and lets the steps
+after it print the summary and upload the logs, where the job's limit would cancel them with it.
+A run that ends at a limit has measured nothing and is run again. The gate runs in
+`database-mutation.yml` on every push to `main` and on request, not on pull requests, so two
+multi-hour jobs do not saturate the runner queue for every pull-request push. It is not a
+required check of a pull request; the release gate requires a successful run for the release
+commit (§7), which succeeds only when both parts and the verdict did.
+
+The [built-in fuzzer](adr/0028-built-in-fuzzer.md) exercises 31 parsers. It covers
+repository metadata, key files as the key search reads them, pack framing and decryption,
+REST listings and the answers to a range, persisted listings and chunks, Go quoting,
+timestamps, durations and IDs. Restore targets cover selections, snapshot paths, manifest
+locators, site manifests, SQL dump schemas, rows and manifests, and the serialized values,
+roles and active plugins that a database exchange reads from the backup. The unit suite runs
+2,000 deterministic inputs per target. The weekly workflow runs each target for two
+minutes, and can be dispatched before a release. It saves each finding with a replay command so that a reproducible input can be
+added to `tests/Fixtures/fuzz/<target>/`. The job's name states the seconds per target, and
+a run seeds the fuzzer with its run ID, so re-running a run that found a crash finds it
+again. The release gate requires a run of at least 120 seconds per target for the release
+commit, and no run of that commit with a finding (§7).
 
 ### 5.7 Live smoke tests
 
@@ -1121,7 +1285,7 @@ that Git does not track cannot reach the package. Two CI jobs work on that direc
 
 **Plugin Check.** The scanner of the WordPress.org review team runs through WP-CLI in a test
 site of `bin/test-site.sh` (`.github/actions/check-package`), with the package installed as a
-copy. Every part is pinned and checked: WordPress 7.1.5 by the checksum in `bin/test-site.sh`,
+copy. Every part is pinned and checked: WordPress 7.2 by the checksum in `bin/test-site.sh`,
 WP-CLI 2.12.0 by the checksum in `bin/install-test-tools.sh`, and Plugin Check 2.2.0 by a
 digest of its 3,039 files, recorded after comparing each with the checksums that WordPress.org
 publishes for that version. Until 2026-11-22 the job used `wordpress/plugin-check-action`,
@@ -1142,9 +1306,10 @@ the settings:
   ([ADR 0029](adr/0029-wordpress-free-core.md)); `phpcs.xml.dist` exempts the same
   namespaces from the same sniff and keeps it for `src/WordPress` (§3). The codes are
   ignored one by one, so a native function of another kind is reported.
-- `src/Support/GoQuote.php` is left out of the scan. The scanner reports `mb_chr()` and
-  `mb_ord()` there as functions that need WordPress 7.1, while they are PHP's own, from
-  the mbstring extension that the plugin requires and the Doctor checks.
+- `src/Support/GoQuote.php` and `src/Backup/ExcludePattern.php` are left out of the scan. The
+  scanner reports `mb_chr()` and `mb_ord()` there as functions that need WordPress 7.1, while
+  they are PHP's own, from the mbstring extension that the plugin requires and the Doctor
+  checks. Neither file calls WordPress.
 
 Three calls carry individual annotations. `WordPress\Cron` requests a finite grace period
 to checkpoint the worker and release its lock. `Restore\FileChange` preserves the reviewed
@@ -1171,19 +1336,19 @@ copy would only go stale.
 
 | Workflow | Trigger | Jobs |
 | --- | --- | --- |
-| `ci.yml` | push to `main`, pull request | PHPCS and `node --check assets/js/admin.js`; ESLint for `assets/js` and the browser tests; PHPStan with the project's three rules; Plugin Check on the built package with the release rehearsal and the tests of the release gate, and the translation template built from the package (§5.8); on pull requests the check that the commits are signed off; unit tests on PHP 8.3, 8.4, 8.5 and 8.6 with CLI OPcache and JIT disabled, and twice more on PHP 8.3 with ext-zstd: with the version that setup-php provides and with 0.15.2, pinned and built from PECL, whose decoder copies its output once more ([ADR 0019](adr/0019-repository-format-and-chunker.md), As built 2026-12); each prints the version it loaded; the database suite against MySQL and MariaDB; the core mutation gate and the four restore gates (§5.6) |
-| `conformance.yml` | push to `main` and pull requests that change `src/`, `tests/`, `bin/install-test-tools.sh`, `bin/bench.php`, `composer.lock` or the workflow; nightly; manual dispatch | oracle suite with the restic CLI and rest-server; the format 2 tests again with `ext-zstd`; benchmarks with gates |
-| `database-mutation.yml` | push to `main`, pull requests that change `src/`, `tests/` or a file the job reads, manual dispatch | the database mutation gate against one MySQL server per thread (§5.6) |
-| `fuzz.yml` | nightly, manual dispatch | fuzzing per parser, two minutes each unless the dispatch says otherwise; the job's name states the seconds; findings uploaded as an artifact |
-| `integration.yml` | push to `main`, pull request, nightly, manual dispatch | three groups of jobs, each on a site of its own. **WordPress compatibility** runs 7.1.5, 7.0.9 and 6.7.12 on both PHP 8.3 and 8.5, with a 96 MiB job on 6.7.12. It also runs WordPress 7.1.5 on PHP 8.6 with 128 MiB. That job lints every packaged PHP file with all diagnostics enabled and fails on deprecations. Three combinations repeat the large fixture nightly and on request; their job names then end in "(acceptance size)". Records with `strace` and core dumps how the server's PHP processes ended, and fails when the PHP or WordPress log holds an entry from the plugin's files (§5.3). **WordPress memory**, a matrix of three sizes (500,000, 1,000,000 and 2,000,000 blobs) that runs with every trigger: `bin/bench-wordpress-memory.php` builds a repository history of that size, then drives a complete backup, check and prune job of the plugin, every tick in a new PHP process with `memory_limit=128M`, `max_execution_time=30`, `set_time_limit()` disabled and a full WordPress. The site is installed with `BFR_DISABLE_WP_CRON=1`, so that no request starts a tick that is not measured; the script refuses any other site. A size passes if no tick crashes, changes these limits or reserves more than 128 MiB, every job ends within 600 ticks and leaves no repository lock, a prune that succeeds deletes a pack, a check that succeeds finds no error, and `restic check --read-data` accepts the repository before and after. At 500,000 blobs all three jobs must succeed; at the larger sizes each must succeed or fail with `index_too_large`. The reports of every tick and the logs are uploaded as the artifact `wordpress-memory-<blobs>`, also when the job fails ([measurements](benchmarks/2026-11-12-job-memory.md)). **Admin page in a browser** runs the browser tests (§5.5) and the same log check. |
+| `ci.yml` | push to `main`, pull request, manual dispatch | PHPCS and `node --check assets/js/admin.js`; ESLint for `assets/js` and the browser tests; PHPStan with the project's three rules; Plugin Check on the built package with the release rehearsal and the tests of the release gate, and the translation template built from the package (§5.8); on pull requests the check that the commits are signed off; unit tests on PHP 8.3 and 8.6 (plus 8.4 and 8.5 on `main` and dispatch) with CLI OPcache and JIT disabled, and twice more on PHP 8.3 with ext-zstd: with the version that setup-php provides and with 0.15.2, pinned and built from PECL, whose decoder copies its output once more ([ADR 0019](adr/0019-repository-format-and-chunker.md), As built 2026-12); each prints the version it loaded; the database suite against MySQL 8.4 and MariaDB 11.4 on pull requests and additionally MySQL 8.0, MariaDB 10.6 and 10.11, and MySQL 5.7 (dump only) on `main` and dispatch; the core mutation gate and the four restore gates (§5.6). On pull requests, jobs skip cleanly when none of their watched files changed. |
+| `conformance.yml` | push to `main` and pull requests that change `src/`, `tests/Conformance/`, `tests/Support/`, `tests/Fixtures/`, `tests/Skips/conformance*.txt`, `tests/bootstrap.php`, `bin/install-test-tools.sh`, `bin/bench.php`, `bin/check-skipped-tests.php`, `composer.lock`, `phpunit.xml.dist` or the workflow; weekly; manual dispatch | oracle suite with the restic CLI and rest-server; the format 2 tests again with `ext-zstd`; benchmarks with gates |
+| `database-mutation.yml` | push to `main`, manual dispatch | the database mutation gate in two parts, each against one MySQL server per thread, and the job "Mutation testing (database code, MySQL 8.4)" that holds the sum of both parts to the gate's floors (§5.6) |
+| `fuzz.yml` | weekly, manual dispatch | fuzzing per parser, two minutes each unless the dispatch says otherwise; the job's name states the seconds; findings uploaded as an artifact |
+| `integration.yml` | push to `main`, pull request, weekly, manual dispatch | three groups of jobs, each on a site of its own. **WordPress compatibility** runs the boundary matrix on pull requests (WordPress 7.2 on PHP 8.3 with Apache/nginx checks, 7.2 on PHP 8.6 with strict PHP lint, and 6.7.12 on PHP 8.5 under 96 MiB) and the complete 7-cell matrix (adding 7.2 on PHP 8.5, 7.1.5 on PHP 8.3 and 8.5, and 6.7.12 on PHP 8.3) on `main`, weekly and on manual dispatch. Three combinations repeat the large fixture weekly and on request; their job names then end in "(acceptance size)". Records with `strace` and core dumps how the server's PHP processes ended, and fails when the PHP or WordPress log holds an entry from the plugin's files (§5.3). **WordPress memory** runs 500,000 blobs on pull requests and all three sizes (500,000, 1,000,000 and 2,000,000 blobs) on `main`, weekly and on dispatch: `bin/bench-wordpress-memory.php` builds a repository history of that size, then drives a complete backup, check and prune job of the plugin, every tick in a new PHP process with `memory_limit=128M`, `max_execution_time=30`, `set_time_limit()` disabled and a full WordPress. The site is installed with `BFR_DISABLE_WP_CRON=1`, so that no request starts a tick that is not measured; the script refuses any other site. A size passes if no tick crashes, changes these limits or reserves more than 128 MiB, every job ends within 600 ticks and leaves no repository lock, a prune that succeeds deletes a pack, a check that succeeds finds no error, and `restic check --read-data` accepts the repository before and after. At 500,000 blobs all three jobs must succeed; at the larger sizes each must succeed or fail with `index_too_large`. The reports of every tick and the logs are uploaded as the artifact `wordpress-memory-<blobs>`, also when the job fails ([measurements](benchmarks/2026-11-12-job-memory.md)). **Admin page in a browser** runs the browser tests (§5.5) and the same log check. On pull requests, each group skips cleanly when none of its watched files changed. |
 | `live-servers.yml` | weekly and manual dispatch on main, manual pre-release verification | disposable TLS rest-server pair and opt-in operator-configured repository pairs (§5.7) |
 | `codeql.yml` | every push to `main`, admin script changes in pull requests, weekly, manual dispatch | CodeQL against the shipped JavaScript in `assets/js` |
 | `deploy-wordpress-org.yml` | a pushed tag `vX.Y.Z`; a retry by re-running the tag's run, or by a dispatch on the tag | verification of the tag, the repository's protections and the test results of the tagged commit, the versions and changelogs, the package and Plugin Check (§7); the owner's approval; SVN deploy (`trunk`, `tags/x.y.z`, `assets/`); post-deploy diff; GitHub release notes, once the tag is shown to name the deployed commit |
 
 **Runs on `main` never cancel each other.** Pull requests cancel their superseded runs, but a
-push to `main` cancels neither the nightly runs nor the runs of the commit before it: the
+push to `main` cancels neither the scheduled runs nor the runs of the commit before it: the
 concurrency group of a run on `main` is the run itself. Until 2026-11-22 a push could cancel
-the nightly acceptance run and the release commit's own runs, and the release gate then
+the scheduled acceptance run and the release commit's own runs, and the release gate then
 refused the release.
 
 **A skip cannot turn a job green.** Every PHPUnit configuration fails a run that selected no
@@ -1205,14 +1370,15 @@ PHPStan PHAR is checked by Composer against the SHA-1 in `composer.json` and `co
 the only checksum Composer offers for a package repository; its signature by PHPStan's release
 key `CA7C 2C7A 30C8 E8E1 274A 8476 51C6 7305 FFC2 E5C0` was checked when it was recorded, and
 the release asset equals the PHAR in PHPStan's repository at tag 2.3.5. The MySQL and MariaDB
-service images are pinned by digest (MySQL 8.4.13, MariaDB 11.4.13). WordPress, WP-CLI, Plugin
+service images are pinned by digest (MySQL 8.4.13, 8.0.46 and 5.7.44, MariaDB 11.4.13, 10.11.20
+and 10.6.28). WordPress, WP-CLI, Plugin
 Check, restic, rest-server and Infection are checked against checksums in the repository.
 PyYAML, which the test of the release gates reads the workflows with, is pinned in
 `tests/Release/requirements.txt` by version and by the SHA-256 digests that PyPI lists for the
 files of the release; CI installs it with `pip --require-hashes --only-binary=:all:` into a
 virtual environment, so only a wheel with one of those digests is installed and nothing is
-built. Dependabot proposes updates of the actions, of the Composer and npm lock files and of
-PyYAML every week; `package.json` names exact versions, so a new version of ESLint or of its
+built. Dependabot proposes grouped weekly updates of the actions, of the Composer and npm lock
+files and of PyYAML; `package.json` names exact versions, so a new version of ESLint or of its
 WordPress plugin is a change by hand, like a new PHPStan, Composer, image, Plugin Check or
 restic. Not pinned: the runner image and the packages that jobs install with apt (Subversion,
 strace, gdb, Apache, nginx), the Python of the runner image, the patch release of PHP that
@@ -1228,17 +1394,19 @@ workflow uses its protected environment for SVN and a separate write token for r
 
 Checks that must be green before a merge are listed in `.github/required-checks.txt`, as
 GitHub names the jobs of a pull request: coding standards, ESLint, static analysis, Plugin
-Check, the translation template, the sign-off check, the unit tests, the database suite on
-MySQL and MariaDB, mutation testing (core and the four restore gates), and the WordPress
-compatibility, memory and browser jobs of `integration.yml`; conformance when `Crypto`,
-`Format`, `Backend` or `Engine` are touched. The ruleset on `main` of §7.1 requires that list,
+Check, the translation template, the sign-off check, the boundary unit test jobs (PHP 8.3, 8.6,
+and both ext-zstd builds), the primary database suite (MySQL 8.4 and MariaDB 11.4), mutation
+testing (core and the four restore gates), and the boundary WordPress compatibility, 500,000-blob
+memory and browser jobs of `integration.yml`; the intermediate PHP, database and WordPress
+matrices and the 1M/2M memory jobs run on every push to `main`, and conformance runs when core
+or conformance files are touched. The ruleset on `main` of §7.1 requires that list,
 and the release gate names every check of it that the ruleset does not require;
 `tests/Release/test_release_gates.py` checks that every line names a job of `ci.yml` or
-`integration.yml`. GitHub enforces this only through that ruleset: until the owner has created
+`integration.yml` that runs on pull requests. GitHub enforces this only through that ruleset: until the owner has created
 it, these checks are advice, and the release workflow refuses to deploy. Conformance cannot be a required check,
 because its path filter leaves a pull request without its result; the release gate requires it
-for the release commit instead, as it does the database mutation gate, which runs only on some
-pull requests. A `readme.txt` that names another version than the plugin header fails Plugin
+for the release commit instead, as it does the database mutation gate, which runs on `main` and
+on manual dispatch. A `readme.txt` that names another version than the plugin header fails Plugin
 Check, which is the consistency check planned earlier; the check for a stale template has no
 subject, because the template is not committed.
 
@@ -1341,7 +1509,12 @@ the repository, not files, so a pull request cannot make them.
    owner is the only maintainer, and the pull request is the record), and *Require status
    checks to pass* with every check listed in `.github/required-checks.txt` (§6). Merge
    through GitHub (the merge button or `gh pr merge`), because a merge pushed from a local
-   clone is refused.
+   clone is refused. A check that a pull request adds to that list goes into the ruleset after
+   its merge, not before: GitHub would hold every other pull request at a check that does not
+   run there. The jobs of the oldest supported database servers are such checks
+   ([ADR 0044](adr/0044-oldest-supported-database-servers.md)): "Database dump and restore
+   (MySQL 8.0)", "Database dump and restore (MariaDB 10.6)", "Database dump and restore
+   (MariaDB 10.11)" and "Database dump only, no restore (MySQL 5.7)".
 2. **Ruleset for release tags** (New tag ruleset): include the pattern `v*`, which GitHub
    stores as `refs/tags/v*`, and exclude nothing; enforcement *Active*; bypass list empty.
    Rules: *Restrict updates* and *Restrict deletions*. A published release tag can then neither

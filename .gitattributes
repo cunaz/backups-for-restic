@@ -1,5 +1,7 @@
 * text=auto eol=lf
 *.php diff=php
+# Answers of database servers, byte for byte: a CR LF inside them is part of the answer.
+/tests/Fixtures/Database/show-create/** -text
 
 /.claude              export-ignore
 /.github              export-ignore

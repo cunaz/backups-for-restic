@@ -12,6 +12,7 @@ namespace BackupsForRestic\Notifications;
 use BackupsForRestic\Jobs\Job;
 use BackupsForRestic\Jobs\JobState;
 use BackupsForRestic\Jobs\JobType;
+use BackupsForRestic\Jobs\Maintenance\CheckUnverified;
 use BackupsForRestic\Scheduling\SchedulePolicy;
 use BackupsForRestic\Settings\Settings;
 use BackupsForRestic\Storage\FileLock;
@@ -26,7 +27,9 @@ defined( 'ABSPATH' ) || exit;
  * (docs/02-architecture.md §14, FR-09). A failure streak is tracked per job type, so a
  * failing check does not hide a failing backup; a stale notice is not repeated until a backup
  * succeeds again. A repository check with findings and an automatic switch to retention mode
- * `external` are reported each time they happen.
+ * `external` are reported each time they happen. A check that memory kept from verifying packs
+ * it sampled is reported once, and not again until a check has verified all it sampled (ADR
+ * 0022).
  *
  * Notices wait in an outbox in their own option until the mailer accepts them, so that a mail
  * server that is down for a while delays a notice instead of losing it. Each notice is tried
@@ -38,7 +41,7 @@ defined( 'ABSPATH' ) || exit;
  * the moment it was found instead, until a newer backup replaces it, and the administrator
  * hears of that moment once.
  *
- * @phpstan-type Data array{repository: string|null, failing: array<string, int>, stale: int, clock: int, clock_since: int, outbox: list<array<mixed>>}
+ * @phpstan-type Data array{repository: string|null, failing: array<string, int>, stale: int, unverified: int, clock: int, clock_since: int, outbox: list<array<mixed>>}
  */
 final class Notifier {
 
@@ -124,6 +127,34 @@ final class Notifier {
 			if ( true === ( $job->result['retention_switched'] ?? null ) && $on_failure ) {
 				$data['outbox'][] = $this->entry( new Notice( NoticeKind::RetentionExternal, $now, $type, $job->id ) );
 			}
+			if ( JobType::Check === $job->type ) {
+				$data = $this->unverified( $data, $job, $now, $on_failure );
+			}
+		}
+		return $data;
+	}
+
+	/**
+	 * Counts what memory kept a check from verifying (ADR 0022). The first check that leaves
+	 * sampled packs unverified queues a notice, the next ones do not: the cause, PHP's memory
+	 * limit against the packs of the repository, stays until the administrator acts, and every
+	 * check would tell it again. A check that verified all it sampled ends the streak, so a later
+	 * check that cannot is reported again. Damage that the same check found is reported as well,
+	 * each time, as the findings that it is.
+	 *
+	 * @param Data $data       State.
+	 * @param Job  $job        Succeeded check.
+	 * @param int  $now        Unix time.
+	 * @param bool $on_failure Whether notices of problems are sent.
+	 * @return Data State with the outcome.
+	 */
+	private function unverified( array $data, Job $job, int $now, bool $on_failure ): array {
+		$packs = CheckUnverified::of( $job->result )['packs'];
+		if ( 0 === $packs ) {
+			$data['unverified'] = 0;
+		} elseif ( $on_failure && 0 === $data['unverified'] ) {
+			$data['unverified'] = $now;
+			$data['outbox'][]   = $this->entry( new Notice( NoticeKind::CheckUnverified, $now, $job->type->value, $job->id, '', 0, $packs ) );
 		}
 		return $data;
 	}
@@ -390,20 +421,24 @@ final class Notifier {
 				$failing[ $type ] = $since;
 			}
 		}
-		$stale = Decoded::int( $stored['stale'] ?? null );
+		$stale      = Decoded::int( $stored['stale'] ?? null );
+		$unverified = Decoded::int( $stored['unverified'] ?? null );
 		// What is being counted belongs to one repository. Once the jobs turn to another one,
-		// its first stale notice is not held back by the old one's, and its first success ends
-		// no failure streak of the old one. Notices that wait to be sent stay true and go out.
+		// its first stale notice is not held back by the old one's, its first success ends no
+		// failure streak of the old one, and its first check that memory kept from verifying
+		// packs is reported. Notices that wait to be sent stay true and go out.
 		$bound = $this->state->get( 'repository' )['id'] ?? null;
 		$known = $stored['repository'] ?? null;
 		if ( is_string( $bound ) && is_string( $known ) && $bound !== $known ) {
-			$failing = [];
-			$stale   = 0;
+			$failing    = [];
+			$stale      = 0;
+			$unverified = 0;
 		}
 		return [
 			'repository'  => is_string( $bound ) ? $bound : ( is_string( $known ) ? $known : null ),
 			'failing'     => $failing,
 			'stale'       => $stale,
+			'unverified'  => $unverified,
 			'clock'       => Decoded::int( $stored['clock'] ?? null ),
 			'clock_since' => Decoded::int( $stored['clock_since'] ?? null ),
 			'outbox'      => Decoded::arrays( $stored['outbox'] ?? null ),

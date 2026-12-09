@@ -449,11 +449,28 @@ final class PlanBuild {
 		}
 		$action = $this->plan->inspect( $this->files, $path, $spellings );
 		$target = $action['destination'];
-		$row    = ApplyManifest::row( $key, $target, $action['action'], $action['reason'] );
+		$row    = ApplyManifest::row( $key, $target, $action['action'], $action['reason'], $action['spelling'] ?? null );
 		if ( null !== $target && 'skip' !== $row['action'] ) {
 			$index = $this->counts['rows'] ?? 0;
 			if ( $this->disk->claim( 'target', ApplyPlan::fold( $target ), $index ) !== $index ) {
 				return ApplyManifest::row( $key, $target, 'refuse', 'overlapping_destinations' );
+			}
+			// A second new destination that a file system may take for an earlier one, which no
+			// folder can be asked about before the apply creates the first.
+			if ( in_array( $row['action'], [ 'create', 'mkdir' ], true ) ) {
+				$created = $this->plan->creation_key( $target );
+				$first   = $this->disk->claim( 'created', $created, $index );
+				$earlier = $first === $index ? null : $this->creator( $this->disk->built( $first ), $created );
+				if ( null !== $earlier ) {
+					return ApplyManifest::row( $key, $target, 'refuse', 'equatable_destinations', $earlier );
+				}
+				if ( $first !== $index ) {
+					// The earlier row creates nothing under this key: a request that died before the
+					// checkpoint left its claim, and the live tree changed since, or the build
+					// refused that row after its claim. This row takes the claim over.
+					$this->disk->release( 'created', $created, $first );
+					$this->disk->claim( 'created', $created, $index );
+				}
 			}
 		}
 		if ( ! ApplyManifest::mutates( $row ) || null === $target ) {
@@ -472,6 +489,25 @@ final class PlanBuild {
 			$row['identity'] .= '/' . ApplyManifest::identity( $target );
 		}
 		return $row;
+	}
+
+	/**
+	 * The destination of a row that the build put earlier, where that row still holds the claim
+	 * of a new destination: it creates its destination, and the destination has that creation
+	 * key now. A row that the replay of a dead request decided otherwise, or that the build
+	 * refused after its claim, holds none.
+	 *
+	 * @param array<string,mixed> $row     Row that holds the claim.
+	 * @param string              $created Creation key of the claim.
+	 * @return string|null Its destination, or null where it holds no claim.
+	 */
+	private function creator( array $row, string $created ): ?string {
+		$destination = $row['destination'] ?? null;
+		if ( ! is_string( $destination ) || ! in_array( $row['action'] ?? null, [ 'create', 'mkdir' ], true ) ) {
+			return null;
+		}
+		$destination = Bytes::base64url_decode( $destination );
+		return $this->plan->creation_key( $destination ) === $created ? $destination : null;
 	}
 
 	/**

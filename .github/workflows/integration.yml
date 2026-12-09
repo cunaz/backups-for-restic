@@ -1,22 +1,25 @@
 # Three groups of jobs, each on a WordPress site of its own.
 #
+# Pull requests run the boundary WordPress/PHP combinations, the 500,000-blob memory job and the
+# browser tests, skipping any group whose watched files did not change. Pushes to main, the weekly
+# acceptance run and manual dispatches run the complete compatibility and memory matrices.
+#
 # The WordPress compatibility matrix runs the acceptance suite against a real WordPress
 # (tests/Integration): setup through the REST API, backups driven by wp-cron.php with
 # max_execution_time = 30 and memory_limit = 128M, a killed tick, restic check and restore,
 # and a database import with identical checksums.
 #
-# "WordPress memory" is a matrix of three repository sizes (500000, 1000000 and 2000000
-# blobs) that runs with every trigger. bin/bench-wordpress-memory.php builds a history of
-# that size and drives a complete backup, check and prune job of the plugin, every tick in a
-# new PHP process with memory_limit = 128M, max_execution_time = 30, set_time_limit()
-# disabled and a full WordPress. The site is installed with BFR_DISABLE_WP_CRON=1, so that
-# no request starts a tick that is not measured; the script refuses any other site. A size
-# passes if no tick crashes, changes these limits or reserves more than 128 MiB, every job
-# ends within 600 ticks and leaves no repository lock, a prune that succeeds deletes a pack,
-# a check that succeeds finds no error, and restic check --read-data accepts the repository
-# before and after. At 500000 blobs all three jobs must succeed; at the larger sizes each
-# must succeed or fail with index_too_large. The reports of every tick and the logs are
-# uploaded as the artifact wordpress-memory-<blobs>, also when the job fails.
+# "WordPress memory" tests three repository sizes (500000, 1000000 and 2000000 blobs).
+# bin/bench-wordpress-memory.php builds a history of that size and drives a complete backup, check
+# and prune job of the plugin, every tick in a new PHP process with memory_limit = 128M,
+# max_execution_time = 30, set_time_limit() disabled and a full WordPress. The site is installed
+# with BFR_DISABLE_WP_CRON=1, so that no request starts a tick that is not measured; the script
+# refuses any other site. A size passes if no tick crashes, changes these limits or reserves more
+# than 128 MiB, every job ends within 600 ticks and leaves no repository lock, a prune that
+# succeeds deletes a pack, a check that succeeds finds no error, and restic check --read-data
+# accepts the repository before and after. At 500000 blobs all three jobs must succeed; at the
+# larger sizes each must succeed or fail with index_too_large. The reports of every tick and the
+# logs are uploaded as the artifact wordpress-memory-<blobs>, also when the job fails.
 #
 # "Admin page in a browser" runs the browser tests (tests/E2E).
 name: Integration
@@ -26,7 +29,7 @@ on:
     branches: [main]
   pull_request:
   schedule:
-    - cron: '29 4 * * *'
+    - cron: '29 4 * * 0'
   workflow_dispatch:
     inputs:
       acceptance:
@@ -38,7 +41,7 @@ permissions:
   contents: read
 
 # A pull request cancels its superseded runs. Runs on main never cancel each other: a push does
-# not cancel the nightly run of the acceptance size, and every commit keeps the results that the
+# not cancel the weekly run of the acceptance size, and every commit keeps the results that the
 # release gate reads (docs/04 §7).
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
@@ -49,6 +52,9 @@ env:
   PHP_TOOLS: composer:2.11.2@sha256:dd158c0afd41d15fac89e1b4e47b5d42911fe316c3687cd5edac98319b25d028
 
 jobs:
+  # Boundary WordPress/PHP combinations on every pull request, push to main, schedule and dispatch:
+  # newest WP on PHP 8.3 (Apache/nginx private storage check + acceptance size), newest WP on
+  # PHP 8.6 (strict PHP lint), and oldest WP on PHP 8.5 under 96 MiB.
   wordpress:
     # The release gate recognises a run of the acceptance size by this suffix; it is derived
     # from the same condition as the fixture sizes below.
@@ -59,12 +65,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { wordpress: '7.1.5', php: '8.3', memory: '128', large: true }
-          - { wordpress: '7.1.5', php: '8.5', memory: '128', large: false }
-          - { wordpress: '7.1.5', php: '8.6', memory: '128', large: false }
-          - { wordpress: '7.0.9', php: '8.3', memory: '128', large: false }
-          - { wordpress: '7.0.9', php: '8.5', memory: '128', large: true }
-          - { wordpress: '6.7.12', php: '8.3', memory: '128', large: true }
+          - { wordpress: '7.2', php: '8.3', memory: '128', large: true }
+          - { wordpress: '7.2', php: '8.6', memory: '128', large: false }
           - { wordpress: '6.7.12', php: '8.5', memory: '96', large: false }
     env:
       BFR_WP_VERSION: ${{ matrix.wordpress }}
@@ -82,6 +84,157 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - name: Can this change alter the result?
+        id: changes
+        uses: ./.github/actions/mutation-scope
+        with:
+          subject: WordPress integration tests
+          watched: '^(src/|assets/|tests/(Integration/|Hosting/|Support/|Fixtures/)|((backups-for-restic|uninstall)\.php|readme\.txt|\.distignore|bin/(build-package\.sh|install-test-tools\.sh|test-site\.sh|test-site-router\.php|test-site-hostile-filters\.php|check-skipped-tests\.php)|tests/Skips/integration\.txt|composer\.json|composer\.lock|phpunit-integration\.xml\.dist|\.github/actions/mutation-scope/action\.yml|\.github/workflows/integration\.yml)$)'
+          label: packaged plugin files, integration/hosting tests, test-site scripts, composer, .github/workflows/integration.yml
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        if: steps.changes.outputs.run == 'true'
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: mbstring, openssl, mysqli, curl
+          ini-values: opcache.enable_cli=0
+          coverage: none
+          tools: ${{ env.PHP_TOOLS }}
+      - name: Start MySQL
+        if: steps.changes.outputs.run == 'true'
+        run: sudo systemctl start mysql.service
+      - name: Install strace
+        if: steps.changes.outputs.run == 'true'
+        run: command -v strace || sudo apt-get install -y --no-install-recommends strace
+      - name: Keep core dumps of crashed PHP processes
+        if: steps.changes.outputs.run == 'true'
+        # The test server's PHP processes have died by SIGSEGV; a core dump shows where.
+        run: sudo sysctl -w kernel.core_pattern="$RUNNER_TEMP/core.%e.%p"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.changes.outputs.run == 'true'
+        with:
+          path: ~/.cache/composer
+          key: composer-${{ runner.os }}-${{ hashFiles('composer.lock') }}
+          restore-keys: |
+            composer-${{ runner.os }}-
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.changes.outputs.run == 'true'
+        with:
+          path: .tools/bin
+          key: tools-${{ runner.os }}-${{ hashFiles('bin/install-test-tools.sh') }}
+      - run: composer install --no-interaction --no-progress --prefer-dist
+        if: steps.changes.outputs.run == 'true'
+      - run: bin/install-test-tools.sh restic rest-server wp-cli
+        if: steps.changes.outputs.run == 'true'
+      - run: bin/build-package.sh
+        if: steps.changes.outputs.run == 'true'
+      - name: Lint every packaged PHP file with all diagnostics enabled
+        if: steps.changes.outputs.run == 'true' && matrix.php == '8.6'
+        run: |
+          diagnostics="$RUNNER_TEMP/package-php-lint.log"
+          if ! find "$BFR_TEST_PLUGIN_DIR" -type f -name '*.php' \
+            -exec php -d error_reporting=-1 -d display_errors=stderr -d log_errors=0 -l {} + \
+            > /dev/null 2> "$diagnostics" || [ -s "$diagnostics" ]; then
+            cat "$diagnostics" >&2
+            exit 1
+          fi
+      - run: bin/test-site.sh install
+        if: steps.changes.outputs.run == 'true'
+      - name: Check private storage on Apache and nginx
+        if: steps.changes.outputs.run == 'true' && matrix.wordpress == '7.2' && matrix.php == '8.3'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends apache2-bin nginx
+          tests/Hosting/private-directory.sh .tools/site "$BFR_TEST_PLUGIN_DIR"
+      - run: bin/test-site.sh install-multisite
+        if: steps.changes.outputs.run == 'true'
+      - run: ulimit -c "$(ulimit -Hc)" && bin/test-site.sh start
+        if: steps.changes.outputs.run == 'true'
+      - name: Integration tests
+        if: steps.changes.outputs.run == 'true'
+        env:
+          BFR_SITE_FIXTURE_MB: ${{ matrix.large && (github.event_name == 'schedule' || inputs.acceptance) && '2048' || '64' }}
+          BFR_DB_FIXTURE_MB: ${{ matrix.large && (github.event_name == 'schedule' || inputs.acceptance) && '300' || '32' }}
+        # The killed-tick test restarts the server from PHPUnit, which passes the limit on.
+        run: ulimit -c "$(ulimit -Hc)" && vendor/bin/phpunit -c phpunit-integration.xml.dist --log-junit "$RUNNER_TEMP/integration.xml"
+      # A class whose site or tool does not answer skips in setUpBeforeClass(), which PHPUnit's
+      # failOnSkipped does not count.
+      - name: No integration test skipped
+        if: steps.changes.outputs.run == 'true'
+        run: php bin/check-skipped-tests.php "$RUNNER_TEMP/integration.xml" tests/Skips/integration.txt
+      # Notices, warnings and deprecations reach only the logs, never a response.
+      - name: The plugin's code left nothing in the PHP and WordPress logs
+        if: steps.changes.outputs.run == 'true'
+        run: bin/test-site.sh check-logs
+      - name: How the server's workers ended
+        if: always() && steps.changes.outputs.run == 'true'
+        # Signals and exits other than the clean ones, from strace (BFR_SITE_TRACE).
+        run: grep -E 'killed by|exited with [1-9]|--- SIG' .tools/strace.log 2>/dev/null | grep -v -E 'SIGCHLD|SIGTERM' | head -n 50 || true
+      - name: Backtraces of crashed PHP processes
+        if: always() && steps.changes.outputs.run == 'true'
+        run: |
+          shopt -s nullglob
+          cores=( "$RUNNER_TEMP"/core.* )
+          if [ ${#cores[@]} -eq 0 ]; then
+            echo 'No PHP process left a core dump.'
+            exit 0
+          fi
+          sudo apt-get install -y --no-install-recommends gdb > /dev/null
+          for core in "${cores[@]}"; do
+            echo "::group::$core"
+            gdb -batch -nx -ex 'bt 60' -ex 'info sharedlibrary' "$(command -v php)" "$core" 2>&1 | grep -v -E '^\[(New|Thread) ' | head -n 200
+            echo '::endgroup::'
+          done
+      - name: Collect logs
+        if: failure() && steps.changes.outputs.run == 'true'
+        run: |
+          mkdir -p logs
+          cp .tools/site-server.log logs/ 2>/dev/null || true
+          cp .tools/php-errors.log logs/ 2>/dev/null || true
+          cp .tools/site/wp-content/debug.log logs/ 2>/dev/null || true
+          cp .tools/requests.log logs/ 2>/dev/null || true
+          cp .tools/strace.log logs/ 2>/dev/null || true
+          # Workers that died by a signal or exited with an error, if any.
+          grep -E 'killed by|exited with [1-9]|--- SIG' .tools/strace.log 2>/dev/null | grep -v 'SIGCHLD' | head -n 50 || true
+          # Only operator-facing diagnostics. Undo journals and staged source bytes stay private.
+          rsync -r --prune-empty-dirs --include='/*/' --include='/*/job.json' --include='/*/events.log' --exclude='*' .tools/site/wp-content/backups-for-restic/jobs/ logs/jobs/ 2>/dev/null || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure() && steps.changes.outputs.run == 'true'
+        with:
+          name: integration-logs-wp-${{ matrix.wordpress }}-php-${{ matrix.php }}
+          path: logs/
+          retention-days: 14
+
+  # Intermediate WordPress/PHP combinations run on main, weekly schedule and manual dispatch,
+  # keeping full compatibility and acceptance-size coverage without clogging pull requests.
+  wordpress-extended:
+    name: WordPress ${{ matrix.wordpress }} on PHP ${{ matrix.php }}${{ matrix.large && (github.event_name == 'schedule' || inputs.acceptance) && ' (acceptance size)' || '' }}
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { wordpress: '7.2', php: '8.5', memory: '128', large: false }
+          - { wordpress: '7.1.5', php: '8.3', memory: '128', large: false }
+          - { wordpress: '7.1.5', php: '8.5', memory: '128', large: true }
+          - { wordpress: '6.7.12', php: '8.3', memory: '128', large: true }
+    env:
+      BFR_WP_VERSION: ${{ matrix.wordpress }}
+      BFR_SITE_MEMORY_MIB: ${{ matrix.memory }}
+      BFR_TEST_PLUGIN_DIR: ${{ github.workspace }}/build/backups-for-restic
+      BFR_DB_HOST: 127.0.0.1
+      BFR_DB_ADMIN_USER: root
+      BFR_DB_ADMIN_PASSWORD: root
+      BFR_TEST_MYSQL_HOST: 127.0.0.1
+      BFR_TEST_MYSQL_USER: root
+      BFR_TEST_MYSQL_PASSWORD: root
+      BFR_SITE_TRACE: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: ${{ matrix.php }}
@@ -94,8 +247,13 @@ jobs:
       - name: Install strace
         run: command -v strace || sudo apt-get install -y --no-install-recommends strace
       - name: Keep core dumps of crashed PHP processes
-        # The test server's PHP processes have died by SIGSEGV; a core dump shows where.
         run: sudo sysctl -w kernel.core_pattern="$RUNNER_TEMP/core.%e.%p"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/composer
+          key: composer-${{ runner.os }}-${{ hashFiles('composer.lock') }}
+          restore-keys: |
+            composer-${{ runner.os }}-
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .tools/bin
@@ -103,41 +261,20 @@ jobs:
       - run: composer install --no-interaction --no-progress --prefer-dist
       - run: bin/install-test-tools.sh restic rest-server wp-cli
       - run: bin/build-package.sh
-      - name: Lint every packaged PHP file with all diagnostics enabled
-        if: matrix.php == '8.6'
-        run: |
-          diagnostics="$RUNNER_TEMP/package-php-lint.log"
-          if ! find "$BFR_TEST_PLUGIN_DIR" -type f -name '*.php' \
-            -exec php -d error_reporting=-1 -d display_errors=stderr -d log_errors=0 -l {} + \
-            > /dev/null 2> "$diagnostics" || [ -s "$diagnostics" ]; then
-            cat "$diagnostics" >&2
-            exit 1
-          fi
       - run: bin/test-site.sh install
-      - name: Check private storage on Apache and nginx
-        if: matrix.wordpress == '7.1.5' && matrix.php == '8.3'
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends apache2-bin nginx
-          tests/Hosting/private-directory.sh .tools/site "$BFR_TEST_PLUGIN_DIR"
       - run: bin/test-site.sh install-multisite
       - run: ulimit -c "$(ulimit -Hc)" && bin/test-site.sh start
       - name: Integration tests
         env:
           BFR_SITE_FIXTURE_MB: ${{ matrix.large && (github.event_name == 'schedule' || inputs.acceptance) && '2048' || '64' }}
           BFR_DB_FIXTURE_MB: ${{ matrix.large && (github.event_name == 'schedule' || inputs.acceptance) && '300' || '32' }}
-        # The killed-tick test restarts the server from PHPUnit, which passes the limit on.
         run: ulimit -c "$(ulimit -Hc)" && vendor/bin/phpunit -c phpunit-integration.xml.dist --log-junit "$RUNNER_TEMP/integration.xml"
-      # A class whose site or tool does not answer skips in setUpBeforeClass(), which PHPUnit's
-      # failOnSkipped does not count.
       - name: No integration test skipped
         run: php bin/check-skipped-tests.php "$RUNNER_TEMP/integration.xml" tests/Skips/integration.txt
-      # Notices, warnings and deprecations reach only the logs, never a response.
       - name: The plugin's code left nothing in the PHP and WordPress logs
         run: bin/test-site.sh check-logs
       - name: How the server's workers ended
         if: always()
-        # Signals and exits other than the clean ones, from strace (BFR_SITE_TRACE).
         run: grep -E 'killed by|exited with [1-9]|--- SIG' .tools/strace.log 2>/dev/null | grep -v -E 'SIGCHLD|SIGTERM' | head -n 50 || true
       - name: Backtraces of crashed PHP processes
         if: always()
@@ -163,9 +300,7 @@ jobs:
           cp .tools/site/wp-content/debug.log logs/ 2>/dev/null || true
           cp .tools/requests.log logs/ 2>/dev/null || true
           cp .tools/strace.log logs/ 2>/dev/null || true
-          # Workers that died by a signal or exited with an error, if any.
           grep -E 'killed by|exited with [1-9]|--- SIG' .tools/strace.log 2>/dev/null | grep -v 'SIGCHLD' | head -n 50 || true
-          # Only operator-facing diagnostics. Undo journals and staged source bytes stay private.
           rsync -r --prune-empty-dirs --include='/*/' --include='/*/job.json' --include='/*/events.log' --exclude='*' .tools/site/wp-content/backups-for-restic/jobs/ logs/jobs/ 2>/dev/null || true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
@@ -174,6 +309,8 @@ jobs:
           path: logs/
           retention-days: 14
 
+  # At 500,000 blobs all three jobs (backup, check, prune) must succeed under 128M.
+  # The larger 1,000,000 and 2,000,000 blob sizes run in memory-extended on main and dispatch.
   memory:
     name: WordPress memory (${{ matrix.blobs }} blobs)
     runs-on: ubuntu-24.04
@@ -181,7 +318,86 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        blobs: [500000, 1000000, 2000000]
+        blobs: [500000]
+    env:
+      BFR_DB_HOST: 127.0.0.1
+      BFR_DB_ADMIN_USER: root
+      BFR_DB_ADMIN_PASSWORD: root
+      BFR_DISABLE_WP_CRON: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Can this change alter the result?
+        id: changes
+        uses: ./.github/actions/mutation-scope
+        with:
+          subject: WordPress memory benchmark
+          watched: '^(src/|(backups-for-restic\.php|bin/(bench-wordpress-memory\.php|install-test-tools\.sh|test-site\.sh|test-site-router\.php)|composer\.json|composer\.lock|\.github/actions/mutation-scope/action\.yml|\.github/workflows/integration\.yml)$)'
+          label: src/, backups-for-restic.php, bench-wordpress-memory, test-site scripts, composer, .github/workflows/integration.yml
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        if: steps.changes.outputs.run == 'true'
+        with:
+          php-version: '8.3'
+          extensions: mbstring, openssl, mysqli, curl
+          ini-values: opcache.enable_cli=0
+          coverage: none
+          tools: ${{ env.PHP_TOOLS }}
+      - name: Start MySQL
+        if: steps.changes.outputs.run == 'true'
+        run: sudo systemctl start mysql.service
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.changes.outputs.run == 'true'
+        with:
+          path: ~/.cache/composer
+          key: composer-${{ runner.os }}-${{ hashFiles('composer.lock') }}
+          restore-keys: |
+            composer-${{ runner.os }}-
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.changes.outputs.run == 'true'
+        with:
+          path: .tools/bin
+          key: tools-${{ runner.os }}-${{ hashFiles('bin/install-test-tools.sh') }}
+      - run: composer install --no-interaction --no-progress --prefer-dist
+        if: steps.changes.outputs.run == 'true'
+      - run: bin/install-test-tools.sh restic rest-server
+        if: steps.changes.outputs.run == 'true'
+      - run: bin/test-site.sh install
+        if: steps.changes.outputs.run == 'true'
+      - run: bin/test-site.sh start
+        if: steps.changes.outputs.run == 'true'
+      - name: Full WordPress jobs in fresh 128M processes
+        if: steps.changes.outputs.run == 'true'
+        env:
+          BLOBS: ${{ matrix.blobs }}
+        # The producer has 512M. The script starts every measured WordPress tick with
+        # 128M, max_execution_time=30 and set_time_limit disabled, and verifies those limits.
+        run: php -d memory_limit=512M bin/bench-wordpress-memory.php "$BLOBS"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && steps.changes.outputs.run == 'true'
+        with:
+          name: wordpress-memory-${{ matrix.blobs }}
+          # These explicit report/log paths are inside the hidden .tools directory.
+          include-hidden-files: true
+          if-no-files-found: error
+          path: |
+            .tools/memory-*.jsonl
+            .tools/memory-worker-errors.log
+            .tools/php-errors.log
+            .tools/site-server.log
+            .tools/site/wp-content/debug.log
+          retention-days: 14
+
+  memory-extended:
+    name: WordPress memory (${{ matrix.blobs }} blobs)
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        blobs: [1000000, 2000000]
     env:
       BFR_DB_HOST: 127.0.0.1
       BFR_DB_ADMIN_USER: root
@@ -202,6 +418,12 @@ jobs:
         run: sudo systemctl start mysql.service
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
+          path: ~/.cache/composer
+          key: composer-${{ runner.os }}-${{ hashFiles('composer.lock') }}
+          restore-keys: |
+            composer-${{ runner.os }}-
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
           path: .tools/bin
           key: tools-${{ runner.os }}-${{ hashFiles('bin/install-test-tools.sh') }}
       - run: composer install --no-interaction --no-progress --prefer-dist
@@ -209,14 +431,13 @@ jobs:
       - run: bin/test-site.sh install
       - run: bin/test-site.sh start
       - name: Full WordPress jobs in fresh 128M processes
-        # The producer has 512M. The script starts every measured WordPress tick with
-        # 128M, max_execution_time=30 and set_time_limit disabled, and verifies those limits.
-        run: php -d memory_limit=512M bin/bench-wordpress-memory.php ${{ matrix.blobs }}
+        env:
+          BLOBS: ${{ matrix.blobs }}
+        run: php -d memory_limit=512M bin/bench-wordpress-memory.php "$BLOBS"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: wordpress-memory-${{ matrix.blobs }}
-          # These explicit report/log paths are inside the hidden .tools directory.
           include-hidden-files: true
           if-no-files-found: error
           path: |
@@ -244,7 +465,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - name: Can this change alter the result?
+        id: changes
+        uses: ./.github/actions/mutation-scope
+        with:
+          subject: Browser tests
+          watched: '^(src/|assets/|tests/(E2E/|Support/|Fixtures/)|((backups-for-restic|uninstall)\.php|readme\.txt|\.distignore|bin/(build-package\.sh|install-test-tools\.sh|test-site\.sh|test-site-router\.php)|package\.json|package-lock\.json|playwright\.config\.js|\.github/actions/mutation-scope/action\.yml|\.github/workflows/integration\.yml)$)'
+          label: packaged plugin files, assets/, tests/E2E, test-site scripts, package.json, package-lock.json, playwright.config.js, .github/workflows/integration.yml
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        if: steps.changes.outputs.run == 'true'
         with:
           php-version: '8.3'
           extensions: mbstring, openssl, mysqli, curl
@@ -252,33 +482,50 @@ jobs:
           coverage: none
           # This job runs no Composer; without this, setup-php installs the latest unverified.
           tools: none
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.changes.outputs.run == 'true'
         with:
           node-version: '22'
+          cache: npm
       - name: Start MySQL
+        if: steps.changes.outputs.run == 'true'
         run: sudo systemctl start mysql.service
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.changes.outputs.run == 'true'
         with:
           path: .tools/bin
           key: tools-${{ runner.os }}-${{ hashFiles('bin/install-test-tools.sh') }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.changes.outputs.run == 'true'
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
       - run: bin/install-test-tools.sh rest-server
+        if: steps.changes.outputs.run == 'true'
       # Install a copy at its normal location so live restore exercises the package's path protections.
       - run: bin/build-package.sh
+        if: steps.changes.outputs.run == 'true'
       - run: BFR_TEST_PLUGIN_DIR="$PWD/build/backups-for-restic" bin/test-site.sh install
+        if: steps.changes.outputs.run == 'true'
       - run: bin/test-site.sh start
+        if: steps.changes.outputs.run == 'true'
       # Exactly the packages of package-lock.json, without their install scripts; the browser
       # is then fetched by the Playwright version that the lock file names.
       - run: npm ci --ignore-scripts --no-audit --no-fund
+        if: steps.changes.outputs.run == 'true'
       # Without --with-deps: the runner image has the libraries Chromium needs, and the fonts
       # that option adds through apt are not worth a job that fails whenever the package
       # mirror cannot be reached.
       - run: npx playwright install chromium
+        if: steps.changes.outputs.run == 'true'
       - name: Browser tests
+        if: steps.changes.outputs.run == 'true'
         run: npm run test:e2e
       - name: The plugin's code left nothing in the PHP and WordPress logs
+        if: steps.changes.outputs.run == 'true'
         run: bin/test-site.sh check-logs
       - name: Collect logs
-        if: failure()
+        if: failure() && steps.changes.outputs.run == 'true'
         run: |
           mkdir -p logs
           cp -r .tools/e2e-results logs/ 2>/dev/null || true
@@ -287,7 +534,7 @@ jobs:
           # Only operator-facing diagnostics. Undo journals and staged source bytes stay private.
           rsync -r --prune-empty-dirs --include='/*/' --include='/*/job.json' --include='/*/events.log' --exclude='*' .tools/site/wp-content/backups-for-restic/jobs/ logs/jobs/ 2>/dev/null || true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: failure()
+        if: failure() && steps.changes.outputs.run == 'true'
         with:
           name: browser-logs
           path: logs/

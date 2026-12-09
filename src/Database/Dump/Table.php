@@ -23,7 +23,7 @@ final readonly class Table {
 	 * Describes a table.
 	 *
 	 * @param string                    $name    Table name.
-	 * @param string                    $create  CREATE TABLE statement on one line.
+	 * @param string                    $create  CREATE TABLE statement, on one line unless a name in it holds a line break (SqlFormatter::one_line()).
 	 * @param array<int|string, string> $columns Column kinds by column name, in table order; PHP makes a name of digits such as "123" an integer key.
 	 * @param string|null               $key     Name of the primary or unique key whose columns order the pages, or null if the table has none that can.
 	 * @param list<KeyColumn>           $order   Columns of that key, in key order; empty without a key.

@@ -2,7 +2,7 @@
 Contributors: cunaz
 Tags: backup, restic, encryption, database backup, restore
 Requires at least: 6.7
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 8.3
 Stable tag: 0.3.0-rc.1
 License: GPLv2 or later
@@ -40,6 +40,7 @@ What it writes is a normal restic repository. You can list, check and restore ev
 * For an existing repository in restic's format 2 with compressed data, the zstd PHP extension. Repositories that the plugin creates do not need it.
 * For applying restored files to the live site, the POSIX and intl PHP extensions are recommended: with them, the review checks file ownership and Unicode file names before any file is changed.
 * A restic REST server: your own [rest-server](https://github.com/restic/rest-server), or a hosted one.
+* For the database rehearsal and the table exchange, MySQL 8.0 or MariaDB 10.6 or newer; the table exchange needs MySQL 8.0.22 or newer. On older database servers, backups keep the database as plain SQL that you import by hand as the recovery guide describes.
 * Multisite networks are not supported yet.
 
 = Your data, your storage =
@@ -78,6 +79,10 @@ Yes. Every backup is a normal restic repository. The recovery kit lists the comm
 = Can I restore from the WordPress admin area? =
 
 Yes. In **Backups > Snapshots**, select the files or directories you need. Download them from private staging, or review the file changes and confirm your site address and password to apply them. You can review an undo for 24 hours: it reverts every file that is still as the apply left it and keeps the files changed since. On a replacement WordPress installation, connect with the recovery kit and select **Restore from an existing snapshot** to stage content, map uploads to their new location and rehearse the database import. The database report shows whether the destination supports a confirmed live table exchange and undo. MariaDB users can import the verified SQL into a separate database using the recovery guide. The recovery kit also works on a separate computer with the restic CLI.
+
+= Which database servers are supported? =
+
+MySQL 8.0 or newer and MariaDB 10.6 or newer, the first releases whose table changes are atomic and survive a crash of the server. On them the plugin backs up the database and rehearses its import in private tables; on MySQL 8.0.22 or newer it can also exchange the live database in one step, and on MariaDB you import the rehearsed SQL by hand. On an older server, backups go on and keep the database as plain SQL files, and the plugin refuses a rehearsal and an exchange before it writes anything: restore such a database by hand with the command-line client, as the recovery guide describes, or move the site to a newer server. **Backups > Environment** shows the version your server reports. The database dump is tested from MySQL 5.7 and MariaDB 10.6 on.
 
 = Why does the plugin use direct filesystem access? =
 
@@ -142,3 +147,4 @@ What is sent and when: encrypted repository files (file contents, directory list
 = Unreleased =
 
 * Release candidate 0.3.0-rc.1 adds guarded file restore and undo, fresh-site path mapping, database rehearsal and confirmed live database exchange on eligible MySQL installations. See the [full changelog](https://github.com/cunaz/backups-for-restic/blob/main/CHANGELOG.md).
+* The oldest supported database servers are MySQL 8.0 and MariaDB 10.6. On older servers, backups keep the database as plain SQL for the import by hand, and the database rehearsal and exchange are refused before anything is written.

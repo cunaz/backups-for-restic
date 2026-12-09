@@ -231,8 +231,9 @@ final class SelfRequestsTest extends TestCase {
 		self::assertSame( '1000.000000', $store[ SelfRequests::ASKED ] );
 		self::assertArrayNotHasKey( SelfRequests::MISSED, $store->getArrayCopy(), 'No miss: the request may still come.' );
 		self::assertFalse( $record->may_ask( 1000.0 ) );
-		self::assertFalse( $record->may_ask( 1000.0 + SelfRequests::ASK_AGAIN - 0.5 ) );
-		self::assertTrue( $record->may_ask( 1000.0 + SelfRequests::ASK_AGAIN ) );
+		// The hour, as a number of its own: the constant could change without the test seeing it.
+		self::assertFalse( $record->may_ask( 1000.0 + 3600.0 - 0.5 ) );
+		self::assertTrue( $record->may_ask( 1000.0 + 3600.0 ) );
 		self::assertTrue( $record->may_ask( 999.0 ), 'A clock set back asks again.' );
 		// The request that the review sent comes late after all: its arrival counts, and a review
 		// may ask again.

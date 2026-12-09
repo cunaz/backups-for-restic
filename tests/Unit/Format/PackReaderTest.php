@@ -75,25 +75,40 @@ final class PackReaderTest extends TestCase {
 	}
 
 	/**
-	 * @return iterable<string, array{int, bool}>
+	 * Stored lengths of a data blob (type 0, compressed 2) and of a tree (type 1, compressed 3):
+	 * the listing of a folder may be longer than the data of a file.
+	 *
+	 * @return iterable<string, array{int, int, bool}>
 	 */
 	public static function stored_lengths(): iterable {
-		yield 'shorter than nonce and tag' => [ Cipher::OVERHEAD - 1, false ];
-		yield 'an empty blob' => [ Cipher::OVERHEAD, true ];
-		yield 'the largest blob' => [ PackReader::MAX_BLOB_LENGTH, true ];
-		yield 'beyond the largest blob' => [ PackReader::MAX_BLOB_LENGTH + 1, false ];
+		yield 'shorter than nonce and tag' => [ 0, Cipher::OVERHEAD - 1, false ];
+		yield 'an empty blob' => [ 0, Cipher::OVERHEAD, true ];
+		yield 'the largest data blob' => [ 0, PackReader::MAX_BLOB_LENGTH, true ];
+		yield 'beyond the largest data blob' => [ 0, PackReader::MAX_BLOB_LENGTH + 1, false ];
+		yield 'a compressed data blob beyond the largest' => [ 2, PackReader::MAX_BLOB_LENGTH + 1, false ];
+		yield 'a tree shorter than nonce and tag' => [ 1, Cipher::OVERHEAD - 1, false ];
+		yield 'a tree beyond the largest data blob' => [ 1, PackReader::MAX_BLOB_LENGTH + 1, true ];
+		yield 'a compressed tree beyond the largest data blob' => [ 3, PackReader::MAX_BLOB_LENGTH + 1, true ];
+		yield 'the largest tree' => [ 1, PackReader::MAX_TREE_LENGTH, true ];
+		yield 'beyond the largest tree' => [ 1, PackReader::MAX_TREE_LENGTH + 1, false ];
+		yield 'a compressed tree beyond the largest' => [ 3, PackReader::MAX_TREE_LENGTH + 1, false ];
 	}
 
 	#[DataProvider( 'stored_lengths' )]
-	public function test_stored_lengths_are_bounded_even_in_a_large_pack( int $stored, bool $valid ): void {
+	public function test_stored_lengths_are_bounded_even_in_a_large_pack( int $type, int $stored, bool $valid ): void {
 		$cipher = Vectors::cipher();
-		$sealed = $cipher->seal( self::entry( 0, $stored, Id::of( 'a' ) ) );
+		$sealed = $cipher->seal( self::entry( $type, $stored, Id::of( 'a' ), $stored ) );
 
 		if ( ! $valid ) {
 			$this->expectException( FormatException::class );
 			$this->expectExceptionMessage( 'Pack header entry points outside the pack.' );
 		}
-		self::assertSame( $stored, PackReader::read_header( $cipher, $sealed, 2 * PackReader::MAX_BLOB_LENGTH )[0]->length );
+		self::assertSame( $stored, PackReader::read_header( $cipher, $sealed, 2 * PackReader::MAX_TREE_LENGTH )[0]->length );
+	}
+
+	public function test_the_largest_stored_blob_depends_on_its_type(): void {
+		self::assertSame( 67108864, PackReader::max_length( BlobType::Data ) );
+		self::assertSame( 134217728, PackReader::max_length( BlobType::Tree ) );
 	}
 
 	/**

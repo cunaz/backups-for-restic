@@ -15,6 +15,12 @@ on:
 permissions:
   contents: read
 
+# A pull request cancels its superseded runs. Runs on main never cancel each other: every commit
+# keeps the results that the release gate reads (docs/04 §7).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   javascript:
     runs-on: ubuntu-24.04
@@ -28,13 +34,13 @@ jobs:
           persist-credentials: false
       # init and analyze run at the same version: with two versions the analysis ends with a
       # configuration error. Dependabot updates them in one pull request (dependabot.yml).
-      - uses: github/codeql-action/init@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           languages: javascript-typescript
           build-mode: none
           config: |
             paths:
               - assets/js
-      - uses: github/codeql-action/analyze@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           category: /language:javascript-typescript

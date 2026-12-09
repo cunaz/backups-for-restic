@@ -1,0 +1,4 @@
+CREATE TABLE `t_memory` (
+  `id` int NOT NULL,
+  PRIMARY KEY (`id`)
+) ENGINE=MEMORY DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci MAX_ROWS=100

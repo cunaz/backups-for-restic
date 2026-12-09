@@ -9,6 +9,7 @@ declare( strict_types=1 );
 
 namespace BackupsForRestic\WordPress;
 
+use BackupsForRestic\Doctor\Doctor;
 use BackupsForRestic\Exception\JobConflict;
 use BackupsForRestic\Exception\PluginException;
 use BackupsForRestic\Exception\StorageFailed;
@@ -18,6 +19,7 @@ use BackupsForRestic\Jobs\Job;
 use BackupsForRestic\Jobs\JobError;
 use BackupsForRestic\Jobs\JobState;
 use BackupsForRestic\Jobs\JobType;
+use BackupsForRestic\Jobs\Maintenance\CheckUnverified;
 use BackupsForRestic\Jobs\Restore\RestoreRequest;
 use BackupsForRestic\Restore\ApplyManifest;
 use BackupsForRestic\Restore\SnapshotBrowser;
@@ -357,9 +359,11 @@ final class CliCommand {
 	}
 
 	/**
-	 * Shows the last backup and the active job, and the stored jobs that cannot be read, which
-	 * keep every new job, scheduled backups included, from starting: the newest five with their
-	 * texts, as the page shows them, and how many more there are.
+	 * Shows the last backup, the active job and the version of the database server, with a
+	 * warning below the oldest releases that a database rehearsal and a table exchange run on,
+	 * and the stored jobs that cannot be read, which keep every new job, scheduled backups
+	 * included, from starting: the newest five with their texts, as the page shows them, and how
+	 * many more there are.
 	 */
 	public function status(): void {
 		$jobs     = $this->container->jobs();
@@ -368,6 +372,14 @@ final class CliCommand {
 		$active   = $overview['active'];
 		\WP_CLI::line( sprintf( '%s: %s', __( 'Last backup', 'backups-for-restic' ), is_int( $last['finished'] ?? null ) ? gmdate( 'Y-m-d H:i:s', $last['finished'] ) . ' UTC' : '-' ) );
 		\WP_CLI::line( sprintf( '%s: %s', __( 'Active job', 'backups-for-restic' ), null === $active ? '-' : $active->id . ' (' . Messages::job_step( $active ) . ')' ) );
+		// As the Environment tab says it: below the oldest releases that a database rehearsal
+		// and a table exchange run on, before a restore is asked for.
+		$server = $this->container->database_server();
+		\WP_CLI::line( sprintf( '%s: %s', __( 'Database server', 'backups-for-restic' ), '' === $server->server ? '-' : $server->server ) );
+		if ( $server->below() ) {
+			$texts = Messages::check( Doctor::database_server( $server ) );
+			\WP_CLI::warning( $texts['label'] . '. ' . $texts['description'] );
+		}
 		$unreadable = $overview['unreadable'];
 		foreach ( array_slice( $unreadable, 0, self::UNREADABLE_SHOWN ) as $id ) {
 			$texts = Messages::stored_job( $jobs->unreadable_code( $id ), $id );
@@ -429,12 +441,17 @@ final class CliCommand {
 				\WP_CLI::line( SnapshotBrowser::line( $entry ) );
 			}
 		} catch ( PluginException $e ) {
-			\WP_CLI::error( Messages::snapshot_error( SnapshotBrowser::failure( $e )[0] )['message'] );
+			\WP_CLI::error( Messages::snapshot_error( SnapshotBrowser::failure( $e )[0], SnapshotBrowser::listing( $e ) )['message'] );
 		}
 	}
 
 	/**
 	 * Previews file changes for an unexpired staged restore, one JSON object per entry.
+	 *
+	 * Of two new entries of one folder that a file system may take for one, it refuses the later
+	 * with `equatable_destinations` and names the earlier, as the review does. It holds up to
+	 * 16,384 new names at a time, of a folder and the folders above it, and refuses a further one
+	 * with `uncompared_destination`. It ends with an error where it refuses an entry.
 	 *
 	 * ## OPTIONS
 	 *
@@ -484,9 +501,15 @@ final class CliCommand {
 				fclose( $report ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- Close the verified native stream returned by Staging.
 			}
 			foreach ( $plan->actions( $files, true ) as $entry ) {
-				$refused              = $refused || 'refuse' === $entry['action'];
-				$entry['path']        = GoQuote::quote( $entry['path'] );
-				$entry['destination'] = null === $entry['destination'] ? null : GoQuote::quote( $entry['destination'] );
+				$refused = $refused || 'refuse' === $entry['action'];
+				// A refusal that names the spelling that the file system takes the name for shows
+				// every character outside ASCII escaped, so that two spellings that look alike differ.
+				$also                 = isset( $entry['spelling'] ) ? GoQuote::OUTSIDE_ASCII : '';
+				$entry['path']        = GoQuote::quote( $entry['path'], $also );
+				$entry['destination'] = null === $entry['destination'] ? null : GoQuote::quote( $entry['destination'], $also );
+				if ( isset( $entry['spelling'] ) ) {
+					$entry['spelling'] = GoQuote::quote( $entry['spelling'], $also );
+				}
 				\WP_CLI::line( (string) wp_json_encode( $entry, JSON_UNESCAPED_SLASHES ) );
 			}
 		} catch ( PluginException $error ) {
@@ -1370,7 +1393,9 @@ final class CliCommand {
 	}
 
 	/**
-	 * Prints the outcome of a check; damage makes the command fail.
+	 * Prints the outcome of a check; damage makes the command fail. What memory kept the check
+	 * from verifying is a warning of its own, with the two ways out (ADR 0022); a check without
+	 * errors then ends with that warning, not with success.
 	 *
 	 * @param array<string, int|string|bool|null> $result Job result.
 	 */
@@ -1378,7 +1403,17 @@ final class CliCommand {
 		$errors   = (int) ( $result['errors'] ?? 0 );
 		$warnings = (int) ( $result['warnings'] ?? 0 );
 		/* translators: 1: packs read, 2: blobs verified, 3: warnings. */
-		$summary = sprintf( __( '%1$d packs read, %2$d blobs verified, %3$d warnings.', 'backups-for-restic' ), (int) ( $result['packs_read'] ?? 0 ), (int) ( $result['blobs_verified'] ?? 0 ), $warnings );
+		$summary    = sprintf( __( '%1$d packs read, %2$d blobs verified, %3$d warnings.', 'backups-for-restic' ), (int) ( $result['packs_read'] ?? 0 ), (int) ( $result['blobs_verified'] ?? 0 ), $warnings );
+		$unverified = CheckUnverified::of( $result );
+		if ( $unverified['packs'] > 0 ) {
+			$text = Messages::check_unverified( $unverified['packs'], $unverified['blobs'] );
+			if ( 0 === $errors ) {
+				/* translators: 1: what the check could not verify and what to do, 2: summary. */
+				\WP_CLI::warning( sprintf( __( 'The check found no errors in the data it could verify. %1$s %2$s', 'backups-for-restic' ), $text, $summary ) );
+				return;
+			}
+			\WP_CLI::warning( $text );
+		}
 		if ( $errors > 0 ) {
 			/* translators: 1: number of errors, 2: summary. */
 			\WP_CLI::error( sprintf( __( 'The check found %1$d errors. %2$s', 'backups-for-restic' ), $errors, $summary ) );

@@ -55,8 +55,9 @@ a state every restic tool understands.
   since the pieces go into the file, that warning is gone. Until 2026-11-27 a pack with a
   blob, or a rest after its blobs, that did not fit became `pack_memory` before it was read,
   so a pack whose header damage made the rest larger could come out as that warning. An index
-  file, a snapshot or a tree that cannot be decoded in the memory left stops the check with
-  `decompression_limit` (2026-11-26). Beside 94 MiB in use, the check before ended with PHP's
+  file or a snapshot that cannot be decoded in the memory left stops the check with
+  `decompression_limit` (2026-11-26); a tree that does not fit stops it with `tree_memory`
+  since 2026-12 (ADR 0031). Beside 94 MiB in use, the check before 2026-11-26 ended with PHP's
   fatal error on a pack of full chunks in format 2. PHP cannot carry a SHA-256 state into the
   next request without `unserialize()`, which the plugin does not use, so one pack is verified
   within one request; a marker written before the read counts requests that end during it, and
@@ -64,7 +65,10 @@ a state every restic tool understands.
   good. Errors raise a persistent critical notice; warnings are kept with the result but raise
   no notice, because they call for no action on the site: restic itself only prints them as
   hints (for example a pack no index lists, which the next `restic prune` removes, or a
-  sampled pack that could not be read within a request). Repairs are never automatic. The
+  sampled pack that could not be read within a request). Sampled packs that memory kept from
+  being verified, `pack_memory` and `pack_header_memory`, are the exception (2026-12, see "As
+  built"): the check did not look at their blobs, and the way out lies with the site's
+  administrator. Repairs are never automatic. The
   check holds a shared lock, as restic's does, so backups may run meanwhile. Damage becomes a
   finding and the check goes on; transport errors end the tick and the job retries. Errors are
   what restic check reports as errors; warnings are its hints. Verified against restic 0.19.1:
@@ -117,6 +121,29 @@ a state every restic tool understands.
   entries were already removed; the next plan now finds them as packs that no index file
   lists.
 - The setting for the sample is `schedule.check.read_data_subset_percent`.
+- A check whose sampled packs ended as `pack_memory` or `pack_header_memory` passed everywhere
+  until 2026-12: its log said "The check found no errors.", the dashboard "N packs with … were
+  downloaded and verified.", Site Health that the repository passed its last check, no notice
+  went out, and only the command line's "0 blobs verified" hinted at it. The reason for silence
+  on warnings, that they call for no action, does not hold for these: the administrator raises
+  PHP's memory limit and checks again, or verifies the repository with `restic check
+  --read-data` on another computer. The check counts them apart from the other warnings:
+  `packs_unverified_memory`, counted from those findings, so that a checkpoint or a record of an
+  earlier version counts them too, and `blobs_unverified_memory`, the blobs not opened in them
+  (for `pack_header_memory` every blob that the index lists for the pack), given only where
+  every such pack's blobs were counted, not for a check that an earlier version began and that
+  met such a pack before it was resumed. No surface says or implies "verified" for them: the
+  log line is a warning with the numbers and the two ways out; the status answer gives both
+  numbers with the last check (`Jobs\Maintenance\CheckUnverified`); the dashboard's card says
+  how many packs were downloaded and how many of them could not be verified; Site Health's
+  check test is `recommended`, with what to do, until a check verifies all it samples; the
+  command line ends such a check with that warning instead of success. The notice
+  `check_unverified` goes out under the setting for failure notices with the first such check
+  and does not repeat until a check has verified all it sampled, or the jobs turn to another
+  repository: the cause, PHP's memory limit against the packs of the repository, stays until
+  the administrator acts, and an e-mail at every scheduled check would say nothing new. A check
+  that fails ends nothing; damage that the same check found is reported each time, as before.
+  A check that verified all it sampled reads as before.
 - The new pack listing is streamed to a private working file, parsed in bounded batches,
   and deduplicated in a disk-backed table. No index rewrite or deletion starts before the
   entire listing has been validated. Unindexed IDs stay out of the checkpoint; their

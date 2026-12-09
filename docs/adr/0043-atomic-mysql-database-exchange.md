@@ -235,9 +235,23 @@ loaded this plugin alone rests on that decision at boot. Until 2026-11-28 a WP-C
 one with the control token, that booted before the marker existed was recorded as admitted at
 its end, and its shutdown hooks saw the gate's filters; no tick followed. A request keeps the
 answer after the marker is gone. A database apply and its undo get the control token that a
-file change gets: the confirming response sets the cookie and returns `control_token`. A tick
-of any other request that finds the site in this job's maintenance changes nothing while the
-marker holds the site, and a request that the marker no longer admits runs no exchange either.
+file change gets (ADR 0041): the control of the confirming login session, which its reviews set
+as the browser's cookie and the confirming response sets again, or, for a client without a
+login session, and where the confirming response cannot set a cookie and the request does not
+present the session's control (ADR 0041), a token of the confirming response, which sets the
+cookie where it can and returns `control_token`. Until 2026-12-07 only the latter existed, so
+that a lost answer left the browser without the token, and on a site that does not request
+itself the job waited with the site up until it ended unadmitted (GitHub issue #93). A job
+keeps the control that its confirmation fixed where the salts change while it runs: at a
+rotation of the constants of `wp-config.php`, of which the key material of the control is made,
+or where the exchange brings back salts that WordPress keeps in the database where
+`wp-config.php` defines none and that differ from the running site's, which ends the login
+session. The browser keeps its cookie then: a review that derives another value, from the new
+key material or in the next login session, leaves the cookie in place while the job is at work,
+and the reviews after the job set the new value. A
+tick of any other request that finds the site in this job's maintenance changes nothing while
+the marker holds the site, and a request that the marker no longer admits runs no exchange
+either.
 
 A tick enters maintenance only where the plugin brings the request that runs the exchange at
 once (`ExchangeSite::$driver`, since 2026-11-28), not where it hopes for one:
@@ -405,6 +419,31 @@ it gave up. Until 2026-11-30 the admitted request asked for five seconds only: w
 that entered maintenance took the runner again for a notifier with slow mail, it gave up, and the
 job ended after a minute of maintenance as if no request had come.
 
+A tick in the maintenance that fails before an attempt begins, at the connection, at the plan or
+at the read of whether the exchange ran (`status()`), as for a lost connection or
+`database_restore_busy`, ends that entry (`DatabaseChanges::unentered()`), in a request that the
+maintenance admitted or in one from before it while the marker holds the site: the site leaves
+maintenance at the failure, the attempt is counted as any failed attempt, and the job enters again
+after the runner's back-off, so that no back-off stands inside a maintenance. Where no driver is
+there after the back-off, the job waits for one with the site up, as after every failed attempt. A
+tick that the maintenance did not admit and that finds the marker lapsed leaves the entry to the
+next tick, which ends it as it finds it, and the cleanup's completion of a committed exchange is no
+attempt. The witness read stays where it was, before every RENAME. An admitted request therefore
+does not meet the runner's back-off in its maintenance, and `Cron::run()` asks the runner again only
+where it is busy: a wait through a back-off of minutes would hold its PHP worker for as long. Until
+2026-12-07 the entry stood through the back-off: the site stayed in maintenance for a request that
+the runner told to wait, which ended at once, and where the back-off outlasted the window, the
+second failure in a row with chaining off, the next tick ended the job with
+`database_exchange_unadmitted` although a request had come. Two interleavings are left. On a host
+where the runner lock does not hold, a tick held up beyond its lease that fails then writes its
+back-off while the marker of a later entry holds the site: the request that this entry admitted
+ends at once, the maintenance ends with its window, and the job enters again after the back-off.
+And no look at the marker closes what follows the last one (`FileMaintenance::renews()`, below).
+One state after a stop is left as well: the entry writes the marker before it saves the job with
+the entry, so a process stopped between the two leaves a marker that no entry records; a tick in
+it that fails before an attempt has no entry to end and counts none, the marker stops holding the
+site with its window, and the job enters again over it after the back-off.
+
 Any other tick, a cron service's request to a site that does not request itself while the page
 is closed, or a command that a cron job runs without a terminal, leaves the site up: the job
 waits before the exchange, says once in its log what it waits for and what is known of the site's
@@ -483,7 +522,19 @@ after a hold-up of the admitted request for longer than the window, between two 
 one (a host that suspends a process, a statement that stalls), or that another attempt's
 maintenance holds the site, the attempt ends without the exchange, also at its first renewal, and
 counts as a failed attempt (`database_exchange_lapsed`), which the runner retries as any counted
-failure: a new entry with a new wait. Another marker in the job's place stays `maintenance_failed`.
+failure: a new entry with a new wait. Another marker in the job's place stays `maintenance_failed`,
+and since 2026-12-07 so does the job's marker changed in place, as `echo > .maintenance` changes
+it: that keeps the file and gets a fresh time while WordPress runs what was written into it, so the
+look compares the marker's bytes with the job's proof (`maintenance.sha256`, at most `MAX_BYTES`),
+as the entry and the release do, which reads and hashes about half a kilobyte about once a second
+while the attempt waits. The renewal touches the job's private name, which renews the public marker
+only while that is the same file, and looks again after it: where the marker went in between, the
+step answers that it did not hold, and where another took its place, it raises. Until 2026-12-07
+a look took a marker for the job's by its file alone, and a renewal whose marker went between its
+look and its touch answered that it held. No look closes what follows the last one: a marker
+removed right after it leaves the site up while the attempt goes on as in maintenance until its
+next renewal looks; under the write barrier right before the RENAME, a request that boots then waits
+for the barrier and reads the generation that the RENAME brings live.
 The next tick of the job, in any request, that finds a marker that no longer holds leaves
 maintenance: where an admitted request had begun the attempt and stopped, killed or held up beyond
 its lease, or where the request that the entry sent had arrived and begun none, that is a failed
@@ -982,6 +1033,46 @@ and comment survive a rebuild; `TRUNCATE` also removes the rows.
   binding, so a table rebuilt while expiry runs over several ticks is named as well.
 - An apply still binds to the live identities confirmed at its review: a live table rebuilt
   during the import makes the apply refuse, and the administrator reviews it again.
+
+### Plans saved before a change of the reading
+
+The plan of an exchange holds two digests of each table's definition (decision 3):
+`before_schema`, of the definition and comment of the table that it replaces, and
+`after_schema`, of the definition of the table that it brings live. The finalization of the
+shadows, the exchange, its undo and the review of the undo compare them with the tables as the
+server gives them then. A digest is the parser's reading of the definition (`CreateStatement`),
+and that reading changes with what the parser keeps: until 2026-12-07 it read MyISAM's
+`CHECKSUM` and `DELAY_KEY_WRITE` and kept neither, in the shadow's `CREATE` or in the digest;
+since then it keeps both (ADR 0035). Read in the newer reading, the prior table of a plan saved
+before that change, where it has one of the two options, "changed its schema": the undo of an
+exchange applied before the update would be refused for the 24 hours of its window, and so would
+an exchange that an earlier version prepared and this one continues, although nothing in the
+database changed.
+
+Since 2026-12-07 the plan's document says which reading its digests hold, as its `version`:
+version 1 is the reading until 2026-12-07, version 2 the reading since, which every new plan has
+(`ExchangePlan::VERSION`). One parse gives both readings (`CreateStatement::READINGS`; the first
+is exactly the digest that the parser before the change gave, which a unit test pins), and every
+digest of a plan is compared in the reading of its version (`ExchangePlan::schema()` and
+`prior_schema()`), by this version and every later one. A rewrite of a plan, after a rebuild gave
+a table or the witness a new identity, keeps its version. A version other than 1 or 2, or one
+that is not an integer, is refused as before (`database_binding_unreadable`). A plan of version 1
+does not see a later change of the two options either, as the version that saved it did not.
+
+The review's digests are of the current reading: they are bound by the review's own digest, and
+an apply saves them at its confirmation (`schemas`) and compares them when it saves its plan. A
+review made before the update therefore no longer matches a table with one of the two options,
+and an apply that had not saved its plan before the update stops before it changes anything ("A
+table definition or identity changed after the database review."); the administrator rehearses
+and reviews again. Whatever else a job saves and a later version compares was checked for the
+changes of 2026-12-07: the import's ledger, the file identities and the transcript digests hash
+the bytes of the staged files, not a reading (`TableFile`); the manifest's fingerprint hashes its
+bytes; the ledger's original comment and engine come from the parser, whose reading of them did
+not change; the rehearsal's report is saved once and bound by its digest; the binding's record
+holds no definition; the undo review's digest binds the plan's document, version included, which
+a rewrite keeps; and the reading of a live definition joins the lines of SHOW CREATE TABLE with
+the same pattern as before the dump began to keep a name's line break (`SwapCatalog::definition()`).
+A later change of what the parser keeps adds a reading and a version.
 
 ### Preflight settings and packet size
 
@@ -1488,10 +1579,35 @@ encodes every character of utf8mb3 alike. The server sends such a connection a c
 four bytes as a question mark, though, so a value with one is one that WordPress cannot read
 as stored, and so is a value with a character that the site's character set lacks, which
 MariaDB refuses to convert with warning 1977 where MySQL gives the question mark without one.
-Both reach the readers as empty values, which they refuse with the code of the value
-(`database_roles_invalid`, `database_plugins_invalid`, `database_admin_capabilities_unreadable`),
-as WordPress could not read them either. Until 2026-11-28 the first was accepted and the
-second ended MariaDB's rehearsal without a code.
+The read tells MySQL's in the same statement, without reading the value a second time in another
+character set: it counts the question marks of the value as converted and as stored
+(`CHAR_LENGTH()` less that of the value without them, `WordPressState::lost()`), and each one that
+the conversion added stands for a character that it lost. Since 2026-12-07 a value of any of the
+three is one that the site's connection cannot carry: the rehearsal's report records it as such
+(false), and the review of a restore or an undo refuses it with a code of its own,
+`database_charset_lossy`, as a value of the backup or of the earlier database; so do the
+exchange's reads of the generation that it brings live, its list of active plugins, which the
+activation and the check under the write barrier read, and its role map and the administrator's
+record, under which the administrator's capabilities are checked (`WordPressState::carried()`). The
+review reads the running site's values the same way, converted into the site's character set in
+the statement (`DatabaseReview::state()`): the approving administrator's own record, which the
+exchange reads again under the write barrier, is refused at the review with the same code, before
+the confirmation, and a role map or a list of the running site, which the exchange discards, is
+one that the review cannot compare (readable: false). Read as the connection gives it, a record
+with a question mark for a lost character would pass the review on MySQL, and the exchange would
+stop at it in its maintenance and leave the site as it was. A value that the connection carries
+reads as before. Until then the first two reached the readers as empty values, which they refused
+with the code of the value (`database_roles_invalid`, `database_plugins_invalid`,
+`database_admin_capabilities_unreadable`), and MySQL's question marks were read as the value: in a
+character set of one byte for each character the lengths that `serialize()` wrote still matched, so
+the review accepted a changed path, and the exchange wrote it. On MySQL 8.0.46 and 8.4.11 a path
+with `à` in a latin1 table came through ascii, cp1251 and latin2 as `x/?.php` without a warning, and
+the list parsed; on 8.4.11 the exchange stored `plügin/plügin.php` of a latin1 site, read through
+cp1251, as `pl??gin/pl??gin.php`. MariaDB 10.6.23, 11.4.13 and 11.8.9 warned (1977) at the plugin's
+conversion; the site's own connection received the question marks from every one of these servers
+without a warning. Until 2026-11-28 the first was accepted and the second ended MariaDB's rehearsal
+without a code. The running site's role map and list are compared only, and the exchange never
+writes them back: one that the connection cannot carry costs the comparison, not the restore.
 
 The reads are bounded: a role map at 1 MiB, a list of active plugins at 256 KiB, an account's
 capabilities at 64 KiB. A longer value is not transferred from the database; its length is,
@@ -1546,6 +1662,31 @@ capabilities checked, so a review from before or with other facts cannot be conf
 its fingerprint or its absence: a plugin activated between the review and the exchange stops
 the job with `database_exchange_changed`, and so does a job confirmed before this change, which
 has no checked capabilities stored. Whether a plugin's file exists is read at the review only.
+
+The request that runs the exchange checks the confirming administrator after its wait for the
+requests from before maintenance, right before the exchange (GitHub issue #94), and reads the
+account and the role map as the database holds them then: the check drops WordPress's cached
+copies of the account and of the role map, as a worker that ran the import, such as
+`tick --until-idle`, kept them, in either place where WordPress keeps the map (among the loaded
+options while it is autoloaded, under its own name in the options group where autoload was
+switched off for it), and builds the role map again from the stored option, after it emptied
+the roles that the process had built, which WordPress's own rebuild keeps where the stored map
+is empty or gone (a map that is no array makes the check refuse)
+(`RestRoutes::user_still_can()`). A connection that fails at this check either ends the request
+with WordPress's own database error before the RENAME, as a request that dies there, or makes
+the check refuse (ADR 0041): the tables stay as they are. Between that check and the RENAME lie
+only the exchange's own statements: the table locks, the comparison of the authority, which
+reads the account's row and capabilities, the role map and the active plugins in SQL, the copy
+of the site's state into the incoming tables and a look at the marker, milliseconds where
+nothing holds the locks. A change that another request makes before the locks to one of these
+three, the account's row and capabilities, the role map or the active plugins, is caught by that
+comparison; after the locks, the write barrier keeps every other writer of the live tables
+waiting until the RENAME. What a filter, such as a must-use plugin's `user_has_cap`, makes of
+other data is read at the check only and is not compared.
+Until 2026-12-07 the check came before the wait, up to a minute before the RENAME, and read
+through WordPress's object cache, so that a worker that had read the account before could take
+the site into maintenance for an administrator whom another request had demoted or deleted; the
+comparison of the authority stopped the RENAME all the same.
 
 An undo uses the same protocol in the other direction. The earlier generation comes back
 with its own roles, active plugins and scheduled events, as they were when the apply took it
@@ -1672,7 +1813,9 @@ copy of this plugin written back into the private list, which the write barrier 
 tests cover the gate's record of the job that admitted a request, a marker that expires sooner
 than core's ten minutes, which jobs wait for an admitted request, and the name of the site's
 character set.
-On a real WordPress the integration suite shows an apply driven by WP-Cron, an undo
+On a real WordPress the integration suite shows an apply driven by WP-Cron, the browser that
+confirmed an apply, and one that confirmed an undo, whose answers it lost: its own ticks take the
+exchange into maintenance with the control that its review set, and it cancels the job there; an undo
 driven by the page's ticks with the control token, during which a request without it and a
 WP-CLI command that loads the site's plugins do not run the exchange, an apply driven by two
 WP-CLI runs, and an undo whose earlier list names three copies of this plugin; before the
@@ -1765,5 +1908,40 @@ and of the entry's request replayed after WordPress's lock moved on, which count
 an entry whose request is on its way, while nothing else is sent, and which comes late and begins
 nothing while another key arrives after it, counted and tried again; and a tick of a job that waits
 at its exchange with the site up, whose chain brings the request that takes it into maintenance.
+
+Since 2026-12-07 the MySQL tests cover plans of both versions (see "Plans saved before a change
+of the reading"): with a prior table that has `CHECKSUM=1` or `DELAY_KEY_WRITE=1`, an exchange
+applied under a plan of version 1, as the earlier version saved it, is reviewed for its undo and
+undone, and one begun under such a plan goes on, both of which stopped before with "The prior
+database generation changed its schema."; a plan of version 2 refuses a prior table whose
+`CHECKSUM` changed after the review, either way, and applies once it is as reviewed; and the
+review of an undo and the undo refuse a restored table whose `CHECKSUM` or comment changed after
+the exchange, either change alone, and undo once it is back. Unit tests
+pin the first reading against the digest that the parser gave before the change, for a statement
+with either option, both and neither, and cover the plan's versions through a rewrite.
+
+After the review of the first merge train (pull request 97) the MySQL tests also cover: an admitted
+request that loses its session at the first statement of the read whether the exchange ran, twice
+in a row, with chaining off and on, where each failure leaves maintenance at once and is counted,
+the back-off stands with the site up, and the job enters again after it and exchanges; such a
+failure in a request admitted after its marker lapsed, in one whose entry came back from the
+document as an exact second, in a tick from before the maintenance while the marker holds, and in
+one that the maintenance did not admit after the marker lapsed, which leaves the entry to the next
+tick; the same failure where the job's marker stands without its entry, which counts no attempt;
+a cleanup that completes a committed exchange and loses its session, which counts none either; a
+first renewal that comes half a window after the marker's last one; on MySQL and on MariaDB a role
+and a list whose letters the site's connection turns into question marks, refused with
+`database_charset_lossy`; the approving administrator's own record with such a letter, refused at
+the review with the same code and carried through the connection that wrote it; a list of the
+running site with one, which the review does not compare; an exchange whose site can no longer
+carry the list, which stops before it writes it; and a report whose stored value is none that a read
+gives. Unit tests cover a marker changed in place, edited, edited to the same length, without its
+proof, with a byte after its proof and as long as the bound with a proof of it; a renewal whose
+marker is removed, replaced or changed in place after its look; the count of the question marks that
+a conversion added; and the code of a value that the connection cannot carry. On a real WordPress
+the integration suite shows the run of the command that WordPress started in the maintenance, with
+chaining off, and the request that the entry sends to the site itself, with chaining on, each losing
+its session at that read twice in a row: the site leaves maintenance at once, a run in the back-off
+finds the site up, and the job enters again and exchanges.
 
 The server behavior is described in the MySQL manual. [RENAME TABLE](https://dev.mysql.com/doc/refman/8.4/en/rename-table.html), [LOCK TABLES](https://dev.mysql.com/doc/refman/8.4/en/lock-tables.html), [atomic DDL](https://dev.mysql.com/doc/refman/8.4/en/atomic-ddl.html).

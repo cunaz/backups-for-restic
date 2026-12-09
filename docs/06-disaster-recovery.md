@@ -31,14 +31,24 @@ Restore without WordPress, on any computer with restic 0.16.1 or newer:
   restic snapshots --host 'example.com' --tag 'backups-for-restic,site:100680ad546c'
   restic restore latest --host 'example.com' --tag 'backups-for-restic,site:100680ad546c' --target ./restore
 
-The database is in the snapshot under the plugin's spool/database folder. In that directory, import the .sql files into an empty database in name order. Replace recovered_site with its name: cat ./*.sql | mariadb recovered_site
+The database is in the snapshot under the plugin's spool/database folder. In that directory, import the .sql files into an empty database in name order. Replace recovered_site with its name: cat ./*.sql | mariadb --binary-mode recovered_site
 Keep this kit away from the website, for example in a password manager.
 ```
 
 For a rest-server with its own certificate authority, the kit also contains the CA
 certificate: save it as `ca.pem` and add `--cacert ca.pem` to every restic command, as the
 kit's recipe does. The kit carries the certificate of the saved server; one that was only
-used for a connection test is not in it until that server is saved.
+used for a connection test is not in it until that server is saved. A site whose stored
+certificate file holds more than certificate blocks, as one uploaded before 2026-12-07 with
+its private key, shows no kit ("The stored CA certificate of the repository server holds
+more than certificates.") until the certificate is uploaded again under
+**Backups → Settings**.
+
+The kit's import command is for a dump as the plugin writes it since 2026-12-07. In an earlier
+one, a table's name with a line break runs as SQL at the import: before you import such a
+dump, with the kit's command as with any other, run the check of the table names in step 5 of
+Scenario B in the directory of the files, and do what that step says for each file that it
+lists.
 
 After setup, a shell operator can display another copy with
 `wp backups-for-restic recovery-kit`. Use a private terminal. To export a new file,
@@ -77,13 +87,23 @@ The site records each delivery. Store the file with the other offline recovery m
    enter their WordPress password to apply the files. The site's file modification policy
    must permit this operation. If the answer to the confirmation does not arrive, for example
    because a proxy timed out, the page looks for the job that it may have started and follows
-   it; while that job keeps the site in maintenance, the page asks again every few seconds, for
-   up to eleven minutes. If the page then says that it could not read the list of jobs, the
-   change may have run: once the site answers again (until then it shows WordPress's
-   maintenance page), load the page again or look at the **Logs** tab, where every job is
-   listed, and confirm again only if no job of that confirmation is listed. The same holds for
-   the undo and for a database exchange. A large selection gets a background preview. Keep
-   the tab
+   it, also while that job keeps the site in maintenance, where this browser holds the
+   control of the job: the answer to a review sets it as a cookie, the same for every review
+   of one login session, and the confirmation gives the job the same value, so the page shows
+   the job's progress and its **Cancel** button. The browser holds no control of the job
+   where no answer of this login session set the cookie, as after a review made before an
+   update of the plugin, after a review that found the browser holding the control of another
+   job at work, which it left in place, or on a site that prints something before the
+   plugin's answers, so that they cannot set cookies; nor where the cookie was removed since,
+   or replaced by the late answer to a review from an earlier login session in this browser.
+   Then, while the job keeps the site in maintenance, the page gets WordPress's maintenance
+   page instead of the list of jobs and asks again every few seconds, for up to eleven
+   minutes. If the page then says that it could not read the list of jobs, the change may
+   have run: once the site answers again (until then it shows WordPress's maintenance page),
+   load the page again or look at the **Logs** tab, where every job is listed, and confirm
+   again only if no job of that confirmation is listed. The
+   same holds for the undo and for a database exchange. A large selection gets a background
+   preview. Keep the tab
    open to advance it, or reopen the preview in the same tab to resume. Use **Next file
    changes** and **Previous file changes** to inspect the pages. A single review accepts
    up to one million entries. Stage larger selections as separate restore jobs. A finished
@@ -108,6 +128,32 @@ The site records each delivery. Store the file with the other offline recovery m
    owner and group, and the apply stops before it replaces such a file. Without the PHP
    intl extension the preview also refuses a name that might match a protected path once
    Unicode is normalized.
+   Some file systems take several spellings for one name: NTFS and APFS, and folders with
+   case folding on Linux, compare names without their case; APFS and those folders also take
+   an accent written as one character or as two for one, and those folders also ignore a
+   character that does not print. The preview refuses an entry whose name the live folder
+   holds in another spelling ("The file system takes this path for one that the live site
+   holds in another spelling") and shows both paths with every character outside ASCII
+   escaped, so that `stra\u00dfe.jpg` and `strasse.jpg` differ on screen. It shows the
+   refused path alone where it does not find the entry that the folder lists: in a folder of
+   more than 2,048 names it looks only among the names that differ from the refused one in
+   case, in an accent written as one character or as two, or in a character that does not
+   print, so not for a short name of NTFS, and a background preview reads such a folder for
+   this only until the end of a run of the worker; nor where the folder changed since it was
+   read. The advice is the same. Nothing changes: rename or remove the live entry if the
+   snapshot's spelling is the one to keep, or download the snapshot's file instead, and open a
+   new preview. Two new entries that differ
+   only in such a way are refused ("Another new path of this restore differs only in a way
+   that some file systems ignore"), on any file system, since no folder can be asked about a
+   name before the first is created: a preview refuses both, each naming the other, and a
+   background preview the later of the two, naming the earlier, which it lists as **Create
+   file** or **Create directory**. Neither preview can be applied. Restore one of them in a
+   restore of its own, apply it, and then the other: its preview asks the file system about
+   the first. Where the live folder takes the two names for one, that preview refuses the
+   second as a path that the live site holds in another spelling (`equated_destination`):
+   the folder cannot hold both. Keep one of them there, and download the other.
+   Without the intl extension this also refuses two new names that differ only in letters
+   outside ASCII, such as `Müller.pdf` and `Möller.pdf`.
 5. The **Restores** tab lists available undo jobs and their expiry times. Choose
    **Preview undo** and review the actions: the undo decides for every entry on its own.
    An entry that is still as the apply left it is reverted: a replaced file gets its
@@ -234,8 +280,74 @@ plugin that stops WordPress from starting stops them as well; skip it with
    views last):
 
    ```bash
-   cat /srv/restore/…/spool/database/*.sql | mariadb -u <user> -p <database>
+   cat /srv/restore/…/spool/database/*.sql | mariadb --binary-mode -u <user> -p <database>
    ```
+
+   `--binary-mode`, which the `mysql` client has as well, makes the client send each
+   statement as the file has it. A name, of a table, a column, a key or a constraint, or of a
+   view's column, can hold a line break, which SQL can only write as it is: the statement then
+   goes on over the next lines, and the client reads it up to the backtick that closes the
+   name. Without the option the client turns a carriage return before a line break into a
+   plain line break, also inside a name.
+
+   A dump written before 2026-12-07 has a space in place of each such line break in its
+   `CREATE TABLE` and `CREATE VIEW` statements, while its `INSERT` statements name the
+   columns as they are. The client then stops at that table's first `INSERT` with
+   `ERROR 1054 … Unknown column`, and the name in the message spans two lines. Copy the
+   table's file, write each such column's name in the copy's `CREATE TABLE` statement as the
+   `INSERT` statements write it, with its line break, in an editor that keeps line breaks as
+   they are, and import all files again into an empty database, with the copy in place of the
+   original file. The name of a key, a constraint, a view or a view's column, and a column of
+   a table without rows, comes back with the space, without an error; so does a partition's
+   comment with a line break on MySQL. A view whose definer has a space in its user or host
+   name, or is a role on MariaDB, stops the import of `900-views.sql` with `ERROR 1064`:
+   delete what is left of the definer in that view's statement, up to `SQL SECURITY`, and
+   import `900-views.sql` again.
+
+   Such a dump also ends the comment on the first line of a table's file at a line break in
+   the table's own name, and the client runs the rest of the name as SQL, with your rights
+   on the new server. A name is whatever the one who created the table wrote, so the lines of
+   the file cannot tell where the name ends: a name can hold a line that reads like the
+   file's next one. `manifest.json` in the directory of the files writes every name as a JSON
+   string, which shows each line break. Before you import a dump written before 2026-12-07,
+   let it list the tables whose names hold one, in that directory:
+
+   ```bash
+   php -r '
+   $manifest = json_decode( (string) file_get_contents( "manifest.json" ), true );
+   if ( ! is_array( $manifest["tables"] ?? null ) ) {
+       fwrite( STDERR, "manifest.json has no list of tables\n" );
+       exit( 1 );
+   }
+   foreach ( $manifest["tables"] as $table ) {
+       $lines = 1 + substr_count( $table["name"], "\n" );
+       if ( $lines > 1 ) {
+           echo $lines, " ", $table["file"], "\n";
+       }
+   }
+   echo count( $manifest["tables"] ), " tables read\n";'
+   ```
+
+   Its last line counts the tables that it read, which is the number of the table files
+   (`ls 010-*.sql | wc -l`): do not import the dump if the two differ or the command fails.
+   Each line before it gives a number and a file. The comment and the rest of the table's
+   name are that many lines at the top of that file, whatever they say. No table of WordPress
+   has such a name: leave the file out if you do not know the table. Otherwise delete these
+   lines, three of them in this example:
+
+   ```bash
+   sed '1,3d' '010-<table>.sql' > table.tmp && mv table.tmp '010-<table>.sql'
+   ```
+
+   Then write the table's name in the `CREATE TABLE` statement as the `DROP TABLE` statement
+   before it writes it.
+
+   On MariaDB, a column can take its default from a sequence, which the dump does not hold.
+   Its table's `CREATE TABLE` line names the sequence with the database of the site, and the
+   import needs that sequence before it reaches the line. List such lines with
+   `grep -m 1 -H '^CREATE TABLE' 010-*.sql | grep -F 'nextval('`, and see
+   "A default that the import does not read" under
+   [When a rehearsal refuses the dump](#when-a-rehearsal-refuses-the-dump).
 
    Every table's file (`010-<table>.sql`) ends with a trailer line
    `-- end table rows=… bytes=…`; a file without it was truncated and that snapshot should
@@ -318,7 +430,12 @@ plugin that stops WordPress from starting stops them as well; skip it with
 
    - The CA certificate of a server with its own certificate authority. The plugin keeps it
      in its private directory. Under **Backups → Settings**, upload the PEM certificate from
-     the recovery kit using **Upload certificate**.
+     the recovery kit using **Upload certificate**. The upload takes certificate blocks and
+     nothing else, each from its line `-----BEGIN CERTIFICATE-----` to its line
+     `-----END CERTIFICATE-----`. A kit shown before 2026-12-07 can hold more, such as the
+     server's private key, where the certificate was uploaded together with it: put only the
+     certificate blocks into the file that you upload, and treat a key that a kit showed as
+     known to everyone who saw that kit.
    - The security keys. If jobs fail with "The stored passwords can no longer be decrypted.",
      `wp-config.php` has other keys than before: see Scenario E.
 
@@ -427,7 +544,10 @@ Check the table file names against the manifest, then import in name order using
 database connection. Replace `recovery_user` and `recovery_database` with the account
 and new database you created. A table that you reconciled after a duplicate key (step 5 of
 Scenario B) is imported from its export in `reconciled/` instead of its original file; every
-original file must still end with its trailer.
+original file must still end with its trailer. Before you import a dump written before
+2026-12-07, run the check of the table names in step 5 of Scenario B here first, and do what
+that step says for each file that it lists: a table's name with a line break runs as SQL
+otherwise.
 
 ```bash
 set -euo pipefail
@@ -448,15 +568,15 @@ for table in 010-*.sql; do
     fi
 done
 cat -- 000-header.sql "${files[@]}" 900-views.sql |
-    mariadb --user=recovery_user --password recovery_database
+    mariadb --binary-mode --user=recovery_user --password recovery_database
 ```
 
-Use the `mysql` client for MySQL. The notes in step 5 of Scenario B on large statements
-and duplicate keys apply here as well. Check the imported table counts against the rehearsal
-or dump manifest, and start a private WordPress copy against the recovered database with
-the snapshot's table prefix. Confirm its home URL, administrator login and content
-before switching production. A manual SQL import restores the source accounts and
-options. Use the destination's recovery kit to reconnect backups if its salts differ.
+Use the `mysql` client for MySQL. The notes in step 5 of Scenario B on large statements, on
+duplicate keys and on a dump written before 2026-12-07 apply here as well. Check the imported
+table counts against the rehearsal or dump manifest, and start a private WordPress copy against
+the recovered database with the snapshot's table prefix. Confirm its home URL, administrator
+login and content before switching production. A manual SQL import restores the source accounts
+and options. Use the destination's recovery kit to reconnect backups if its salts differ.
 
 ### When a rehearsal refuses the dump
 
@@ -472,6 +592,23 @@ log has the details; the rehearsal's cleanup removes what it imported. Each case
   before it stages a file. The details of a snapshot on the Snapshots tab say whether it
   includes the database. Restore its files without the rehearsal, or choose a snapshot that
   includes the database.
+- **A database server older than MySQL 8.0 and MariaDB 10.6** (`database_server_unsupported`):
+  the plugin rehearses and exchanges a database from MySQL 8.0 and MariaDB 10.6 on, and the
+  table exchange needs MySQL 8.0.22 or later ([ADR 0044](adr/0044-oldest-supported-database-servers.md)).
+  On an older server the rehearsal stops before it stages a file, and the review of a
+  rehearsal made elsewhere stops before it asks the server anything else; nothing is written
+  to the database, and the message names the version that the server reports. Backups go on
+  there and keep the database as plain SQL files; each backup's result says so, as do
+  **Backups > Environment**, Site Health and `wp backups-for-restic status`. The dump is tested
+  from MySQL 5.7 and MariaDB 10.6 on; on older releases it runs untested. Import the database
+  by hand as above: open the snapshot again, stage its database directory with the rehearsal
+  switched off, and download the SQL files or request a ZIP. On such a server the import
+  needs the server's own `max_allowed_packet` beside the client's: MySQL 5.7 starts with
+  4 MiB, MariaDB with 16 MiB, MySQL 8.0 with 64 MiB, and the clients with 16 MiB. Compare the
+  largest `largest_statement` in `manifest.json` with `SELECT @@GLOBAL.max_allowed_packet;`;
+  where it is larger, ask the host to raise the server's setting, or import on another server,
+  and pass the client a value at least as large (step 5 of Scenario B). Or move the site to
+  MySQL 8.0 or MariaDB 10.6 or later, where the rehearsal runs.
 - **A table name that does not print as itself** (`database_restore_name`): a table or view
   name with a right-to-left override, a zero-width space or another invisible character, a
   control character, a space other than the ordinary one, a character beyond the Basic
@@ -503,6 +640,66 @@ log has the details; the rehearsal's cleanup removes what it imported. Each case
   Replace the beginning, the hex value from the first query and the new name with your own.
   A plugin that created the table under that name expects it there: rename it only when you
   know what uses it.
+- **A line break in a name** (`database_restore_line_break`): a table has a column, a key or a
+  constraint whose name holds a line break, which SQL can only write as it is. The table's
+  statements then span lines, and the plugin's import reads one statement per line, so it
+  stops at that table; a backup since 2026-12-07 warned about it. The job's log names the
+  table. Import the database by hand: open the snapshot again, stage its database directory
+  with the rehearsal switched off, download the SQL files or request a ZIP, and import them as
+  step 5 of Scenario B describes, which also says how to import a dump written before
+  2026-12-07. Then rename the column, key or constraint on the site, so that later backups
+  can be rehearsed and applied.
+- **A default that the import does not read** (`database_restore_default`): a column's default
+  reads the session that inserts a row, such as the account (`CURRENT_USER()`, `USER()`), the
+  database, the connection or a variable, or takes the next value of a sequence on MariaDB. In
+  the restore's session it would give another value than on the site, so the import stops at
+  that table; a backup since 2026-12-07 named it in its warnings. The import reads a default
+  that is a value, or an expression of the table's columns, of the clock (`NOW()`,
+  `CURDATE()` and the like) or of chance (`RAND()`, `UUID()`). The job's log names the table
+  and the column. Import the database by hand, as for a line break in a name (for a sequence,
+  as the next paragraphs say), then change the column's default on the site, so that later
+  backups can be rehearsed and applied.
+
+  The backup does not hold a sequence: the dump holds the site's tables and views, and the
+  table's `CREATE TABLE` line in its file names the sequence with the database of the site,
+  as in ``DEFAULT nextval(`site_db`.`wp_items_seq`)``. Where the server of the import has no
+  sequence of that name, the client stops at that line with
+  `ERROR 1146 … Table 'site_db.wp_items_seq' doesn't exist`, and the tables after it in name
+  order are missing as well. Where it has one, as on the site's server under another database
+  name, the import goes through, and the copy takes the values of its new rows from the
+  site's sequence. Before the import, do one of these, with your names in place of the
+  examples:
+
+  - Import under the site's database name, and create the sequence in the new database
+    first: `CREATE DATABASE site_db; CREATE SEQUENCE site_db.wp_items_seq;`
+  - Change the database's name in that one line to the database of the import, and create the
+    sequence there (`CREATE SEQUENCE new_db.wp_items_seq;`):
+
+    ```bash
+    sed -i '/^CREATE TABLE/s/nextval(`site_db`\./nextval(`new_db`./' 010-wp_items.sql
+    ```
+
+  - Take the default out of that line, and after the import create the sequence and give the
+    column its default again
+    (`ALTER TABLE wp_items ALTER COLUMN id SET DEFAULT nextval(wp_items_seq);`):
+
+    ```bash
+    sed -i '/^CREATE TABLE/s/ DEFAULT nextval([^)]*)//' 010-wp_items.sql
+    ```
+
+  A new sequence starts at 1 and knows nothing of the values that the import brings back: a
+  row that takes the default can get one that the column already holds, which a unique key
+  refuses with `ERROR 1062 … Duplicate entry`. After the import, find the highest value,
+  `SELECT MAX(id) FROM wp_items;`, and restart the sequence beyond it,
+  `ALTER SEQUENCE wp_items_seq RESTART WITH 4;` for a highest value of 3, or, where you took
+  the default out, create it with `START WITH 4`. If the site's sequence had other options,
+  another increment among them, `SHOW CREATE SEQUENCE` on the site's server shows them.
+- **A definition that the import does not read** (`database_restore_format`): among others, a
+  partitioned table, MySQL's attributes of a secondary engine, and on MariaDB a table with
+  system versioning, whose history the dump does not hold, or with an option of an engine
+  that the server's plugins provide, such as page compression or encryption. A backup since
+  2026-12-07 named such a table in its warnings, with the reason. Import the database by hand,
+  as for a line break in a name.
 - **A statement too large for the import** (`database_restore_too_large`): the backup holds
   a row whose statement is larger than the 16 MiB that the plugin's import reads. The log
   names the table and the size. No setting of the server changes that limit: import the
@@ -929,6 +1126,64 @@ permissions, or restore fewer files; the repository is not damaged and needs no 
 Where the host does not report the free space at all, the restore goes on with a warning
 and stops only if a write fails. A failed restore removes what it staged.
 
+A restore that stops with "The restore stopped because the file system of the working
+directory takes two paths of the snapshot for one" (`staging_names_equated`) met two entries
+of one snapshot folder that differ only in case, in an accent written as one character or
+as two, or in a character that does not print, on a file system that holds such names to
+be the same, such as a folder with case folding on Linux. The job's log names both paths,
+with every character outside ASCII escaped. Nothing was written over the first of them, and
+the repository is not damaged and needs no check. Restore each of the two paths in a restore
+of its own: each can then be downloaded and, where the live folder keeps the two names apart,
+applied (step 4 of Scenario A says what the preview of the second shows where it does not).
+Until 2026-12 such a restore stopped as damage in the repository (`repository_damaged`).
+
+A working directory on a file system that keeps such names apart, set with
+`BACKUPS_FOR_RESTIC_PRIVATE_DIR`, would stage both paths in one restore. Its conditions weigh
+more than the restore it saves:
+
+- An apply needs the working directory on the file system of the live site. From another
+  one the preview refuses every change ("The live directory is on another file system than
+  the plugin's private directory", `different_filesystem`), and the staged files serve only
+  for a download. On Linux, case folding is a property of a folder, and a folder without it
+  on the site's file system keeps such names apart; NTFS, APFS and HFS+ compare names alike
+  in the whole volume.
+- The plugin reads its jobs, staged restores, undo records and logs only in the directory
+  that the constant names now, and claims an empty one at its first request without looking
+  at the old one. Change it only while no job runs or waits, no apply's undo is still wanted,
+  and no database restore lies between its rehearsal and the end of its undo window. Else a
+  running job stops where it is (an apply under maintenance leaves its changes half made and
+  the site in maintenance for up to ten minutes), the undo of an apply is no longer offered,
+  a database exchange and its undo can no longer run, and the tables that a rehearsal
+  imported or that an exchange kept for its undo stay in the database with no job that names
+  them, also after the plugin is deleted: its uninstall cleans only the directory that the
+  constant names then.
+- What the change costs: the Restores tab, the job history and `wp backups-for-restic status`
+  show none of the old jobs and staged restores (the last backup, which the site's options
+  record, still shows); an uploaded CA certificate (`ca.pem`) stays in the old directory and
+  has to be uploaded again; the caches are built again by the next backup and the next look
+  into a snapshot.
+- Afterwards remove the old directory: it holds the staged files of every restore in plain
+  text and the original copies of the files that applies replaced, and neither the plugin nor
+  its uninstall touches it again. To go back, set the constant to it again before then.
+
+The directory can also be moved with its content, which keeps all of this: job documents name
+their files relative to it, and the marker of its ownership moves along. Rename it within its
+file system while no request of the site runs, and set the constant to the new path at once;
+a rename keeps the identities of the files, which reviewed previews and undo records hold. A
+copy, or a move to another file system, gives every file a new identity: a reviewed preview
+then stops at the apply (`file_changed_after_review`), and the undo of an apply keeps every
+file that it replaced ("The saved original copy is damaged", `original_unavailable`).
+
+A restore that stops with "The restore stopped at an entry in its working directory that it
+had not written, in a folder that it could not read to its end in time"
+(`staging_folder_unread`) found an entry at a path of the snapshot before it wrote that path,
+in a folder with too many entries to read to its end within one run of the worker on this
+host. The job's log names the path. The usual cause is the one above, whose second path the
+restore could not name: look in the snapshot for another path in that folder that differs
+only in case, in an accent written as one character or as two, or in a character that does
+not print, and restore each of the two in a restore of its own. Nothing was written over the
+entry, and the repository is not damaged and needs no check.
+
 ### Local backup working-file failures
 
 An environment error naming a backup working file means that PHP could not create, read,
@@ -964,6 +1219,16 @@ Check the list, then run the command again with `--prune` in place of `--dry-run
 is a group of its own, because each carries the tag of the job that wrote it, and nothing is
 removed. If several sites with the same host name share the repository, select one site with
 `--tag backups-for-restic,site:<hash>`; `restic snapshots` shows each site's tag.
+
+For a site of very many small files, add `--repack-cacheable-only` to the prune on a host
+with less than 128 MiB for PHP. Without it, restic writes the blobs of the plugin's small
+packs again into packs of its own size (16 MiB, or `--pack-size`) once ten of them are smaller
+than 80 % of 4 MiB, so that a pack holds tens of thousands of small blobs, more than the plugin
+reads under 96 MiB (25 packs of 2,000 files of 100 bytes became one of 50,000; see Index
+memory limit). With it, restic still deletes the packs that no snapshot uses, but keeps every
+data pack that is still in use as the plugin wrote it, and so reclaims less space. Tree packs
+are still repacked with this option, so on a site with many directories a tree pack can exceed
+2,000 blobs; after the prune, list any such packs with the command under Index memory limit.
 
 With append-only enabled, temporarily disable it first (rest-server: restart without
 `--append-only`; BorgBase: repository settings) and re-enable it afterwards. The plugin notices
@@ -1136,9 +1401,48 @@ Ask the host to increase PHP's `memory_limit`, then confirm the effective value 
 **Backups → Environment** and start the job again. WordPress and other active plugins also
 use that allowance, so a given limit does not guarantee a fixed number of blobs. If the
 host cannot supply enough memory, use restic and the recovery kit on another computer to
-check and restore the repository. Do not prune or repair it merely because of this error.
+check and restore the repository. Do not prune or repair it merely because of this error;
+packs of very many small blobs, below, are the one case where rewriting part of it helps.
 The index measurements and their limits are documented in
 [ADR 0031](adr/0031-compact-index-and-memory-budget.md).
+
+A pack of many small blobs takes more memory to read than its size suggests: every job decodes
+its entries in the index at once, and a check reads every entry of its header. Since 2026-12
+the plugin closes a pack at 2,000 blobs, which its jobs read under 96 MiB beside WordPress. A
+repository that an earlier version wrote for a site of very many small files, or that restic
+wrote, can hold packs of far more: the earlier version put about 99,000 files of 100 bytes
+into one pack, and restic puts up to 409,199 blobs into one. Measured beside the 34 MiB that
+WordPress takes, the index and a check of packs of up to 50,000 such blobs completed under
+128 MiB and were `index_too_large` under 96 MiB; a pack of 99,273 ended the request in PHP's
+fatal error under 128 MiB, was `index_too_large` under 160 MiB and was read from 192 MiB. To
+list the packs of more than 2,000 blobs with their number, run on a computer with restic, `jq`
+and the recovery kit:
+
+```bash
+(set -eo pipefail; restic list index | while IFS= read -r id; do restic cat index "$id" || exit 1; done | jq -r '.packs[] | select((.blobs | length) > 2000) | "\(.id) \(.blobs | length)"')
+```
+
+Then either raise the memory limit for WordPress (`WP_MAX_MEMORY_LIMIT`) or PHP's
+`memory_limit` as far as the largest of them needs, or have restic write those packs again in
+packs of 4 MiB, its smallest size. For that, no job of the plugin may run, append-only must be
+off (Scenario G), and `restic check --read-data` must report no errors first, as `repair packs`
+keeps only the blobs that it can read. Run it in an empty folder with room for a copy of the
+packs:
+
+```bash
+restic --pack-size 4 repair packs <pack ID> <pack ID>
+restic check --read-data
+```
+
+`repair packs` saves a copy of each pack in the current folder (`pack-<ID>`), writes its blobs
+into new packs and removes it from the repository; delete the copies once the second check
+reports no errors. Its closing hint about `restic repair snapshots --forget` concerns blobs that
+could not be read; where the check reports no errors, there is nothing to forget. A pack of
+4 MiB holds about 32,000 files of 100 bytes, more of smaller ones: rewritten so, the pack of
+99,273 became four of 17,647 to 31,776 blobs, which the plugin read under 128 MiB and refused
+with `index_too_large` under 96 MiB. On a host that cannot give more than 96 MiB, a new
+repository, whose packs this version writes, has no such packs; keep the old one and its
+recovery kit to restore from it with restic.
 
 A restore reads a file in parts of up to 8 MiB. It downloads a group of parts, up to 16 MiB and
 128 parts of one pack, into a private file in its working directory in one request, and opens one
@@ -1181,8 +1485,8 @@ downloaded, could not be written to the private file in the working directory, r
 or removed from it afterwards (a file that an earlier request left included): the disk is full,
 the account is over its quota, or PHP may not write, read or delete there. Where the download
 itself failed first, that failure is the one reported, and the next request removes the file. A
-restore's group is up to 16 MiB, a check's piece about 8 MiB, or one blob of up to 64 MiB where a
-blob is larger. Before every download, whichever way the answer then comes, the plugin asks that
+restore's group is up to 16 MiB, a check's piece about 8 MiB, or one blob where a blob is larger:
+up to 64 MiB of a file's data, up to 128 MiB of a folder's listing. Before every download, whichever way the answer then comes, the plugin asks that
 the working directory has free space for twice the part, a 64th of it, 4 KiB and two bytes more, beside what
 the restore stages: for a group of 16 MiB that is 32 MiB and about 260 KiB. An answer that the
 server sends in chunks (WordPress' fsockopen transport) is decoded into a second copy, so a part
@@ -1206,11 +1510,48 @@ verified. A pack of 50,000 small blobs takes about 17 MB while its header is rea
 counts about 23 MB for it before it reads the header: under 128 MiB its header is read while up to
 104 MiB are in use. Raise the memory limit for WordPress or
 PHP's `memory_limit` and check again; or verify such a pack with `restic check --read-data` on
-another computer ([ADR 0036](adr/0036-selected-file-staging.md)). A pack whose reading ends the
-request three times is the warning `pack_unverified`. An index file, a snapshot or a tree that the
-check cannot decode in the memory left stops the check with `decompression_limit`, since it cannot
-go on without them; the same guidance applies: raise the memory limit, or check the repository
-with restic on another computer.
+another computer ([ADR 0036](adr/0036-selected-file-staging.md)). Such a check does not pass
+(since 2026-12): its log line, the dashboard's check card, Site Health (recommended) and `wp
+backups-for-restic check`, which ends with a warning, say how many sampled packs, and blobs where
+known, could not be verified, and one e-mail goes out; none goes out again until a check has
+verified everything it sampled. Until then the plugin has not verified those packs: treat them as
+unchecked, not as sound ([ADR 0022](adr/0022-maintenance-scope.md)). A pack whose reading ends the
+request three times is the warning `pack_unverified`. An index file or a snapshot that the check
+cannot decode in the memory left stops the check with `decompression_limit`, and the listing of a
+folder that does not fit with `tree_memory` (below), since it cannot go on without them; the same
+guidance applies: raise the memory limit, or check the repository with restic on another
+computer.
+
+### Folder listings
+
+restic stores the listing of a folder, its tree, as one part however many entries the folder has.
+The plugin reads such a part whole: an entry takes about 400 bytes in it and about 1.5 KiB of
+PHP's memory while the listing is read, and downloading and decrypting it takes about three times
+its size for a moment. `tree_memory` means that a listing does not fit into what PHP has left,
+found before the memory is taken; the job's log, or the message of the snapshot browser, names
+the listing by its ID. A restore, a check and a prune stop. A backup reads the files of a folder
+whose listing in its parent snapshot does not fit again instead, which takes longer but stores
+nothing twice, and its log says which folder; it reads such a listing only where the packs of the
+folder's files still fit beside it. It is a capacity limit, not damage: raise the memory limit for
+WordPress (`WP_MAX_MEMORY_LIMIT`) or PHP's `memory_limit`, or restore or check the snapshot with
+restic and the recovery kit on another computer (Scenario B, steps 1 to 3).
+
+A backup writes the listing of each folder whole, once the folder's files are saved, and writing
+and uploading it takes about four times its size for a moment. `backup_folder_memory` means that
+the listing of a folder does not fit into what PHP has left, and the job's log names the folder:
+raise the memory limit, leave the folder out with an exclude pattern in the backup settings, or
+back it up with restic on another computer. `backup_folder_too_large` means that a folder has more
+entries than the plugin lists in one snapshot: its listing would be longer than 128 MiB, some
+300,000 entries, the most that the plugin reads back. Leave the folder out, spread its files over
+several folders, or back it up with restic, which has no such limit. Both are found before the
+listing is made, so nothing of it is written.
+
+`blob_too_large` means that the repository's index names a part longer than the plugin reads: 64
+MiB of a file's data as stored, of which restic makes parts of at most 8 MiB, 128 MiB of a folder's
+listing, which restic does not bound, or 128 MiB decompressed. Either the repository is damaged,
+or it holds the listing of a folder of some 300,000 entries or more. Run `restic check` on another
+computer to find out which; restic there also reads such a listing. Do not prune or repair the
+repository because of this error alone.
 
 ## Scenario J — the plugin is inactive after a downgrade
 

@@ -121,7 +121,7 @@ final readonly class FileMaintenance {
 	 * @param string $directory Private job directory.
 	 * @param int    $expiry Seconds after a renewal at which the marker stops holding the site, as rendered into it.
 	 * @return bool Whether the marker holds the site; false once it expired or was removed.
-	 * @throws StorageFailed If the job identity or root is invalid, or, with the code maintenance_failed, another marker took the place of this job's.
+	 * @throws StorageFailed If the job identity or root is invalid, or, with the code maintenance_failed, another marker took the place of this job's or it was changed in place.
 	 */
 	public function holds( string $id, string $directory, int $expiry ): bool {
 		$renewed = $this->renewed( $id, $directory );
@@ -135,15 +135,23 @@ final readonly class FileMaintenance {
 	 * read first. Where the process was held up between the look and the renewal for longer than
 	 * the expiry, the marker lapsed meanwhile and requests may have booted with every plugin: the
 	 * renewal that came too late shows in the same call, and no later look can mistake the renewed
-	 * marker for one that held. A marker that has lapsed already is not renewed. Where the call
-	 * answers true, the marker held the site from its last renewal until this one, and from the
-	 * entry on where each renewal since was made by this call.
+	 * marker for one that held. A marker that has lapsed already is not renewed. The renewal
+	 * touches the private name, which renews the public marker only while that is the same file:
+	 * where the marker went between the look and the renewal, the call looks again after it and
+	 * answers false, and where another marker took its place or it was changed in place, it
+	 * raises, as the first look does. Until 2026-12-07 it answered true there. No look closes
+	 * what follows the last one: a marker removed right after it leaves the site up while the
+	 * caller goes on as in maintenance, until its next renewal looks; under the write barrier
+	 * right before the RENAME of a database exchange, a request that boots then waits for the
+	 * barrier and reads the generation that the RENAME brings live (TableExchange::run()). Where
+	 * the call answers true, the marker held the site from its last renewal until this one, and
+	 * from the entry on where each renewal since was made by this call.
 	 *
 	 * @param string $id Job ID.
 	 * @param string $directory Private job directory.
 	 * @param int    $expiry Seconds after a renewal at which the marker stops holding the site, as rendered into it.
 	 * @return bool Whether the marker held the site without a gap until this renewal.
-	 * @throws StorageFailed If the job identity or root is invalid, or, with the code maintenance_failed, another marker took the place of this job's or the marker could not be renewed.
+	 * @throws StorageFailed If the job identity or root is invalid, or, with the code maintenance_failed, another marker took the place of this job's, it was changed in place, or it could not be renewed.
 	 */
 	public function renews( string $id, string $directory, int $expiry ): bool {
 		$renewed = $this->renewed( $id, $directory );
@@ -154,16 +162,24 @@ final readonly class FileMaintenance {
 		if ( ! touch( $directory . '/maintenance.php' ) ) {
 			StorageFailed::raise( 'The maintenance marker could not be renewed.', [ 'code' => 'maintenance_failed' ] );
 		}
-		return ( $this->clock )() - $renewed < $window;
+		return null !== $this->renewed( $id, $directory ) && ( $this->clock )() - $renewed < $window;
 	}
 
 	/**
-	 * The time of the last renewal of this job's marker, where it is the active one.
+	 * The time of the last renewal of this job's marker, where it is the active one: the same file
+	 * as the job's private marker, with the bytes that the job rendered into it, as its proof
+	 * (maintenance.sha256) has them, under MAX_BYTES, as enter() and release() take them. A marker
+	 * edited in place, as `echo > .maintenance` edits it, keeps the inode and gets a fresh time,
+	 * while WordPress runs what was written into it and may no longer hold the site: it is not
+	 * the job's maintenance. Until 2026-12-07 its time was taken for a renewal of the job's. The
+	 * bytes are read and hashed at each look, about once a second while an attempt of a database
+	 * exchange waits for earlier requests (SessionDrain::wait()): a read of the marker, about half
+	 * a kilobyte, and of its proof, and one SHA-256, which take microseconds.
 	 *
 	 * @param string $id Job ID.
 	 * @param string $directory Private job directory.
 	 * @return int|null Unix time in whole seconds, or null where the marker is gone.
-	 * @throws StorageFailed If the job identity or root is invalid, or, with the code maintenance_failed, another marker took the place of this job's.
+	 * @throws StorageFailed If the job identity or root is invalid, or, with the code maintenance_failed, another marker took the place of this job's or it was changed in place.
 	 */
 	private function renewed( string $id, string $directory ): ?int {
 		$this->require_directory( $id, $directory );
@@ -176,6 +192,11 @@ final readonly class FileMaintenance {
 		}
 		$active = is_file( $marker ) && ! is_link( $marker ) ? lstat( $marker ) : false;
 		if ( false === $active || $ours['dev'] !== $active['dev'] || $ours['ino'] !== $active['ino'] ) {
+			StorageFailed::raise( 'The active WordPress maintenance marker has changed.', [ 'code' => 'maintenance_failed' ] );
+		}
+		$proof    = $directory . '/maintenance.sha256';
+		$expected = is_file( $proof ) && ! is_link( $proof ) ? file_get_contents( $proof, false, null, 0, 65 ) : false;
+		if ( ! is_string( $expected ) || $ours['size'] >= self::MAX_BYTES || ! hash_equals( $expected, (string) hash_file( 'sha256', $temp ) ) ) {
 			StorageFailed::raise( 'The active WordPress maintenance marker has changed.', [ 'code' => 'maintenance_failed' ] );
 		}
 		return $active['mtime'];

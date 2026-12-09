@@ -82,10 +82,11 @@ final class RepositoryAccess {
 	 * @param HttpClient $http     Client.
 	 * @param int        $attempts How often a request that may be repeated is sent at most.
 	 * @return RestBackend Backend.
-	 * @throws InvalidArgument If no repository URL is configured.
+	 * @throws InvalidArgument If no repository URL is configured, or a wp-config.php constant of the connection fails its checks (constant_invalid).
 	 * @throws SecretsUndecryptable If the REST password cannot be decrypted.
 	 */
 	private function backend_through( HttpClient $http, int $attempts ): RestBackend {
+		$this->settings->refuse_invalid_constants();
 		$url = $this->settings->string( 'repository.url' );
 		if ( '' === $url ) {
 			InvalidArgument::raise( 'No repository is configured.', [ 'code' => 'no_repository' ] );

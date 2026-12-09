@@ -62,6 +62,19 @@ final class RestoreRun {
 	public const string RANGE_FILE = 'pack-range';
 
 	/**
+	 * Code of a restore that stopped because the file system of the staging directory takes two
+	 * names of one snapshot folder for one.
+	 */
+	public const string NAMES_EQUATED = 'staging_names_equated';
+
+	/**
+	 * Code of a restore that stopped at an entry that a destination found before the run created
+	 * it, where the folder could not be read to its end before the deadline of the tick to find
+	 * whether the file system takes that name for another entry of the snapshot.
+	 */
+	public const string FOLDER_UNREAD = 'staging_folder_unread';
+
+	/**
 	 * Index loaded under the current lease.
 	 *
 	 * @var IndexSet|null
@@ -108,6 +121,14 @@ final class RestoreRun {
 	 * @var RangeFile|null
 	 */
 	private ?RangeFile $range = null;
+
+	/**
+	 * The deadline of the tick that advance() runs, which bounds a reading of a staging folder
+	 * for another spelling (equated()).
+	 *
+	 * @var float
+	 */
+	private float $deadline = INF;
 
 	/**
 	 * Creates an instance without contacting the repository.
@@ -208,6 +229,7 @@ final class RestoreRun {
 	 * @throws \Throwable Preserves the original failure after releasing owned resources.
 	 */
 	public function advance( float $deadline ): bool {
+		$this->deadline = $deadline;
 		Files::verify( $this->state->work );
 		$handle = Files::lock( $this->state->work['path'] );
 		try {
@@ -727,6 +749,7 @@ final class RestoreRun {
 		$path = Files::destination( $this->state, $relative );
 		if ( null === $this->state->creating ) {
 			if ( Files::exists( $path ) ) {
+				$this->equated( $path, $relative );
 				throw new FormatException( 'An unexpected entry exists at a restore destination.' );
 			}
 			$this->state->creating = $relative;
@@ -756,6 +779,7 @@ final class RestoreRun {
 		$cursor = $this->state->file;
 		if ( null === $cursor ) {
 			if ( Files::exists( $path ) ) {
+				$this->equated( $path, $relative );
 				throw new FormatException( 'An unexpected entry exists at a restore file destination.' );
 			}
 			$cursor            = [
@@ -825,6 +849,40 @@ final class RestoreRun {
 			++$this->state->files;
 			++$this->state->stack[ $depth ]['next'];
 		}
+	}
+
+	/**
+	 * Stops the restore when the entry that a destination finds before the run created it is
+	 * another entry of its folder, one that the run restored under a name that the file system
+	 * takes for this one, as casefolding and Unicode normalization do. Names that the snapshot
+	 * keeps apart are never compared in PHP: only the file system knows its rule, and its
+	 * folder lists that entry under its own name (Files::alias()). The folder is read until the
+	 * deadline of the tick at most: a reading that the deadline ends stops the restore with a
+	 * code of its own, which neither reads on nor writes over the entry.
+	 *
+	 * @param string $path     Destination that exists.
+	 * @param string $relative Raw relative destination.
+	 * @throws StorageFailed With the code NAMES_EQUATED if the file system takes the name for
+	 *                       another, or FOLDER_UNREAD if the folder could not be read to its end
+	 *                       before the deadline.
+	 */
+	private function equated( string $path, string $relative ): void {
+		$other = Files::alias( $path, $this->deadline );
+		if ( false === $other ) {
+			StorageFailed::raise(
+				'An entry exists at the snapshot path "' . GoQuote::quote( '/' . $relative, GoQuote::OUTSIDE_ASCII ) . '" in the staging directory before the restore wrote it, and its folder could not be read to its end in this tick to find whether the file system takes that path for another of the snapshot.',
+				[ 'code' => self::FOLDER_UNREAD ]
+			);
+		}
+		if ( null === $other ) {
+			return;
+		}
+		$slash = strrpos( $relative, '/' );
+		$other = '/' . ( false === $slash ? '' : substr( $relative, 0, $slash + 1 ) ) . $other;
+		StorageFailed::raise(
+			'The file system of the staging directory takes the snapshot paths "' . GoQuote::quote( $other, GoQuote::OUTSIDE_ASCII ) . '" and "' . GoQuote::quote( '/' . $relative, GoQuote::OUTSIDE_ASCII ) . '" for one name.',
+			[ 'code' => self::NAMES_EQUATED ]
+		);
 	}
 
 	/**

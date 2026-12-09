@@ -4,6 +4,7 @@ declare( strict_types=1 );
 namespace BackupsForRestic\Tests\Unit\Jobs;
 
 use BackupsForRestic\Exception\DatabaseFailed;
+use BackupsForRestic\Exception\FormatException;
 use BackupsForRestic\Jobs\Restore\DatabasePreview;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -39,6 +40,34 @@ final class DatabasePreviewTest extends TestCase {
 	public function test_a_failed_statement_gets_the_code_an_administrator_can_act_on( int|string|null $code, string $expected ): void {
 		$error = new DatabaseFailed( 'The database refused a restore statement.', null === $code ? [] : [ 'code' => $code ] );
 		self::assertSame( $expected, DatabasePreview::classified( $error )->context()['code'] ?? null );
+	}
+
+	/**
+	 * A name with a line break and a column's default that the import does not read keep their
+	 * codes and the table, which the job's log names; any other refusal of the import's reader is
+	 * database_restore_format, whatever it carries. Before, the preview gave each of them
+	 * database_restore_format; before the default's code, that refusal as well.
+	 */
+	public function test_a_refusal_of_the_reader_keeps_the_codes_of_a_line_break_in_a_name_and_of_a_default(): void {
+		$context = [
+			'code'  => 'database_restore_line_break',
+			'table' => 'wp_posts',
+		];
+		$failure = DatabasePreview::unread( new FormatException( 'A name in the definition of a table of the dump holds a line break.', $context ) );
+		self::assertSame( $context, $failure->context() );
+		self::assertSame( 'A name in the definition of a table of the dump holds a line break.', $failure->getMessage() );
+		$context = [
+			'code'  => 'database_restore_default',
+			'table' => 'wp_posts',
+		];
+		$failure = DatabasePreview::unread( new FormatException( 'The default of column "u" of a table of the dump is an expression that the plugin\'s restore does not read.', $context ) );
+		self::assertSame( $context, $failure->context() );
+		self::assertSame( 'The default of column "u" of a table of the dump is an expression that the plugin\'s restore does not read.', $failure->getMessage() );
+		foreach ( [ [], [ 'table' => 'wp_posts' ], [ 'code' => 'database_restore_name' ] ] as $other ) {
+			$failure = DatabasePreview::unread( new FormatException( 'A database dump statement contains unsupported SQL tokens.', $other ) );
+			self::assertSame( [ 'code' => 'database_restore_format' ], $failure->context() );
+			self::assertSame( 'A database dump statement contains unsupported SQL tokens.', $failure->getMessage() );
+		}
 	}
 
 	public function test_the_packet_refusal_keeps_its_sizes(): void {

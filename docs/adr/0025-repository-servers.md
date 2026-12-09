@@ -17,7 +17,8 @@ suites already run against rest-server.
     the relevant control-panel settings.
   - **Own restic REST server**: any `https://` URL with host, port and path (for example
     rest-server with `--private-repos`); username and password optional; an optional CA
-    certificate (PEM, validated with `openssl_x509_parse`, stored in the private directory)
+    certificate (PEM, validated with `openssl_x509_parse`, stored in the private directory;
+    since 2026-12-07 certificate blocks alone, see "As built")
     for self-signed TLS, used only for requests to that server. The wizard sends the
     certificate along with the connection test: the test runs on the site's server, which
     could not verify the repository server without it. A test uses it from a file of
@@ -52,7 +53,9 @@ plugin maps every row to a typed exception.
 | --- | --- | --- |
 | Wrong or missing credentials | 401 | `Unauthorized` |
 | Missing object, GET or HEAD | 404 | `NotFound`, or no size |
-| Ranged GET | 206 with the requested bytes | the bytes |
+| Ranged GET | 206 with the requested bytes and `Content-Range: bytes a-b/size` | the bytes, where `Content-Range` names the range |
+| Ranged GET whose end lies past the object | 206 with the bytes up to its end, `Content-Range` naming them | refused: another part of the object than was asked for (`BackendException`) |
+| Ranged GET that starts past the object | 416 with `Content-Range: bytes */size` | refused: an unexpected status (`BackendException`) |
 | Listing with `Accept: application/vnd.x.restic.rest.v2` | JSON list of name and size | sizes by name |
 | DELETE in append-only mode | 403 for every type except locks, checked before the file exists | `AppendOnlyRefused` |
 | DELETE of a missing object | 200, deletes are idempotent | success |
@@ -63,6 +66,19 @@ plugin maps every row to a typed exception.
 
 Because the append-only check comes first, deleting a random, non-existent snapshot name is
 a safe probe: 403 means append-only, 200 means deletions are allowed.
+
+A server may ignore a range and answer with the whole object, 200 (RFC 9110, section 14.2);
+a partial answer, 206, names the part that it holds in `Content-Range` (section 15.3.7.1),
+which means nothing in a 200 (section 14.4). rest-server answers a range through Go's
+`http.ServeContent` as in the table, and `rclone serve restic` with 206 and `Content-Range`
+for every request with a `Range` header (`lib/http/serve/serve.go`). A plain web server or a
+proxy in front of the repository may answer with the whole object. So the plugin reads a
+range only from a 206 whose `Content-Range` names it, and from offset 0 also from a 200, which
+holds the range where the object is exactly as long; every other answer is refused as a fault
+of the transport, `range_unverified`, and tried again as a network error is (since 2026-12,
+#95). Until then a 200 without `Content-Range` was read from any offset where its body was as
+long as the range, the first bytes of an object of exactly that length, and a restore reported
+the blobs in it as damaged.
 
 The local private-repository smoke run also verified byte-for-byte restore, REST v2
 pack sizes and ranges, lock creation/removal, exact cleanup of normal fixture objects
@@ -109,3 +125,13 @@ The HTTP status table above records the separate local rest-server tests.
   the proxy settings and transports a host has configured there. The limit is stated in
   the class: it holds against careless code, not against code that means harm, which
   could as well read the passwords. An integration test runs with such a snippet active.
+- The uploaded CA certificate is certificate blocks and nothing else since 2026-12-07
+  (`Connection\CaCertificate`): each block from its line `-----BEGIN CERTIFICATE-----` to its
+  line `-----END CERTIFICATE-----`, read by OpenSSL, at most 64 KiB in all. A private key is
+  refused and named as such (`certificate_private_key`), a block of another kind or text
+  before, between or after the blocks as `certificate_not_only`. Before, the upload took
+  whatever began with a certificate that `openssl_x509_parse` could read, so a certificate
+  pasted with its private key was stored and printed in the recovery kit with the key. A
+  file stored that way refuses the kit with `ca_certificate_not_only` until the certificate
+  is uploaded again; [the recovery guide](../06-disaster-recovery.md) says what to upload
+  from a kit that holds more.

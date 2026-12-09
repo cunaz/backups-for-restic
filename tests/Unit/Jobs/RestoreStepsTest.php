@@ -16,6 +16,7 @@ use BackupsForRestic\Engine\Backup\BackupPlan;
 use BackupsForRestic\Engine\Identity;
 use BackupsForRestic\Engine\RangeFile;
 use BackupsForRestic\Engine\Repository;
+use BackupsForRestic\Exception\DatabaseFailed;
 use BackupsForRestic\Exception\FormatException;
 use BackupsForRestic\Exception\InvalidArgument;
 use BackupsForRestic\Exception\JobConflict;
@@ -76,6 +77,13 @@ final class RestoreStepsTest extends TestCase {
 	 */
 	private ?\Closure $space = null;
 
+	/**
+	 * The rehearsal's database operations that the restore services get; none by default.
+	 *
+	 * @var (\Closure(): DatabasePreview)|null
+	 */
+	private ?\Closure $rehearsal = null;
+
 	protected function setUp(): void {
 		$this->directory = TempDir::create( 'restore-steps' );
 		$this->site      = $this->directory . '/site';
@@ -125,7 +133,7 @@ final class RestoreStepsTest extends TestCase {
 				new Identity( 'example.com', 'www-data' ),
 				static fn ( Job $job ): BackupPlan => new BackupPlan( [ $site ] )
 			),
-			null,
+			$this->rehearsal,
 			$this->space
 		);
 	}
@@ -189,6 +197,39 @@ final class RestoreStepsTest extends TestCase {
 		return $this->directory . '/private/restores/' . $job->id;
 	}
 
+	/**
+	 * Writes a site manifest into the site, as the backup puts one into its spool directory.
+	 *
+	 * @param bool $database Whether it says that the backup included the database.
+	 */
+	private function site_manifest( bool $database ): void {
+		mkdir( $this->site . '/spool', 0700 );
+		file_put_contents(
+			$this->site . '/spool/manifest.json',
+			json_encode(
+				[
+					'format'     => 'backups-for-restic-site/1',
+					'created'    => '2026-11-27T00:00:00Z',
+					'home_url'   => 'https://example.com',
+					'abspath'    => $this->site . '/',
+					'content'    => $this->site . '/wp-content',
+					'uploads'    => $this->site . '/wp-content/uploads',
+					'roots'      => [],
+					'excludes'   => [],
+					'prefix'     => 'wp_',
+					'database'   => $database,
+					'versions'   => [
+						'plugin'    => '0.3.0',
+						'wordpress' => '7.1',
+						'php'       => PHP_VERSION,
+					],
+					'repository' => [ 'format' => 2 ],
+				],
+				JSON_THROW_ON_ERROR
+			)
+		);
+	}
+
 	/** @return iterable<string, array{bool}> */
 	public static function snapshots_without_a_database(): iterable {
 		yield 'without a site manifest' => [ false ];
@@ -198,31 +239,7 @@ final class RestoreStepsTest extends TestCase {
 	#[DataProvider( 'snapshots_without_a_database' )]
 	public function test_a_rehearsal_of_a_snapshot_without_a_database_says_so_before_a_file_is_staged( bool $manifest ): void {
 		if ( $manifest ) {
-			mkdir( $this->site . '/spool', 0700 );
-			file_put_contents(
-				$this->site . '/spool/manifest.json',
-				json_encode(
-					[
-						'format'     => 'backups-for-restic-site/1',
-						'created'    => '2026-11-27T00:00:00Z',
-						'home_url'   => 'https://example.com',
-						'abspath'    => $this->site . '/',
-						'content'    => $this->site . '/wp-content',
-						'uploads'    => $this->site . '/wp-content/uploads',
-						'roots'      => [],
-						'excludes'   => [],
-						'prefix'     => 'wp_',
-						'database'   => false,
-						'versions'   => [
-							'plugin'    => '0.3.0',
-							'wordpress' => '7.1',
-							'php'       => PHP_VERSION,
-						],
-						'repository' => [ 'format' => 2 ],
-					],
-					JSON_THROW_ON_ERROR
-				)
-			);
+			$this->site_manifest( false );
 		}
 		$snapshot = $this->backup();
 		$job      = $this->drive( $this->jobs->create( JobType::Restore, 'manual', $this->clock->seconds, RestoreRequest::from_input( $snapshot, null, false, true )->to_data() ) );
@@ -232,6 +249,78 @@ final class RestoreStepsTest extends TestCase {
 		self::assertNotContains( 'Restore started.', $messages, 'Nothing was staged for the rehearsal.' );
 		self::assertDirectoryDoesNotExist( $this->staging( $job ) );
 		self::assertSame( [], $this->locks() );
+	}
+
+	/**
+	 * A database server that reports a version and answers nothing else: a rehearsal refused
+	 * for its version asks it nothing more and changes nothing.
+	 */
+	private static function reporting( string $version ): Connection {
+		return new class( $version ) implements Connection {
+			public function __construct( private string $version ) {}
+
+			public function rows( string $sql ): array {
+				if ( 'SELECT VERSION() AS version LIMIT 1' !== $sql ) {
+					throw new \LogicException( 'The rehearsal asked the database: ' . $sql );
+				}
+				return [ [ 'version' => $this->version ] ];
+			}
+
+			public function execute( string $sql ): int {
+				throw new \LogicException( 'The rehearsal changed the database: ' . $sql );
+			}
+		};
+	}
+
+	public function test_a_rehearsal_on_a_server_older_than_the_oldest_supported_releases_is_refused_before_a_file_is_staged(): void {
+		$this->site_manifest( true );
+		$snapshot        = $this->backup();
+		$this->rehearsal = static fn (): DatabasePreview => new DatabasePreview( self::reporting( '5.7.44-log' ), 'wp_' );
+
+		$job = $this->drive( $this->jobs->create( JobType::Restore, 'manual', $this->clock->seconds, RestoreRequest::from_input( $snapshot, null, false, true )->to_data() ) );
+
+		self::assertSame( JobState::Failed, $job->state );
+		self::assertSame( 'database_server_unsupported', $job->error?->code, (string) $job->error?->message );
+		self::assertSame( '5.7.44-log', $job->data['database_server'] ?? null, 'The job keeps the version for its texts.' );
+		$messages = array_column( $this->jobs->log( $job )->read( 50 ), 'message' );
+		self::assertNotContains( 'Restore started.', $messages, 'Nothing was staged for the rehearsal.' );
+		self::assertDirectoryDoesNotExist( $this->staging( $job ) );
+		self::assertSame( [], $this->locks() );
+	}
+
+	public function test_a_rehearsal_on_a_server_older_than_the_floor_is_refused_before_its_first_table_also_when_resumed(): void {
+		$job  = $this->restore_job( str_repeat( 'ab', 32 ), [ '/site' ] );
+		$dump = $this->staging( $job ) . '/files/site/spool/database';
+		mkdir( $dump, 0700, true );
+		StagedDump::write( $dump );
+		try {
+			( new DatabasePreview( self::reporting( '5.5.5-10.5.29-MariaDB' ), 'wp_' ) )->bind( $this->services(), $job, '/site/spool/manifest.json', 'https://example.com', null );
+			self::fail( 'A rehearsal began on MariaDB 10.5.' );
+		} catch ( DatabaseFailed $refused ) {
+			self::assertSame( 'database_server_unsupported', $refused->context()['code'] ?? null );
+		}
+		self::assertSame( '5.5.5-10.5.29-MariaDB', $job->data['database_server'] ?? null );
+		self::assertArrayNotHasKey( 'database_binding', $job->data, 'No binding that a cleanup would have to remove.' );
+	}
+
+	public function test_a_rehearsal_whose_server_does_not_answer_the_question_of_its_version_waits_as_for_a_lost_connection(): void {
+		$lost = new class() implements Connection {
+			public function rows( string $sql ): array {
+				DatabaseFailed::raise( 'The database refused a restore statement.', [ 'code' => 2013 ] );
+			}
+
+			public function execute( string $sql ): int {
+				throw new \LogicException( 'The rehearsal changed the database: ' . $sql );
+			}
+		};
+		$job  = $this->restore_job( str_repeat( 'ab', 32 ), [ '/site' ] );
+		try {
+			( new DatabasePreview( $lost, 'wp_' ) )->floor( $job );
+			self::fail( 'A server that did not answer was taken as supported.' );
+		} catch ( DatabaseFailed $refused ) {
+			self::assertSame( 'database_restore_busy', $refused->context()['code'] ?? null );
+		}
+		self::assertArrayNotHasKey( 'database_server', $job->data );
 	}
 
 	public function test_a_rehearsal_whose_dump_has_a_table_name_that_does_not_print_as_itself_keeps_the_name_escaped(): void {
@@ -514,16 +603,18 @@ final class RestoreStepsTest extends TestCase {
 	}
 
 	public function test_a_cleanup_that_fails_after_a_finished_restore_keeps_the_job_and_its_staging(): void {
-		if ( ! function_exists( 'posix_mkfifo' ) ) {
-			self::markTestSkipped( 'Needs a named pipe.' );
+		if ( function_exists( 'posix_geteuid' ) && 0 === posix_geteuid() ) {
+			self::markTestSkipped( 'Root ignores the permissions used to refuse deletion.' );
 		}
 		$snapshot = $this->backup();
 		$job      = $this->drive( $this->restore_job( $snapshot ), static fn ( Job $now ): bool => 'recording' === $now->step );
 		self::assertFalse( $job->state->is_terminal() );
-		// Every file is staged. A pipe is neither a file nor a directory: the working directory
-		// that holds one cannot be removed.
-		$pipe = $this->directory . '/private/jobs/' . $job->id . '/restore/pipe';
-		self::assertTrue( posix_mkfifo( $pipe, 0600 ) );
+		// Every file is staged. A folder that may not be changed keeps its file, so the working
+		// directory that holds it cannot be removed.
+		$locked = $this->directory . '/private/jobs/' . $job->id . '/restore/locked';
+		mkdir( $locked );
+		file_put_contents( $locked . '/kept', 'kept' );
+		chmod( $locked, 0500 );
 
 		// The removal that fails says so with a warning of PHP as well.
 		set_error_handler( static fn (): bool => true, E_WARNING );
@@ -531,7 +622,7 @@ final class RestoreStepsTest extends TestCase {
 			$job = $this->drive( $job );
 		} finally {
 			restore_error_handler();
-			unlink( $pipe );
+			chmod( $locked, 0700 );
 		}
 
 		self::assertSame( JobState::Succeeded, $job->state, (string) $job->error?->message );

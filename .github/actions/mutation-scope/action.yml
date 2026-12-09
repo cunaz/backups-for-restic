@@ -1,8 +1,9 @@
-name: Can this change alter the mutation score?
+name: Can this change alter the check result?
 description: >-
-  On a pull request, decide from the files it changes whether a mutation run can have another
-  result than on its base. A push always runs, and so does a pull request whose files cannot be
-  listed. Needs a checkout with fetch-depth 2, so that the merge commit's two parents are there.
+  On a pull request, decide from the files it changes whether a job can have another result than on
+  its base. A push, schedule or manual dispatch always runs, and so does a pull request whose files
+  cannot be listed. Needs a checkout with fetch-depth 2, so that the merge commit's two parents are
+  there.
 inputs:
   watched:
     description: Extended regular expression of the paths that the result depends on.
@@ -10,9 +11,13 @@ inputs:
   label:
     description: The same paths in words, for the notice of a skipped run.
     required: true
+  subject:
+    description: Short name of the check for the notice of a skipped run.
+    required: false
+    default: Mutation testing
 outputs:
   run:
-    description: "'true' if the mutation run is needed."
+    description: "'true' if the job needs to run."
     value: ${{ steps.changes.outputs.run }}
 runs:
   using: composite
@@ -23,6 +28,7 @@ runs:
         EVENT_NAME: ${{ github.event_name }}
         WATCHED: ${{ inputs.watched }}
         LABEL: ${{ inputs.label }}
+        SUBJECT: ${{ inputs.subject }}
       run: |
         run=true
         if [ "$EVENT_NAME" = 'pull_request' ]; then
@@ -36,7 +42,7 @@ runs:
             grep -Eqz "$WATCHED" "$RUNNER_TEMP/changed-files" || status=$?
             if [ "$status" -eq 1 ]; then
               run=false
-              echo "::notice::Mutation testing skipped: this pull request changes none of the files the run depends on ($LABEL). A push to main always runs it."
+              echo "::notice::${SUBJECT:-Mutation testing} skipped: this pull request changes none of the files the run depends on ($LABEL). A push to main always runs it."
             elif [ "$status" -ne 0 ]; then
               echo "::warning::The files of the pull request could not be matched against the watched paths (grep exited with $status): running in full."
             fi

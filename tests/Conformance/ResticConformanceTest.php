@@ -24,6 +24,7 @@ use BackupsForRestic\Engine\Repository;
 use BackupsForRestic\Engine\Restore\RestoreRun;
 use BackupsForRestic\Exception\AlreadyExists;
 use BackupsForRestic\Exception\AppendOnlyRefused;
+use BackupsForRestic\Exception\BackendException;
 use BackupsForRestic\Exception\NotFound;
 use BackupsForRestic\Exception\QuotaExceeded;
 use BackupsForRestic\Exception\Unauthorized;
@@ -33,8 +34,10 @@ use BackupsForRestic\Format\BlobType;
 use BackupsForRestic\Format\Compression;
 use BackupsForRestic\Format\Id;
 use BackupsForRestic\Format\Index\IndexFile;
+use BackupsForRestic\Format\Pack\PackReader;
 use BackupsForRestic\Format\Pack\PackWriter;
 use BackupsForRestic\Format\Snapshot;
+use BackupsForRestic\Format\ZstdFrame;
 use BackupsForRestic\Secrets\Secret;
 use BackupsForRestic\Support\SystemClock;
 use BackupsForRestic\Tests\Support\CurlHttpClient;
@@ -534,6 +537,60 @@ final class ResticConformanceTest extends TestCase {
 	}
 
 	/**
+	 * restic's frames at --compression max (ADR 0019): one frame per object, 128 KiB in every
+	 * block but the last, so that a chunk of 8 MiB takes 64 blocks and the tree of a folder of
+	 * 2,000 files several; RLE blocks for zeros; no declared size below 256 bytes. Each compressed
+	 * blob is bounded by the size its frame declares, and the plugin restores what restic wrote.
+	 */
+	public function test_format_2_repositories_that_restic_compresses_at_its_highest_level_restore_with_zstd(): void {
+		if ( ! Compression::available() ) {
+			self::markTestSkipped( 'Needs the zstd extension.' );
+		}
+		$this->cleanup[] = $site = TempDir::create( 'site-max' );
+		mt_srand( 91 );
+		$words = '';
+		// A thousand words of four to six letters and a space or a line break: more than 4 KiB.
+		for ( $count = 0; $count < 1000; ++$count ) {
+			$words .= [ 'index', 'tree', 'blob', 'pack', 'frame', 'window', 'block' ][ mt_rand( 0, 6 ) ] . ( mt_rand( 0, 7 ) > 0 ? ' ' : "\n" );
+		}
+		file_put_contents( $site . '/repeated.txt', str_repeat( substr( $words, 0, 4096 ), 2304 ) );
+		file_put_contents( $site . '/zeros.bin', str_repeat( "\0", 1048576 ) );
+		mkdir( $site . '/many' );
+		for ( $number = 0; $number < 2000; ++$number ) {
+			file_put_contents( sprintf( '%s/many/file-%04d.txt', $site, $number ), 'file ' . $number . "\n" );
+		}
+		$cli = new ResticCli( $this->server(), 'restic-v2-max', self::PASSWORD );
+		$cli->must( [ 'init' ] );
+		$cli->must( [ 'backup', '--compression', 'max', $site ] );
+
+		$backend    = $this->server()->backend( 'restic-v2-max' );
+		$repository = Repository::open( $backend, $this->master_key( $cli ), new SystemRandom() );
+		$cipher     = $repository->cipher();
+		$blocks     = [];
+		foreach ( $backend->list( ObjectType::Data ) as $name => $size ) {
+			$pack   = $backend->load( ObjectType::Data, $name );
+			$length = PackReader::header_length( substr( $pack, -4 ), $size );
+			foreach ( PackReader::read_header( $cipher, substr( $pack, -4 - $length, $length ), $size ) as $entry ) {
+				if ( $entry->uncompressed_length > 0 ) {
+					$stream = $cipher->open( substr( $pack, $entry->offset, $entry->length ) );
+					$frame  = ZstdFrame::read( $stream, 0, Compression::MAX_DECOMPRESSED_SIZE );
+					self::assertSame( strlen( $stream ), $frame->end, 'One frame per blob.' );
+					self::assertSame( $frame->size ?? $entry->uncompressed_length, $entry->uncompressed_length );
+					self::assertSame( $frame->size ?? $frame->bound, $frame->bound, 'A declared size is the bound.' );
+					$blocks[] = intdiv( $entry->uncompressed_length + 131071, 131072 );
+				}
+			}
+		}
+		self::assertContains( 64, $blocks, 'The chunk of 8 MiB spans 64 blocks.' );
+		self::assertNotEmpty( array_filter( $blocks, static fn ( int $count ): bool => $count > 1 && $count < 64 ), 'A tree spans several blocks.' );
+
+		$snapshots = $repository->snapshots();
+		self::assertCount( 1, $snapshots );
+		$restored = $this->restore( $repository, Id::from_hex( (string) array_key_first( $snapshots ) ) );
+		self::assertSame( TempDir::describe( $site ), StagedTree::describe( $restored, $site, $this->restore_work[ $restored ] ) );
+	}
+
+	/**
 	 * The status codes recorded in ADR 0025, observed on a real rest-server.
 	 */
 	public function test_rest_server_answers_map_to_typed_exceptions(): void {
@@ -548,6 +605,31 @@ final class ResticConformanceTest extends TestCase {
 		$backend->save( ObjectType::Snapshots, $name, 'object' );
 		$backend->save( ObjectType::Snapshots, $name, 'object' );
 		self::assertSame( 'bj', $backend->load( ObjectType::Snapshots, $name, 1, 2 ), 'Ranged reads return 206.' );
+		// What rest-server answers to a range (#95): 206 with the part that it holds named in
+		// Content-Range, its end clipped to the object, and 416 where the range starts past it.
+		$client  = new CurlHttpClient( $this->server()->certificate );
+		$answers = [];
+		foreach ( [ 'bytes=1-2', 'bytes=4-9', 'bytes=6-9' ] as $range ) {
+			$headers   = [
+				'Authorization' => 'Basic ' . base64_encode( RestServer::USER . ':' . RestServer::PASSWORD ),
+				'Range'         => $range,
+			];
+			$answer    = $client->request( 'GET', $this->server()->url( 'statuses' ) . 'snapshots/' . $name, $headers, '', 1024 );
+			$answers[] = [ $answer->status, $answer->header( 'Content-Range' ), 206 === $answer->status ? $answer->body : null ];
+		}
+		self::assertSame( [ [ 206, 'bytes 1-2/6', 'bj' ], [ 206, 'bytes 4-5/6', 'ct' ], [ 416, 'bytes */6', null ] ], $answers );
+		$refusals = [
+			4 => 'The server returned another part of the object than was requested.',
+			6 => 'The server answered with an unexpected status.',
+		];
+		foreach ( $refusals as $offset => $refusal ) {
+			try {
+				$backend->load( ObjectType::Snapshots, $name, $offset, 6 );
+				self::fail( 'A range that the object does not hold was read from ' . $offset . '.' );
+			} catch ( BackendException $refused ) {
+				self::assertSame( $refusal, $refused->getMessage() );
+			}
+		}
 		self::assertSame( [ $name => 6 ], $backend->list( ObjectType::Snapshots ) );
 		$backend->delete( ObjectType::Snapshots, $name );
 		$backend->delete( ObjectType::Snapshots, $name );

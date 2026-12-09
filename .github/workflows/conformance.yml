@@ -6,28 +6,40 @@ on:
     branches: [main]
     paths:
       - 'src/**'
-      - 'tests/**'
+      - 'tests/Conformance/**'
+      - 'tests/Support/**'
+      - 'tests/Fixtures/**'
+      - 'tests/Skips/conformance*.txt'
+      - 'tests/bootstrap.php'
       - 'bin/install-test-tools.sh'
       - 'bin/bench.php'
+      - 'bin/check-skipped-tests.php'
       - 'composer.lock'
+      - 'phpunit.xml.dist'
       - '.github/workflows/conformance.yml'
   pull_request:
     paths:
       - 'src/**'
-      - 'tests/**'
+      - 'tests/Conformance/**'
+      - 'tests/Support/**'
+      - 'tests/Fixtures/**'
+      - 'tests/Skips/conformance*.txt'
+      - 'tests/bootstrap.php'
       - 'bin/install-test-tools.sh'
       - 'bin/bench.php'
+      - 'bin/check-skipped-tests.php'
       - 'composer.lock'
+      - 'phpunit.xml.dist'
       - '.github/workflows/conformance.yml'
   schedule:
-    - cron: '17 3 * * *'
+    - cron: '17 3 * * 0'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 # A pull request cancels its superseded runs. Runs on main never cancel each other: a push does
-# not cancel the nightly run, and every commit keeps the results that the release gate reads.
+# not cancel the weekly run, and every commit keeps the results that the release gate reads.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -63,6 +75,12 @@ jobs:
           tools: ${{ env.PHP_TOOLS }}
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
+          path: ~/.cache/composer
+          key: composer-${{ runner.os }}-${{ hashFiles('composer.lock') }}
+          restore-keys: |
+            composer-${{ runner.os }}-
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
           path: .tools/bin
           key: tools-${{ runner.os }}-${{ hashFiles('bin/install-test-tools.sh') }}
       - name: Start MySQL
@@ -92,6 +110,12 @@ jobs:
           php-version: '8.3'
           coverage: none
           tools: ${{ env.PHP_TOOLS }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/composer
+          key: composer-${{ runner.os }}-${{ hashFiles('composer.lock') }}
+          restore-keys: |
+            composer-${{ runner.os }}-
       - run: composer install --no-interaction --no-progress --prefer-dist
       - run: php -d opcache.enable_cli=0 bin/bench.php --slow | tee bench.txt
         shell: bash

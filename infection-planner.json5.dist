@@ -11,7 +11,10 @@
         "configDir": "tests/Mutation"
     },
     "testFrameworkOptions": "--testsuite=planner",
-    "timeout": 15,
+    // The equating-name planner tests (#104) push the combined covering test time of several
+    // ApplyPlan mutants close to 15 s under coverage; 60 s matches the apply and core gates so
+    // Infection never skips mutants on a busy runner (docs/04 §5.6).
+    "timeout": 60,
     "tmpDir": ".tools/infection-planner-tmp",
     "logs": {
         "text": ".tools/infection-planner/infection.log",
@@ -24,9 +27,10 @@
     // again. The floor of 96 % leaves 6 mutants to spare. The covered floor was 97 %, the score
     // rounded down, which left none (731 detected of 753 covered mutants, 731 needed); on
     // 2026-12-02 it was aligned once to the rule of docs/04 §5.6, the whole percent below the
-    // score that leaves at least five mutants to spare: 96 % leaves 8. They may only rise. Before
-    // those tests the same code scored 87.55 % and 89.08 % covered, and on 2026-11-23, with main
-    // at e40ab18, 87.45 % and 88.99 %.
+    // score that leaves at least five mutants to spare: 96 % leaves 8. They may only rise, unless
+    // a change of its own measures the same commit again and shows that the measurement was at
+    // fault (ADR 0024). Before those tests the same code scored 87.55 % and 89.08 % covered, and
+    // on 2026-11-23, with main at e40ab18, 87.45 % and 88.99 %.
     // The 96.64 % and 98.36 % of 2026-11-22 were measured while the tests ran under
     // Infection's file wrapper, which reports an unreadable file or a link to a removed file
     // as missing: two tests failed and two cleanups warned whatever the mutation

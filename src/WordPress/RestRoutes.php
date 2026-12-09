@@ -9,6 +9,7 @@ declare( strict_types=1 );
 
 namespace BackupsForRestic\WordPress;
 
+use BackupsForRestic\Connection\CaCertificate;
 use BackupsForRestic\Connection\Setup;
 use BackupsForRestic\Doctor\Doctor;
 use BackupsForRestic\Exception\InvalidArgument;
@@ -21,6 +22,7 @@ use BackupsForRestic\Jobs\Job;
 use BackupsForRestic\Jobs\JobError;
 use BackupsForRestic\Jobs\JobStore;
 use BackupsForRestic\Jobs\JobType;
+use BackupsForRestic\Jobs\Maintenance\CheckUnverified;
 use BackupsForRestic\Jobs\Maintenance\RetentionSettings;
 use BackupsForRestic\Jobs\Restore\RestoreRequest;
 use BackupsForRestic\Restore\SnapshotBrowser;
@@ -28,6 +30,7 @@ use BackupsForRestic\Restore\StagedRestore;
 use BackupsForRestic\Scheduling\SchedulePolicy;
 use BackupsForRestic\Secrets\Secret;
 use BackupsForRestic\Secrets\SecretName;
+use BackupsForRestic\Secrets\SessionControl;
 use BackupsForRestic\Settings\Schema;
 use BackupsForRestic\Storage\ConfirmationThrottle;
 use BackupsForRestic\Storage\Files;
@@ -227,7 +230,7 @@ final class RestRoutes {
 				'maintenance'     => [
 					'forget' => $this->last_maintenance( 'forget', [ 'removed', 'keep', 'skipped' ] ),
 					'prune'  => $this->last_maintenance( 'prune', [ 'packs_deleted', 'bytes_deleted', 'reclaimable_bytes', 'skipped' ] ) + [ 'next' => SchedulePolicy::next_maintenance_slot( $settings, $zone, time(), 'prune' ) ],
-					'check'  => $this->last_maintenance( 'check', [ 'errors', 'warnings', 'packs_read', 'bytes_read' ] ) + [ 'next' => SchedulePolicy::next_maintenance_slot( $settings, $zone, time(), 'check' ) ],
+					'check'  => $this->last_maintenance( 'check', [ 'errors', 'warnings', 'packs_read', 'bytes_read' ] ) + $this->check_unverified() + [ 'next' => SchedulePolicy::next_maintenance_slot( $settings, $zone, time(), 'check' ) ],
 				],
 				'check_alert'     => $this->check_alert(),
 			]
@@ -249,6 +252,20 @@ final class RestRoutes {
 			$data[ $field ] = $result[ $field ] ?? null;
 		}
 		return $data;
+	}
+
+	/**
+	 * What memory kept the last check from verifying (ADR 0022): the dashboard says it apart from
+	 * the other warnings, and does not call those packs verified.
+	 *
+	 * @return array{packs_unverified_memory: int, blobs_unverified_memory: int|null} Packs, and blobs where known.
+	 */
+	private function check_unverified(): array {
+		$unverified = CheckUnverified::recorded( $this->container->state()->get( 'last_check' ) );
+		return [
+			'packs_unverified_memory' => $unverified['packs'],
+			'blobs_unverified_memory' => $unverified['blobs'],
+		];
 	}
 
 	/**
@@ -633,7 +650,7 @@ final class RestRoutes {
 			return $this->respond( $read( $browser ) );
 		} catch ( PluginException $e ) {
 			[ $code, $status ] = SnapshotBrowser::failure( $e );
-			return $this->error( $code, $status );
+			return $this->error( $code, $status, SnapshotBrowser::listing( $e ) );
 		}
 	}
 
@@ -740,16 +757,76 @@ final class RestRoutes {
 	}
 
 	/**
-	 * Rechecks the initiating account when a background tick reaches the database exchange.
+	 * Rechecks the account that confirmed a database apply or undo, at the entry into the
+	 * exchange's maintenance and in the request that exchanges the tables, as the database holds
+	 * it now (user_still_can()).
 	 *
 	 * @param int $user_id WordPress administrator that confirmed this operation.
 	 * @return bool Whether the account retains all required capabilities.
 	 */
 	public static function database_user_allowed( int $user_id ): bool {
+		return self::user_still_can( $user_id, self::capability(), ...self::DATABASE_CAPABILITIES );
+	}
+
+	/**
+	 * Whether a stored WordPress account still has every one of these capabilities, as the
+	 * database holds it now (GitHub issue #94). A process that runs many ticks, such as
+	 * `wp backups-for-restic tick --until-idle`, keeps what it read first: the account in
+	 * WordPress's object cache and the role map that WordPress built once, so that a role that
+	 * another request took from the account, an account that it deleted, or a capability that it
+	 * took from a role would count until the process ends. The check drops what WordPress caches
+	 * of the account, as clean_user_cache() does (its row in the group users, its metadata, the
+	 * roles and capabilities among it, in user_meta, and the lookups by login, nicename and e-mail
+	 * address in userlogins, userslugs and useremail), and both places where WordPress caches the
+	 * role map ({prefix}user_roles): the options that it keeps loaded (alloptions in the group
+	 * options), which hold the map while it is autoloaded, and the map's own entry in the group
+	 * options, which holds it where a tool or an administrator switched autoload off for it (of
+	 * WP_Roles, only add_role() switches it on again). Then it builds the role map again from the
+	 * stored option and asks user_can().
+	 *
+	 * Before that rebuild it empties the role objects and the role names of WP_Roles, where
+	 * WP_Roles reads the stored option (use_db). WordPress's own rebuild, init_roles(), empties
+	 * and fills them only from a map that is not empty: where another request emptied the stored
+	 * map or deleted it, init_roles() returns before it touches them, and the roles that the
+	 * process built before would keep granting. A stored map that is no array grants nothing:
+	 * where it is not empty, as a damaged string that get_option() hands over as it is,
+	 * init_roles() throws a TypeError after it emptied them, and the check refuses; where it reads
+	 * as empty, as a serialization that unserialize() cannot read (false), nothing is left, as for
+	 * an emptied map. Where the site's code defines the roles in the global $wp_user_roles before
+	 * WordPress builds WP_Roles, use_db is off and for_site() reads nothing: the roles stay as
+	 * that global made them, and emptying them would take every role away. Where the global is
+	 * set only later, for_site() builds the roles from it, not from the stored option. WordPress
+	 * 6.7.12, 7.0.9 and 7.1.5 agree in all of this.
+	 *
+	 * A role or capability that code put into the WP_Roles object in memory only is gone from
+	 * then on, for this check and for the rest of the request: a capability that code grants
+	 * counts through the user_has_cap filter, or through the wp_roles_init action, which
+	 * WordPress fires only for a stored map that is not empty, here as at the start of every
+	 * request. A persistent object cache loses these copies too, and the next reader stores them
+	 * again from the database. A single site is all there is: the plugin refuses multisite.
+	 *
+	 * @param int    $user_id         The account.
+	 * @param string ...$capabilities Each capability that it needs.
+	 * @return bool Whether it has every one; false for no account and for a damaged role map.
+	 */
+	private static function user_still_can( int $user_id, string ...$capabilities ): bool {
 		if ( $user_id < 1 ) {
 			return false;
 		}
-		foreach ( [ self::capability(), ...self::DATABASE_CAPABILITIES ] as $capability ) {
+		clean_user_cache( $user_id );
+		wp_cache_delete( 'alloptions', 'options' );
+		$roles = wp_roles();
+		wp_cache_delete( $roles->role_key, 'options' );
+		if ( $roles->use_db ) {
+			$roles->role_objects = [];
+			$roles->role_names   = [];
+		}
+		try {
+			$roles->for_site();
+		} catch ( \TypeError ) {
+			return false;
+		}
+		foreach ( $capabilities as $capability ) {
 			if ( ! user_can( $user_id, $capability ) ) {
 				return false;
 			}
@@ -780,23 +857,16 @@ final class RestRoutes {
 	}
 
 	/**
-	 * Rechecks the account that confirmed a live file change, on every tick of the job. A
-	 * process that runs many ticks, such as `wp backups-for-restic tick --until-idle`, keeps
-	 * the account in WordPress's object cache, so a role that another request took away
-	 * would count until the process ends. The check drops the account's cached row and
-	 * metadata first and reads both from the database. A persistent object cache loses its
-	 * copies too; the next reader stores them again from the database.
+	 * Rechecks the account that confirmed a live file change, on every tick of the job, as the
+	 * database holds it now (user_still_can()). Until 2026-12-07 this check dropped the account's
+	 * cached row and metadata but kept the role map that the process had built, and the check of
+	 * a database exchange dropped nothing.
 	 *
 	 * @param int $user_id WordPress user who confirmed the change.
 	 * @return bool Whether the account still has the backup capability and update_core.
 	 */
 	public static function live_user_allowed( int $user_id ): bool {
-		if ( $user_id < 1 ) {
-			return false;
-		}
-		wp_cache_delete( $user_id, 'users' );
-		wp_cache_delete( $user_id, 'user_meta' );
-		return user_can( $user_id, self::capability() ) && user_can( $user_id, 'update_core' );
+		return self::user_still_can( $user_id, self::capability(), 'update_core' );
 	}
 
 	/** Lists apply jobs whose changes can still be reversed. */
@@ -926,8 +996,10 @@ final class RestRoutes {
 		}
 		[ $id, $digest ] = $review;
 		// The exchange runs in a request that WordPress starts in maintenance; the page's tick is
-		// one with this job's control token, as for a file change (FileMaintenanceGate).
-		$control = bin2hex( $this->container->random()->bytes( 32 ) );
+		// one with this job's control token, as for a file change (FileMaintenanceGate): the
+		// control of the login session, which its reviews set as the browser's cookie, or a token
+		// of this answer (control()).
+		[ $control, $session ] = $this->control();
 		try {
 			$service = $this->container->database_changes();
 			$job     = $undo ? $service->start_undo( $id, get_current_user_id(), $digest, hash( 'sha256', $control ) ) : $service->start_apply( $id, get_current_user_id(), $digest, hash( 'sha256', $control ) );
@@ -937,31 +1009,58 @@ final class RestRoutes {
 			return $this->database_failure( $failure );
 		}
 		Cron::chain( $this->container );
-		return self::controlled(
-			$this->respond(
-				[
-					'job'           => $this->job_summary( $job ),
-					'control_token' => $control,
-				],
-				201,
-				true
-			),
-			$control
-		);
+		return self::controlled( $this->respond( self::started( $this->job_summary( $job ), $control, $session ), 201, true ), $control );
 	}
 
 	/**
-	 * Gives the client that confirmed a live change the control token of its job, which
-	 * maintenance admits to the job's routes before WordPress performs its ordinary
-	 * authentication and capability checks: as a cookie for the admin page, and in the answer
-	 * for a client that sends it as a header. Only the initiating client gets it.
+	 * The answer to a confirmation that started a job: the job, and its control token where this
+	 * answer made it, for a client without a login session, which sends it as a header. The
+	 * control of a login session is not repeated where script can read it: the answer sets it as
+	 * the cookie, as the session's reviews did.
+	 *
+	 * @param array<string, mixed> $job     Job summary.
+	 * @param string               $control The job's control.
+	 * @param bool                 $session Whether it is the control of the login session.
+	 * @return array<string, mixed> Answer.
+	 */
+	private static function started( array $job, string $control, bool $session ): array {
+		return $session ? [ 'job' => $job ] : [
+			'job'           => $job,
+			'control_token' => $control,
+		];
+	}
+
+	/**
+	 * Gives the browser that reviews or confirms a live change the control of its job as a cookie,
+	 * which maintenance admits to the job's routes before WordPress performs its ordinary
+	 * authentication and capability checks: the control of its login session, which becomes the
+	 * grant of each job that the session confirms, or the token that a confirmation made for a
+	 * client without a login session (control()). The cookie is HttpOnly, so that no script of the
+	 * page reads it. Only the reviewing or initiating client gets it. It goes with the other
+	 * cookies of the answer, as setcookie() adds them; as a header of the answer, which the REST
+	 * server sends in its replacing form, it took the place of every cookie that other code set in
+	 * the same request, such as the session cookie of another plugin, until 2026-12-07. Where
+	 * output has begun already, as where other code dispatches the route within a page of its own,
+	 * no cookie can be sent: the browser then gets none from this answer.
 	 *
 	 * @param \WP_REST_Response $response Answer.
 	 * @param string            $control Control token.
-	 * @return \WP_REST_Response The answer with the cookie.
+	 * @return \WP_REST_Response The answer, which the cookie goes with.
 	 */
 	private static function controlled( \WP_REST_Response $response, string $control ): \WP_REST_Response {
-		$response->header( 'Set-Cookie', 'bfr_file_control=' . $control . '; Path=/; Max-Age=' . DAY_IN_SECONDS . '; HttpOnly; SameSite=Strict' . ( is_ssl() ? '; Secure' : '' ) );
+		if ( ! headers_sent() ) {
+			setcookie(
+				'bfr_file_control',
+				$control,
+				[
+					'expires'  => time() + DAY_IN_SECONDS,
+					'path'     => '/',
+					'secure'   => is_ssl(),
+					'httponly' => true,
+					'samesite' => 'Strict',
+				]
+			);
+		}
 		return $response;
 	}
 
@@ -1201,7 +1300,111 @@ final class RestRoutes {
 		// page looks for it by its type, the review's digest and this time when the answer to the
 		// confirmation is lost.
 		$plan['reviewed_at'] = time();
-		return $this->respond( $database ? self::utf8( $plan ) : $plan, 200, true );
+		$response            = $this->respond( $database ? self::utf8( $plan ) : $plan, 200, true );
+		// The control with which this browser passes the maintenance of the job that a confirmation
+		// of this review starts: set before the confirmation is sent, so that an answer to the
+		// confirmation that is lost does not take it along (control()). A discard starts no job.
+		$control = null === $plan['review_token'] || 'discard' === $operation ? null : $this->review_control();
+		return null === $control ? $response : self::controlled( $response, $control );
+	}
+
+	/**
+	 * The control that a review sets as the browser's cookie: the control of the login session
+	 * whose cookies authenticated the request (session_control()), the same for every review and
+	 * every confirmation of the session, so that no answer of the session, also one that arrives
+	 * late, contradicts another. None for a client without a login session; none where the cookie
+	 * that the request presents is another value and the control of the job that is queued or
+	 * running, which the browser would lose: the control of a login session before this one, or
+	 * the token that a confirmation made for its client; and none where the jobs cannot be read.
+	 *
+	 * @return string|null The control, or null where the review sets none.
+	 */
+	private function review_control(): ?string {
+		$control   = $this->session_control();
+		$presented = self::presented_control();
+		if ( null === $control || null === $presented || hash_equals( $control, $presented ) ) {
+			return $control;
+		}
+		try {
+			return $this->controls_job_at_work( $presented ) ? null : $control;
+		} catch ( PluginException ) {
+			return null;
+		}
+	}
+
+	/**
+	 * Whether a cookie that a request presents is the control of the job that is queued or
+	 * running: the job's maintenance grant is the cookie's hash, as the gate compares it
+	 * (FileMaintenanceGate::admitted()). There is one such job at most: a job is created only
+	 * where none is (JobStore::create()).
+	 *
+	 * @param string $presented The request's control cookie.
+	 * @return bool Whether it is.
+	 * @throws PluginException If the jobs cannot be read.
+	 */
+	private function controls_job_at_work( string $presented ): bool {
+		$grant = $this->container->jobs()->active()?->data['maintenance_grant'] ?? null;
+		return is_string( $grant ) && '' !== $grant && hash_equals( $grant, hash( 'sha256', $presented ) );
+	}
+
+	/**
+	 * The control cookie that this request presents, as the browser holds it: the control of a
+	 * login session, or the token of a job.
+	 *
+	 * @return string|null Its value, or null for none.
+	 */
+	private static function presented_control(): ?string {
+		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotValidated, WordPress.Security.ValidatedSanitizedInput.MissingUnslash, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Only compared: with the session's control (hash_equals()), or by its hash with a job's grant (controls_job_at_work()).
+		$cookie = $_COOKIE['bfr_file_control'] ?? null;
+		return is_string( $cookie ) ? $cookie : null;
+	}
+
+	/**
+	 * The control of the login session whose cookies authenticated this request (SessionControl):
+	 * derived from the key material of the plugin's secret store, the user and the session's
+	 * token, so that it is the same for every request of the session and of no other. Null for a
+	 * request without such a session: one that an application password authenticated, whatever
+	 * cookies its client keeps from a login before, and one whose logged-in cookie names no live
+	 * session of the user, as where something other than that cookie authenticated it. Such a
+	 * client gets its job's token in the answer to its confirmation.
+	 *
+	 * @return string|null The control, or null.
+	 */
+	private function session_control(): ?string {
+		$user = get_current_user_id();
+		if ( $user < 1 || null !== rest_get_authenticated_app_password() ) {
+			return null;
+		}
+		$session = wp_get_session_token();
+		if ( '' === $session || ! \WP_Session_Tokens::get_instance( $user )->verify( $session ) ) {
+			return null;
+		}
+		return SessionControl::derive( $this->container->key_material(), SessionControl::LABEL, $user, $session );
+	}
+
+	/**
+	 * The control of the job that a confirmation starts, which the job's maintenance admits to the
+	 * job's routes (FileMaintenanceGate::admitted()). Where the answer can set a cookie, it is the
+	 * control of the login session whose cookies authenticated the confirmation, whether or not
+	 * the request presents it, and the answer sets it as the cookie again. Where output has begun
+	 * already (headers_sent()), so that no cookie can be sent, it is the session's control only
+	 * where the request presents it, compared in constant time with the value derived for this
+	 * session: the browser holds it already, from an answer of the session. Otherwise, and for a
+	 * client without a login session, it is a new token of the job, which only the answer to this
+	 * confirmation carries, as control_token: with the session's control and no cookie, nobody
+	 * would hold the control of the job; with a token in every case, the browser whose review
+	 * did set the cookie would be shut out of its own job. The session's control goes into no
+	 * body of an answer, no URL and no log.
+	 *
+	 * @return array{string, bool} The control, and whether it is the control of the login session.
+	 */
+	private function control(): array {
+		$session = $this->session_control();
+		if ( null !== $session && headers_sent() ) {
+			$presented = self::presented_control();
+			$session   = null !== $presented && hash_equals( $session, $presented ) ? $session : null;
+		}
+		return null === $session ? [ bin2hex( $this->container->random()->bytes( 32 ) ), false ] : [ $session, true ];
 	}
 
 	/**
@@ -1259,7 +1462,7 @@ final class RestRoutes {
 			return $review;
 		}
 		[ $id, $digest, $include_config, $plan_job ] = $review;
-		$control                                     = bin2hex( $this->container->random()->bytes( 32 ) );
+		[ $control, $session ]                       = $this->control();
 		$hash                                        = hash( 'sha256', $control );
 		try {
 			$service = $this->container->file_changes();
@@ -1268,17 +1471,7 @@ final class RestRoutes {
 			return $this->file_error( $refused );
 		}
 		Cron::chain( $this->container );
-		return self::controlled(
-			$this->respond(
-				[
-					'job'           => $this->job_summary( $job ),
-					'control_token' => $control,
-				],
-				201,
-				true
-			),
-			$control
-		);
+		return self::controlled( $this->respond( self::started( $this->job_summary( $job ), $control, $session ), 201, true ), $control );
 	}
 
 	/**
@@ -1360,7 +1553,9 @@ final class RestRoutes {
 	 * `repository_damaged` for a staged manifest that could not be read and `environment` for the
 	 * private directory, which named a repository check or a backup. A staged dump that names a
 	 * table which the plugin does not restore (`database_restore_name`) is answered with texts of
-	 * a review (refused_name()).
+	 * a review (refused_name()). A server older than the oldest releases that the exchange runs on
+	 * (`database_server_unsupported`) is a refusal, 409, whose texts name the version that the
+	 * server reports.
 	 *
 	 * @param PluginException $failure Failure of the review or of the service under it.
 	 * @return \WP_Error Error.
@@ -1370,6 +1565,17 @@ final class RestRoutes {
 		$own  = $code === ( $failure->context()['code'] ?? null ) && 'database_restore_busy' !== $code;
 		if ( 'database_restore_name' === $code ) {
 			return $this->refused_name( $failure->context()['table'] ?? null );
+		}
+		if ( 'database_server_unsupported' === $code ) {
+			$texts = Messages::unsupported_server( Decoded::string( $failure->context()['server'] ?? null ) );
+			return new \WP_Error(
+				'backups_for_restic_' . $code,
+				$texts['message'],
+				[
+					'status' => 409,
+					'hint'   => $texts['hint'],
+				]
+			);
 		}
 		return $this->error( $own ? $code : 'database_review_failed', 500 );
 	}
@@ -1587,17 +1793,24 @@ final class RestRoutes {
 		if ( '' === $pem || 'rest-server' !== self::text( $request, 'server' ) ) {
 			return null;
 		}
-		return self::is_certificate( $pem ) ? $pem : $this->error( 'invalid_certificate', 400 );
+		return $this->certificate( $pem );
 	}
 
 	/**
-	 * Whether a text is a certificate in PEM form of a size that one can have.
+	 * A CA certificate as it is to be used and stored: its certificate blocks alone, each read
+	 * by OpenSSL (Connection\CaCertificate). Before 2026-12-07 a text was taken whose first
+	 * certificate OpenSSL could read, whatever stood around it, a private key included.
 	 *
-	 * @param string $pem Text.
-	 * @return bool True if it parses.
+	 * @param string $pem Text as given.
+	 * @return string|\WP_Error The certificate blocks, or the refusal, which names what the text holds and never a part of it.
 	 */
-	private static function is_certificate( string $pem ): bool {
-		return strlen( $pem ) <= 65536 && str_contains( $pem, '-----BEGIN CERTIFICATE-----' ) && false !== openssl_x509_parse( $pem );
+	private function certificate( string $pem ): string|\WP_Error {
+		try {
+			return implode( '', CaCertificate::certificates( $pem ) );
+		} catch ( InvalidArgument $refusal ) {
+			$code = $refusal->context()['code'] ?? null;
+			return $this->error( is_string( $code ) ? $code : 'invalid_certificate', 400 );
+		}
 	}
 
 	/**
@@ -1714,8 +1927,10 @@ final class RestRoutes {
 			$job = $this->setup()->connect( $this->secret_param( $request, 'password' ), time() );
 		} catch ( JobConflict $conflict ) {
 			return $this->conflict( $conflict );
-		} catch ( InvalidArgument ) {
-			return $this->error( 'configuration', 400 );
+		} catch ( InvalidArgument $refused ) {
+			// A wp-config.php constant that fails its checks is answered as the job routes answer
+			// it (JobType::refusal()): nothing was stored and no job was created.
+			return 'constant_invalid' === ( $refused->context()['code'] ?? null ) ? $this->error( 'constant_invalid', 409 ) : $this->error( 'configuration', 400 );
 		} catch ( PluginException $e ) {
 			// The CA certificate is missing, or the repository password did not survive being stored.
 			return $this->kit_error( $e, 500 );
@@ -1745,9 +1960,9 @@ final class RestRoutes {
 	 * @return \WP_REST_Response|\WP_Error Response.
 	 */
 	public function upload_ca( \WP_REST_Request $request ): \WP_REST_Response|\WP_Error {
-		$pem = self::text( $request, 'pem' );
-		if ( ! self::is_certificate( $pem ) ) {
-			return $this->error( 'invalid_certificate', 400 );
+		$pem = $this->certificate( self::text( $request, 'pem' ) );
+		if ( $pem instanceof \WP_Error ) {
+			return $pem;
 		}
 		return $this->save_ca( $pem );
 	}
@@ -1869,8 +2084,9 @@ final class RestRoutes {
 	 * @return \WP_Error Error.
 	 */
 	private function kit_error( PluginException $failure, int $status ): \WP_Error {
-		if ( 'ca_certificate_missing' === ( $failure->context()['code'] ?? null ) ) {
-			return $this->error( 'ca_certificate_missing', 409 );
+		$code = $failure->context()['code'] ?? null;
+		if ( 'ca_certificate_missing' === $code || 'ca_certificate_not_only' === $code ) {
+			return $this->error( $code, 409 );
 		}
 		return $this->error( JobError::from_throwable( $failure )->code, $status );
 	}
@@ -2199,14 +2415,16 @@ final class RestRoutes {
 	}
 
 	/**
-	 * An error with a translated message and hint.
+	 * An error with a translated message and hint; one about a folder listing that did not fit
+	 * into PHP's memory names the listing in its message (Messages::snapshot_error()).
 	 *
 	 * @param string $code   Error code.
 	 * @param int    $status HTTP status.
+	 * @param string $tree   ID of the tree that the error is about, or ''.
 	 * @return \WP_Error Error.
 	 */
-	private function error( string $code, int $status ): \WP_Error {
-		$texts = self::texts( $code );
+	private function error( string $code, int $status, string $tree = '' ): \WP_Error {
+		$texts = '' === $tree ? self::texts( $code ) : Messages::snapshot_error( $code, $tree );
 		return new \WP_Error(
 			'backups_for_restic_' . $code,
 			$texts['message'],
@@ -2248,7 +2466,20 @@ final class RestRoutes {
 			],
 			'invalid_certificate'           => [
 				'message' => __( 'This is not a valid PEM certificate.', 'backups-for-restic' ),
-				'hint'    => '',
+				'hint'    => __( 'Paste the certificate of the authority that signed the server\'s certificate: each block from -----BEGIN CERTIFICATE----- to -----END CERTIFICATE-----, at most 64 KiB.', 'backups-for-restic' ),
+			],
+			'certificate_private_key'       => [
+				'message' => __( 'The text holds a private key, so it was not taken.', 'backups-for-restic' ),
+				'hint'    => __( 'Paste only the certificate of the authority: each block from -----BEGIN CERTIFICATE----- to -----END CERTIFICATE-----. A private key belongs on the repository server alone.', 'backups-for-restic' ),
+			],
+			'certificate_not_only'          => [
+				'message' => __( 'The text holds more than certificates, so it was not taken.', 'backups-for-restic' ),
+				'hint'    => __( 'Remove blocks of other kinds, such as a certificate request or a public key, and any text outside the blocks, such as the attributes that openssl prints: only blocks from -----BEGIN CERTIFICATE----- to -----END CERTIFICATE----- may remain, with nothing but line breaks between them.', 'backups-for-restic' ),
+			],
+			'certificate_too_many'          => [
+				/* translators: %d: number of certificates. */
+				'message' => sprintf( __( 'The text holds more than %d certificates, so it was not taken.', 'backups-for-restic' ), CaCertificate::MAX_CERTIFICATES ),
+				'hint'    => __( 'Paste the certificate of the authority that signed the server\'s certificate, and those of the authorities in between.', 'backups-for-restic' ),
 			],
 			'recovery_kit_not_acknowledged' => [
 				'message' => __( 'Please confirm that you stored the recovery kit.', 'backups-for-restic' ),
@@ -2337,6 +2568,10 @@ final class RestRoutes {
 			'ca_certificate_missing'        => [
 				'message' => __( 'The CA certificate of the repository server is missing.', 'backups-for-restic' ),
 				'hint'    => __( 'Without it restic cannot reach the server, so the recovery kit would be useless. Upload the certificate again.', 'backups-for-restic' ),
+			],
+			'ca_certificate_not_only'       => [
+				'message' => __( 'The stored CA certificate of the repository server holds more than certificates.', 'backups-for-restic' ),
+				'hint'    => __( 'The recovery kit is not shown, so that it does not print the rest of the file, which can be a private key. Upload the certificate of the authority again on the Settings tab: the upload takes certificates alone and replaces the file. A private key in the file was also printed in earlier recovery kits.', 'backups-for-restic' ),
 			],
 			'password_too_short'            => [
 				/* translators: %d: number of characters. */

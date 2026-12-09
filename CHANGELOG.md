@@ -7,6 +7,17 @@ All notable changes are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- The oldest supported database servers are MySQL 8.0 and MariaDB 10.6, the first releases
+  with atomic, crash-safe DDL ([ADR 0044](docs/adr/0044-oldest-supported-database-servers.md)).
+  On an older server a database rehearsal and the review of a table exchange are refused
+  before anything is written, with the code `database_server_unsupported` and a text that
+  names the server's version, the oldest supported releases and the manual SQL import of the
+  recovery guide. Backups go on there and keep the database as plain SQL, and each backup's
+  result says so. The Environment tab, Site Health and `wp backups-for-restic status` name the
+  server's version and say where it stands before a restore is asked for. The table exchange
+  still needs MySQL 8.0.22 or later, and its review now names what it needs from the server.
+  CI runs the database suite on MySQL 8.0.46 and MariaDB 10.6.28 and 10.11.20, whose jobs give
+  the server a certificate, and the dump's tests on MySQL 5.7.44.
 - Eligible MySQL installations can exchange a reviewed snapshot database in one atomic operation, preserve the destination administrator, address and backup configuration, bring back the snapshot's roles, active plugins and scheduled events, and undo the exchange for 24 hours. The database report explains manual recovery on MariaDB and other incompatible installations.
 - File review runs as a resumable job, serves entries in pages, and checks identities and contents before applying or reversing an approved change. WP-CLI can resume an interrupted job and undo file changes if an installed plugin breaks WordPress.
 - `wp backups-for-restic recovery-kit` exports an audited copy of the recovery instructions. Writing credentials to a file or pipe requires `--force`.
@@ -147,6 +158,25 @@ All notable changes are documented here. The format follows
   that keeps the engine core free of WordPress, and CI workflows.
 
 ### Changed
+- Exclude patterns are compared name by name, as restic compares them: each name of a pattern
+  with one name of a path, by the plugin's own comparison, which answers the same on every
+  server, where `fnmatch()` compared the whole path. `*` and `?` no longer reach across a `/`:
+  `wp-content/*.log` leaves out the logs directly in a `wp-content` folder and no longer those
+  of every plugin below it, and `themes/*/cache` the `cache` folder of each theme, not every
+  `cache` folder at any depth below `themes`. `**` stands for any number of folders, none
+  included, so `uploads/**/tmp` now also leaves out `uploads/tmp`. `?` stands for one character,
+  also where it takes more than one byte in UTF-8. Classes such as `[[:digit:]]` are not known
+  (write `[0-9]`), and a `/` between brackets ends a name. Patterns that name files or folders,
+  such as `cache`, `*.log`, `.htaccess`, `wp-content/cache` or a path from `/`, leave out what
+  they left out before. The settings page explains the patterns under the field, and
+  docs/02-architecture.md §6.1 describes them and how they differ from restic's `--exclude`
+  (issue #92).
+- The answer to the confirmation of a live file change or database exchange by a login session
+  no longer carries `control_token`: the cookie `bfr_file_control` carries the control of the
+  job, the control of the browser's login session (docs/02 §13.2). A client without a login
+  session, such as one with an application password, still gets the token in `control_token`,
+  and so does a confirmation whose answer cannot set a cookie, as output has begun before it,
+  where the request does not present the control of its login session.
 - The Restores tab lists the database restores whose private tables are on another database
   server or in another database (`GET /database-changes/foreign`) and offers the review and
   discard of their binding, also from the undo of such a restore, so that a site that moved to
@@ -225,8 +255,59 @@ All notable changes are documented here. The format follows
 - Prune also deletes the data that a cancelled or failed backup left on the server without
   ever listing it, as `restic prune` does. Until now only a prune from another computer
   removed it.
+- `BACKUPS_FOR_RESTIC_REPOSITORY_URL` and `BACKUPS_FOR_RESTIC_REST_USERNAME` in `wp-config.php`
+  pass the checks of their settings, as a value saved on the settings page does: a text of at
+  most 2,048 or 255 bytes, valid UTF-8 without a line break or another control character. One
+  that fails them still wins over the stored setting, which then stays empty: until the
+  constant is corrected or removed, a job that needs the repository is refused (a backup,
+  forget, prune, check, restore to staging or unlock; entering the repository password is
+  refused before anything is stored), a job that the schedule starts stops at its first step
+  with "A constant in wp-config.php is not valid.", as does a job that reaches the repository,
+  the recovery kit is not shown and the setup cannot be completed. The preview, the apply and the undo of the live changes of a staged restore need
+  neither setting and still run. The Environment tab, `wp backups-for-restic doctor` and Site
+  Health name the constant and what is wrong with it, never its value. Before, the value was
+  used as it was, and one that is neither a text nor a number counted as not defined, so the
+  stored setting applied (issue #96).
 
 ### Security
+- On a file system that takes several spellings for one name (a folder with case folding on
+  Linux, NTFS, APFS), the review of live file changes asks the file system whether a name is
+  the entry it claims to be: an entry whose name the live folder holds only in another
+  spelling is refused (`equated_destination`) and the preview shows both paths with every
+  character outside ASCII escaped, or the refused path alone, with the same advice, where it
+  does not find the other: in a folder of more than 2,048 names, which it searches only among
+  the names that differ in case, in an accent or in a character that does not print, and a
+  background preview only until the end of a run of the worker, or in a folder that changed
+  since it was read. Two new paths of one restore that differ only in a way
+  that some file systems ignore are refused (`equatable_destinations`), on every file system:
+  a preview refuses both, each naming the other, a background preview and the listing of
+  `wp backups-for-restic apply-plan` the later, naming the earlier, and neither preview can be
+  applied. The listing compares the new entries of each folder as it prints them, up to 16,384
+  of a folder and the folders above it at a time, and refuses a further one
+  (`uncompared_destination`). A restore whose working directory takes two
+  paths of the snapshot for one stops with `staging_names_equated`, names both paths in the
+  job's log, and writes over neither (issue #90); where it cannot read the folder to its end
+  within one run of the worker, it stops with `staging_folder_unread` and names the one path.
+  Before, a preview of `straße.jpg` into a casefolded folder that
+  held `strasse.jpg` planned a replacement, and the apply wrote the snapshot's file over
+  `strasse.jpg`; two new names such as `café.jpg` composed and decomposed were both planned,
+  and the apply stopped under maintenance at the second with `file_changed_after_review`;
+  and such a restore stopped as `repository_damaged`. Where an earlier version applied files
+  to such a file system, look for live files whose name is another spelling of a path that
+  the apply restored, such as `strasse.jpg` where the snapshot held `straße.jpg`: such a file
+  may hold the snapshot's content. Within 24 hours the undo of that apply restores it where it
+  is still as the apply left it; the undo keeps a file that changed since. Take such a file,
+  and any file after those 24 hours, from a backup made before the apply. An apply that
+  stopped with `file_changed_after_review` left the entries that it had changed, which its
+  undo reverts. The cost: on a file system that keeps such names apart, two new names in one
+  folder that only such a difference separates, and without the intl extension also two new
+  names that differ only in letters outside ASCII, such as `Müller.pdf` and `Möller.pdf`, now
+  need a restore of each.
+- An unlock derives a key for at most 20 key files, the first that the server lists, as restic
+  does. It derived one for every key file listed, so a server that listed many key files with
+  the most costly parameters that the plugin computes kept an unlock busy for as long as it
+  listed them. Where none of the 20 opens and the server lists more, the job ends with
+  `too_many_keys`; remove keys that are no longer used with `restic key remove` (#95).
 - The undo of live file changes through WP-CLI is bound to a review that the command printed,
   on a terminal or by its digest: on a terminal, `wp backups-for-restic undo` prints the review
   and asks; without one it undoes only with `--digest` and the digest of a review that an
@@ -512,8 +593,189 @@ All notable changes are documented here. The format follows
   name with a dot, a slash or a backslash, which MySQL accepts as well, is refused with the
   same code and named the same way; earlier versions refused it without a code, and the job
   said that the repository contained data that the plugin could not read.
+- The CA certificate of an own server takes certificate blocks alone: at most 64 KiB and 64
+  blocks from `-----BEGIN CERTIFICATE-----` to `-----END CERTIFICATE-----`, with nothing but
+  blank lines between them, each read on its own. A text with a private key, a block of
+  another kind, such as a certificate request, or text outside the blocks, such as the
+  attributes that `openssl pkcs12` prints, is refused with a message that says which, and
+  nothing is stored. Before, the plugin read only the first certificate of the text, so a
+  certificate pasted with its private key was stored with it and printed in the recovery
+  kit. A file stored that way no longer reaches the kit: the kit is refused until the
+  certificate is uploaded again, and a private key in the file was also in the kits shown
+  before (issue #96).
+- A number from the repository no longer makes the plugin take memory before it is checked. An
+  index entry whose blob is longer than the plugin reads, 64 MiB of a file's data or 128 MiB of a
+  folder's listing as stored, or that claims more than 128 MiB decompressed, is refused with the
+  new code `blob_too_large` and the blob's ID before the blob is asked for; before, a restore, a
+  check, a prune and the snapshot browser asked for whatever length the index gave, up to 4 GiB,
+  and the server's answer was read up to that length, also beyond the 128 MiB of a whole pack. A
+  range longer than a whole file of its kind is now refused before it is asked for, whoever asks.
+  The listing of a folder, a tree, is downloaded and opened only where that fits into the memory
+  left, as the data of a file is, and its entries are then decoded one after the other, each only
+  where it fits; a listing that does not fit is refused with the new code `tree_memory` and the
+  listing's ID, where a restore, a check, a prune or the snapshot browser ended in PHP's fatal
+  error. Under 128 MiB beside WordPress, measured in steps of 2 MiB of memory in use, a folder of
+  20,000 files is restored, checked, pruned and browsed with up to 70 MiB in use (before: 68 MiB,
+  66 MiB in a compressed repository), of 30,000 files up to 64 MiB (before: 40 MiB; in a
+  compressed repository 60 to 62 MiB, before: 36 MiB), and of 50,000 files up to 36 to 40 MiB,
+  where each path ended in the fatal error with WordPress alone (34 MiB); above that they stop
+  with `index_too_large`. A listing takes about 1.5 KiB of memory for each entry, about 3.3 KiB
+  before. The snapshot browser's cache of listings keeps to the request's memory as well, and the
+  browser and `wp backups-for-restic ls` name a listing that does not fit. A tree's text decides
+  what it holds: a list at its top and a node list that is an object, which were read as an empty
+  tree or as a list, and an integer beyond 64 bits where a name belongs, which is no JSON, are
+  refused, as restic refuses them; an object without a node list is an empty tree as before, also
+  where it has a member named 0, which was refused.
 
 ### Fixed
+- A database rehearsal now imports the tables that MySQL 8.0 and 8.4 and MariaDB 10.6, 10.11 and
+  11.4 write, as far as a restore can give them back, and a backup says when it is taken which
+  table the plugin's restore will not read, and why. Before, the rehearsal stopped with
+  `database_restore_format` at a table with MySQL's invisible key, a CHECK that is not enforced,
+  a column with an SRID, a tablespace's growth (`AUTOEXTEND_SIZE`) or a geometry collection;
+  with MariaDB's compressed columns, ignored keys or `UUID`, `INET4` or `INET6` columns; with
+  one of the table options `MIN_ROWS`, `MAX_ROWS`, `AVG_ROW_LENGTH`, `PACK_KEYS`,
+  `PAGE_CHECKSUM`, `TRANSACTIONAL` or `COMPRESSION`; or with a default of the clock or of
+  chance, such as `DEFAULT (uuid())` or `DEFAULT (now() + INTERVAL 1 DAY)`. It stopped with
+  `database_restore_failed` at every table that the server warns of when it creates it as its
+  own SHOW CREATE TABLE wrote it: on MySQL 8 a BOOLEAN column, a ZEROFILL integer, utf8mb3 or a
+  spatial index without an SRID, and on both a second index on the same columns. A table's
+  `CHECKSUM` and `DELAY_KEY_WRITE` were dropped without a word and now come back. A default that
+  reads the session that inserts a row (the account, the database, the connection or a variable)
+  or takes a sequence's next value would give another value in the restore's session, so the
+  rehearsal stops at it with `database_restore_default`, and the job's log names the table and
+  the column. Such a table, and one that the restore does not read on purpose (partitioned, with
+  MySQL's attributes of a secondary engine, or with MariaDB's system versioning or options of an
+  engine that the server's plugins provide), is named in the backup's warnings, so that it can
+  be changed on the site, or restored with a database client as the recovery guide describes
+  (docs/06). The backup does not hold a sequence: for a default that takes its next value, the
+  guide says how to create it before such an import and restart it beyond the column's highest
+  value. The dump writes MySQL 8's geometry collections as binary, as it writes the other
+  geometries; a dump of an earlier version holds the same bytes. If a database restore was
+  reviewed before this update and a table of the site has the option `CHECKSUM` or
+  `DELAY_KEY_WRITE`, applying it stops before anything is changed, and its log says that a
+  table definition changed after the database review: rehearse the database restore again and
+  review it again. A database restore whose exchange was prepared or applied before this update
+  is not affected: the plugin reads its tables as the version that prepared it did, so its
+  exchange goes on, and it can still be undone in its 24 hours.
+- A database table whose column, key or constraint has a line break in its name now comes back
+  from the database dump as it was, through a database client. SQL has no escape for such a
+  line break, so the dump writes the name as it is and the table's statements span lines.
+  Before, the dump put a space in its place in the `CREATE TABLE` statement but not in the
+  `INSERT` statements, so that importing the dump by hand stopped at that table with
+  `ERROR 1054 … Unknown column`, and the name of a key, a constraint, a view or a view's
+  column, and a column of a table without rows, came back changed without an error. The
+  plugin's own restore reads one statement per line: the backup now warns about such a table,
+  and a rehearsal stops at it with `database_restore_line_break` and says how to import the
+  database by hand, where it stopped with `database_restore_format` or, for a table without
+  rows, restored the changed names. Import a dump by hand with `--binary-mode`, as the dump's
+  header, the recovery kit and the recovery guide now say: without it the client turns a
+  carriage return before a line break into a plain line break, also inside a name. The same
+  reading of what the database server writes fixes four more cases: the comment that starts a
+  table's file ended at a line break in the table's own name, so that a client ran the rest of
+  the name as SQL, and it now writes the line break as `\n`; on MySQL a partition's comment
+  with a line break came back with a space in its place; a column named like `) ENGINE=MyISAM`
+  after a line break, or MySQL's `AUTOEXTEND_SIZE`, made the dump read an InnoDB table without
+  its snapshot and mark it as read at more than one moment; and a view whose definer has a
+  space in its user or host name, or is a role on MariaDB, stopped the import of the views
+  with `ERROR 1064`. Line breaks in strings, in defaults, comments and expressions, were not
+  affected: the servers write them escaped. The recovery guide says how to import a dump of
+  an earlier version with such a name (docs/06).
+- A backup no longer runs with an exclude pattern that leaves out the WordPress folder, the
+  content or uploads folder or an additional directory, or everything in one of them. Before, a
+  pattern such as `/`, `/*`, `*` or `**`, in the settings or from a plugin's filter, made every
+  backup succeed with the database and the site manifest but without one file of the site.
+  Saving such a pattern is refused now, with a message that names the pattern and the folder;
+  a backup that meets one anyway, from the filter or stored before, fails with
+  `exclude_too_broad`, before it reads a file and without a snapshot where the pattern is
+  there when the backup starts, and its log names the pattern and the folder
+  (issue #92). Snapshots written while such a pattern was in effect hold no file of the site:
+  the Snapshots tab counts for them only the files of the database dump and the site manifest,
+  and lists the pattern under "Site in this snapshot". Keep an earlier snapshot for the site's
+  files until new backups have run.
+- The folders that a backup leaves out by default, `cache`, `upgrade`, `upgrade-temp-backup`
+  and the folders of other backup plugins (`updraft`, `ai1wm-backups`, `backups-dup-lite`,
+  `backups-dup-pro`) directly in the content folder, are compared as paths. Before, the path of
+  the content folder (`WP_CONTENT_DIR`) went into patterns as it is: spelled with a double
+  slash, as `ABSPATH . '/wp-content'` gives it, or with `[`, `]` or `\` in it, it made the
+  backup keep these folders, so that snapshots may hold caches and other plugins' backup
+  archives; nothing is missing from them. A `*` or `?` in that path also left out folders
+  elsewhere whose paths the pattern happened to match, such as the `cache` folder of an
+  additional directory; they are backed up now. Each snapshot's manifest lists under "Exclude
+  patterns" the default folders as the backup compared them (issue #92).
+- A root of a backup that lies inside another root is no longer listed as a path of its own in
+  the snapshot. Where the name of another root, or of the private working directory set
+  outside the site, starts with the name of the site's folder and goes on with a character such
+  as `-`, `.` or a space, as `/var/www/html-shared` beside `/var/www/html`, the content folder
+  was listed beside the site's folder. The files were read and stored once, and a restore
+  restores each once; only the list of paths was longer. A backup's parent is the newest
+  snapshot of the same paths, so the first backup after the update reads every file of such a
+  site again, which takes longer, and uploads only what changed. Where another computer runs
+  `restic forget` with its default grouping by host and paths, the snapshots from before the
+  update form a group of their own there, whose newest snapshots a rule such as `--keep-last`
+  keeps until they are forgotten by hand (issue #92).
+- During a backup, the working file of each finished folder is removed again where the path of
+  the private directory holds `[`, `]` or `\`. Before, these files were looked for with a
+  pattern of that path, found none, and stayed in the private directory until the job ended.
+- A repository check whose sampled packs could not be verified in the memory that PHP had left
+  (the warnings `pack_memory` and `pack_header_memory`) no longer passes as verified. It logged
+  "The check found no errors.", the dashboard said that its packs "were downloaded and verified",
+  Site Health said that the repository passed its check, and no notice went out. Such a check now
+  counts those packs, and the blobs in them that were not opened where they are known, apart
+  from its other warnings; its log line is a warning, the dashboard's card and the status answer
+  say how many packs could not be verified, Site Health recommends acting, the command line ends
+  with a warning instead of success, and one e-mail goes out, not again until a check verifies
+  all it samples. Each says what to do: raise PHP's memory limit and check again, or verify the
+  repository with `restic check --read-data` on another computer (ADR 0022). A check that
+  verified all it sampled reads as before.
+- A compressed object is read where its zstd frame declares its size and holds more than 1,024
+  small compressed blocks, or where its last frame declares a window larger than what the frames
+  before it left of 128 MiB. Both were refused with `decompression_limit`. restic writes neither,
+  as it writes one frame per object and 128 KiB in every block but the last; libzstd can write
+  the first for objects from about 80 MiB, depending on their content. A frame that declares its
+  size is now bounded by it, and every window by 128 MiB, the largest that libzstd decodes by
+  default in a frame without a declared size (#91).
+- The browser that confirms a live file change or database exchange holds the control of its job
+  before the answer arrives: the review sets the control of the browser's login session as an
+  HttpOnly cookie, the same value for every review and confirmation of that session, so that a
+  browser that previews the database and the files of a restore, or several restores, before it
+  confirms holds the control of each job that it starts, and a late answer of that session
+  cannot take it away. Where a proxy lost the answer while the job held the site in
+  maintenance, the Restores tab finds the job at once, shows its progress and can cancel it,
+  and on a site that does not request itself its ticks run the database exchange.
+  Before, the control came only with the answer to the confirmation: the tab got WordPress's
+  maintenance page until the maintenance ended, could neither follow nor cancel the job, and
+  such an exchange waited until it ended without changing a table (GitHub issue #93).
+- The cookie with which the browser controls a live change no longer takes the place of a cookie
+  that another plugin sets in the same answer, such as the session cookie of a shop: it was sent
+  as a header that replaces every cookie set before it.
+- The check that the administrator who confirmed a live change still may reads the account and
+  the roles as the database holds them, also in a worker that runs many ticks
+  (`wp backups-for-restic tick --until-idle`): a role taken from the account, an account deleted,
+  a capability taken from its role, or a role map emptied, deleted or damaged stops the job at
+  its next check. Before, the check of a database exchange read the account from WordPress's
+  object cache, and both checks kept the role map that the worker had built. The request that
+  exchanges the tables makes that check after it waited for the requests from before
+  maintenance, right before the exchange, and no longer up to a minute earlier (GitHub issue
+  #94).
+- The repository password is tried on every key file that the plugin can use. A key file whose
+  scrypt parameters are beyond what the plugin computes ended the unlock with
+  `repository_unsupported_version`, which spoke of compression, and a damaged one with
+  `repository_damaged`, though another key file might have opened with the password. Such a
+  key file is now skipped and counted. Where no key file opens, the job says what it met:
+  `keys_untried` where it skipped key files, and `wrong_password` as before otherwise; the log
+  counts the key files listed, tried, skipped and not read. An unlock that was under way when
+  the plugin was updated goes on from its checkpoint (#95).
+- A range of a repository file is read only from an answer that shows that it holds the range:
+  a partial answer (206) whose `Content-Range` names it, or, for a range from the first byte,
+  the whole object (200). A server or a proxy that ignores ranges answers with the whole
+  object, and where the object was exactly as long as the range, a restore or a check took its
+  first bytes for the range and reported the blobs in them as damaged. Such an answer, a partial
+  one that names no part and any other success now end the job as a fault of the transport,
+  `range_unverified`, which the runner tries again as a network error; rest-server and rclone
+  serve restic answer as required. The connection test of the setup wizard refuses such a
+  server as not supporting partial downloads, as it refused a server that ignores ranges
+  (#95).
 - A database restore and its undo no longer leave active another copy of Backups for restic that
   they can recognise. A list of active plugins that named a copy in another folder started it
   next to the running one, and the copy first in the list gave every class to both. Every such
@@ -534,8 +796,30 @@ All notable changes are documented here. The format follows
   does not write; where the connection converts into latin1 tables, the list of active plugins
   that the exchange wrote held bytes that WordPress read as others. A value that the site's
   connection cannot receive as stored, a character of four bytes for a connection in utf8mb3 or
-  on MariaDB one that the site's character set lacks, is refused with the code of the value, as
-  WordPress cannot read it either.
+  one that the site's character set lacks, is refused, as WordPress cannot read it as stored
+  either.
+- A stored role map, list of active plugins or administrator's record that the site's database
+  connection cannot carry as stored is refused with a code of its own,
+  `database_charset_lossy`, at the review of a database restore or undo, and an exchange whose
+  site can no longer carry the list stops before it writes it. Where it is the confirming
+  administrator's own record, a review with another administrator account does not meet it; a
+  role map or a list of the running site that the connection cannot carry is shown as one that
+  the review cannot compare. On MySQL, which turns a character that the site's character set
+  lacks into a question mark without a warning, such a value was read with the question marks:
+  in a character set of one byte for each character the review accepted a plugin's changed
+  path, and the exchange wrote it into the restored list. A character of four bytes for a
+  connection in utf8mb3, and a character that MariaDB refuses to convert, were refused with the
+  code of the value.
+- A database exchange whose request in maintenance fails before its attempt begins, as for a
+  lost database connection, leaves maintenance at once, counts the attempt and enters
+  maintenance again after the pause before its retry. Before, the site stayed in maintenance
+  through that pause, and with loopback chaining off a second such failure in a row ended the
+  job as if no request had come (`database_exchange_unadmitted`).
+- A database exchange takes WordPress's maintenance marker changed in place, which keeps its
+  file and gets a fresh time while WordPress runs what was written into it, for a marker of
+  another, and stops with `maintenance_failed`; and each renewal of the marker looks at it again
+  afterwards, so that a marker removed in that moment no longer counts as one that held the
+  site. Before, both counted as the job's maintenance.
 - The review of a database undo that the site's policy blocks answers with its blockers, as the
   review of the restore does. Before, it compared the two generations first, and another request
   working on the private tables ended it with an error that hid the blockers.
@@ -577,6 +861,19 @@ All notable changes are documented here. The format follows
   sides, as restic does: a header that listed a blob that the index has in another pack, while
   the index listed another blob at its place, passed the check, and a blob in two packs was
   compared in one of them. Such a pack is now the error `pack_header`.
+- The plugin no longer writes packs that its own jobs cannot read. A pack closed only at its
+  size, 16 MiB by default, and a site of very many small files filled one with about 99,000
+  files of 100 bytes. Every job decodes a pack's entries in the index at once: beside WordPress,
+  loading the index of such a pack ended the request in PHP's fatal error under 128 MiB, for a
+  backup, a check, a prune and a restore alike, and under 160 MiB it was still
+  `index_too_large`. A pack now closes at 2,000 blobs as at its size; the index, a check and a
+  prune of a site of 60,000 such files complete under 96 MiB beside 44 MiB of other memory,
+  with a sixth of the limit left. A site of a million files of 100 bytes now has 500 packs
+  instead of 11, and a check of every pack sends about 500 requests instead of 22. Packs that
+  an earlier version or restic wrote stay as they are and are read as far as PHP's memory
+  allows; the recovery guide says how to find them, what to do (more memory, or restic's
+  `repair packs` with packs of 4 MiB on another computer), and why a prune with restic needs
+  `--repack-cacheable-only` for such a site on a host with less than 128 MiB (docs/06).
 - An entry whose staged files went away while an undo or its review ran is kept with the reason
   `staging_unavailable` ("Staging is unavailable"). Before, it was kept with
   `destination_changed` ("The site now maps this snapshot path to another live path"), although
@@ -666,11 +963,32 @@ All notable changes are documented here. The format follows
   requires or what the buffers of PHP's zstd extension take, three times the content with
   version 0.15 of the extension. A refusal that the decoder still makes, for a frame without a
   declared size and with a large window, ends a restore with `restore_blob_memory` and leaves the
-  blob unverified in a check (`pack_memory`); an index file, a snapshot or a tree that a check
-  cannot decode in the memory left stops it with `decompression_limit` instead of being reported
-  as unreadable or its blobs as missing. A backup that cannot decode a folder of the parent
-  snapshot in the memory left says so, instead of calling the parent snapshot incomplete, and
-  reads the folder's files again as before.
+  blob unverified in a check (`pack_memory`); an index file or a snapshot that a check cannot
+  decode in the memory left stops it with `decompression_limit`, and a tree with `tree_memory`
+  (see Security), instead of being reported as unreadable or its blobs as missing. A backup that
+  cannot read a folder of the parent snapshot in the memory left says so, instead of calling the
+  parent snapshot incomplete, and reads the folder's files again as before.
+- A backup of a folder with very many files no longer ends in PHP's fatal error while it writes
+  the folder's listing. Before it reads the folder's entries, it uploads an open pack of listings
+  that the listing would not join and counts what writing the listing takes, about four times its
+  length for a moment, and stops with the new code `backup_folder_memory` and the folder's path
+  where that does not fit, or with `backup_folder_too_large` where the listing would be longer
+  than the 128 MiB that the plugin reads back, some 300,000 entries; the texts say to raise the
+  memory limit, to leave the folder out or to back it up with restic. Before, the folder's
+  entries, their lines and the listing were held at once while it was sealed. Under 128 MiB
+  beside WordPress, a folder of 20,000 files is backed up with up to 84 MiB in use (before:
+  80 MiB) and of 30,000 files up to 68 MiB (before: 60 MiB); a first backup of one of 50,000
+  files, which ended in the fatal error with WordPress alone (34 MiB), now stops there with
+  `backup_folder_memory`. A backup reads a folder's listing in the parent snapshot only where
+  three packs of its size still fit beside it, and lets it go once the folder is written; before,
+  it kept up to 65 listings at once. A parent listing that does not fit is no listing: the
+  folder's files are read again and the warning names the folder. Such a listing, or a damaged
+  one, is read once for its folder: the next slices of the run neither download it again nor
+  warn again, where before a damaged one was downloaded and warned of in each slice of the
+  folder. With a parent snapshot, a folder of 20,000 files is backed up with up to 70 MiB in use
+  (before: 46 MiB, 36 MiB in a compressed repository), one of 30,000 files up to 64 MiB (60 MiB
+  in a compressed repository) and one of 50,000 files up to 36 MiB, where both ended in the fatal
+  error with WordPress alone.
 - The check that an apply reviewed in the background makes before maintenance counts the space
   of each entry once when its job document no longer says how far the check went, or says that
   it is at the first entry. It begins again with the first entry, and before, it added the
@@ -1301,3 +1619,11 @@ All notable changes are documented here. The format follows
   WP-CLI. Before, it staged the whole selection and then said that the job log contained the
   database error, which there was not. The review of such a restore gives the same answer
   instead of asking for a new rehearsal.
+- Removing a folder in the private directory, such as the staging of a restore, the working
+  directory of a job or the cache of another repository, no longer fails at a FIFO or a socket
+  in it, which stayed and kept the folder from being removed. Every entry that is not a folder
+  is now unlinked, which opens nothing: a FIFO is not read and a device node is not touched.
+  Each entry is looked at afresh before it is removed, so a link that another process had put
+  in the place of a folder by then is not followed: the link alone is removed. A link that
+  takes a folder's place between that look and the listing of the folder is still followed, as
+  PHP cannot list a folder without following a link in its place (issue #96).

@@ -10,13 +10,15 @@ declare( strict_types=1 );
 namespace BackupsForRestic\Engine\Backup;
 
 use BackupsForRestic\Backend\ObjectType;
+use BackupsForRestic\Crypto\Cipher;
 use BackupsForRestic\Engine\BlobStore;
 use BackupsForRestic\Engine\Identity;
 use BackupsForRestic\Engine\IndexCache;
 use BackupsForRestic\Engine\Locking;
+use BackupsForRestic\Engine\MemoryBudget;
 use BackupsForRestic\Engine\Repository;
 use BackupsForRestic\Exception\FormatException;
-use BackupsForRestic\Exception\InsufficientDecodingMemory;
+use BackupsForRestic\Exception\IndexTooLarge;
 use BackupsForRestic\Exception\InvalidArgument;
 use BackupsForRestic\Exception\LockConflict;
 use BackupsForRestic\Exception\NotFound;
@@ -28,6 +30,7 @@ use BackupsForRestic\Format\Chunker\RabinChunker;
 use BackupsForRestic\Format\Id;
 use BackupsForRestic\Format\Index\IndexFile;
 use BackupsForRestic\Format\Index\IndexSet;
+use BackupsForRestic\Format\Pack\PackReader;
 use BackupsForRestic\Format\Snapshot;
 use BackupsForRestic\Format\SnapshotSummary;
 use BackupsForRestic\Format\Tree\FileMode;
@@ -116,9 +119,9 @@ final class BackupRun {
 	private Locking $locking;
 
 	/**
-	 * Parent trees by tree ID: nodes by name.
+	 * Parent trees by tree ID: their nodes, sorted by name.
 	 *
-	 * @var array<string, array<string, Node>>
+	 * @var array<string, list<Node>>
 	 */
 	private array $parent_trees = [];
 
@@ -252,6 +255,7 @@ final class BackupRun {
 		// Drop node lines written after the checkpoint.
 		foreach ( $run->frames() as $frame ) {
 			$file = $run->nodes_file( Decoded::int( $frame['sequence'] ) );
+			clearstatcache( true, $file );
 			$size = is_file( $file ) ? filesize( $file ) : false;
 			if ( false === $size || $size < Decoded::int( $frame['nodes_bytes'] ) ) {
 				StorageFailed::raise( 'The backup checkpoint lost entries.', [ 'file' => basename( $file ) ] );
@@ -611,23 +615,20 @@ final class BackupRun {
 	}
 
 	/**
-	 * Builds the tree of the top frame, pops it and adds the directory node to its parent.
+	 * Builds the tree of the top frame, pops it and adds the directory node to its parent. The
+	 * folder's listing in the parent snapshot is let go first: its entries were compared.
 	 *
 	 * @param int $depth Frame depth.
+	 * @throws FormatException With the code backup_folder_too_large if the folder's listing is longer than the plugin reads.
+	 * @throws IndexTooLarge With the code backup_folder_memory if writing the folder's listing does not fit into the memory left.
 	 */
 	private function finish_frame( int $depth ): void {
-		$frame = $this->frames()[ $depth ];
-		$lines = '';
-		if ( Decoded::int( $frame['nodes_bytes'] ) > 0 ) {
-			$file  = $this->nodes_file( Decoded::int( $frame['sequence'] ) );
-			$bytes = Decoded::int( $frame['nodes_bytes'] );
-			$lines = file_get_contents( $file, false, null, 0, $bytes );
-			if ( false === $lines || strlen( $lines ) !== $bytes ) {
-				StorageFailed::raise( 'The saved backup entries could not be read completely.', [ 'file' => basename( $file ) ] );
-			}
+		$frame  = $this->frames()[ $depth ];
+		$folder = GoQuote::unquote( Decoded::string( $frame['path'] ) );
+		if ( is_string( $frame['parent_tree'] ) ) {
+			unset( $this->parent_trees[ $frame['parent_tree'] ] );
 		}
-		$nodes = '' === $lines ? [] : explode( "\n", rtrim( $lines, "\n" ) );
-		$tree  = $this->store()->save( BlobType::Tree, '{"nodes":[' . implode( ',', $nodes ) . "]}\n" );
+		$tree = $this->save_tree( Decoded::int( $frame['sequence'] ), Decoded::count( $frame['nodes_bytes'] ), $folder );
 
 		$stack = $this->frames();
 		array_pop( $stack );
@@ -638,8 +639,7 @@ final class BackupRun {
 			return;
 		}
 
-		$path     = GoQuote::unquote( Decoded::string( $frame['path'] ) );
-		$name     = substr( $path, (int) strrpos( $path, '/' ) + 1 );
+		$name     = substr( $folder, (int) strrpos( $folder, '/' ) + 1 );
 		$previous = $this->parent_node( $depth - 1, $name );
 		if ( null === $previous ) {
 			$this->count( 'dirs_new' );
@@ -649,6 +649,61 @@ final class BackupRun {
 
 		$stat = array_filter( is_array( $frame['stat'] ) ? $frame['stat'] : [], 'is_int' );
 		$this->append_node( $depth - 1, $this->factory->from_stat( $name, $stat, null, $tree ) );
+	}
+
+	/**
+	 * Saves the listing of a folder, its tree, from the entries saved for it, a line each. Before
+	 * the lines are read, a listing longer than the plugin reads (PackReader::MAX_TREE_LENGTH) is
+	 * refused, an open pack of listings that it would not join is uploaded (BlobStore::make_room()),
+	 * and with a budget what writing the listing takes (MemoryBudget::tree_write()) must fit into
+	 * the memory left; both refusals name the folder. The listing is made in one string from the
+	 * lines, which are let go before it is sealed, and changed in place: the newlines become
+	 * commas, and the last three bytes, the last newline and the closing brackets, become the
+	 * closing brackets and a newline.
+	 *
+	 * @param int         $sequence Number of the frame's file of entries.
+	 * @param int<0, max> $bytes    Length of its lines.
+	 * @param string      $folder   Path of the folder, empty for the root.
+	 * @return Id The tree's ID.
+	 * @throws FormatException With the code backup_folder_too_large if the listing is longer than the plugin reads.
+	 * @throws IndexTooLarge With the code backup_folder_memory if writing it does not fit into the memory left.
+	 * @throws StorageFailed If the entries cannot be read completely.
+	 */
+	private function save_tree( int $sequence, int $bytes, string $folder ): Id {
+		$store = $this->store();
+		if ( 0 === $bytes ) {
+			return $store->save( BlobType::Tree, "{\"nodes\":[]}\n" );
+		}
+		$length = $bytes + 12;
+		$path   = '' === $folder ? '/' : $folder;
+		if ( $length + Cipher::OVERHEAD > PackReader::MAX_TREE_LENGTH ) {
+			FormatException::raise(
+				'The listing of a folder is longer than the plugin reads.',
+				[
+					'folder'     => $path,
+					'tree_bytes' => $length,
+					'limit'      => PackReader::MAX_TREE_LENGTH - Cipher::OVERHEAD,
+					'code'       => 'backup_folder_too_large',
+				]
+			);
+		}
+		$store->make_room( BlobType::Tree, $length );
+		$this->repository->memory()?->fit_folder( $path, MemoryBudget::tree_write( $length ) );
+
+		$file  = $this->nodes_file( $sequence );
+		$lines = file_get_contents( $file, false, null, 0, $bytes );
+		if ( false === $lines || strlen( $lines ) !== $bytes || "\n" !== $lines[ $bytes - 1 ] ) {
+			StorageFailed::raise( 'The saved backup entries could not be read completely.', [ 'file' => basename( $file ) ] );
+		}
+		$tree = implode( '', [ '{"nodes":[', $lines, ']}' ] );
+		unset( $lines );
+		for ( $at = strpos( $tree, "\n" ); false !== $at; $at = strpos( $tree, "\n", $at ) ) {
+			$tree[ $at ] = ',';
+		}
+		$tree[ $length - 3 ] = ']';
+		$tree[ $length - 2 ] = '}';
+		$tree[ $length - 1 ] = "\n";
+		return $store->save( BlobType::Tree, $tree );
 	}
 
 	/**
@@ -960,11 +1015,20 @@ final class BackupRun {
 	}
 
 	/**
-	 * Finds an entry of the parent snapshot for the directory at a depth.
+	 * Finds an entry of the parent snapshot for the directory at a depth. A listing of the parent
+	 * that is damaged, or that does not fit into the memory PHP has left (tree_memory), is no
+	 * listing: the run warns, naming the folder for the latter, and reads its files again. From
+	 * then on the folder's frame has no listing of the parent, in the checkpoint as well, so that
+	 * the next slices neither download it nor warn again: each slice has the same room, the limit
+	 * less WordPress and the index. A listing is held while the folder's files are read and their
+	 * packs uploaded, so its nodes must leave room for that (MemoryBudget::PACK_COPIES packs, as
+	 * pack_size() counts them), and it is searched in its order, without a second table of its
+	 * nodes.
 	 *
 	 * @param int    $depth Frame depth.
 	 * @param string $name  Entry name.
 	 * @return Node|null Node, or null if the parent snapshot lacks it.
+	 * @throws IndexTooLarge If the index does not fit into the memory budget.
 	 */
 	private function parent_node( int $depth, string $name ): ?Node {
 		$tree = $this->frames()[ $depth ]['parent_tree'] ?? null;
@@ -972,23 +1036,57 @@ final class BackupRun {
 			return null;
 		}
 		if ( ! isset( $this->parent_trees[ $tree ] ) ) {
-			$nodes = [];
+			$nodes = null;
+			$index = $this->index();
 			try {
-				foreach ( $this->repository->load_tree( $this->index(), Id::from_hex( $tree ) ) as $node ) {
-					$nodes[ $node->name ] = $node;
+				$nodes = $this->repository->load_tree( $index, Id::from_hex( $tree ), MemoryBudget::PACK_COPIES * $this->store()->pack_size() );
+			} catch ( IndexTooLarge $refused ) {
+				if ( 'tree_memory' !== ( $refused->context()['code'] ?? null ) ) {
+					throw $refused;
 				}
-			} catch ( InsufficientDecodingMemory ) {
 				// Not damage: the folder's listing does not fit into the memory PHP has left.
-				$this->warn( 'A folder of the parent snapshot could not be decoded in the memory that PHP has left; its files are read again.' );
+				$folder = GoQuote::unquote( Decoded::string( $this->frames()[ $depth ]['path'] ) );
+				$this->warn( 'The listing of a folder in the parent snapshot does not fit into the memory that PHP has left; its files are read again: ' . ( '' === $folder ? '/' : $folder ) );
 			} catch ( FormatException ) {
 				$this->warn( 'The parent snapshot is incomplete; files are read again.' );
+			}
+			if ( null === $nodes ) {
+				$stack                          = $this->frames();
+				$stack[ $depth ]['parent_tree'] = null;
+				$this->state['stack']           = $stack;
+				return null;
 			}
 			if ( count( $this->parent_trees ) > 64 ) {
 				$this->parent_trees = [];
 			}
 			$this->parent_trees[ $tree ] = $nodes;
 		}
-		return $this->parent_trees[ $tree ][ $name ] ?? null;
+		return self::named( $this->parent_trees[ $tree ], $name );
+	}
+
+	/**
+	 * Finds the node of a name in nodes sorted by name, as a tree holds them (TreeCodec::decode()
+	 * refuses any other order), by halving the range.
+	 *
+	 * @param list<Node> $nodes Nodes, sorted by name.
+	 * @param string     $name  Name.
+	 * @return Node|null The node, or null if none has the name.
+	 */
+	private static function named( array $nodes, string $name ): ?Node {
+		$low  = 0;
+		$high = count( $nodes ) - 1;
+		while ( $low <= $high ) {
+			$middle = intdiv( $low + $high, 2 );
+			$order  = strcmp( $nodes[ $middle ]->name, $name );
+			if ( $order < 0 ) {
+				$low = $middle + 1;
+			} elseif ( $order > 0 ) {
+				$high = $middle - 1;
+			} else {
+				return $nodes[ $middle ];
+			}
+		}
+		return null;
 	}
 
 	/**
@@ -1234,12 +1332,16 @@ final class BackupRun {
 		foreach ( $this->frames() as $frame ) {
 			$live[ $this->nodes_file( Decoded::int( $frame['sequence'] ) ) ] = true;
 		}
-		$files = glob( $this->work_dir . '/nodes-*.jsonl' );
-		if ( false === $files ) {
+		// Listed by name, not with glob(): the working directory lies below the site's directories,
+		// whose names may hold "[", "*", "?" or "\", and a glob pattern would read those as
+		// wildcards and then find none of the files, or others.
+		$names = @scandir( $this->work_dir ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- A refused listing is reported below.
+		if ( false === $names ) {
 			StorageFailed::raise( 'The backup working files could not be listed.' );
 		}
-		foreach ( $files as $file ) {
-			if ( $everything || ! isset( $live[ $file ] ) ) {
+		foreach ( $names as $name ) {
+			$file = $this->work_dir . '/' . $name;
+			if ( str_starts_with( $name, 'nodes-' ) && str_ends_with( $name, '.jsonl' ) && ( $everything || ! isset( $live[ $file ] ) ) ) {
 				$this->remove_file( $file );
 			}
 		}

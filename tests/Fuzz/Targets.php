@@ -18,6 +18,7 @@ use BackupsForRestic\Backend\RestBackend;
 use BackupsForRestic\Backend\ListingFile;
 use BackupsForRestic\Crypto\Cipher;
 use BackupsForRestic\Crypto\MasterKey;
+use BackupsForRestic\Database\Dump\SqlScanner;
 use BackupsForRestic\Database\Restore\CreateStatement;
 use BackupsForRestic\Database\Restore\InsertStatement;
 use BackupsForRestic\Database\Restore\Manifest as DumpManifest;
@@ -25,10 +26,14 @@ use BackupsForRestic\Database\Restore\PluginList;
 use BackupsForRestic\Database\Restore\RoleMap;
 use BackupsForRestic\Database\Restore\SerializedValue;
 use BackupsForRestic\Engine\Forget\Duration;
+use BackupsForRestic\Engine\KeySearch;
 use BackupsForRestic\Engine\Restore\Selection;
 use BackupsForRestic\Engine\Snapshot\Manifest;
 use BackupsForRestic\Engine\Snapshot\Path;
+use BackupsForRestic\Exception\FormatException;
+use BackupsForRestic\Exception\PluginException;
 use BackupsForRestic\Format\BlobType;
+use BackupsForRestic\Format\Compression;
 use BackupsForRestic\Format\Config;
 use BackupsForRestic\Format\Id;
 use BackupsForRestic\Format\KeyFile;
@@ -36,13 +41,15 @@ use BackupsForRestic\Format\Lock;
 use BackupsForRestic\Format\Pack\PackReader;
 use BackupsForRestic\Format\Pack\PackWriter;
 use BackupsForRestic\Format\Snapshot;
-use BackupsForRestic\Format\Tree\TreeCodec;
 use BackupsForRestic\Format\Unpacked;
+use BackupsForRestic\Format\ZstdFrame;
 use BackupsForRestic\Support\GoJson;
 use BackupsForRestic\Support\GoQuote;
 use BackupsForRestic\Support\Rfc3339;
+use BackupsForRestic\Tests\Support\BuiltFrame;
 use BackupsForRestic\Tests\Support\Vectors;
 use BackupsForRestic\Tests\Support\WholeIndexDecoder;
+use BackupsForRestic\Tests\Support\WholeTreeDecoder;
 use BackupsForRestic\Tests\Support\WordPressRoles;
 
 /**
@@ -120,6 +127,18 @@ final class Targets {
 					InsertStatement::parse( $input, 'wp_rows', 'shadow' );
 				}
 			),
+			// A line that the parser refused: whether a name with a line break cut its statement (TableFile).
+			'dump-line'          => static fn (): Target => new Target(
+				[
+					"INSERT INTO `wp_rows` (`a`,`b\r\nc`) VALUES (1,'x\\n'),(2,\"y\"\"\");",
+					"CREATE TABLE `wp_rows` (`a` int /*!80023 COMMENT 'x' */, `b``c` text -- d",
+					'INSERT INTO `wp_rows` (`a`,`b',
+				],
+				false,
+				static function ( string $input ): void {
+					SqlScanner::broken_name( $input );
+				}
+			),
 			'dump-manifest'      => static fn (): Target => new Target(
 				[
 					'{"format":"backups-for-restic-dump/1","created":"2026-01-01T00:00:00Z","server":"fixture","charset":"utf8mb4","time_zone":"+00:00","prefix":"wp_","tables":[{"name":"wp_rows","file":"010-wp_rows.sql","rows":4,"bytes":500}],"views":[]}',
@@ -143,6 +162,41 @@ final class Targets {
 				true,
 				static function ( string $input ): void {
 					KeyFile::from_json( $input );
+				}
+			),
+			'key-search'         => static fn (): Target => new Target(
+				[
+					...self::raw( 'keys/*' ),
+					...array_map(
+						static fn ( string $key ): string => str_replace( '"N":32768,', '"N":2097152,', $key ),
+						self::raw( 'keys/*' )
+					),
+					...array_map(
+						static fn ( string $key ): string => str_replace( '"N":32768,', '"N":24,', $key ),
+						self::raw( 'keys/*' )
+					),
+				],
+				true,
+				static function ( string $input ): void {
+					// Also a finding: a key file that escapes the search, one that it skips without
+					// counting it once, and one that it tries but counted or with other parameters.
+					$search = new KeySearch( 1 );
+					try {
+						$read = $search->read( $input );
+					} catch ( PluginException $escaped ) {
+						throw new \LogicException( 'A key file escaped the search: ' . $escaped->getMessage(), 0, $escaped );
+					}
+					if ( null === $read ) {
+						if ( 1 !== $search->beyond + $search->damaged ) {
+							throw new \LogicException( 'The search skipped a key file without counting it once.' );
+						}
+						// A rejection of each kind, so that the fuzzer keeps inputs of both.
+						FormatException::raise( 0 === $search->beyond ? 'Skipped as damaged.' : 'Skipped as beyond what the plugin computes.' );
+					}
+					[ $key, $parameters ] = $read;
+					if ( 0 !== $search->beyond + $search->damaged || [ $key->n, $key->r, $key->p ] !== [ $parameters->n, $parameters->r, $parameters->p ] ) {
+						throw new \LogicException( 'The search tries a key file that it counted, or with other parameters.' );
+					}
 				}
 			),
 			'master-key'         => static fn (): Target => new Target(
@@ -181,11 +235,22 @@ final class Targets {
 				}
 			),
 			'tree'               => static fn (): Target => new Target(
-				[ Vectors::restic( 'root-tree.bin' ), ...self::packs()['trees'] ],
+				[
+					Vectors::restic( 'root-tree.bin' ),
+					...self::packs()['trees'],
+					// Shapes that the decoding node by node must not get wrong: a second "nodes" member,
+					// an escaped key, the key inside another member, brackets and quotes inside strings,
+					// space between the tokens, and node lists that are no list.
+					' { "x" : { "nodes" : [ 1 ] } , "nodes" : [ {"name":"a]}{[","type":"file","user":"\\"{["} , {"name":"b","type":"symlink","linktarget":"[{\\\\"} ] }' . "\n",
+					'{"nodes":[{"name":"a","type":"file"}],"node\\u0073":null}',
+					'{"nodes":{"0":{"name":"a","type":"file"}}}',
+					'{"0":{"name":"a","type":"file"},"nodes":[ ]}',
+				],
 				true,
 				static function ( string $input ): void {
+					// Also a finding: the node-by-node decoder and the whole-document one disagree.
 					$previous = null;
-					foreach ( TreeCodec::decode( $input ) as $node ) {
+					foreach ( WholeTreeDecoder::compare( $input ) as $node ) {
 						if ( null !== $previous && strcmp( $node->name, $previous ) <= 0 ) {
 							throw new \LogicException( 'An accepted tree has unordered or duplicate names.' );
 						}
@@ -206,6 +271,28 @@ final class Targets {
 				static function ( string $input ): void {
 					Unpacked::decode( $input, 1 );
 					Unpacked::decode( $input, 2 );
+				}
+			),
+			'zstd-frame'         => static fn (): Target => new Target(
+				self::zstd_frames(),
+				false,
+				static function ( string $input ): void {
+					// As Compression::decompress() walks the frames of an object, without decoding them.
+					$length = strlen( $input );
+					$start  = 0;
+					$output = 0;
+					do {
+						$capacity = Compression::MAX_DECOMPRESSED_SIZE - $output;
+						$frame    = ZstdFrame::read( $input, $start, $capacity );
+						if ( $frame->end <= $start || $frame->end > $length ) {
+							throw new \LogicException( 'A frame must end after its start and inside the input.' );
+						}
+						if ( $frame->bound > $capacity || $frame->window > Compression::MAX_DECOMPRESSED_SIZE || ( null !== $frame->size && $frame->bound > $frame->size ) ) {
+							throw new \LogicException( 'A frame must be bounded by the capacity left, by the size it declares and by a window of 128 MiB.' );
+						}
+						$output += $frame->bound;
+						$start   = $frame->end;
+					} while ( $start < $length );
 				}
 			),
 			'pack-header'        => static fn (): Target => new Target(
@@ -271,6 +358,25 @@ final class Targets {
 					} finally {
 						unlink( $file );
 					}
+				}
+			),
+			'range-answer'       => static fn (): Target => new Target(
+				// Per line: the first byte of a range of 4 bytes, the status of the server's answer,
+				// its Content-Range and its body.
+				[
+					"4096\n206\nbytes 4096-4099/8192\nabcd",
+					"0\n206\nbytes 0-3/4\nabcd",
+					"0\n200\n\nabcd",
+					"4096\n200\n\nabcd",
+					"4096\n206\n\nabcd",
+					"4096\n206\nbytes 4096-4099/*, bytes 4096-4099/8192\nabcd",
+					"4096\n206\nbytes 4092-4095/8192\nabcd",
+					"8192\n416\nbytes */8192\n",
+				],
+				false,
+				static function ( string $input ): void {
+					[ $offset, $status, $named, $body ] = array_pad( explode( "\n", $input, 4 ), 4, '' );
+					self::range( max( 0, min( (int) $offset, 1 << 40 ) ), new HttpResponse( (int) $status, [ 'content-range' => $named ], $body ) );
 				}
 			),
 			'go-quote'           => static fn (): Target => new Target(
@@ -393,36 +499,119 @@ final class Targets {
 	}
 
 	/**
+	 * zstd streams: the frames that restic 0.20.0 wrote at --compression max, and frames built for
+	 * the edges of RFC 8878 that restic does not write (BuiltFrame): many small compressed blocks
+	 * with and without a declared size, in a single segment, a last frame whose window is larger
+	 * than what the first leaves of 128 MiB, a window of 128 MiB and of the next size beyond, and
+	 * a skippable frame before a frame.
+	 *
+	 * @return list<string> Seeds.
+	 */
+	private static function zstd_frames(): array {
+		$files = glob( Vectors::fixtures() . '/restic-0.20.0-zstd-max/*.zst' );
+		$seeds = array_map( static fn ( string $file ): string => (string) file_get_contents( $file ), false === $files ? [] : $files );
+		$first = BuiltFrame::header( 1048576, BuiltFrame::WINDOW_512_KIB ) . str_repeat( BuiltFrame::rle( 'x', 131072, false ), 7 ) . BuiltFrame::rle( 'x', 131072, true );
+		$books = BuiltFrame::raw( 'books', true );
+		return [
+			...$seeds,
+			BuiltFrame::small_blocks( 4400000, 4000, true, BuiltFrame::WINDOW_512_KIB ),
+			BuiltFrame::small_blocks( 4400000, 4000, true, null ),
+			BuiltFrame::small_blocks( 1024 * 4000, 4000, false, BuiltFrame::WINDOW_512_KIB ),
+			$first . BuiltFrame::header( 5, BuiltFrame::WINDOW_128_MIB ) . $books,
+			$first . BuiltFrame::header( null, BuiltFrame::WINDOW_128_MIB ) . $books,
+			BuiltFrame::header( 5, BuiltFrame::WINDOW_128_MIB + 1 ) . $books,
+			"\x50\x2a\x4d\x18" . pack( 'V', 3 ) . 'pad' . BuiltFrame::header( 5, null ) . $books,
+		];
+	}
+
+	/**
+	 * Reads a range of 4 bytes from an answer, into memory and into a file. Also a finding: the
+	 * two ways end differently, or a range is read from an answer that does not show that it
+	 * holds the range (RFC 9110): a 206 whose Content-Range does not name it, a 200 from another
+	 * offset than 0, or another status.
+	 *
+	 * @param int          $offset First byte of the range.
+	 * @param HttpResponse $answer The server's answer to every request.
+	 * @throws PluginException As both ways refuse the answer.
+	 */
+	private static function range( int $offset, HttpResponse $answer ): void {
+		$name  = str_repeat( 'ab', 32 );
+		$reads = [];
+		foreach ( [ false, true ] as $to_file ) {
+			$file = $to_file ? (string) tempnam( sys_get_temp_dir(), 'bfr-range-fuzz-' ) : null;
+			try {
+				if ( null === $file ) {
+					$reads[] = self::answering( $answer )->load( ObjectType::Data, $name, $offset, 4 );
+				} else {
+					self::answering( $answer )->load_to_file( ObjectType::Data, $name, $offset, 4, $file );
+					$reads[] = (string) file_get_contents( $file );
+				}
+			} catch ( PluginException $refusal ) {
+				$reads[] = $refusal;
+			} finally {
+				if ( null !== $file ) {
+					unlink( $file );
+				}
+			}
+		}
+		[ $in_memory, $in_file ] = $reads;
+		if ( $in_memory instanceof PluginException || $in_file instanceof PluginException ) {
+			if ( ! $in_memory instanceof PluginException || ! $in_file instanceof PluginException || $in_memory->getMessage() !== $in_file->getMessage() ) {
+				throw new \LogicException( 'A range read into memory and the same range read into a file end differently.' );
+			}
+			throw $in_memory;
+		}
+		// Whether the header names the range, numbers with leading zeros included.
+		$named = false !== stripos( (string) preg_replace( '/(?<!\d)0+(?=\d)/', '', $answer->header( 'Content-Range' ) ), 'bytes ' . $offset . '-' . ( $offset + 3 ) . '/' );
+		if ( 4 !== strlen( $in_memory ) || $in_memory !== $in_file || ! ( 206 === $answer->status ? $named : 200 === $answer->status && 0 === $offset ) ) {
+			throw new \LogicException( 'A range was read from an answer that does not show that it holds the range.' );
+		}
+	}
+
+	/**
 	 * A REST backend whose server answers every request with the given body.
 	 *
 	 * @param string $body Response body.
 	 * @return RestBackend Backend.
 	 */
 	private static function server( string $body ): RestBackend {
-		$client = new class( $body ) implements HttpClient {
+		return self::answering( new HttpResponse( 200, [ 'content-type' => 'application/vnd.x.restic.rest.v2' ], $body ) );
+	}
+
+	/**
+	 * A REST backend whose server answers every request with the given answer, its body
+	 * streamed into the file where the request gives one.
+	 *
+	 * @param HttpResponse $answer The answer.
+	 * @return RestBackend Backend.
+	 */
+	private static function answering( HttpResponse $answer ): RestBackend {
+		$client = new class( $answer ) implements HttpClient {
 			/**
-			 * Remembers the body.
+			 * Remembers the answer.
 			 *
-			 * @param string $body Response body.
+			 * @param HttpResponse $answer The answer.
 			 */
-			public function __construct( private readonly string $body ) {
+			public function __construct( private readonly HttpResponse $answer ) {
 			}
 
 			/**
-			 * Answers with the body.
+			 * Answers with the answer.
 			 *
 			 * @param string                $method  Method.
 			 * @param string                $url     URL.
 			 * @param array<string, string> $headers Headers.
 			 * @param string                $body    Body.
 			 * @param int                   $limit   Most bytes of response body.
+			 * @param string|null           $file    Destination of the body.
 			 * @return HttpResponse Response.
 			 */
 			public function request( string $method, string $url, array $headers = [], string $body = '', int $limit = 0, ?string $file = null ): HttpResponse {
-				if ( null !== $file ) {
-					file_put_contents( $file, $this->body );
+				if ( null === $file ) {
+					return $this->answer;
 				}
-				return new HttpResponse( 200, [ 'content-type' => 'application/vnd.x.restic.rest.v2' ], null === $file ? $this->body : '' );
+				file_put_contents( $file, $this->answer->body );
+				return new HttpResponse( $this->answer->status, $this->answer->headers, '' );
 			}
 		};
 		return new RestBackend( $client, 'https://repo.example.com/site/', 'user', 'secret', 'fuzz', 0, static function ( int $ms ): void {} );

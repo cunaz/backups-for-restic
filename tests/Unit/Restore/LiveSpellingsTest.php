@@ -4,6 +4,7 @@ declare( strict_types=1 );
 namespace BackupsForRestic\Tests\Unit\Restore;
 
 use BackupsForRestic\Restore\LiveSpellings;
+use BackupsForRestic\Restore\Spelling;
 use BackupsForRestic\Tests\Support\TempDir;
 use PHPUnit\Framework\TestCase;
 
@@ -124,6 +125,36 @@ final class LiveSpellingsTest extends TestCase {
 		self::assertFalse( $index->unique( $this->folder, 'ALPHA' ) );
 		self::assertTrue( $index->unique( $this->folder, 'beta' ) );
 		self::assertSame( 2, $index->listings() );
+	}
+
+	public function test_a_folder_answers_its_exact_name_another_spelling_or_neither(): void {
+		$this->settle();
+		// The listing of the first check answers it, the listing kept from it the others.
+		$index = new LiveSpellings();
+		self::assertSame( Spelling::Exact, $index->spelling( $this->folder, 'Alpha' ) );
+		self::assertSame( Spelling::Other, $index->spelling( $this->folder, 'alpha' ) );
+		self::assertSame( Spelling::Absent, $index->spelling( $this->folder, 'gamma' ) );
+		self::assertSame( 1, $index->listings() );
+		// Beyond its capacity the folder is listed for each check, which answers alike.
+		$wide = new LiveSpellings( 1 );
+		self::assertSame( Spelling::Exact, $wide->spelling( $this->folder, 'beta' ) );
+		self::assertSame( Spelling::Other, $wide->spelling( $this->folder, 'BETA' ) );
+		self::assertSame( Spelling::Absent, $wide->spelling( $this->folder, 'gamma' ) );
+		self::assertSame( 3, $wide->listings() );
+		self::assertSame( Spelling::Other, $index->spelling( $this->root . '/missing', 'name' ) );
+	}
+
+	public function test_another_spelling_is_the_answer_whichever_of_the_two_the_folder_lists_first(): void {
+		// tmpfs lists the newest entry first, ext4 by a hash of its name: one of the two folders
+		// lists the other spelling before the name itself.
+		foreach ( [ [ 'photo', 'Photo' ], [ 'Photo', 'photo' ] ] as $number => $created ) {
+			$folder = $this->root . '/order-' . $number;
+			mkdir( $folder );
+			foreach ( $created as $name ) {
+				touch( $folder . '/' . $name );
+			}
+			self::assertSame( Spelling::Other, ( new LiveSpellings() )->spelling( $folder, 'photo' ), implode( ', ', (array) scandir( $folder ) ) );
+		}
 	}
 
 	public function test_a_missing_folder_has_no_unique_name(): void {

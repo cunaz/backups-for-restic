@@ -199,7 +199,7 @@ class ReleaseGates(unittest.TestCase):
         responses = protections()
         rules = responses[key("rules/branches/main")]["body"]
         rules[3]["parameters"]["required_status_checks"] = []
-        self.refused(self.protections(responses), "no active ruleset requires status checks on main; it must require the 30 checks of .github/required-checks.txt")
+        self.refused(self.protections(responses), f"no active ruleset requires status checks on main; it must require the {len(required_checks())} checks of .github/required-checks.txt")
 
     def test_every_listed_check_must_be_required(self):
         responses = protections()
@@ -227,6 +227,8 @@ class ReleaseGates(unittest.TestCase):
             with open(os.path.join(ROOT, ".github", "workflows", workflow), encoding="utf-8") as handle:
                 jobs = yaml.safe_load(handle)["jobs"]
             for job_id, job in jobs.items():
+                if job.get("if") == "github.event_name != 'pull_request'":
+                    continue
                 for combination in matrix(job.get("strategy", {}).get("matrix")):
                     names.add(job_name(job.get("name", job_id), combination))
         listed = required_checks()

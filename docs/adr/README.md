@@ -62,3 +62,4 @@ corrected in place; where the implementation differs from the decision, a last s
 | [0040](0040-restore-staging-expiry.md) | Restore staging expires, and a removal sets the directory aside first |
 | [0041](0041-guarded-file-changes.md) | Review staged files, apply them under a renewable WordPress maintenance lease, and retain undo records |
 | [0043](0043-atomic-mysql-database-exchange.md) | Exchange confirmed MySQL database generations under a write lock and retain undo state |
+| [0044](0044-oldest-supported-database-servers.md) | The oldest supported database servers are MySQL 8.0 and MariaDB 10.6 |

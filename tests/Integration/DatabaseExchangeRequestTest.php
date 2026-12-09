@@ -9,6 +9,7 @@ use PHPUnit\Framework\TestCase;
 use BackupsForRestic\Jobs\Apply\DatabaseChanges;
 use BackupsForRestic\Jobs\Job;
 use BackupsForRestic\Jobs\SelfRequests;
+use BackupsForRestic\Tests\Support\BrowserSession;
 use BackupsForRestic\Tests\Support\MysqliConnection;
 use BackupsForRestic\Tests\Support\TempDir;
 use BackupsForRestic\Tests\Support\TestSite;
@@ -69,6 +70,14 @@ final class DatabaseExchangeRequestTest extends TestCase {
 	 * @var list<string>
 	 */
 	private static array $confirmed = [];
+
+	/**
+	 * The restore jobs that this class started, whose stagings its cleanup removes: only those.
+	 * Before, the cleanup removed every staging on the site, also one that the class never used.
+	 *
+	 * @var list<string>
+	 */
+	private static array $stagings = [];
 
 	/** How often the site backed up by its schedule before this class, or null where it was not read. */
 	private static ?string $frequency = null;
@@ -138,8 +147,8 @@ final class DatabaseExchangeRequestTest extends TestCase {
 			// private generations, whose removal needs the grants.
 			$chaining = null === self::$chaining ? null : TestSite::api( 'PUT', '/settings', [ 'values' => [ 'advanced.loopback_chaining' => self::$chaining ] ] );
 			$schedule = null === self::$frequency ? null : TestSite::api( 'PUT', '/settings', [ 'values' => [ 'schedule.backup.frequency' => self::$frequency ] ] );
-			foreach ( (array) glob( TestSite::private_dir() . '/restores/*', GLOB_ONLYDIR ) as $staging ) {
-				TempDir::remove( (string) $staging );
+			foreach ( self::$stagings as $staging ) {
+				TempDir::remove( TestSite::private_dir() . '/restores/' . $staging );
 			}
 			self::remove_generations();
 			if ( null !== $chaining ) {
@@ -619,7 +628,8 @@ final class DatabaseExchangeRequestTest extends TestCase {
 			]
 		);
 		self::assertSame( 201, $status, $raw );
-		$restore = TestSite::wait_for( (string) $started['job']['id'], 1800 );
+		self::$stagings[] = (string) $started['job']['id'];
+		$restore          = TestSite::wait_for( (string) $started['job']['id'], 1800 );
 		self::assertSame( 'succeeded', $restore['state'], (string) json_encode( $restore['error'] ) );
 		TestSite::idle( 600 );
 		return [
@@ -643,6 +653,9 @@ final class DatabaseExchangeRequestTest extends TestCase {
 		$restore = $setup['restore'];
 		$apply   = null;
 		$job     = null;
+		// The tick that enters maintenance chains the request that runs the exchange. Before, the
+		// test took chaining as the site had it, and on a site with it off the apply ended unadmitted.
+		self::settings( 'auto' );
 		try {
 			[ $apply ] = self::confirm( '/restores/' . $restore . '/database/apply', '/restores/' . $restore . '/database/plan' );
 			$job       = self::drive( $apply, 1800 );
@@ -652,6 +665,7 @@ final class DatabaseExchangeRequestTest extends TestCase {
 			if ( null === $job ) {
 				self::recover( $apply );
 			}
+			self::settings( self::$chaining );
 		}
 		self::assertSame( 'succeeded', $job['state'], (string) json_encode( $job['error'] ?? null ) );
 		self::assertFileDoesNotExist( TestSite::root() . '/.maintenance' );
@@ -845,6 +859,8 @@ final class DatabaseExchangeRequestTest extends TestCase {
 		$active_before = 'yes' === TestSite::last_line( TestSite::php( 'require_once ABSPATH . "wp-admin/includes/plugin.php"; echo "\n", is_plugin_active( "hello.php" ) ? "yes" : "no";' ) );
 		$undo          = null;
 		$job           = null;
+		// As for the apply: the entry's chained request runs the exchange.
+		self::settings( 'auto' );
 		try {
 			[ $undo ] = self::confirm( '/database-changes/' . $apply . '/undo', '/database-changes/' . $apply . '/undo-plan' );
 			$job      = self::drive( $undo, 1800 );
@@ -866,6 +882,7 @@ final class DatabaseExchangeRequestTest extends TestCase {
 			if ( ! $active_before ) {
 				TestSite::php( 'require_once ABSPATH . "wp-admin/includes/plugin.php"; deactivate_plugins( "hello.php", true );' );
 			}
+			self::settings( self::$chaining );
 		}
 	}
 
@@ -1678,6 +1695,148 @@ final class DatabaseExchangeRequestTest extends TestCase {
 		}
 	}
 
+	/**
+	 * Waits until the request that the maintenance admitted lost its session at the read of whether
+	 * the exchange ran, and its tick ended: the given failure of the job's exchange is counted.
+	 *
+	 * @return array<mixed> The job document then.
+	 */
+	private static function failed_before_attempt( string $apply, int $failures ): array {
+		$deadline = time() + 60;
+		do {
+			$document = TestSite::job_document( $apply );
+			if ( ( $document['data']['database_exchange_failures'] ?? null ) === $failures && '' === ( $document['lease_owner'] ?? '' ) ) {
+				break;
+			}
+			usleep( 200000 );
+		} while ( time() < $deadline );
+		self::assertSame( 1, TestSite::witness_drops(), 'The request that the maintenance admitted lost its session at the witness read.' );
+		self::assertSame( $failures, $document['data']['database_exchange_failures'] ?? null, self::messages( $apply ) );
+		return $document;
+	}
+
+	/**
+	 * What a failure of the request that the maintenance admitted, before its attempt began, leaves:
+	 * the site out of maintenance at once, the attempt counted, and the runner's back-off.
+	 *
+	 * @param array<mixed> $document The job document after the failure.
+	 */
+	private static function left_at_failure( string $apply, array $document, int $failures ): void {
+		self::assertFileDoesNotExist( TestSite::root() . '/.maintenance', 'The site left maintenance at the failure.' );
+		self::assertSame( 'running', $document['state'] ?? null );
+		self::assertSame( 'swapping_database', $document['step'] ?? null );
+		self::assertArrayNotHasKey( 'database_maintenance', $document['data'] ?? [] );
+		self::assertArrayNotHasKey( 'database_swapping_at', $document['data'] ?? [] );
+		self::assertSame( $failures, $document['consecutive_failures'] ?? null );
+		$wait = (int) ( $document['not_before'] ?? 0 ) - time();
+		self::assertGreaterThan( 0, $wait );
+		self::assertLessThanOrEqual( 30 * 2 ** ( $failures - 1 ), $wait );
+		self::assertSame( $failures, substr_count( self::messages( $apply ), '"code":"database_restore_busy"' ) );
+		self::assertStringNotContainsString( 'database_exchange_unadmitted', self::messages( $apply ) );
+	}
+
+	/** Waits until the job's back-off is over. */
+	private static function backed_off( string $apply ): void {
+		$deadline = time() + 120;
+		while ( (int) ( TestSite::job_document( $apply )['not_before'] ?? 0 ) >= time() && time() < $deadline ) {
+			sleep( 1 );
+		}
+	}
+
+	/**
+	 * With chaining off, at a terminal: the run that WordPress started in the maintenance loses its
+	 * session at the read of whether the exchange ran, before its attempt began, twice in a row. Each
+	 * time the site leaves maintenance at once, the attempt is counted, and the run that follows the
+	 * back-off enters again; the back-off of the second failure, a minute, outlasts the window, and
+	 * the job still exchanges. A run during the back-off finds the site up, and the runner tells it
+	 * to wait. Before, the entry stood through the back-off, and the run after the second ended the
+	 * job as if no request had come (database_exchange_unadmitted).
+	 *
+	 * @param array{snapshot:string,restore:string} $setup Backup and rehearsal.
+	 */
+	#[Depends( 'test_a_backup_and_its_rehearsal_without_the_plugin_of_the_earlier_site' )]
+	public function test_a_run_in_the_maintenance_that_loses_its_session_before_its_attempt_ends_the_maintenance_and_the_job_tries_again( array $setup ): void {
+		$apply  = null;
+		$marker = TestSite::root() . '/.maintenance';
+		try {
+			self::entered_by_terminal( $setup['restore'], $apply );
+			for ( $failure = 1; $failure <= 2; ++$failure ) {
+				TestSite::drop_witness_session( true );
+				[ $exit, $printed ] = TestSite::wp( [ 'backups-for-restic', 'tick' ] );
+				self::assertSame( 0, $exit, $printed );
+				self::left_at_failure( $apply, self::failed_before_attempt( $apply, $failure ), $failure );
+				// A run in the back-off: the site is up, nothing admits the run, and the runner says wait.
+				[ $exit, $printed ] = TestSite::wp( [ 'backups-for-restic', 'tick' ] );
+				self::assertSame( 0, $exit, $printed );
+				self::assertStringStartsWith( 'waiting ' . $apply, trim( $printed ) );
+				self::assertFileDoesNotExist( $marker );
+				// The command at a terminal waits out the back-off and enters again.
+				[ $exit, $printed ] = TestSite::wp_terminal( [ 'backups-for-restic', 'tick', '--until-idle' ], '' );
+				self::assertSame( 0, $exit, $printed );
+				self::assertStringContainsString( 'Run "wp backups-for-restic tick" now', $printed );
+				self::assertFileExists( $marker );
+			}
+			[ $exit, $printed ] = TestSite::wp( [ 'backups-for-restic', 'tick', '--until-idle' ] );
+			self::assertSame( 0, $exit, $printed );
+			self::assertSame( 'succeeded', TestSite::job_document( $apply )['state'] ?? null, $printed . self::messages( $apply ) );
+			self::assertFileDoesNotExist( $marker );
+			self::assertSame( 3, substr_count( self::messages( $apply ), 'The site is in maintenance; the database exchange waits for a request that WordPress starts in it, which loads only this plugin.' ) );
+		} finally {
+			TestSite::drop_witness_session( false );
+			self::recover( $apply );
+			self::settings( self::$chaining );
+		}
+	}
+
+	/**
+	 * With chaining on: the request that the entry sends to the site itself, which the maintenance
+	 * admits, loses its session at the read of whether the exchange ran, twice in a row. Each time
+	 * the site leaves maintenance at once and the attempt is counted; the run after the back-off
+	 * enters again under loopback, and the request that it sends exchanges. Before, the entry stood
+	 * through the back-off, with the site in maintenance for a minute for a request that had come.
+	 *
+	 * @param array{snapshot:string,restore:string} $setup Backup and rehearsal.
+	 */
+	#[Depends( 'test_a_backup_and_its_rehearsal_without_the_plugin_of_the_earlier_site' )]
+	public function test_the_sites_request_in_the_maintenance_that_loses_its_session_before_its_attempt_ends_the_maintenance_and_the_job_tries_again( array $setup ): void {
+		self::settings( 'auto' );
+		self::heartbeat_away();
+		$apply  = null;
+		$marker = TestSite::root() . '/.maintenance';
+		try {
+			self::confirmed_with_the_runner_held( $setup['restore'], $apply );
+			// The import in ticks of the command, without a chain, up to the exchange, where it waits.
+			self::settings( 'off' );
+			[ $exit, $printed ] = TestSite::wp( [ 'backups-for-restic', 'tick', '--until-idle' ] );
+			self::assertSame( 0, $exit, $printed );
+			self::assertArrayHasKey( 'database_waiting_since', TestSite::job_document( $apply )['data'] ?? [], $printed );
+			self::settings( 'auto' );
+			for ( $failure = 1; $failure <= 2; ++$failure ) {
+				TestSite::drop_witness_session( true );
+				// The command without a terminal enters under loopback and sends the request.
+				[ $exit, $printed ] = TestSite::wp( [ 'backups-for-restic', 'tick' ] );
+				self::assertSame( 0, $exit, $printed );
+				self::left_at_failure( $apply, self::failed_before_attempt( $apply, $failure ), $failure );
+				self::assertFalse( TestSite::witness_session_awaited() );
+				self::backed_off( $apply );
+			}
+			[ $exit, $printed ] = TestSite::wp( [ 'backups-for-restic', 'tick' ] );
+			self::assertSame( 0, $exit, $printed );
+			$deadline = time() + 90;
+			while ( in_array( TestSite::job_document( $apply )['state'] ?? 'running', [ 'queued', 'running' ], true ) && time() < $deadline ) {
+				sleep( 1 );
+			}
+			$log = self::messages( $apply );
+			self::assertSame( 'succeeded', TestSite::job_document( $apply )['state'] ?? null, $log );
+			self::assertFileDoesNotExist( $marker );
+			self::assertSame( 3, substr_count( $log, '"driver":"loopback","chained":true' ), $log );
+		} finally {
+			TestSite::drop_witness_session( false );
+			self::recover( $apply );
+			self::settings( self::$chaining );
+		}
+	}
+
 	/** WordPress's lock as WordPress's spawn takes it once the lock is older than a minute and an event is due. */
 	private static function lock_moved_on(): void {
 		TestSite::php( 'set_transient( "doing_cron", sprintf( "%.22F", microtime( true ) ) );' );
@@ -2266,6 +2425,140 @@ final class DatabaseExchangeRequestTest extends TestCase {
 			curl_multi_remove_handle( $multi, $first );
 			curl_multi_close( $multi );
 		}
+	}
+
+	/**
+	 * The browser that confirmed a database apply whose answer a proxy lost, on a site that does not
+	 * request itself (GitHub issue #93). With only what it held before the confirmation, it finds the
+	 * job, its ticks import the tables and take the exchange into maintenance, and it cancels the job
+	 * there, before the exchange runs.
+	 *
+	 * @param array{snapshot:string,restore:string} $setup Backup and rehearsal.
+	 */
+	#[Depends( 'test_a_backup_and_its_rehearsal_without_the_plugin_of_the_earlier_site' )]
+	public function test_the_browser_that_confirmed_an_apply_whose_answer_was_lost_takes_its_exchange_into_maintenance_and_cancels_it( array $setup ): void {
+		self::settings( 'off' );
+		self::heartbeat_away();
+		$apply = null;
+		try {
+			$browser                 = BrowserSession::login();
+			[ $status, $plan, $raw ] = $browser->api( 'POST', '/restores/' . $setup['restore'] . '/database/plan' );
+			self::assertSame( 200, $status, $raw );
+			self::assertTrue( $plan['applicable'] ?? false, $raw );
+			$browser->api_losing_the_answer( 'POST', '/restores/' . $setup['restore'] . '/database/apply', self::database_confirmation( $plan ) );
+			self::browser_into_maintenance( $browser, 'database_apply', (string) $plan['digest'], $apply );
+			self::browser_cancels( $browser, (string) $apply );
+		} finally {
+			self::recover( $apply );
+			self::settings( (string) self::$chaining );
+		}
+	}
+
+	/**
+	 * The same for the undo of an apply: the browser that confirmed the undo and lost the answer
+	 * takes its exchange into maintenance with its own ticks and cancels it there. The apply stays
+	 * live and is undone afterwards, so that the site's database is as it was.
+	 *
+	 * @param array{snapshot:string,restore:string} $setup Backup and rehearsal.
+	 */
+	#[Depends( 'test_a_backup_and_its_rehearsal_without_the_plugin_of_the_earlier_site' )]
+	public function test_the_browser_that_confirmed_an_undo_whose_answer_was_lost_takes_its_exchange_into_maintenance_and_cancels_it( array $setup ): void {
+		$apply   = null;
+		$undo    = null;
+		$applied = false;
+		try {
+			[ $apply ] = self::confirm( '/restores/' . $setup['restore'] . '/database/apply', '/restores/' . $setup['restore'] . '/database/plan' );
+			$job       = self::drive( $apply, 1800 );
+			self::assertSame( 'succeeded', $job['state'], (string) json_encode( $job['error'] ?? null ) );
+			$applied = true;
+			self::settings( 'off' );
+			self::heartbeat_away();
+			$browser                 = BrowserSession::login();
+			[ $status, $plan, $raw ] = $browser->api( 'POST', '/database-changes/' . $apply . '/undo-plan' );
+			self::assertSame( 200, $status, $raw );
+			self::assertTrue( $plan['applicable'] ?? false, $raw );
+			$browser->api_losing_the_answer( 'POST', '/database-changes/' . $apply . '/undo', self::database_confirmation( $plan ) );
+			self::browser_into_maintenance( $browser, 'database_undo', (string) $plan['digest'], $undo );
+			self::browser_cancels( $browser, (string) $undo );
+		} finally {
+			self::recover( $undo );
+			// An apply that drive() gave up on left no undo and may hold the site; recover() leaves
+			// a job that ended as it is.
+			self::recover( $apply );
+			self::settings( (string) self::$chaining );
+			if ( $applied ) {
+				[ $again ] = self::confirm( '/database-changes/' . $apply . '/undo', '/database-changes/' . $apply . '/undo-plan' );
+				$job       = self::drive( $again, 1800 );
+				self::assertSame( 'succeeded', $job['state'], (string) json_encode( $job['error'] ?? null ) );
+			}
+		}
+	}
+
+	/**
+	 * The confirmation of a database review as the page sends it.
+	 *
+	 * @param array<mixed> $plan The review's answer.
+	 * @return array<string, mixed> JSON body.
+	 */
+	private static function database_confirmation( array $plan ): array {
+		return [
+			'reviewed'      => true,
+			'site_url'      => $plan['site_url'] ?? null,
+			'digest'        => $plan['digest'] ?? null,
+			'review_token'  => $plan['review_token'] ?? null,
+			'user_password' => TestSite::ADMIN_PASSWORD,
+		];
+	}
+
+	/**
+	 * Looks for the job of a lost answer as the page does, then ticks it with the browser's
+	 * requests for it until one of them takes its exchange into maintenance: on a site that does
+	 * not request itself, only a tick of the page that carries the job's control token does. A job
+	 * that waits for such a tick instead, with the site up, ends the wait.
+	 *
+	 * @param string|null $job Set to the job's ID as soon as the browser found it, for the cleanup.
+	 */
+	private static function browser_into_maintenance( BrowserSession $browser, string $type, string $digest, ?string &$job ): void {
+		[ $status, $dashboard, $raw ] = $browser->api( 'GET', '/status' );
+		self::assertSame( 200, $status, $raw );
+		$active = is_array( $dashboard['active_job'] ?? null ) ? $dashboard['active_job'] : [];
+		self::assertIsString( $active['id'] ?? null, $raw );
+		$job               = $active['id'];
+		self::$confirmed[] = $job;
+		self::assertSame( [ $type, $digest ], [ $active['type'] ?? null, $active['digest'] ?? null ], $raw );
+		$marker   = TestSite::root() . '/.maintenance';
+		$deadline = time() + 900;
+		do {
+			[ $status, $answer, $raw ] = $browser->api( 'GET', '/jobs/' . $job );
+			self::assertSame( 200, $status, $raw );
+			self::assertNotContains( $answer['job']['state'] ?? null, [ 'succeeded', 'failed', 'cancelled' ], $raw );
+			$waiting = isset( TestSite::job_document( $job )['data']['database_waiting_since'] );
+			if ( ! is_file( $marker ) && ! $waiting ) {
+				// A request that maintenance does not admit ticks a job at most every five seconds.
+				sleep( 5 );
+			}
+		} while ( ! is_file( $marker ) && ! $waiting && time() < $deadline );
+		self::assertFileExists( $marker, 'A tick of the browser that confirmed the job took its exchange into maintenance; the job ' . ( $waiting ? 'waits for one with the site up' : 'did not get there' ) . ': ' . (string) json_encode( TestSite::job_document( $job )['step'] ?? null ) );
+	}
+
+	/**
+	 * Follows and cancels a job in the maintenance of its exchange with the browser's requests, the
+	 * cancellation before the tick that would run the exchange.
+	 */
+	private static function browser_cancels( BrowserSession $browser, string $job ): void {
+		[ $status, , $raw ] = $browser->api( 'GET', '/status' );
+		self::assertSame( 200, $status, 'The browser gets through the maintenance of its job: ' . substr( $raw, 0, 300 ) );
+		[ $status, $cancelled, $raw ] = $browser->api( 'POST', '/jobs/' . $job . '/cancel' );
+		self::assertSame( 200, $status, $raw );
+		self::assertTrue( $cancelled['job']['cancel_requested'] ?? null, $raw );
+		$deadline = time() + 180;
+		do {
+			[ $status, $answer, $raw ] = $browser->api( 'GET', '/jobs/' . $job );
+			self::assertSame( 200, $status, $raw );
+			$state = $answer['job']['state'] ?? null;
+		} while ( ! in_array( $state, [ 'succeeded', 'failed', 'cancelled' ], true ) && time() < $deadline );
+		self::assertSame( 'cancelled', $state, $raw );
+		self::assertFileDoesNotExist( TestSite::root() . '/.maintenance' );
 	}
 
 	/**

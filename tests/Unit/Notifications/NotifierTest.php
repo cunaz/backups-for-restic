@@ -228,6 +228,62 @@ final class NotifierTest extends TestCase {
 		self::assertSame( [ 'failure', 'check_findings' ], $this->mailer->kinds(), 'The streak ended with the findings.' );
 	}
 
+	/**
+	 * A check that memory kept from verifying packs it sampled is reported once (ADR 0022): the
+	 * cause stays until the administrator acts, and each check would tell it again. A check that
+	 * fails ends nothing; one that verified all it sampled ends the streak. Damage is reported each
+	 * time as before.
+	 */
+	public function test_a_check_left_unverified_is_reported_once_until_a_check_verifies_all_it_sampled(): void {
+		$notifier   = $this->notifier();
+		$unverified = static fn ( int $packs, int $errors = 0 ): array => [
+			'errors'                  => $errors,
+			'warnings'                => $packs,
+			'packs_unverified_memory' => $packs,
+			'blobs_unverified_memory' => 3 * $packs,
+		];
+		$first      = $this->job( JobType::Check, JobState::Succeeded, self::SETUP + 10, '', $unverified( 2 ) );
+		$notifier->job_finished( $first, self::SETUP + 10 );
+		self::assertSame( [ 'check_unverified' ], $this->mailer->kinds() );
+		self::assertEquals( new Notice( NoticeKind::CheckUnverified, self::SETUP + 10, 'check', $first->id, '', 0, 2 ), $this->mailer->sent[0], 'The check, and the packs that it could not verify; no code, and no time since which, as the mail tells neither.' );
+
+		$notifier->job_finished( $this->job( JobType::Check, JobState::Succeeded, self::SETUP + 20, '', $unverified( 3 ) ), self::SETUP + 20 );
+		$notifier->job_finished( $this->job( JobType::Check, JobState::Failed, self::SETUP + 30, 'repository_unreachable' ), self::SETUP + 30 );
+		$notifier->job_finished( $this->job( JobType::Check, JobState::Succeeded, self::SETUP + 40, '', $unverified( 1, 2 ) ), self::SETUP + 40 );
+		self::assertSame( [ 'check_unverified', 'failure', 'check_findings' ], $this->mailer->kinds(), 'Not again while the streak lasts; damage is reported.' );
+
+		$notifier->job_finished( $this->job( JobType::Check, JobState::Succeeded, self::SETUP + 50, '', $unverified( 0 ) ), self::SETUP + 50 );
+		$notifier->job_finished( $this->job( JobType::Check, JobState::Succeeded, self::SETUP + 60, '', $unverified( 1 ) ), self::SETUP + 60 );
+		self::assertSame( [ 'check_unverified', 'failure', 'check_findings', 'check_unverified' ], $this->mailer->kinds(), 'A check that verified all it sampled ended the streak.' );
+		self::assertSame( 1, $this->mailer->sent[3]->count );
+	}
+
+	public function test_a_check_left_unverified_in_another_repository_is_reported_again(): void {
+		$state = new SiteState( $this->options );
+		$state->bind( 'first', self::SETUP );
+		$notifier = $this->notifier();
+		$left     = [
+			'errors'                  => 0,
+			'packs_unverified_memory' => 1,
+		];
+		$notifier->job_finished( $this->job( JobType::Check, JobState::Succeeded, self::SETUP + 10, '', $left ), self::SETUP + 10 );
+		$notifier->job_finished( $this->job( JobType::Check, JobState::Succeeded, self::SETUP + 20, '', $left ), self::SETUP + 20 );
+		$state->bind( 'second', self::SETUP + 30 );
+		$notifier->job_finished( $this->job( JobType::Check, JobState::Succeeded, self::SETUP + 40, '', $left ), self::SETUP + 40 );
+		self::assertSame( [ 'check_unverified', 'check_unverified' ], $this->mailer->kinds() );
+	}
+
+	public function test_without_failure_notices_a_check_left_unverified_starts_no_streak(): void {
+		$left = [
+			'errors'                  => 0,
+			'packs_unverified_memory' => 1,
+		];
+		$this->notifier( [ 'notifications.email.on_failure' => false ] )->job_finished( $this->job( JobType::Check, JobState::Succeeded, self::SETUP + 10, '', $left ), self::SETUP + 10 );
+		self::assertSame( [], $this->mailer->kinds() );
+		$this->notifier()->job_finished( $this->job( JobType::Check, JobState::Succeeded, self::SETUP + 20, '', $left ), self::SETUP + 20 );
+		self::assertSame( [ 'check_unverified' ], $this->mailer->kinds(), 'Turned on, the next such check is reported.' );
+	}
+
 	public function test_a_switch_to_external_retention_is_reported(): void {
 		$notifier = $this->notifier();
 		$notifier->job_finished(

@@ -9,6 +9,7 @@ use BackupsForRestic\Database\Dump\Connection;
 use BackupsForRestic\Database\Dump\DatabaseDump;
 use BackupsForRestic\Database\Dump\DedicatedConnection;
 use BackupsForRestic\Database\Dump\TableSource;
+use BackupsForRestic\Database\Restore\ServerFloor;
 use BackupsForRestic\Engine\Backup\VirtualFile;
 use BackupsForRestic\Exception\DatabaseFailed;
 use BackupsForRestic\Jobs\JobError;
@@ -415,7 +416,7 @@ final class DatabaseDumpTest extends TestCase {
 		$table = self::manifest_table( $files, 'nokey_log' );
 		self::assertSame( [], $table['key'] );
 		self::assertTrue( $table['snapshot'] );
-		self::assertSame( [], $this->warnings );
+		self::assertSame( [], $this->table_warnings( $db ) );
 
 		foreach ( [
 			'several parts on its own connection' => self::dedicated(),
@@ -425,8 +426,9 @@ final class DatabaseDumpTest extends TestCase {
 			$manifest       = $this->dump_and_import( $db, 'nokey_', null, $dedicated );
 			$entry          = array_values( array_filter( $manifest['tables'], static fn ( array $table ): bool => 'nokey_log' === $table['name'] ) )[0];
 			self::assertFalse( $entry['snapshot'], $case );
-			self::assertCount( 1, $this->warnings, $case );
-			self::assertStringContainsString( 'nokey_log has no primary key', $this->warnings[0], $case );
+			$warnings = $this->table_warnings( $db );
+			self::assertCount( 1, $warnings, $case );
+			self::assertStringContainsString( 'nokey_log has no primary key', $warnings[0], $case );
 			self::assertSame( $db->rows( $query ), self::database( self::$target )->rows( $query ), $case );
 		}
 	}
@@ -1130,6 +1132,23 @@ final class DatabaseDumpTest extends TestCase {
 			}
 		}
 		return null;
+	}
+
+	/**
+	 * The warnings that the last dump recorded about its tables. On a server older than the
+	 * oldest releases that a database rehearsal and a table exchange run on, such as the MySQL
+	 * 5.7 of CI's job of the dump, the manifest, the dump's last file, adds one more about the
+	 * server (ServerFloor), which DumpStateTest checks: it must be there, and it is left out.
+	 *
+	 * @param MysqliConnection $db The server that the dump read.
+	 * @return list<string> Warnings.
+	 */
+	private function table_warnings( MysqliConnection $db ): array {
+		$warnings = $this->warnings;
+		if ( ServerFloor::read( $db )->below() ) {
+			self::assertStringStartsWith( 'The database server reports version ', (string) array_pop( $warnings ), 'The manifest of a dump below the floor says how its database can be restored.' );
+		}
+		return $warnings;
 	}
 
 	/**

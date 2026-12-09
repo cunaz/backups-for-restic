@@ -4,6 +4,7 @@ declare( strict_types=1 );
 namespace BackupsForRestic\Tests\Unit\Database;
 
 use BackupsForRestic\Database\Restore\Connection;
+use BackupsForRestic\Database\Restore\CreateStatement;
 use BackupsForRestic\Database\Restore\ExchangePlan;
 use BackupsForRestic\Database\Restore\OwnedTables;
 use BackupsForRestic\Exception\FormatException;
@@ -28,10 +29,15 @@ final class ExchangePlanTest extends TestCase {
 		return new OwnedTables( $none, 'wp_', str_repeat( 'f', 64 ), self::TOKEN );
 	}
 
-	/** @return array<string,mixed> A valid document: three WordPress tables and one new table. */
-	private static function document(): array {
+	/**
+	 * A valid document: three WordPress tables and one new table.
+	 *
+	 * @param int $version Version of the plan, which names the reading of its digests.
+	 * @return array<string,mixed>
+	 */
+	private static function document( int $version = 1 ): array {
 		return [
-			'version'  => 1,
+			'version'  => $version,
 			'database' => 'site_db',
 			'uuid'     => '08a6c803-e508-11f1-b766-1a4b24ab2573',
 			'prefix'   => 'wp_',
@@ -56,12 +62,56 @@ final class ExchangePlanTest extends TestCase {
 		];
 	}
 
-	private static function plan(): ExchangePlan {
-		return ExchangePlan::load( self::document(), self::owned(), 'wp_' );
+	private static function plan( int $version = 1 ): ExchangePlan {
+		return ExchangePlan::load( self::document( $version ), self::owned(), 'wp_' );
 	}
 
-	public function test_a_valid_document_is_kept_exactly(): void {
-		self::assertSame( self::document(), self::plan()->document );
+	/** @return iterable<string, array{int}> The versions of a plan: the reading until 2026-12-07 and the current one. */
+	public static function versions(): iterable {
+		yield 'version 1' => [ 1 ];
+		yield 'version 2' => [ 2 ];
+	}
+
+	#[DataProvider( 'versions' )]
+	public function test_a_valid_document_is_kept_exactly( int $version ): void {
+		self::assertSame( self::document( $version ), self::plan( $version )->document );
+	}
+
+	/** Every rewrite of a saved plan keeps the reading that its digests hold. */
+	#[DataProvider( 'versions' )]
+	public function test_rebinding_keeps_the_version_of_the_plan( int $version ): void {
+		$plan = self::plan( $version );
+		self::assertSame( $version, $plan->rebind( [ 1 => '32' ], '101' )->document['version'] );
+		self::assertSame( $version, $plan->rebind( [], null )->document['version'] );
+		self::assertSame( $version, $plan->rebind( [ 0 => '31' ], null )->rebind( [], '102' )->document['version'] );
+	}
+
+	/** The plans that this build saves hold the current reading, whose digest is structure. */
+	public function test_a_new_plan_holds_the_current_reading(): void {
+		self::assertSame( 2, ExchangePlan::VERSION );
+		self::assertSame( ExchangePlan::VERSION, array_key_last( CreateStatement::READINGS ) );
+		$definition = CreateStatement::parse( 'CREATE TABLE `wp_posts` (`id` int) ENGINE=InnoDB CHECKSUM=1;', 'wp_posts', 'bfr_schema', '' );
+		self::assertSame( $definition->structure, $definition->readings[ ExchangePlan::VERSION ] );
+	}
+
+	/**
+	 * A plan compares a table's definition in the reading of its version: version 1 without
+	 * CHECKSUM and DELAY_KEY_WRITE, version 2 with them. after_schema holds the digest of the
+	 * definition, before_schema the digest of that and the table's comment.
+	 */
+	public function test_a_plan_compares_a_definition_in_the_reading_of_its_version(): void {
+		$options = CreateStatement::parse( "CREATE TABLE `wp_posts` (`id` int NOT NULL, PRIMARY KEY (`id`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 CHECKSUM=1 DELAY_KEY_WRITE=1 COMMENT='posts';", 'wp_posts', 'bfr_schema', '' );
+		$plain   = CreateStatement::parse( "CREATE TABLE `wp_posts` (`id` int NOT NULL, PRIMARY KEY (`id`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='posts';", 'wp_posts', 'bfr_schema', '' );
+		foreach ( [ 1, 2 ] as $version ) {
+			$plan = self::plan( $version );
+			self::assertSame( $options->readings[ $version ], $plan->schema( $options ) );
+			self::assertSame( hash( 'sha256', $options->readings[ $version ] . "'posts'" ), $plan->prior_schema( $options ) );
+			self::assertSame( $plain->structure, $plan->schema( $plain ) );
+			self::assertSame( hash( 'sha256', $plain->structure . "'posts'" ), $plan->prior_schema( $plain ) );
+		}
+		self::assertSame( $plain->structure, self::plan( 1 )->schema( $options ), 'Version 1 reads the table as it read it without the two options.' );
+		self::assertSame( $options->structure, self::plan( 2 )->schema( $options ) );
+		self::assertNotSame( self::plan( 1 )->prior_schema( $options ), self::plan( 2 )->prior_schema( $options ) );
 	}
 
 	public function test_positions_name_every_identity_of_each_generation(): void {
@@ -137,7 +187,12 @@ final class ExchangePlanTest extends TestCase {
 	/** @return iterable<string, array{\Closure(array<string,mixed>):array<string,mixed>}> */
 	public static function invalid(): iterable {
 		yield 'only a version' => [ static fn ( array $d ): array => [ 'version' => 1 ] ];
-		yield 'another version' => [ static fn ( array $d ): array => [ 'version' => 2 ] + $d ];
+		yield 'no version' => [ static fn ( array $d ): array => array_diff_key( $d, [ 'version' => true ] ) ];
+		yield 'version 0' => [ static fn ( array $d ): array => [ 'version' => 0 ] + $d ];
+		yield 'version 3' => [ static fn ( array $d ): array => [ 'version' => 3 ] + $d ];
+		yield 'version 1 as a string' => [ static fn ( array $d ): array => [ 'version' => '1' ] + $d ];
+		yield 'version 2 as a string' => [ static fn ( array $d ): array => [ 'version' => '2' ] + $d ];
+		yield 'version 2 as a float' => [ static fn ( array $d ): array => [ 'version' => 2.0 ] + $d ];
 		yield 'another prefix' => [ static fn ( array $d ): array => [ 'prefix' => 'xx_' ] + $d ];
 		yield 'no uuid' => [ static fn ( array $d ): array => [ 'uuid' => null ] + $d ];
 		yield 'uuid in capitals' => [ static fn ( array $d ): array => [ 'uuid' => '08A6C803-E508-11F1-B766-1A4B24AB2573' ] + $d ];

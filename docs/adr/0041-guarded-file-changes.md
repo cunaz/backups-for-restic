@@ -21,9 +21,9 @@ The review shows estimated additional file-data bytes and the free bytes reporte
 
 A job-owned WordPress maintenance file remains in place between mutation requests. The job's first tick renders it in a normal boot. Later ticks boot under the marker and check the private copy against the content proof recorded then; they do not render it again. The marker and its private copy share an inode. It is readable by every user, like core's own marker, because PHP processes of other system users read it too. It holds no secret: the grant is a hash. Cleanup verifies the inode and independent content proof before removing it. The marker is invalidated in OPcache after it is linked or renewed and before it is removed, because every job uses the same name. Where the process has an opcode cache and OPcache refuses, as `opcache.restrict_api` does outside its path, a server without timestamp checks could keep running an earlier marker, core's among them, so the job stops before its next live change (`maintenance_opcache`). With timestamp checks OPcache notices the new marker within `opcache.revalidate_freq` seconds: the tick that published it waits that long plus one second, at most five, and a longer interval stops the job as well. Core's ten-minute maintenance expiry also restores ordinary plugin loading and cron after an extended driver outage.
 
-The marker admits workers: `wp-cron.php` and the plugin's own WP-CLI command. The command is recognised by its first word on the command line, read with WP-CLI's own rules: a leading alias and every `--name` or `--name=value` parameter, such as `--path`, `--url`, `--user`, `--skip-plugins`, `--skip-themes` and `--allow-root`, are skipped. Every other WP-CLI command boots as during core's own maintenance, which WP-CLI ignores, so it runs with the site's plugins and options. A secret unique to the job admits the administrator's progress and cancellation requests to normal WordPress authentication. A `rest_route` in a form body is refused, because WordPress would route the request by it. An admitted request boots without ordinary plugins and theme code. It releases only this plugin's cron events, also when it runs cron itself under `ALTERNATE_WP_CRON`. It cannot store the substituted plugin list: `update_option()` keeps the stored `active_plugins`, so `activate_plugin()`, `deactivate_plugins()` and the REST plugins endpoint change nothing there. WP-CLI can recover a site whose restored extension prevents normal boot using `wp --skip-plugins=<affected-plugin> --skip-themes backups-for-restic undo <apply-job-id>`.
+The marker admits workers: `wp-cron.php` and the plugin's own WP-CLI command. The command is recognised by its first word on the command line, read with WP-CLI's own rules: a leading alias and every `--name` or `--name=value` parameter, such as `--path`, `--url`, `--user`, `--skip-plugins`, `--skip-themes` and `--allow-root`, are skipped. Every other WP-CLI command boots as during core's own maintenance, which WP-CLI ignores, so it runs with the site's plugins and options. A secret unique to the job admits the administrator's progress and cancellation requests to normal WordPress authentication. The browser gets that secret before it confirms (GitHub issue #93): the review sets the control of the login session whose cookies authenticated it as an HttpOnly, SameSite=Strict cookie, Secure over HTTPS, and a confirmation by that session takes the same value as the job's secret, whether or not the request presents it, and sets the cookie again, so that a lost answer to the confirmation does not shut the browser out of its job's maintenance. Where output has begun before the answer to a confirmation (`headers_sent()`), as where another plugin's page dispatches the route, no cookie can be sent: a confirmation by a login session then takes the session's value as the job's grant only where the request presents it, compared in constant time with the value derived for this session, since the browser holds it already, and its answer carries no `control_token`; otherwise the job gets a token of its own, as for a client without a login session, and the answer carries it as `control_token`. The session's value goes into no body of an answer, no URL and no log in either case. A review whose answer cannot set the cookie sets none: the next review or confirmation of the session that can sets it, or the confirmation's token applies. Without that rule nobody would hold the control of such a job, which is GitHub issue #93 again by another road; with a token in every such case, the browser whose review did set the cookie would be shut out of its own job. The value is derived, neither drawn nor stored: an HMAC-SHA256 over a label of its own, the user ID and the session token, keyed with the key material of the plugin's secret store (`Secrets\SessionControl`). It is derived so that answers of one session cannot contradict each other: every review and every confirmation of the session sets the same value, so a browser that previews several changes before it confirms them holds the control of each job, and a review answer that arrives after a later confirmation sets the value that the job needs. Its secrecy rests on the session token, which only the browser's HttpOnly login cookies hold; WordPress stores the token's SHA-256 only, and the key material, empty where `wp-config.php` defines no salt, is a second factor where it exists. With the value and nothing else, a request passes the maintenance gate of a job that this session confirmed, while that job's marker holds the site, and then meets WordPress's own authentication; between two jobs it admits nothing. Where a confirmation's token was good for one job, the value is good for every job that the session confirms, for the session's lifetime (a logout ends the session token); and since the cookie's path is `/`, another application on the same host receives it, where it buys that passage and nothing else. A review sets nothing where the cookie that its request presents is another value and the control of the job at work, as the control of a login session before this one or the token of a client, which the browser would lose. Salts that change while a job runs, at a rotation of the constants of `wp-config.php`, of which the key material is made, or where a database exchange brings back other salts that WordPress keeps in the database (ADR 0043), which ends the login session, leave the job its secret, which its confirmation fixed, and the browser its cookie: a review that derives another value, from the new key material or in the next login session, leaves the cookie in place while that job is at work, and the reviews after the job set the new value. A confirmation from a client that no login session authenticated, as one with an application password, makes the job's secret itself and returns it in its answer only, as before. From `ddfc9737` to `919b89fa` the review drew a random credential, which a file in the private directory bound to the session and its reviews: two answers of one session could set different values, and one that arrived late could take the control of a running job from its browser. A `rest_route` in a form body is refused, because WordPress would route the request by it. An admitted request boots without ordinary plugins and theme code. It releases only this plugin's cron events, also when it runs cron itself under `ALTERNATE_WP_CRON`. It cannot store the substituted plugin list: `update_option()` keeps the stored `active_plugins`, so `activate_plugin()`, `deactivate_plugins()` and the REST plugins endpoint change nothing there. WP-CLI can recover a site whose restored extension prevents normal boot using `wp --skip-plugins=<affected-plugin> --skip-themes backups-for-restic undo <apply-job-id>`.
 
-The job records the uploads root that the review used and plans every tick with it. Every tick checks again that WordPress permits file modifications and, for a job confirmed in the browser, that the confirming administrator still has the backup capability and `update_core`. It reads the account from the database, not from the object cache of a process that runs many ticks, such as `tick --until-idle`. A job started on the command line has no WordPress account, so only the host policy applies to it.
+The job records the uploads root that the review used and plans every tick with it. Every tick checks again that WordPress permits file modifications and, for a job confirmed in the browser, that the confirming administrator still has the backup capability and `update_core`. It reads the account and the role map as the database holds them, not as a process that runs many ticks, such as `tick --until-idle`, read them before: it drops WordPress's cached copies of the account and of the role map, which WordPress keeps in one of two places: among the loaded options (`alloptions`) while the map is autoloaded, and under its own name in the options group where a tool or an administrator switched autoload off for it (of `WP_Roles`, only `add_role()` switches it on again). It then builds the role map again from the stored option, after it emptied the role objects and names that the process had built (`RestRoutes::user_still_can()`, which the exchange's check of ADR 0043 uses too): WordPress's own rebuild, `init_roles()`, empties and fills them only from a map that is not empty, so that a stored map that another request emptied or deleted would leave the roles of before granting; a stored map that is no array makes `init_roles()` throw once it has emptied them, and the check refuses. It empties them only where `WP_Roles` reads the stored option: where the site's code defines the roles in the global `$wp_user_roles` before WordPress builds `WP_Roles`, the roles come from that global, the stored option is not read, and emptying them would take every role away. A connection that fails while the check reads is WordPress's to answer: `wpdb` connects again and repeats the statement, and where it cannot connect, it ends the request with its own database error (`dead_db()`), so that the step that asked does not run; where `wpdb` returns no rows instead, as for another error of the server or once `template_redirect` has run, the check finds no account or no capability and refuses. A role or capability that code put into the `WP_Roles` object in memory only is gone from then on, for the check and for the rest of the request: a capability that code grants counts through the `user_has_cap` filter or the `wp_roles_init` action. Until 2026-12-07 the role map stayed as the process had built it, so that a capability taken from the administrator's role went unseen until the process ended (GitHub issue #94). A job started on the command line has no WordPress account, so only the host policy applies to it.
 
 ## Operational limits
 
@@ -47,7 +47,8 @@ A native tmpfs capacity test used a 1,292,345,344-byte sparse live file occupyin
   name both keep other characters, and agree in what canonical equivalence leaves alone, is
   refused (`unverified_name`). A name that reads as `.` or `..` once default-ignorable code
   points are dropped is an invalid path. Duplicate sibling names are still detected with
-  simple case folding.
+  simple case folding; whether the live folder takes a name for another entry, the file
+  system itself is asked, and two new names are compared under this key (both below).
 - No apply writes a snapshot's spool. A directory named `spool` is skipped
   (`snapshot_spool`) in ordinary and fresh-site applies, wherever the snapshot recorded it,
   when it holds what only a backup writes: a `manifest.json` that opens with the site
@@ -433,10 +434,16 @@ A native tmpfs capacity test used a 1,292,345,344-byte sparse live file occupyin
   for it; one that another administrator started from the same review is, as it makes the
   changes that this confirmation asked for. The time stays: the same review of the same state
   can have been confirmed and undone before, which left an older job with the same digest. A
-  review without a digest finds no job, and the page says so. A lookup that gets no list of
-  jobs is no answer about the job: while the job keeps the site in maintenance, WordPress
-  answers the page with its maintenance page, since the control token came with the lost
-  answer. The page looks again three seconds after each such lookup, gives up a lookup that
+  review without a digest finds no job, and the page says so. The review set the control of the
+  browser's login session, which the job takes (Decision), so the lookups get through the job's
+  maintenance: the page finds the job at once, follows it and can cancel it. A lookup that gets
+  no list of jobs is no answer about the job: where the browser holds no control of the job
+  that keeps the site in maintenance, as where no answer of its login session set the cookie
+  (after a review made before 2026-12-07, or one that found the browser holding the control of
+  another job at work), WordPress answers the page with its maintenance page. Until 2026-12-07
+  the control came only with the answer to the confirmation, so that a lost answer always shut
+  the page out of its own job's maintenance. The page looks
+  again three seconds after each such lookup, gives up a lookup that
   has not answered within thirty seconds whatever its requests do (apiFetch renews a nonce that
   the site no longer takes with a request that no signal of the page reaches), and stops eleven
   minutes after the first: WordPress honours a file job's marker for ten minutes after its last
@@ -537,5 +544,68 @@ A native tmpfs capacity test used a 1,292,345,344-byte sparse live file occupyin
   could not be removed, or had to wait, ended the cleanup before the record, so that an undo
   that had reverted files recorded nothing of it, neither in its result nor in its apply, and an
   apply did not record the entries it changed (2026-11-26).
+- A destination's name is the entry it claims to be only where its folder lists an entry with
+  exactly its bytes. A name that the folder does not list, while `lstat()` finds an entry under
+  it, is another entry's spelling: ext4 and f2fs with casefolding, APFS, HFS+ and NTFS take
+  names that differ in case, in canonical equivalence or in a character that does not print for
+  one entry, and NTFS also a short name. The review refuses such a destination, and every entry
+  below a folder that is one, with `equated_destination` ("The file system takes this path for
+  one that the live site holds in another spelling"), and names the spelling that the folder
+  lists: the entry with the device and inode that the name finds, looked for first among the
+  names whose key (above) is the name's, then among the other names of a folder of up to 2,048
+  names. The review reads the folder once more for each such refusal; a folder of more names,
+  whose names a background review indexes on disk, it reads only until the deadline of its
+  tick, as the index's own reading does. A refusal there names no spelling where the key finds
+  none in time, nor a short name of NTFS. The preview shows both paths with every character
+  outside ASCII escaped (`spelling`, `spelled`), so that two spellings that look alike differ
+  on screen, and `wp backups-for-restic apply-plan` prints the spelling with its decision. The
+  apply's check before maintenance and its check of each entry under the marker decide each
+  entry by the same rule and, as before, compare the decision with the reviewed one, so a
+  spelling that appears after the review stops the apply before that entry changes
+  (`file_changed_after_review`). The rule needs no table of the file system's comparison, which
+  neither the operating system nor the mount tells reliably (a casefolded folder on Linux, NTFS
+  through a Linux driver, a case-sensitive APFS) and which no table keeps exact (NTFS compares
+  by the upcase table of each volume); folding in PHP only finds candidates. Before, the review
+  compared a name only with the simple case folding of its own listing, so a folder holding
+  `strasse.jpg` read `straße.jpg` as missing or as its own name: the preview of a restore of
+  `straße.jpg` into a casefolded folder planned to replace it, and the apply wrote the
+  snapshot's content over `strasse.jpg`, which the plan had not named with its bytes; the undo
+  restored it (issue #90, 2026-12-07).
+- No folder can be asked about two names before the apply creates the first, so two
+  destinations that the apply would create (`create`, `mkdir`) are compared under a key of
+  their own (`ApplyPlan::creation_key()`): the deepest folder of the destination that exists,
+  which keeps its bytes, and below it each name under the key with which names compare with
+  protected paths, which is at least as loose as these file systems. Two that share it are
+  refused with `equatable_destinations` ("Another new path of this restore differs only in a
+  way that some file systems ignore"): in a synchronous preview both, each naming the other;
+  in a background review, whose earlier row is already written, and in the listing of
+  `wp backups-for-restic apply-plan`, which it prints as it walks, the later one, naming the
+  earlier. The listing needs no table of every new destination: two that share a key have as
+  many new names below the same folder, the first two of those names that differ are siblings
+  in one staged folder, as a site's layout maps the entries of a staged folder that it creates
+  into one live folder, and a refused folder is never entered. So it compares the new entries
+  of each folder as it lists them and holds their names until the folder ends, up to 16,384 at
+  a time, of a folder and the folders above it, as many as the walk's index of one folder's
+  names; a further new entry is refused with `uncompared_destination` ("Its folder and those
+  above it hold too many new paths to compare this one with those that follow it"), which no
+  review gives. In a background review a claim
+  counts only while the row that made it creates that destination under that key: a tick that
+  wrote rows and claims and died before its checkpoint was saved left claims that the replay
+  of its rows takes over, as within one review ordinals only grow, or that no longer count
+  where the site changed in between; and a row that the review refuses after its claim, as
+  `different_filesystem`, holds none. The cost falls
+  on file systems that keep such names apart: two new names in one folder that differ only in
+  case beyond simple folding, in canonical equivalence, in a character that does not print or,
+  with intl, in compatibility are refused, although the folder could hold both, and without
+  the intl extension so are two new names that keep characters outside ASCII and agree in the
+  rest, such as `Müller.pdf` and `Möller.pdf`. A restore of each name on its own avoids it:
+  the next review asks the folder about the name that the first apply created. Names that
+  exist are never compared so; their folder is asked. Before, two new names that only
+  canonical equivalence or full case folding equate, such as `café.jpg` composed and
+  decomposed, were both planned: the apply entered maintenance, created entries up to the
+  first of them and stopped at the second with `file_changed_after_review`, the first created
+  (2026-12-07). A short name of NTFS that one new entry receives and another new entry spells
+  is the one case that no key foresees: the apply's check of the second entry stops it under
+  the marker before it changes, with the first created, which the undo removes.
 
 Ticks under the marker boot without the theme and ordinary plugins. Filters that these ticks consult take effect only from `wp-config.php` or a must-use plugin: `file_mod_allowed`, `backups_for_restic_capability`, filters that grant the confirming administrator a capability, and `backups_for_restic_private_dir` or `upload_dir` where they move the private directory. A restriction in a regular plugin or the theme applies at confirmation and in preflight. A capability that only such code grants stops the job at its first tick under the marker, before that tick changes a file. A change to a role's own definition reaches a process that runs many ticks only when it starts again. OPcache caches the marker per web server, and a command-line tick checks only its own cache, which says nothing about the web server's. With timestamp checks disabled, a web server that compiled an earlier marker runs it until one of its own ticks invalidates the name. A job driven only from the command line can then leave the browser's progress requests on the maintenance page, or, if the earlier marker was core's own with its long-passed time, let requests boot normally while files change.

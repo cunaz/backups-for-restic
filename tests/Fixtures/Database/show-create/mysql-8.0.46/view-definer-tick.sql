@@ -1,0 +1,1 @@
+CREATE ALGORITHM=UNDEFINED DEFINER=`a``b`@`localhost` SQL SECURITY INVOKER VIEW `v_tick` AS select 1 AS `one`

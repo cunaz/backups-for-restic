@@ -12,6 +12,7 @@ namespace BackupsForRestic\Jobs\Restore;
 use BackupsForRestic\Database\Restore\Connection;
 use BackupsForRestic\Database\Restore\OwnedTables;
 use BackupsForRestic\Database\Restore\RehearsalReport;
+use BackupsForRestic\Database\Restore\ServerFloor;
 use BackupsForRestic\Database\Restore\Session;
 use BackupsForRestic\Database\Restore\TableImporter;
 use BackupsForRestic\Exception\DatabaseFailed;
@@ -53,7 +54,7 @@ final readonly class DatabasePreview {
 	 * @param string          $site Original site address.
 	 * @param mixed           $versions Original WordPress, plugin and PHP versions.
 	 * @throws FormatException If the staged database or its manifest is refused.
-	 * @throws DatabaseFailed If the session refuses an import, with the code of classified().
+	 * @throws DatabaseFailed If the server is older than the oldest releases that a rehearsal runs on (floor()), or if the session refuses an import, with the code of classified().
 	 */
 	public function bind( RestoreServices $services, Job $job, string $path, string $site, mixed $versions ): void {
 		$subdir = rtrim( dirname( $path ), '/' ) . '/database';
@@ -63,6 +64,8 @@ final readonly class DatabasePreview {
 			self::refused( $job, $refused );
 			throw $refused;
 		}
+		// Again where a resumed job never met the check before its first file (RestoreSteps::run()).
+		$this->floor( $job );
 		$source_versions = [];
 		foreach ( [ 'wordpress', 'plugin', 'php' ] as $key ) {
 			if ( is_array( $versions ) && is_string( $versions[ $key ] ?? null ) ) {
@@ -95,6 +98,29 @@ final readonly class DatabasePreview {
 	}
 
 	/**
+	 * Refuses the rehearsal on a server older than the oldest releases that it runs on
+	 * (ServerFloor), before anything is written: before the first file is staged, and in bind()
+	 * before the first table. The job keeps the version that the server reports, which its texts
+	 * name; the message of the refusal stays constant. A server that does not answer fails the
+	 * job as one that refuses the import does (classified()).
+	 *
+	 * @param Job $job Restore job.
+	 * @throws DatabaseFailed With the code ServerFloor::UNSUPPORTED below the floor, or with the code of classified() if the server does not answer.
+	 */
+	public function floor( Job $job ): void {
+		try {
+			$server = ServerFloor::read( $this->connection );
+		} catch ( DatabaseFailed $error ) {
+			$failure = self::classified( $error );
+			throw $failure;
+		}
+		if ( $server->below() ) {
+			$job->data['database_server'] = $server->server;
+		}
+		$server->refuse( 'database rehearsal' );
+	}
+
+	/**
 	 * Verifies a bounded number of import units and produces the report after completion.
 	 *
 	 * @param RestoreServices $services Job paths.
@@ -117,7 +143,8 @@ final readonly class DatabasePreview {
 			$failure = self::classified( $error );
 			throw $failure;
 		} catch ( FormatException $error ) {
-			DatabaseFailed::raise( $error->getMessage(), [ 'code' => 'database_restore_format' ] );
+			$failure = self::unread( $error );
+			throw $failure;
 		}
 		$job->progress['database_tables'] = $progress['tables'];
 		$job->progress['database_total']  = $progress['total_tables'];
@@ -162,6 +189,20 @@ final readonly class DatabasePreview {
 			in_array( $code, [ 1044, 1142, 1143, 1227 ], true ) => new DatabaseFailed( 'The database account lacks a permission needed to rehearse the snapshot.', [ 'code' => 'database_restore_privilege' ] ),
 			default => new DatabaseFailed( $error->getMessage(), [ 'code' => 'database_restore_failed' ] ),
 		};
+	}
+
+	/**
+	 * Gives a statement of the dump that the import does not read the code the administrator
+	 * can act on. A name with a line break (TableFile) and a column's default that the import
+	 * does not read (CreateStatement) keep their codes and the table they are in, which the
+	 * job's log names; any other refusal of the reader is database_restore_format.
+	 *
+	 * @param FormatException $error Refusal of the import's reader.
+	 * @return DatabaseFailed Failure with a job error code.
+	 */
+	public static function unread( FormatException $error ): DatabaseFailed {
+		$context = $error->context();
+		return new DatabaseFailed( $error->getMessage(), in_array( $context['code'] ?? null, [ 'database_restore_line_break', 'database_restore_default' ], true ) ? $context : [ 'code' => 'database_restore_format' ] );
 	}
 
 	/**

@@ -1230,30 +1230,38 @@ final readonly class DatabaseChanges implements StepProvider {
 	 * RENAME. Where no such request begins the exchange while the marker holds the site, WINDOW
 	 * seconds after its last renewal, the next tick leaves maintenance and ends the job; where one
 	 * began it and stopped, killed or held up, before the exchange, that tick leaves maintenance,
-	 * counts the attempt as failed, and the job tries again. Retry a committed operation by
-	 * refreshing caches and recording its witness. A lost SQL reply triggers the same
-	 * reconciliation in cleanup.
+	 * counts the attempt as failed, and the job tries again. A tick in the maintenance that fails
+	 * before an attempt begins, as at the read of whether the exchange ran, ends that entry too
+	 * (unentered()). Retry a committed operation by refreshing caches and recording its witness.
+	 * A lost SQL reply triggers the same reconciliation in cleanup.
 	 *
 	 * @param Job   $job Active apply or undo.
 	 * @param float $deadline End of this tick.
 	 * @return bool Whether the swap has finished.
 	 * @throws JobConflict If the user or host no longer permits the operation, or no admitted request came in time.
 	 * @throws DatabaseFailed With the code database_exchange_lapsed if the attempt that an admitted request began stopped before the exchange, after it was counted.
-	 * @throws PluginException Any failure of an attempt in an admitted request, after it was counted.
+	 * @throws PluginException Any failure of an attempt in an admitted request, and any failure in the maintenance before an attempt, after it was counted.
 	 */
 	private function swap( Job $job, float $deadline ): bool {
-		$undo       = JobType::DatabaseUndo === $job->type;
-		$owner      = $undo ? $this->original( self::field( $job, 'apply' ) ) : $job;
-		$connection = ( $this->connection )();
-		$plan       = DatabaseGeneration::load( $connection, $owner )->exchange();
-		$plan       = $undo ? self::confirmed_plan( $job, $plan ) : $plan;
-		$exchange   = new TableExchange( $connection );
-		$user       = self::user( $job );
-		$state      = $undo ? 'undone' : 'applied';
-		$directory  = $this->jobs->directory( $job );
+		$undo      = JobType::DatabaseUndo === $job->type;
+		$directory = $this->jobs->directory( $job );
+		$entered   = $job->data['database_maintenance'] ?? null;
+		try {
+			$owner      = $undo ? $this->original( self::field( $job, 'apply' ) ) : $job;
+			$connection = ( $this->connection )();
+			$plan       = DatabaseGeneration::load( $connection, $owner )->exchange();
+			$plan       = $undo ? self::confirmed_plan( $job, $plan ) : $plan;
+			$exchange   = new TableExchange( $connection );
+			$witness    = $exchange->status( $plan );
+		} catch ( PluginException $failure ) {
+			$this->unentered( $job, $directory, $entered );
+			throw $failure;
+		}
+		$user  = self::user( $job );
+		$state = $undo ? 'undone' : 'applied';
 		// An earlier version deferred a swap late in a tick; the tick that enters maintenance waits no more.
 		unset( $job->data['database_swap_deferred'] );
-		if ( $exchange->status( $plan ) === $state ) {
+		if ( $witness === $state ) {
 			// An earlier attempt committed, and its reply was lost.
 			try {
 				DatabaseGeneration::record( $owner, $job, $state );
@@ -1265,7 +1273,6 @@ final readonly class DatabaseChanges implements StepProvider {
 			}
 			return true;
 		}
-		$entered = $job->data['database_maintenance'] ?? null;
 		if ( ! is_float( $entered ) && ! is_int( $entered ) ) {
 			// A job whose wait for a driver is over ends, whatever driver this tick has.
 			$this->end_of_wait( $job );
@@ -1401,7 +1408,6 @@ final readonly class DatabaseChanges implements StepProvider {
 			if ( ! $keep() ) {
 				DatabaseFailed::raise( 'The maintenance for the database exchange had ended when the request that WordPress started in it was to begin the exchange: it came, or was held up, too late.', [ 'code' => 'database_exchange_lapsed' ] );
 			}
-			$this->permitted( $plan, $user );
 			if ( $undo ) {
 				// The heartbeat can then recognise a committed undo after a lost reply, and
 				// every later step works with the identities that the undo moves.
@@ -1412,8 +1418,12 @@ final readonly class DatabaseChanges implements StepProvider {
 				];
 				$this->jobs->save( $owner );
 			}
-			// Only a few statements separate the quiet interval from the table locks.
+			// Only a few statements separate the quiet interval from the table locks: the check of
+			// the confirming administrator, as late as WordPress can make it, and under the locks the
+			// exchange's own check of the account, the roles and the plugins in the database. Until
+			// 2026-12-07 the first check came before the wait, up to a minute before the RENAME.
 			$this->drain->wait( $connection, $plan->document['database'], (float) $entered, $deadline, $keep );
+			$this->permitted( $plan, $user );
 			$attempted = true;
 			$exchange->run(
 				$plan,
@@ -1510,6 +1520,39 @@ final readonly class DatabaseChanges implements StepProvider {
 		if ( null === $stored || self::entered_in( $stored, $entered ) ) {
 			$this->maintenance->release( $job->id, $directory );
 		}
+	}
+
+	/**
+	 * Ends the job's maintenance where a tick in it failed before it began an attempt of its own:
+	 * at the read of whether the exchange ran (status()), at the plan before it, or at the
+	 * connection. That is a failure of the entry, in a request that the maintenance admitted or
+	 * in one from before it while its marker holds the site: the site leaves maintenance at once,
+	 * the attempt is counted as any failed attempt, and the job tries again from a new entry after
+	 * the runner's back-off, which so never stands inside a maintenance. A request that the
+	 * maintenance admitted is then never told to wait in it, and Cron::run() asks the runner again
+	 * only where it is busy. Where no driver is there after the back-off, the job waits for one with
+	 * the site up, as after every failed attempt (wait_for_driver()). Until 2026-12-07 the entry
+	 * stood through the back-off: the site stayed in maintenance for a request that the runner
+	 * told to wait, and where the back-off outlasted the window, with chaining off, the next tick
+	 * ended the job as if no request had come (database_exchange_unadmitted). A tick that the
+	 * maintenance did not admit and that finds its marker lapsed leaves the entry to the next
+	 * tick, which ends it as it finds it (swap()); nor is the cleanup's completion of a committed
+	 * exchange an attempt (reconcile()).
+	 *
+	 * @param Job    $job Database apply or undo.
+	 * @param string $directory Private job directory.
+	 * @param mixed  $entered The job's entry into maintenance, as this tick read it.
+	 */
+	private function unentered( Job $job, string $directory, mixed $entered ): void {
+		if ( 'swapping_database' !== $job->step || ( ! is_float( $entered ) && ! is_int( $entered ) ) ) {
+			return;
+		}
+		if ( ! ( $this->site->admitted )( $job->id ) && ! $this->maintenance->holds( $job->id, $directory, self::WINDOW ) ) {
+			return;
+		}
+		self::leave( $job );
+		$this->release_own( $job, $directory, (float) $entered );
+		self::counted( $job );
 	}
 
 	/**

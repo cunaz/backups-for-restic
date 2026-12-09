@@ -8,7 +8,9 @@ use BackupsForRestic\Crypto\RandomSource;
 use BackupsForRestic\Crypto\SystemRandom;
 use BackupsForRestic\Exception\BackendException;
 use BackupsForRestic\Exception\DatabaseFailed;
+use BackupsForRestic\Exception\FormatException;
 use BackupsForRestic\Exception\IndexTooLarge;
+use BackupsForRestic\Exception\InvalidArgument;
 use BackupsForRestic\Exception\JobConflict;
 use BackupsForRestic\Exception\StorageFailed;
 use BackupsForRestic\Exception\WrongPassword;
@@ -262,6 +264,39 @@ final class RunnerTest extends TestCase {
 	}
 
 	/**
+	 * A backup whose exclude pattern would leave out a folder of the backup fails before it
+	 * reads anything, and its log names the pattern and the folder (issue #92).
+	 */
+	public function test_the_log_of_a_failure_names_the_exclude_pattern_and_the_folder_it_would_leave_out(): void {
+		$store                      = $this->store();
+		$this->script['backing_up'] = [
+			new InvalidArgument(
+				'An exclude pattern would leave out a folder of the backup, or everything in it.',
+				[
+					'code'    => 'exclude_too_broad',
+					'pattern' => '/*',
+					'folder'  => '/srv/site',
+				]
+			),
+		];
+		$job                        = $store->create( JobType::Backup, 'manual', $this->clock->seconds );
+
+		$this->runner( $store )->tick( 10 );
+
+		self::assertSame( 'exclude_too_broad', $store->get( $job->id )?->error?->code );
+		$errors = array_values( array_filter( $store->log( $job )->read( 100 ), static fn ( array $event ): bool => 'error' === $event['level'] ) );
+		self::assertSame(
+			[
+				'code'    => 'exclude_too_broad',
+				'step'    => 'backing_up',
+				'folder'  => '/srv/site',
+				'pattern' => '/*',
+			],
+			$errors[0]['context'] ?? null
+		);
+	}
+
+	/**
 	 * A restore's blob that does not fit into the memory left is refused before its group's
 	 * download, once the group has arrived, or by the decoder: one code and one text for the
 	 * user, and the log says which.
@@ -291,6 +326,77 @@ final class RunnerTest extends TestCase {
 				'code'   => 'restore_blob_memory',
 				'step'   => 'restoring',
 				'moment' => 'after_download',
+			],
+			$errors[0]['context'] ?? null
+		);
+	}
+
+	/**
+	 * A blob that the index names larger than the plugin reads is refused before it is asked for:
+	 * the message cannot name it, the log does.
+	 */
+	public function test_the_log_of_a_failure_names_the_blob_that_a_read_refused(): void {
+		$store                     = $this->store();
+		$blob                      = str_repeat( 'ab', 32 );
+		$this->script['restoring'] = [
+			new FormatException(
+				'The index names a blob larger than the plugin reads.',
+				[
+					'code'                => 'blob_too_large',
+					'blob'                => $blob,
+					'length'              => 70 * 1048576,
+					'uncompressed_length' => 0,
+				]
+			),
+		];
+		$job                       = $store->create( JobType::Restore, 'manual', $this->clock->seconds );
+
+		$this->runner( $store )->tick( 10 );
+
+		self::assertSame( 'blob_too_large', $store->get( $job->id )?->error?->code );
+		$errors = array_values( array_filter( $store->log( $job )->read( 100 ), static fn ( array $event ): bool => 'error' === $event['level'] ) );
+		self::assertSame(
+			[
+				'code' => 'blob_too_large',
+				'step' => 'restoring',
+				'blob' => $blob,
+			],
+			$errors[0]['context'] ?? null
+		);
+	}
+
+	/**
+	 * A folder listing that does not fit into the memory left is refused with its tree's ID and the
+	 * moment: the log names both.
+	 */
+	public function test_the_log_of_a_failure_names_the_tree_that_did_not_fit(): void {
+		$store                     = $this->store();
+		$tree                      = str_repeat( 'cd', 32 );
+		$this->script['restoring'] = [
+			new IndexTooLarge(
+				'A folder listing of the snapshot does not fit beside the memory already in use.',
+				[
+					'tree'         => $tree,
+					'memory_limit' => 134217728,
+					'available'    => 0,
+					'blob_bytes'   => 2097152,
+					'moment'       => 'parsing',
+					'code'         => 'tree_memory',
+				]
+			),
+		];
+		$job                       = $store->create( JobType::Restore, 'manual', $this->clock->seconds );
+
+		$this->runner( $store )->tick( 10 );
+
+		self::assertSame( 'tree_memory', $store->get( $job->id )?->error?->code );
+		$errors = array_values( array_filter( $store->log( $job )->read( 100 ), static fn ( array $event ): bool => 'error' === $event['level'] ) );
+		self::assertSame(
+			[
+				'code'   => 'tree_memory',
+				'step'   => 'restoring',
+				'moment' => 'parsing',
+				'tree'   => $tree,
 			],
 			$errors[0]['context'] ?? null
 		);

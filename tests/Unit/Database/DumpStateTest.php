@@ -112,6 +112,64 @@ final class DumpStateTest extends TestCase {
 		self::assertCount( 10000, $manifest['tables'], 'Every table is still listed.' );
 	}
 
+	/** @return iterable<string, array{string, string|null}> */
+	public static function servers(): iterable {
+		// Version as the server reports it, and the part of the warning that says whether the dump is tested there.
+		yield 'MySQL 8.4' => [ '8.4.0', null ];
+		yield 'MariaDB 10.6' => [ '10.6.8-MariaDB', null ];
+		yield 'a version that cannot be read' => [ '', null ];
+		yield 'MySQL 5.7' => [ '5.7.44-log', 'imports as the recovery guide describes. A database rehearsal' ];
+		yield 'MariaDB 10.5' => [ '5.5.5-10.5.29-MariaDB', 'imports as the recovery guide describes, but the database dump is not tested on this release; it is tested from MySQL 5.7 and MariaDB 10.6 on. A database rehearsal' ];
+		yield 'MySQL 5.6' => [ '5.6.51-log', 'but the database dump is not tested on this release' ];
+	}
+
+	/**
+	 * Below the oldest releases that a database rehearsal and a table exchange run on, each backup
+	 * says so in its result: the database is kept as plain SQL for the command-line client. The
+	 * manifest itself is the same.
+	 *
+	 * @param string      $version What the server reported when the dump started.
+	 * @param string|null $tested  A part of the warning, or null for none.
+	 */
+	#[DataProvider( 'servers' )]
+	public function test_a_backup_on_a_server_below_the_floor_says_how_its_database_can_be_restored( string $version, ?string $tested ): void {
+		$this->state( 12, [ 'id' ], static fn ( int $table ): string => sprintf( 'wp_t%05d', $table ) );
+		$state           = json_decode( (string) file_get_contents( $this->directory . '/state.json' ), true );
+		$state['server'] = $version;
+		file_put_contents( $this->directory . '/state.json', (string) json_encode( $state ) );
+		$dump   = new DatabaseDump( $this->site(), $this->directory . '/state.json', 'wp_', [], 1767323100 );
+		$files  = $dump->files();
+		$source = ( end( $files )->source )( null );
+		$json   = self::read( static fn (): ByteSource => $source );
+
+		self::assertSame( $version, json_decode( $json, true )['server'] ?? null );
+		if ( null === $tested ) {
+			self::assertNotInstanceOf( WarnedSource::class, $source );
+			return;
+		}
+		self::assertInstanceOf( ResumableByteSource::class, $source );
+		self::assertCount( 1, $source->warnings() );
+		$warning = $source->warnings()[0];
+		self::assertStringStartsWith( 'The database server reports version ' . $version . ', which is older than MySQL 8.0 and MariaDB 10.6: this backup keeps the database as plain SQL files, which the command-line client ', $warning );
+		self::assertStringContainsString( $tested, $warning );
+		self::assertStringEndsWith( 'A database rehearsal and a table exchange need MySQL 8.0 or MariaDB 10.6 or later, and the table exchange needs MySQL 8.0.22 or later.', $warning );
+	}
+
+	public function test_a_server_below_the_floor_and_a_table_list_larger_than_the_restore_reads_give_both_warnings(): void {
+		$this->state( 10000, [ 'id' ], static fn ( int $table ): string => sprintf( 'wp_%05d', $table ) . str_repeat( '"', 30 ) . str_repeat( 'n', 26 ) );
+		$state           = json_decode( (string) file_get_contents( $this->directory . '/state.json' ), true );
+		$state['server'] = '5.7.44-log';
+		file_put_contents( $this->directory . '/state.json', (string) json_encode( $state ) );
+		$files  = ( new DatabaseDump( $this->site(), $this->directory . '/state.json', 'wp_', [], 1767323100 ) )->files();
+		$source = ( end( $files )->source )( null );
+		self::read( static fn (): ByteSource => $source );
+
+		self::assertInstanceOf( ResumableByteSource::class, $source );
+		self::assertCount( 2, $source->warnings() );
+		self::assertStringStartsWith( 'The database server reports version 5.7.44-log,', $source->warnings()[0] );
+		self::assertStringStartsWith( 'The database manifest of this backup has ', $source->warnings()[1] );
+	}
+
 	/**
 	 * Writes the state of a dump whose tables are all done.
 	 *

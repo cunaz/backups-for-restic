@@ -25,6 +25,7 @@ use BackupsForRestic\Crypto\SystemRandom;
 use BackupsForRestic\Database\Dump\DatabaseDump;
 use BackupsForRestic\Database\Dump\DedicatedConnection;
 use BackupsForRestic\Database\Restore\MysqliConnection;
+use BackupsForRestic\Database\Restore\ServerFloor;
 use BackupsForRestic\Exception\DatabaseFailed;
 use BackupsForRestic\Jobs\Restore\DatabasePreview;
 use BackupsForRestic\Doctor\Doctor;
@@ -179,7 +180,7 @@ final class Container {
 	 * @return SettingsStore Store.
 	 */
 	public function settings_store(): SettingsStore {
-		return new SettingsStore( $this->options(), self::constants( array_values( Schema::CONSTANTS ) ), $this->state_lock() );
+		return new SettingsStore( $this->options(), self::setting_constants( array_values( Schema::CONSTANTS ) ), $this->state_lock() );
 	}
 
 	/**
@@ -201,7 +202,12 @@ final class Container {
 	public function save_settings( array $changes ): Settings {
 		$store = $this->settings_store();
 		$mode  = array_key_exists( 'retention.mode', $changes ) ? $store->load( true )->string( 'retention.mode' ) : null;
-		$saved = $store->update( $changes );
+		$saved = $store->update(
+			$changes,
+			function ( Settings $next ) use ( $changes ): void {
+				PlanFactory::check( $next, $changes, PlanFactory::roots( $this->site(), $this->extra_roots( $next ) ) );
+			}
+		);
 		// Every path is one of the schema here: the update refuses any other.
 		foreach ( array_keys( $changes ) as $path ) {
 			if ( str_starts_with( $path, 'retention.' ) ) {
@@ -248,11 +254,22 @@ final class Container {
 	 * @return EncryptedOptionStore Store.
 	 */
 	public function stored_secrets(): EncryptedOptionStore {
+		return $this->stored_secrets ??= new EncryptedOptionStore( $this->options(), $this->key_material(), $this->random(), $this->state_lock() );
+	}
+
+	/**
+	 * The key material of the plugin's secrets: the salt constants of wp-config.php, as they are,
+	 * empty where none is defined. It keys the secret store (EncryptedOptionStore) and the control
+	 * of a login session (SessionControl).
+	 *
+	 * @return Secret Key material.
+	 */
+	public function key_material(): Secret {
 		$material = '';
 		foreach ( self::SALT_CONSTANTS as $constant ) {
 			$material .= self::constant_string( $constant );
 		}
-		return $this->stored_secrets ??= new EncryptedOptionStore( $this->options(), new Secret( $material ), $this->random(), $this->state_lock() );
+		return new Secret( $material );
 	}
 
 	/**
@@ -720,12 +737,7 @@ final class Container {
 	public function plan( Job $job ): BackupPlan {
 		$wpdb     = self::wpdb();
 		$settings = $this->settings();
-		/**
-		 * Filters additional directories to back up.
-		 *
-		 * @param list<string> $roots Absolute paths from the settings.
-		 */
-		$roots = apply_filters( 'backups_for_restic_backup_roots', $settings->list( 'backup.extra_roots' ) );
+		$roots    = $this->extra_roots( $settings );
 		/**
 		 * Filters additional exclude patterns.
 		 *
@@ -750,7 +762,22 @@ final class Container {
 			$dump     = new DatabaseDump( new WpdbConnection( $wpdb ), BackupServices::dump_state( $this->jobs(), $job ), $prefix, $exclude, $job->created_at, fn ( ?string $time_zone ): ?DedicatedConnection => WpdbConnection::dedicated( $wpdb, $this->random(), $time_zone ) );
 			$database = $dump->files( ... );
 		}
-		return ( new PlanFactory( $this->site(), $settings, $this->private_dir(), self::strings( $roots ), self::strings( $excludes ), $database, $job->id, $job->created_at ) )->plan();
+		return ( new PlanFactory( $this->site(), $settings, $this->private_dir(), $roots, self::strings( $excludes ), $database, $job->id, $job->created_at ) )->plan();
+	}
+
+	/**
+	 * The additional directories of a backup with these settings.
+	 *
+	 * @param Settings $settings Settings.
+	 * @return list<string> Paths after the filter.
+	 */
+	private function extra_roots( Settings $settings ): array {
+		/**
+		 * Filters additional directories to back up.
+		 *
+		 * @param list<string> $roots Absolute paths from the settings.
+		 */
+		return self::strings( apply_filters( 'backups_for_restic_backup_roots', $settings->list( 'backup.extra_roots' ) ) );
 	}
 
 	/**
@@ -1015,7 +1042,8 @@ final class Container {
 			$this->settings()->int( 'repository.format_version' ),
 			self::jit_enabled(),
 			$this->repository_reached( $fresh ),
-			$directory_ready
+			$directory_ready,
+			$this->settings()->invalid_constants
 		);
 	}
 
@@ -1090,13 +1118,28 @@ final class Container {
 	}
 
 	/**
-	 * Runs the Doctor.
+	 * Runs the Doctor, with where the site's database server stands as its last result.
 	 *
 	 * @param bool $fresh Re-run the HTTP probes.
 	 * @return list<\BackupsForRestic\Doctor\Check> Results.
 	 */
 	public function doctor( bool $fresh = false ): array {
-		return Doctor::check( $this->environment( $fresh ) );
+		return [ ...Doctor::check( $this->environment( $fresh ) ), Doctor::database_server( $this->database_server() ) ];
+	}
+
+	/**
+	 * The site's database server as it reports its version (ServerFloor), read through the
+	 * site's connection: for the Doctor and the CLI's status. A server that does not answer is
+	 * one whose version is not known.
+	 *
+	 * @return ServerFloor The server.
+	 */
+	public function database_server(): ServerFloor {
+		try {
+			return ServerFloor::read( new WpdbConnection( self::wpdb() ) );
+		} catch ( PluginException ) {
+			return ServerFloor::of( '' );
+		}
 	}
 
 	/**
@@ -1119,6 +1162,25 @@ final class Container {
 		foreach ( $names as $name ) {
 			if ( defined( $name ) ) {
 				$values[ $name ] = self::constant_string( $name );
+			}
+		}
+		return $values;
+	}
+
+	/**
+	 * Values of the defined constants of settings: the text of a scalar value, any other value
+	 * as it is, which the check of its setting then refuses (Settings::from_stored()). Before,
+	 * such a value counted as not defined, and the stored setting applied.
+	 *
+	 * @param list<string> $names Constant names.
+	 * @return array<string, mixed> Values by name.
+	 */
+	private static function setting_constants( array $names ): array {
+		$values = [];
+		foreach ( $names as $name ) {
+			if ( defined( $name ) ) {
+				$value           = constant( $name );
+				$values[ $name ] = is_scalar( $value ) ? (string) $value : $value;
 			}
 		}
 		return $values;

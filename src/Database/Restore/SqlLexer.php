@@ -16,13 +16,25 @@ defined( 'ABSPATH' ) || exit;
 
 /**
  * This is not a general MySQL script reader. Comments, executable comments, variables,
- * qualified names and multiple statements are not part of the import language. Strings
- * use the dump's backslash-escape mode; the importer must establish that session mode.
+ * qualified names and multiple statements are not part of the import language; a CREATE
+ * reads the clauses of the few executable comments that SHOW CREATE TABLE writes, each in
+ * its exact form (EXECUTABLE). Strings use the dump's backslash-escape mode; the importer
+ * must establish that session mode.
  */
 final class SqlLexer {
 
 	/** One oversized row may exceed the writer's usual one MiB statement target. */
 	public const int MAX_BYTES = TableSource::MAX_STATEMENT_BYTES;
+
+	/**
+	 * The executable comments that SHOW CREATE TABLE writes around a clause of a later version,
+	 * byte for byte as MySQL 8.0 and 8.4 and MariaDB 10.6, 10.11 and 11.4 write them
+	 * (tests/Fixtures/Database/show-create): an invisible key or column, a CHECK that is not
+	 * enforced, a column's spatial reference system, the growth of a table's tablespace and
+	 * MariaDB's compressed column. In a CREATE the lexer reads the clause as plain SQL, without the
+	 * version, which a server of the dump's kind runs anyway; any other comment is not SQL here.
+	 */
+	private const string EXECUTABLE = '/\G\/\*(?|!80000 (INVISIBLE) |!80023 (INVISIBLE|AUTOEXTEND_SIZE=[0-9]+) |!80016 (NOT ENFORCED) |!80003 (SRID [0-9]+) |M!100301 (COMPRESSED))\*\//';
 
 	/**
 	 * First unread source byte.
@@ -46,10 +58,17 @@ final class SqlLexer {
 	private ?SqlToken $lookahead = null;
 
 	/**
+	 * Inside an executable comment: where its clause ends, and the byte after the comment.
+	 *
+	 * @var array{int, int}|null
+	 */
+	private ?array $clause = null;
+
+	/**
 	 * Reads one physical line, without its final newline.
 	 *
 	 * @param string $sql One statement from a table file.
-	 * @param bool   $create Whether to recognize MySQL's exact INVISIBLE column marker.
+	 * @param bool   $create Whether to read the clauses of the executable comments of SHOW CREATE TABLE.
 	 * @throws FormatException If the line is oversized or contains an unescaped line break/NUL.
 	 */
 	public function __construct( private readonly string $sql, private readonly bool $create = false ) {
@@ -127,6 +146,9 @@ final class SqlLexer {
 	 * @throws FormatException If a byte sequence is outside the dump language.
 	 */
 	private function scan(): ?SqlToken {
+		if ( null !== $this->clause && $this->offset === $this->clause[0] ) {
+			$this->offset = $this->clause[1];
+		}
 		$this->offset += strspn( $this->sql, " \t", $this->offset );
 		$start         = $this->offset;
 		if ( $start === strlen( $this->sql ) ) {
@@ -136,12 +158,11 @@ final class SqlLexer {
 		if ( "'" === $first || '`' === $first ) {
 			return $this->quoted( $first );
 		}
-		// SHOW CREATE emits this exact compatibility marker. Render its one known keyword
-		// unconditionally, never pass an executable comment or its version logic through.
-		$invisible = '/*!80023 INVISIBLE */';
-		if ( $this->create && 0 === substr_compare( $this->sql, $invisible, $start, strlen( $invisible ) ) ) {
-			$this->offset += strlen( $invisible );
-			return new SqlToken( SqlToken::WORD, 'INVISIBLE', 'INVISIBLE', $start, $this->offset );
+		// One of the exact executable comments of SHOW CREATE: its clause is read on, its closing skipped.
+		if ( $this->create && 1 === preg_match( self::EXECUTABLE, $this->sql, $match, PREG_OFFSET_CAPTURE, $start ) ) {
+			$this->clause = [ $match[1][1] + strlen( $match[1][0] ), $start + strlen( $match[0][0] ) ];
+			$this->offset = $match[1][1];
+			return $this->scan();
 		}
 		if ( 1 === preg_match( '/\G(?:0x[0-9a-fA-F]+|-?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)/', $this->sql, $match, 0, $start ) ) {
 			return $this->token( SqlToken::NUMBER, $match[0], $match[0] );

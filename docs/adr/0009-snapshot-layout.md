@@ -53,3 +53,27 @@ names are not meaningful.
   yet.
 - The snapshot list of the admin page and of WP-CLI shows every snapshot in the repository,
   whatever its host name and tags. A list limited to this site is planned for Milestone 3.
+- Since 2026-12-07 the paths of a snapshot are the roots that lie inside no other root,
+  whatever sorts between them (`BackupPlan::normalize()`, issue #92). Before, a root inside
+  another one stayed a path of its own where the name of a third root, or of the private
+  working directory set outside the site, started with the outer root's name and went on
+  with a byte below `/`, such as `-`, `.` or a space: `/var/www/html-shared` beside
+  `/var/www/html` kept `/var/www/html/wp-content` in the list. The files were read and
+  stored once either way, and a restore restores each once. A backup's parent is the newest
+  snapshot of the same paths, so the first backup of such a site after the update has none
+  and reads every file again. Where another computer runs `restic forget` with its default
+  grouping by host and paths, the earlier snapshots form a group of their own; the plugin's
+  own forget treats the site's snapshots as one group (above). The manifest's `roots` are
+  the configured directories, as before.
+- Since 2026-12-07 a backup does not run with an exclude pattern that would leave out a
+  root, or everything in one (docs/02-architecture.md §6.1, issue #92): it fails with
+  `exclude_too_broad`, before it reads a file and without a snapshot where the pattern is
+  there when the backup starts, and at its next tick where a filter brings the pattern in
+  while the backup runs, after the files that the ticks before it read. Before, such a pattern
+  gave a snapshot with the database and the manifest but without one file of the site.
+  "Every run writes a snapshot" above is about runs without changes, not about runs that
+  fail: such a run writes none, but for a tick that was ended between saving the snapshot and
+  recording it in the job, whose job can still fail at its next tick (docs/02-architecture.md
+  §6.1). The manifest's `excludes` list the folders left out by default as
+  patterns that match each folder alone, with `\`, `*`, `?`, `[` and `]` escaped, and then
+  the patterns of the settings and of the filter.

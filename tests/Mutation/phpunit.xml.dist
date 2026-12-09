@@ -4,7 +4,16 @@
     mutated code, so that each mutant runs in seconds. Engine-level tests that also reach this
     code, and the slow group with restic's real scrypt cost, stay with the main configuration.
     Kept apart from phpunit.xml.dist so that its suites can share files; each gate selects one.
-    The database gate's suite, which needs more memory, is in database/phpunit.xml.dist.
+    The database gate's suite, which needs a bootstrap of its own, is in
+    database/phpunit.xml.dist.
+
+    The memory limit is the room of the unit suite's process (tests/bootstrap-unit.php, 256 MiB),
+    for the initial run of a gate: it holds the coverage of every test of its suite in one
+    process and runs the tests in a random order, so what a test finds in use grows with the
+    suite. Under 128M a test that builds a few dozen MiB ended that run before the first mutant
+    once the suite had grown (docs/04 §5.6). A mutant's process has the same limit and not a
+    lower one: it holds less than the initial run, so a test that passed there cannot fail in it
+    for want of memory and count its mutant as killed.
 -->
 <phpunit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
          xsi:noNamespaceSchemaLocation="../../vendor/phpunit/phpunit/phpunit.xsd"
@@ -16,7 +25,7 @@
          failOnEmptyTestSuite="true"
          beStrictAboutOutputDuringTests="true">
     <php>
-        <ini name="memory_limit" value="128M"/>
+        <ini name="memory_limit" value="256M"/>
     </php>
     <testsuites>
         <testsuite name="mutation">
@@ -30,12 +39,17 @@
         </testsuite>
         <testsuite name="planner">
             <file>../Unit/Restore/ApplyPlanTest.php</file>
+            <file>../Unit/Restore/EquatingFolderPlanTest.php</file>
+            <file>../Unit/Restore/EquatingHostPlanTest.php</file>
             <file>../Unit/Restore/PlannerAdmissionTest.php</file>
+            <file>../Unit/Restore/PlannerCreationKeyTest.php</file>
+            <file>../Unit/Restore/PlannerEquatingHostTest.php</file>
             <file>../Unit/Restore/PlannerFreshReadingTest.php</file>
             <file>../Unit/Restore/PlannerHostTest.php</file>
             <file>../Unit/Restore/PlannerPolicyTest.php</file>
             <file>../Unit/Restore/PlannerSpellingIndexTest.php</file>
             <file>../Unit/Restore/PlannerSpoolTest.php</file>
+            <file>../Unit/Restore/PlannerStreamingTest.php</file>
             <file>../Unit/Restore/SiteLayoutTest.php</file>
         </testsuite>
         <!-- infection-restore.json5.dist. -->

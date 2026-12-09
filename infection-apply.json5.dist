@@ -33,7 +33,9 @@
     // of 1,793 covered mutants, 1,704 needed); on 2026-12-02 it was aligned once to the rule of
     // docs/04 §5.6, the whole percent below the score that leaves at least five mutants to spare:
     // 94 % leaves 22. Before those tests the same code scored 80.59 % and 84.10 % covered (80.65 %
-    // and 84.16 % in CI). They may only rise; the covered floor is above ADR 0024's goal of 90 %.
+    // and 84.16 % in CI). They may only rise, unless a change of its own measures the same commit
+    // again and shows that the measurement was at fault (ADR 0024); the covered floor is above
+    // ADR 0024's goal of 90 %.
     // Since job documents and journal records are written durably (2026-11-22), fsync() failed
     // under Infection's file wrapper in every test that writes one, and the gate counted their
     // mutants as killed: it reported 100 % covered (docs/04 §5.6).

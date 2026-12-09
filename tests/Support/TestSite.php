@@ -486,6 +486,38 @@ final class TestSite {
 		self::flag( 'bfr-die-after-sending', $active );
 	}
 
+	/**
+	 * Lets the test site drop the session of the next request that the maintenance of a database
+	 * exchange admitted, right before the plugin's first statement that takes a restore's named
+	 * lock, the first of the read that tells whether the exchange ran, once
+	 * (bin/test-site-hostile-filters.php). Or stops doing so. Switching it on starts an empty
+	 * record of the drops (witness_drops()).
+	 */
+	public static function drop_witness_session( bool $active ): void {
+		$log = self::root() . '/wp-content/bfr-witness.log';
+		if ( $active && is_file( $log ) ) {
+			unlink( $log );
+		}
+		self::flag( 'bfr-drop-witness-session', $active );
+	}
+
+	/**
+	 * Whether the flag of drop_witness_session() is still there, as before the request that it
+	 * waits for came.
+	 */
+	public static function witness_session_awaited(): bool {
+		clearstatcache( true );
+		return is_file( self::root() . '/wp-content/bfr-drop-witness-session' );
+	}
+
+	/**
+	 * How often the test site dropped a session for drop_witness_session() since it was switched on.
+	 */
+	public static function witness_drops(): int {
+		$lines = @file( self::root() . '/wp-content/bfr-witness.log', FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES );
+		return false === $lines ? 0 : count( $lines );
+	}
+
 	/** Creates or removes a flag file of the test site's must-use plugin. */
 	private static function flag( string $name, bool $active ): void {
 		$flag = self::root() . '/wp-content/' . $name;
@@ -799,19 +831,15 @@ final class TestSite {
 	}
 
 	/**
-	 * Stages one new file as a finished restore and applies it as the command line does: the
-	 * plugin's own service reviews and starts the apply, and a WP-CLI tick runs it to its end,
-	 * journal included. Needs a site whose plugin is a copy of the package, as in CI: with the
-	 * plugin linked from the checkout, the site lies in the plugin's own directory, which no
-	 * apply changes.
+	 * Stages one new file as a finished restore, as a restore job leaves it: the job, the staged
+	 * file and the list of its entries, for a review of its live changes.
 	 *
 	 * @param string $restore Job ID of the restore.
 	 * @param string $file    Absolute path of the new live file.
 	 * @param string $content Its content.
-	 * @return string Job ID of the apply.
 	 */
-	public static function applied_file( string $restore, string $file, string $content ): string {
-		$printed = self::php(
+	public static function staged_file( string $restore, string $file, string $content ): void {
+		self::php(
 			'
 			$container = new BackupsForRestic\WordPress\Container( WP_PLUGIN_DIR . "/backups-for-restic/backups-for-restic.php" );
 			$container->private_dir()->ensure();
@@ -831,15 +859,37 @@ final class TestSite {
 			}
 			$lines[] = json_encode( [ "path" => $file, "type" => "file", "mode" => 0644 ] );
 			file_put_contents( $root . "/entries.jsonl", implode( "\n", $lines ) . "\n" );
-			$changes = $container->file_changes();
-			$review  = $changes->preview( $id );
+			',
+			[ $restore, $file, $content ]
+		);
+	}
+
+	/**
+	 * Stages one new file as a finished restore and applies it as the command line does: the
+	 * plugin's own service reviews and starts the apply, and a WP-CLI tick runs it to its end,
+	 * journal included. Needs a site whose plugin is a copy of the package, as in CI: with the
+	 * plugin linked from the checkout, the site lies in the plugin's own directory, which no
+	 * apply changes.
+	 *
+	 * @param string $restore Job ID of the restore.
+	 * @param string $file    Absolute path of the new live file.
+	 * @param string $content Its content.
+	 * @return string Job ID of the apply.
+	 */
+	public static function applied_file( string $restore, string $file, string $content ): string {
+		self::staged_file( $restore, $file, $content );
+		$printed = self::php(
+			'
+			$container = new BackupsForRestic\WordPress\Container( WP_PLUGIN_DIR . "/backups-for-restic/backups-for-restic.php" );
+			$changes   = $container->file_changes();
+			$review    = $changes->preview( $arguments[0] );
 			if ( true !== $review["applicable"] ) {
 				fwrite( STDERR, (string) json_encode( $review ) );
 				exit( 1 );
 			}
-			echo "\n", $changes->start_apply( $id, false, $review["digest"] )->id;
+			echo "\n", $changes->start_apply( $arguments[0], false, $review["digest"] )->id;
 			',
-			[ $restore, $file, $content ]
+			[ $restore ]
 		);
 		$apply   = self::last_line( $printed );
 		\PHPUnit\Framework\Assert::assertMatchesRegularExpression( '/\A\d{8}T\d{6}Z-[0-9a-f]{6}\z/', $apply, $printed );
@@ -855,6 +905,23 @@ final class TestSite {
 	 */
 	public static function last_line( string $printed ): string {
 		return trim( (string) substr( $printed, (int) strrpos( "\n" . $printed, "\n" ) ) );
+	}
+
+	/**
+	 * The lines of what a WP-CLI command printed, without the empty ones and without the
+	 * deprecations that WP-CLI's own code raises on PHP 8.5 and later, which name a file inside
+	 * its PHAR. A deprecation that names any other file stays, so that a comparison with the
+	 * expected lines fails on it.
+	 *
+	 * @return list<string>
+	 */
+	public static function answer_lines( string $printed ): array {
+		return array_values(
+			array_filter(
+				array_map( 'trim', explode( "\n", $printed ) ),
+				static fn ( string $line ): bool => '' !== $line && 1 !== preg_match( '~^(?:PHP )?Deprecated:\s.* in phar://~', $line )
+			)
+		);
 	}
 
 	/**

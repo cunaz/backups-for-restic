@@ -9,6 +9,8 @@ declare( strict_types=1 );
 
 namespace BackupsForRestic\Doctor;
 
+use BackupsForRestic\Database\Restore\ServerFloor;
+
 defined( 'ABSPATH' ) || exit;
 
 /**
@@ -39,6 +41,7 @@ final class Doctor {
 			self::disk( $environment ),
 			self::private_directory( $environment ),
 			self::secrets( $environment ),
+			self::constants( $environment ),
 			self::cron( $environment ),
 			self::zstd( $environment ),
 			self::jit( $environment ),
@@ -159,6 +162,19 @@ final class Doctor {
 	}
 
 	/**
+	 * The constants in wp-config.php that set settings: one that fails the checks of its
+	 * setting stops every job, the recovery kit and the setup (Settings).
+	 *
+	 * @param Environment $environment Environment.
+	 * @return Check Result.
+	 */
+	private static function constants( Environment $environment ): Check {
+		return [] === $environment->invalid_constants
+			? new Check( 'constants', Check::GOOD, 'valid' )
+			: new Check( 'constants', Check::CRITICAL, 'invalid', $environment->invalid_constants );
+	}
+
+	/**
 	 * How ticks get triggered (ADR 0011).
 	 *
 	 * @param Environment $environment Environment.
@@ -214,5 +230,20 @@ final class Doctor {
 		return $environment->repository_reached
 			? new Check( 'repository_server', Check::GOOD, 'reached' )
 			: new Check( 'repository_server', Check::RECOMMENDED, 'unreachable' );
+	}
+
+	/**
+	 * Where the site's database server stands against the oldest releases that a database
+	 * rehearsal and a table exchange run on (ServerFloor, ADR 0044). Below them it is a
+	 * recommendation, not a block: backups go on and keep the database as plain SQL for the
+	 * import by hand. A version that cannot be read is no finding, as it refuses nothing. Not a
+	 * part of check(), whose Environment knows no database: the composition root reads the
+	 * server and adds this result.
+	 *
+	 * @param ServerFloor $server What the server reported.
+	 * @return Check Result, with the code of its standing and the version as server.
+	 */
+	public static function database_server( ServerFloor $server ): Check {
+		return new Check( 'database_server', $server->below() ? Check::RECOMMENDED : Check::GOOD, $server->standing, [ 'server' => $server->server ] );
 	}
 }

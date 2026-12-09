@@ -119,3 +119,13 @@ loopback requests. The native engine needs many short slices of work (ticks) per
   second, servers of one site that differ, a clock kept in local time that steps back the
   hour of a daylight-saving change), so the slot it handled does not run a second time.
   A correction back by more than an hour can run the most recent slot once more.
+- Since 2026-12-07 three rules hold for the chain; [ADR
+  0043](0043-atomic-mysql-database-exchange.md) gives the reasons. `Cron::chain()` sends its
+  request as WordPress sends its spawn, through the `cron_request` filter: where a filter
+  points it away from this site's `wp-cron.php`, nothing is sent, and where WordPress answers
+  with an error, as for a request that a filter refused, nothing went either; both count as a
+  request that did not come. While a job holds the site in maintenance for its database
+  exchange, or the exchange's attempt has begun, no chain request goes but the one that the
+  entry into maintenance sends, whose key the job holds. A poll of the admin page that this
+  maintenance admitted ticks at once, with a whole tick, where other polls tick at most once
+  every five seconds, for five seconds.
