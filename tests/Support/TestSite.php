@@ -890,6 +890,23 @@ final class TestSite {
 	}
 
 	/**
+	 * The lines of what a WP-CLI command printed, without the empty ones and without the
+	 * deprecations that WP-CLI's own code raises on PHP 8.5 and later, which name a file inside
+	 * its PHAR. A deprecation that names any other file stays, so that a comparison with the
+	 * expected lines fails on it.
+	 *
+	 * @return list<string>
+	 */
+	public static function answer_lines( string $printed ): array {
+		return array_values(
+			array_filter(
+				array_map( 'trim', explode( "\n", $printed ) ),
+				static fn ( string $line ): bool => '' !== $line && 1 !== preg_match( '~^(?:PHP )?Deprecated:\s.* in phar://~', $line )
+			)
+		);
+	}
+
+	/**
 	 * Deactivates or activates the plugin as the Plugins screen does, hooks included.
 	 */
 	public static function plugin( bool $active ): void {

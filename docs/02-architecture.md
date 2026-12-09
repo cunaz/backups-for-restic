@@ -171,14 +171,14 @@ src/
 │   └── Check/                     CheckRun: structural check plus a sampled share of packs read
 ├── Jobs/                          Job, JobState, JobType, JobError (stable codes), JobStore, EventLog, RunnerLock, Runner, JobObserver, Step, ClosureStep, StepProvider, JobSteps, TickReport
 │   ├── Backup/                    BackupSteps (preflight, unlocking, backing_up, recording, releasing, cleaning_up), BackupServices
-│   ├── Maintenance/               MaintenanceSteps (detecting, forgetting, pruning, checking, recording), MaintenanceServices, RetentionGuard (ADR 0010), RetentionSettings (the policy of the settings, for the forget job and the preview)
+│   ├── Maintenance/               MaintenanceSteps (detecting, forgetting, pruning, checking, recording), MaintenanceServices, RetentionGuard (ADR 0010), RetentionSettings (the policy of the settings, for the forget job and the preview), CheckUnverified (what memory kept a check from verifying, ADR 0022)
 │   └── Restore/                   RestoreSteps (preflight, planning, restoring, recording, releasing, cleaning_up), RestoreServices, RestoreRequest (ADR 0037)
 ├── Backup/                        PlanFactory (roots, excludes, spool/ with site manifest and dump), SitePaths
 ├── Database/Dump/                 Connection port, SharedConnection and DedicatedConnection (the dump's session settings and snapshots), Catalog, Table, KeyColumn, SqlFormatter, TableSource (resumable per page), DatabaseDump
 ├── Doctor/                        Environment, Check, Doctor (pure checks; texts in WordPress\Messages)
 ├── Scheduling/                    SchedulePolicy (slots in the site's time zone)
 ├── Restore/                       SnapshotBrowser (snapshot lists with the retention preview, details and directory pages as response data, §13.2); Staging (list, expiry and removal, ADR 0040), StagedRestore; (M3) Selection, Apply, database Importer
-└── Notifications/                 Notifier (first failure, stale once, recovery once; outbox with retries), Notice, NoticeKind, Mailer port
+└── Notifications/                 Notifier (first failure, stale once, recovery once, a check left unverified once; outbox with retries), Notice, NoticeKind, Mailer port
 ```
 
 The entries marked (M3) arrive with that milestone. Dependency rules:
@@ -1049,7 +1049,12 @@ and import it into a separate database. [Database exchange](adr/0043-atomic-mysq
   in the memory left stops the check with `decompression_limit`, and a tree that does not fit
   with `tree_memory` (§5.8); none of these is reported as damage. Monthly by
   default; errors raise a persistent critical notice and are reported in Site Health,
-  warnings only appear with the result (ADR 0022). The check counts every finding and keeps
+  warnings only appear with the result (ADR 0022), except the sampled packs that memory kept
+  from being verified: the result counts them apart, `packs_unverified_memory`, with the blobs
+  not opened in them, `blobs_unverified_memory`, where they are known, and the log line, the
+  dashboard's card, Site Health (`recommended`), the command line and one notice say so with the
+  two ways out, raising PHP's memory limit or `restic check --read-data` on another computer;
+  none of them calls those packs verified. The check counts every finding and keeps
   the details of at most 50; when that list is full, an error takes the place of the newest
   warning. The alert and the record of the last check list up to ten findings, errors
   before warnings, each kind in the order found, so that warnings of an early phase cannot
@@ -1179,7 +1184,7 @@ deliveries of the recovery kit, the last twenty grants of restored files and arc
 download, the count of wrong WordPress passwords per user (§13.2), and the number and size
 of the repository's packs as a backup or a prune last listed them),
 `backups_for_restic_notifications` (autoload no: failure streaks, the stale marker, the
-repository both are counted for, and the outbox of unsent notices; streaks and marker start
+streak of checks left unverified, the repository they are counted for, and the outbox of unsent notices; streaks and marker start
 anew when the jobs turn to another repository), and `backups_for_restic_schema_version`
 (autoload yes: the layout number of the other options, §18). State and notifications are
 documents that several requests change: a job's tick, the heartbeat and a request of the
@@ -1390,7 +1395,8 @@ with six tabs (`AdminPage::TABS`): Dashboard (cards for the last backup, the nex
 the repository host with its append-only status, the running job with progress and a "keep this
 tab open" hint, recent jobs, Back up now; maintenance cards for old snapshots, unused data
 with the space only a full prune reclaims, and the repository check, each with its last
-result, next run and a button; notices that stay until their cause is gone: check findings,
+result, next run and a button, where a check that memory kept from verifying sampled packs
+says how many and what to do instead of calling them verified; notices that stay until their cause is gone: check findings,
 a switch to retention mode `external`, and the proposal to switch back), Snapshots (the
 snapshot browser described below), Restores (private staging, downloads, rehearsals,
 live reviews and undo, and the discard of a database restore's binding whose private tables
@@ -1428,7 +1434,7 @@ first backup: an estimate needs a backup to measure against (§14).
 
 | Route | Purpose |
 | --- | --- |
-| `GET /status` | dashboard: last backup, next slot, active and recent jobs, the stored jobs that cannot be read (`unreadable_jobs`: `id`, `code`, `message` and `hint` of each, newest first and at most 100, with their number as `unreadable_total`; the page shows the newest five as notices and says how many more there are: they keep every new job, scheduled backups included, from starting, and no list of jobs shows them. The job history keeps at most 500 jobs, `advanced.keep_jobs`, and while a job cannot be read none is pruned and no new one starts, so after a downgrade every job of the history can be one), repository host and how much it holds (`usage`, from the listing of its packs after the last backup or prune; a job asks for that listing once, so a listing that outlasts the request cannot keep a finished job from ending), retention mode with switch and proposal, last and next maintenance runs, check alert with translated findings |
+| `GET /status` | dashboard: last backup, next slot, active and recent jobs, the stored jobs that cannot be read (`unreadable_jobs`: `id`, `code`, `message` and `hint` of each, newest first and at most 100, with their number as `unreadable_total`; the page shows the newest five as notices and says how many more there are: they keep every new job, scheduled backups included, from starting, and no list of jobs shows them. The job history keeps at most 500 jobs, `advanced.keep_jobs`, and while a job cannot be read none is pruned and no new one starts, so after a downgrade every job of the history can be one), repository host and how much it holds (`usage`, from the listing of its packs after the last backup or prune; a job asks for that listing once, so a listing that outlasts the request cannot keep a finished job from ending), retention mode with switch and proposal, last and next maintenance runs (the check's with `packs_unverified_memory` and `blobs_unverified_memory`, null where not known, ADR 0022), check alert with translated findings |
 | `GET /environment?fresh=1` | Doctor results with translated texts, and `browser_probe`: whether the site's own probe of the private directory got no answer |
 | `POST /environment/probe`, `POST /environment/probe/report` | the probe of the private directory from the administrator's browser (§13.4): a probe file's name and URL (URL null if the directory is outside the web root) and as `control` the URL of the plugin's stylesheet at the same origin (null if there is none); then that name with the status and body the browser got for both, the stylesheet's as `control_status` and `control_body`, answered with `exposed` true, false, or null for a report that says nothing (not the pending probe, older than five minutes, a failed request, or a refusal without the stylesheet) |
 | `GET /jobs`, `POST /jobs` | recent jobs, with `unreadable_jobs` and `unreadable_total` as `GET /status` gives them, each route from one reading of the job documents (`JobStore::overview()`), so that a document that turns readable or unreadable meanwhile is in one of its two lists; start a backup, or with `type` a forget, prune or check job, or with `type: restore` a restore to staging: `snapshot` is the full 64-character ID, `paths` a list of at most 256 absolute paths as the snapshot holds them, the whole snapshot without it. Refused with 400 `invalid_job_type`, `invalid_snapshot` or `invalid_paths`, or with 409 and, in this order, `constant_invalid` while a constant of a setting in `wp-config.php` fails its checks (§11), `setup_incomplete` until the setup is completed, `configuration` without a repository address, `retention_external` for forget and prune in that mode, `job_conflict` while another job is active, whose texts name a database apply or undo at its exchange and what it waits for, `job_unreadable` or `job_inaccessible` with the job's ID as `job` while a stored job cannot be read (§18) |
@@ -1781,7 +1787,9 @@ Use the admin page to initiate live changes, configure a repository or review re
 ### 13.4 Site Health
 
 Three tests (`WordPress\SiteHealth`): backup freshness; the environment, which is the
-Doctor's result from cached probes; and the last check result. The Doctor (`Doctor\Doctor`)
+Doctor's result from cached probes; and the last check result, `critical` while its alert
+stands, `recommended` while the last check left sampled packs unverified for memory, with the
+two ways out (ADR 0022), and `good` otherwise. The Doctor (`Doctor\Doctor`)
 checks the required extensions (OpenSSL, JSON, mbstring, hash), the memory limit, the time
 limit, free disk space, the protection of the private directory, that the two passwords can
 be read (a password defined in `wp-config.php` always can; the cached key does not count,
@@ -1993,6 +2001,7 @@ filter:
 | Stale | once, when no backup succeeded for `stale_after_hours` (default 36), but at least one and a half backup intervals; never with manual backups only | `on_stale` |
 | Recovery | once, when that job type succeeds again after a failure or stale notice; a check that finishes with errors sends the check-findings notice instead | follows the notice it answers |
 | Check findings | every check that finds errors | `on_failure` |
+| Check unverified | once, when a check leaves sampled packs unverified because they did not fit into the memory PHP had left (`pack_memory`, `pack_header_memory`); not again until a check verifies all it sampled, or the jobs turn to another repository; a failed check ends nothing ([ADR 0022](adr/0022-maintenance-scope.md)) | `on_failure` |
 | Retention external | when retention switches to `external`: the probe of a forget or prune job or of the heartbeat found the server append-only, or the server refused a deletion (ADR 0010) | `on_failure` |
 | Clock | once, when the heartbeat finds a handled schedule slot or the time the stale notice counts from more than an hour after the current time: the server clock was ahead and has been set back. The slot is put back to the current slot of its schedule, and the age of the backups counts from the moment this was found, until a newer backup replaces the record that lay ahead ([ADR 0011](adr/0011-scheduling.md)) | `on_failure` |
 

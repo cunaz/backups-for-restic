@@ -66,6 +66,8 @@ defined( 'ABSPATH' ) || exit;
  *    stays bounded by the largest blob, not by the piece or the pack. Memory that is short keeps
  *    the header from being read and a blob from being opened, never the pack from being read: its
  *    hash is always checked, and its header against the index where it is read (verify_pack()).
+ *    What memory kept from being verified is counted apart from the other warnings (result()):
+ *    the packs of the warnings pack_memory and pack_header_memory, and the blobs not opened.
  *
  * Damage becomes a finding and the check goes on; nothing is ever repaired. Errors are what
  * restic check reports as errors; warnings are its hints, such as packs that no index lists.
@@ -128,6 +130,18 @@ final class CheckRun {
 		'more' => '%1$d of the %2$d blobs of the pack could not be opened in the memory that PHP has left and were not verified; the pack matches its name, and its header matches the index. Raise PHP\'s memory limit and check again, or run restic check --read-data on another computer to verify them.',
 		'only' => 'The only blob of the pack could not be opened in the memory that PHP has left and was not verified; the pack matches its name, and its header matches the index. Raise PHP\'s memory limit and check again, or run restic check --read-data on another computer to verify it.',
 	];
+
+	/**
+	 * The statistic of the blobs of sampled packs that memory kept from being opened: those that
+	 * pack_memory names, and for pack_header_memory those that the index lists for the pack.
+	 */
+	private const string BLOBS_UNVERIFIED = 'blobs_unverified_memory';
+
+	/**
+	 * The statistic of the packs whose blobs BLOBS_UNVERIFIED counts. A check begun by a version
+	 * that did not count them has fewer of these than memory warnings, and its blobs are not known.
+	 */
+	private const string BLOBS_COUNTED = 'packs_blobs_counted_memory';
 
 	/**
 	 * What the finding pack_header_memory says: the pack matches its name, its header was not read.
@@ -387,17 +401,27 @@ final class CheckRun {
 	}
 
 	/**
-	 * Outcome once finished.
+	 * Outcome once finished. Its statistics always hold what memory kept from being verified,
+	 * apart from the other warnings (ADR 0022): packs_unverified_memory, the sampled packs of the
+	 * warnings pack_memory and pack_header_memory, counted from those findings, which a checkpoint
+	 * of an older version holds too; and blobs_unverified_memory, the blobs of those packs that
+	 * were not opened, where they are known: not for a check that an older version began and that
+	 * met such a pack before it was resumed.
 	 *
 	 * @return array{errors: int, warnings: int, counts: array<string, int>, findings: list<array{severity: string, code: string, object: string, message: string}>, stats: array<string, int>, restarts: int} Result.
 	 */
 	public function result(): array {
+		$counts = $this->state['counts'];
+		$stats  = $this->state['stats'];
+		$packs  = ( $counts['warning:pack_memory'] ?? 0 ) + ( $counts['warning:pack_header_memory'] ?? 0 );
+		$blobs  = ( $stats[ self::BLOBS_COUNTED ] ?? 0 ) === $packs ? [ self::BLOBS_UNVERIFIED => $stats[ self::BLOBS_UNVERIFIED ] ?? 0 ] : [];
+		unset( $stats[ self::BLOBS_UNVERIFIED ], $stats[ self::BLOBS_COUNTED ] );
 		return [
 			'errors'   => $this->total( 'error' ),
 			'warnings' => $this->total( 'warning' ),
-			'counts'   => $this->state['counts'],
+			'counts'   => $counts,
 			'findings' => $this->state['findings'],
-			'stats'    => $this->state['stats'],
+			'stats'    => [ 'packs_unverified_memory' => $packs ] + $blobs + $stats,
 			'restarts' => $this->state['restarts'],
 		];
 	}
@@ -922,6 +946,9 @@ final class CheckRun {
 		}
 		if ( $header_memory ) {
 			$this->find( 'warning', 'pack_header_memory', $pack, self::HEADER_MEMORY );
+			// None of its blobs was opened: those that the index lists for it.
+			$this->count( self::BLOBS_UNVERIFIED, $this->state['packs'][ $pack ][1] ?? 0 );
+			$this->count( self::BLOBS_COUNTED );
 			return;
 		}
 		// The header and the index's entries for the pack must be the same set, compared from both
@@ -958,6 +985,8 @@ final class CheckRun {
 				default                 => self::PACK_MEMORY['more'],
 			};
 			$this->find( 'warning', 'pack_memory', $pack, sprintf( $text, count( $skipped ), count( $entries ) ) );
+			$this->count( self::BLOBS_UNVERIFIED, count( $skipped ) );
+			$this->count( self::BLOBS_COUNTED );
 		}
 	}
 

@@ -75,7 +75,9 @@ algorithm deduplicates against snapshots written by restic.
   folder of the parent snapshot says so and reads its files again
   ([ADR 0036](0036-selected-file-staging.md)). Before the decoder measures, PHP gives back
   the pages that freed strings keep only when the decoder would otherwise find too little
-  free (2026-11-27).
+  free (2026-11-27). The readers of a restore and of a check give back earlier as well since
+  2026-12: with less than a block of room they have PHP give back before they ask it whether a
+  blob fits ([ADR 0036](0036-selected-file-staging.md), "As built").
 - What decoding takes was measured with ext-zstd 0.18.0 and libzstd 1.5.7 on PHP 8.3.36
   and 8.3.37. A frame that declares its size, as restic writes every object of 256 bytes or
   more, is decoded in one pass into a buffer of that size. The buffer is then copied into

@@ -206,6 +206,42 @@ test( 'the dashboard and the snapshot list show the backup', async ( { page } ) 
 	await expect( rows.first().locator( 'code' ) ).toHaveText( snapshot );
 } );
 
+test( 'the check card says what memory kept the last check from verifying, and calls verified only what was', async ( { page } ) => {
+	// The last check as the status reports it, over what the site answers: one that verified all
+	// it sampled, one that memory kept from verifying two packs, one recorded before the blobs were
+	// counted, and one that also found damage (ADR 0022).
+	const isStatus = ( requestURL ) => /\/backups-for-restic\/v1\/status(?:[?&]|$)/.test( decodeURIComponent( requestURL.href ) );
+	let last = {};
+	await page.route( isStatus, async ( route ) => {
+		const response = await route.fetch();
+		const status = await response.json();
+		await route.fulfill( { response, json: { ...status, maintenance: { ...status.maintenance, check: { ...status.maintenance.check, ...last } } } } );
+	} );
+	const checkCard = card( page, 'Repository check' );
+	const ways = 'Raise PHP\'s memory limit and check again, or verify the repository with "restic check --read-data" on another computer.';
+	const read = { finished: 1800000000, errors: 0, warnings: 2, packs_read: 10, bytes_read: 20 * 1048576 };
+
+	last = { ...read, packs_unverified_memory: 0, blobs_unverified_memory: 0 };
+	await openBackups( page );
+	await expect( checkCard ).toContainText( /Last check on .+: no errors\./ );
+	await expect( checkCard ).toContainText( '10 packs with 20.0 MB were downloaded and verified.' );
+
+	last = { ...read, packs_unverified_memory: 2, blobs_unverified_memory: 3002 };
+	await openBackups( page );
+	await expect( checkCard ).toContainText( /Last check on .+: no errors, but it could not verify all the data it sampled\./ );
+	await expect( checkCard ).toContainText( '10 packs with 20.0 MB were downloaded. 2 of the packs that the check downloaded could not be verified in the memory that PHP had left. 3002 blobs were not opened and may still be damaged. ' + ways );
+	await expect( checkCard ).not.toContainText( 'downloaded and verified' );
+
+	last = { ...read, packs_unverified_memory: 1, blobs_unverified_memory: null };
+	await openBackups( page );
+	await expect( checkCard ).toContainText( '1 of the packs that the check downloaded could not be verified in the memory that PHP had left. Its blobs were not opened and may still be damaged. ' + ways );
+
+	last = { ...read, errors: 1, packs_unverified_memory: 1, blobs_unverified_memory: 2 };
+	await openBackups( page );
+	await expect( checkCard ).toContainText( /Last check on .+: 1 error\./ );
+	await expect( checkCard ).toContainText( '1 of the packs that the check downloaded could not be verified in the memory that PHP had left. 2 blobs were not opened and may still be damaged. ' + ways );
+} );
+
 test( 'a cancelled apply or undo whose cleanup failed shows the failure beside its state and counts', async ( { page } ) => {
 	// Ended jobs, written as the runner leaves them: cancelled, and then the site could not leave
 	// maintenance mode, which the runner records as the job's error. Nothing ticks an ended job.

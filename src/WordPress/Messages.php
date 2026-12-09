@@ -1125,6 +1125,29 @@ final class Messages {
 	}
 
 	/**
+	 * What memory kept a check from verifying, and the two ways out (ADR 0022): the sentences that
+	 * Site Health, the command line and the notice say of it, as the dashboard does.
+	 *
+	 * @param int      $packs Sampled packs that were not verified.
+	 * @param int|null $blobs Blobs in them that were not opened; null where not known.
+	 * @return string Sentences.
+	 */
+	public static function check_unverified( int $packs, ?int $blobs ): string {
+		return implode(
+			' ',
+			[
+				/* translators: %d: number of packs. */
+				sprintf( _n( '%d of the packs that the check downloaded could not be verified in the memory that PHP had left.', '%d of the packs that the check downloaded could not be verified in the memory that PHP had left.', $packs, 'backups-for-restic' ), $packs ),
+				null === $blobs
+					? _n( 'Its blobs were not opened and may still be damaged.', 'Their blobs were not opened and may still be damaged.', $packs, 'backups-for-restic' )
+					/* translators: %d: number of blobs. */
+					: sprintf( _n( '%d blob was not opened and may still be damaged.', '%d blobs were not opened and may still be damaged.', $blobs, 'backups-for-restic' ), $blobs ),
+				__( 'Raise PHP\'s memory limit and check again, or verify the repository with "restic check --read-data" on another computer.', 'backups-for-restic' ),
+			]
+		);
+	}
+
+	/**
 	 * Name of a job type.
 	 *
 	 * @param string $type Type.

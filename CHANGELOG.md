@@ -706,6 +706,17 @@ All notable changes are documented here. The format follows
 - During a backup, the working file of each finished folder is removed again where the path of
   the private directory holds `[`, `]` or `\`. Before, these files were looked for with a
   pattern of that path, found none, and stayed in the private directory until the job ended.
+- A repository check whose sampled packs could not be verified in the memory that PHP had left
+  (the warnings `pack_memory` and `pack_header_memory`) no longer passes as verified. It logged
+  "The check found no errors.", the dashboard said that its packs "were downloaded and verified",
+  Site Health said that the repository passed its check, and no notice went out. Such a check now
+  counts those packs, and the blobs in them that were not opened where they are known, apart
+  from its other warnings; its log line is a warning, the dashboard's card and the status answer
+  say how many packs could not be verified, Site Health recommends acting, the command line ends
+  with a warning instead of success, and one e-mail goes out, not again until a check verifies
+  all it samples. Each says what to do: raise PHP's memory limit and check again, or verify the
+  repository with `restic check --read-data` on another computer (ADR 0022). A check that
+  verified all it sampled reads as before.
 - A database restore and its undo no longer leave active another copy of Backups for restic that
   they can recognise. A list of active plugins that named a copy in another folder started it
   next to the running one, and the copy first in the list gave every class to both. Every such

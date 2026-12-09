@@ -64,7 +64,8 @@ final class WpMailer implements Mailer {
 		 *
 		 * @param list<string> $recipients E-mail addresses from the settings, or the site's
 		 *                                 administration e-mail address if none are set.
-		 * @param string       $kind       failure, stale, recovery, check_findings or retention_external.
+		 * @param string       $kind       failure, stale, recovery, check_findings, check_unverified,
+		 *                                 retention_external or clock.
 		 */
 		$filtered = apply_filters( 'backups_for_restic_notification_recipients', [] === $configured ? [ get_bloginfo( 'admin_email' ) ] : $configured, $notice->kind->value );
 		$valid    = [];
@@ -145,6 +146,17 @@ final class WpMailer implements Mailer {
 					__( 'Some snapshots may not restore completely.', 'backups-for-restic' ),
 					'',
 					__( 'Do not delete anything. The dashboard lists the findings. Run "restic check" from another computer; the disaster-recovery guide explains how to repair the repository.', 'backups-for-restic' ),
+				];
+				break;
+			case NoticeKind::CheckUnverified:
+				/* translators: %s: site title. */
+				$subject = sprintf( __( '[%s] The backup check could not verify all the data it sampled', 'backups-for-restic' ), $site );
+				$lines   = [
+					/* translators: 1: site address, 2: date and time. */
+					sprintf( __( 'The check of the backup repository of %1$s on %2$s downloaded a sample of the stored data to verify it.', 'backups-for-restic' ), $url, self::time( $notice->at ) ),
+					Messages::check_unverified( $notice->count, null ),
+					'',
+					__( 'You will not get another e-mail about this until a check has verified all the data it sampled.', 'backups-for-restic' ),
 				];
 				break;
 			case NoticeKind::Clock:

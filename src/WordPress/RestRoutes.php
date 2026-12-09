@@ -22,6 +22,7 @@ use BackupsForRestic\Jobs\Job;
 use BackupsForRestic\Jobs\JobError;
 use BackupsForRestic\Jobs\JobStore;
 use BackupsForRestic\Jobs\JobType;
+use BackupsForRestic\Jobs\Maintenance\CheckUnverified;
 use BackupsForRestic\Jobs\Maintenance\RetentionSettings;
 use BackupsForRestic\Jobs\Restore\RestoreRequest;
 use BackupsForRestic\Restore\SnapshotBrowser;
@@ -228,7 +229,7 @@ final class RestRoutes {
 				'maintenance'     => [
 					'forget' => $this->last_maintenance( 'forget', [ 'removed', 'keep', 'skipped' ] ),
 					'prune'  => $this->last_maintenance( 'prune', [ 'packs_deleted', 'bytes_deleted', 'reclaimable_bytes', 'skipped' ] ) + [ 'next' => SchedulePolicy::next_maintenance_slot( $settings, $zone, time(), 'prune' ) ],
-					'check'  => $this->last_maintenance( 'check', [ 'errors', 'warnings', 'packs_read', 'bytes_read' ] ) + [ 'next' => SchedulePolicy::next_maintenance_slot( $settings, $zone, time(), 'check' ) ],
+					'check'  => $this->last_maintenance( 'check', [ 'errors', 'warnings', 'packs_read', 'bytes_read' ] ) + $this->check_unverified() + [ 'next' => SchedulePolicy::next_maintenance_slot( $settings, $zone, time(), 'check' ) ],
 				],
 				'check_alert'     => $this->check_alert(),
 			]
@@ -250,6 +251,20 @@ final class RestRoutes {
 			$data[ $field ] = $result[ $field ] ?? null;
 		}
 		return $data;
+	}
+
+	/**
+	 * What memory kept the last check from verifying (ADR 0022): the dashboard says it apart from
+	 * the other warnings, and does not call those packs verified.
+	 *
+	 * @return array{packs_unverified_memory: int, blobs_unverified_memory: int|null} Packs, and blobs where known.
+	 */
+	private function check_unverified(): array {
+		$unverified = CheckUnverified::recorded( $this->container->state()->get( 'last_check' ) );
+		return [
+			'packs_unverified_memory' => $unverified['packs'],
+			'blobs_unverified_memory' => $unverified['blobs'],
+		];
 	}
 
 	/**
