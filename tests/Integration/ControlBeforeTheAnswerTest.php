@@ -502,8 +502,10 @@ final class ControlBeforeTheAnswerTest extends TestCase {
 		try {
 			// A page that has sent its first output when it dispatches a route of the restore, the
 			// review (apply-plan) or the confirmation (apply), as one that renders a form's result
-			// around the route's answer.
-			file_put_contents( $plugin, '<?php add_action( "template_redirect", static function (): void { $route = $_GET["bfr_output_first"] ?? null; if ( ! in_array( $route, [ "apply-plan", "apply" ], true ) ) { return; } echo ' . var_export( $output, true ) . '; while ( ob_get_level() > 0 ) { ob_end_flush(); } flush(); $request = new WP_REST_Request( "POST", "/backups-for-restic/v1/restores/' . $restore . '/" . $route ); $request->set_header( "Content-Type", "application/json" ); $request->set_body( (string) file_get_contents( "php://input" ) ); $response = rest_do_request( $request ); echo wp_json_encode( [ "headers_sent" => headers_sent(), "status" => $response->get_status(), "data" => $response->get_data() ] ); exit; } );' );
+			// around the route's answer. Hook on parse_request (where WordPress itself handles REST
+			// routes, after init/auth and before WP::query_posts()) so the front-page query does
+			// not load the 300 MiB acceptance database fixture into memory before the route runs.
+			file_put_contents( $plugin, '<?php add_action( "parse_request", static function (): void { $route = $_GET["bfr_output_first"] ?? null; if ( ! in_array( $route, [ "apply-plan", "apply" ], true ) ) { return; } echo ' . var_export( $output, true ) . '; while ( ob_get_level() > 0 ) { ob_end_flush(); } flush(); $request = new WP_REST_Request( "POST", "/backups-for-restic/v1/restores/' . $restore . '/" . $route ); $request->set_header( "Content-Type", "application/json" ); $request->set_body( (string) file_get_contents( "php://input" ) ); $response = rest_do_request( $request ); echo wp_json_encode( [ "headers_sent" => headers_sent(), "status" => $response->get_status(), "data" => $response->get_data() ] ); exit; } );' );
 			$cases = [
 				'a browser that presents the control of its session' => 'its own',
 				'a browser that presents none'          => 'none',
