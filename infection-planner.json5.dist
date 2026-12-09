@@ -11,7 +11,10 @@
         "configDir": "tests/Mutation"
     },
     "testFrameworkOptions": "--testsuite=planner",
-    "timeout": 15,
+    // The equating-name planner tests (#104) push the combined covering test time of several
+    // ApplyPlan mutants close to 15 s under coverage; 60 s matches the apply and core gates so
+    // Infection never skips mutants on a busy runner (docs/04 §5.6).
+    "timeout": 60,
     "tmpDir": ".tools/infection-planner-tmp",
     "logs": {
         "text": ".tools/infection-planner/infection.log",
