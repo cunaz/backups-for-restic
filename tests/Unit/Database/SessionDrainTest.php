@@ -337,15 +337,28 @@ final class SessionDrainTest extends TestCase {
 	}
 
 	public function test_completeness_tolerates_two_spoiled_readings_but_not_three(): void {
+		$pauses = [];
+		$record = static function ( int $microseconds ) use ( &$pauses ): void {
+			$pauses[] = $microseconds;
+		};
 		$server = $this->server( [ [ '7' ] ], null, [ [ '4', '3' ], [ '4', '3' ], [ '4', '4' ] ] );
-		self::assertSame( [ '7' ], ( new SwapCatalog( $server ) )->sessions( 'site' ) );
+		self::assertSame( [ '7' ], ( new SwapCatalog( $server, $record ) )->sessions( 'site' ) );
 		self::assertSame( 4, count( array_keys( $server->queries, self::COUNTS, true ) ), 'Three readings before the sessions are read, one after.' );
+		self::assertSame( [ 50000, 50000 ], $pauses, 'Only the second and third readings pause; a clean reading afterwards does not.' );
+		$pauses = [];
+		$server = $this->server( [ [ '7' ] ], null, [ [ '4', '3' ], [ '4', '4' ] ] );
+		self::assertSame( [ '7' ], ( new SwapCatalog( $server, $record ) )->sessions( 'site' ) );
+		self::assertSame( [ 50000 ], $pauses, 'One spoiled reading pauses once.' );
+		$pauses = [];
 		$server = $this->server( [ [ '7' ] ], null, [ [ '4', '3' ], [ '4', '3' ], [ '4', '3' ], [ '4', '4' ] ] );
-		self::assertNull( ( new SwapCatalog( $server ) )->sessions( 'site' ) );
+		self::assertNull( ( new SwapCatalog( $server, $record ) )->sessions( 'site' ) );
 		self::assertSame( 3, count( array_keys( $server->queries, self::COUNTS, true ) ) );
+		self::assertSame( [ 50000, 50000 ], $pauses, 'Three spoiled readings pause twice, never after the third.' );
 		self::assertSame( [], $server->listed );
-		$catalog = new SwapCatalog( $this->server( [ [ '7' ] ], null, [ [ '4', '5' ] ] ) );
+		$pauses  = [];
+		$catalog = new SwapCatalog( $this->server( [ [ '7' ] ], null, [ [ '4', '5' ] ] ), $record );
 		self::assertSame( [ '7' ], $catalog->sessions( 'site' ), 'Listed threads that are no connection do not make the list incomplete.' );
+		self::assertSame( [], $pauses, 'A complete first reading does not pause.' );
 	}
 
 	public function test_a_session_that_connects_unlisted_while_the_sessions_are_read_spoils_the_listing(): void {

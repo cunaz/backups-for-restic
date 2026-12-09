@@ -41,12 +41,26 @@ final readonly class SwapCatalog {
 	 */
 	public const array EXCHANGE_ONLY = [ 'performance_schema', 'binlog_format', 'wsrep_on' ];
 
+	/** Microseconds paused before retrying a spoiled completeness reading. */
+	private const int RETRY_PAUSE = 50000;
+
+	/**
+	 * Pauses between spoiled completeness readings.
+	 *
+	 * @var \Closure(int):void
+	 */
+	private \Closure $pause;
+
 	/**
 	 * Creates the catalog for this destination.
 	 *
-	 * @param Connection $connection Non-reconnecting session.
+	 * @param Connection                $connection Non-reconnecting session.
+	 * @param (\Closure(int):void)|null $pause      Pauses in microseconds between readings; usleep() unless a test sets one.
 	 */
-	public function __construct( private Connection $connection ) {
+	public function __construct( private Connection $connection, ?\Closure $pause = null ) {
+		$this->pause = $pause ?? static function ( int $microseconds ): void {
+			usleep( $microseconds );
+		};
 	}
 
 	/**
@@ -294,8 +308,11 @@ final readonly class SwapCatalog {
 	 * Threads_connected counts them; on MySQL 8.4.11 such a session was missing for every
 	 * other session too, and FLUSH STATUS reset Performance_schema_thread_instances_lost, so
 	 * that counter proves nothing. A connection that opens or closes between the two counts
-	 * can spoil one reading, so three are taken. Needs PROCESS to count other accounts.
-	 * Every call asks the server again, so two calls can answer differently.
+	 * can spoil one reading, and on MySQL 8.0 an authenticating client stays out of
+	 * performance_schema.processlist for its TLS handshake while Threads_connected already
+	 * counts it, so three readings are taken with a brief pause before the second and third.
+	 * Needs PROCESS to count other accounts. Every call asks the server again, so two calls
+	 * can answer differently.
 	 *
 	 * @phpstan-impure
 	 * @return bool Whether at least as many sessions are listed as are connected.
@@ -303,6 +320,9 @@ final readonly class SwapCatalog {
 	 */
 	private function complete(): bool {
 		for ( $reading = 0; $reading < 3; ++$reading ) {
+			if ( $reading > 0 ) {
+				( $this->pause )( self::RETRY_PAUSE );
+			}
 			$row       = $this->connection->rows( "SELECT (SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME='Threads_connected') AS connected,(SELECT COUNT(*) FROM performance_schema.processlist WHERE COMMAND<>'Daemon') AS listed" )[0] ?? [];
 			$connected = $row['connected'] ?? '';
 			$listed    = $row['listed'] ?? '';

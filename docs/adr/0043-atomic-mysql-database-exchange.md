@@ -160,7 +160,10 @@ instrumented. `Performance_schema_thread_instances_lost` cannot prove completene
 `FLUSH STATUS` resets it to zero. So every listing compares `Threads_connected` from
 `performance_schema.global_status` with the number of listed sessions that are not daemon
 threads, and uses the list only when at least as many are listed as are connected; three
-readings allow for a connection that opens or closes between the two counts. The comparison
+readings, with a 50 ms pause before the second and third, allow for a connection that opens
+or closes between the two counts — including a MySQL 8.0 client whose TLS handshake keeps it
+out of `performance_schema.processlist` for tens of milliseconds while `Threads_connected`
+already counts it. The comparison
 runs before the account's sessions are read and again afterwards: a session that connected
 without a thread instance in between is missing from the list, is still connected, and so
 shows in the second comparison. Counting the
