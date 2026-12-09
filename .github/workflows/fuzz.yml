@@ -23,7 +23,8 @@ jobs:
     # 120 seconds per target on its commit (docs/04 §7).
     name: Fuzz parsers (${{ inputs.seconds || '120' }} s per target)
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    # 33 targets * 120 s = 66 min plus setup; 60 min canceled the run before target 31.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
