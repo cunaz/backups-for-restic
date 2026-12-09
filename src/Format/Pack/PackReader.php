@@ -26,8 +26,29 @@ defined( 'ABSPATH' ) || exit;
  */
 final class PackReader {
 
-	/** Largest stored blob accepted (restic chunks are at most 8 MiB; trees can be larger). */
+	/** Largest stored data blob accepted (restic chunks are at most 8 MiB). */
 	public const int MAX_BLOB_LENGTH = 67108864;
+
+	/**
+	 * Largest stored tree accepted. A tree is the listing of one folder, which restic writes as
+	 * one blob however many entries the folder has: its only bound is the 32-bit length of a pack
+	 * header entry. The plugin reads a tree as one range of a data file and decodes it in memory,
+	 * so it reads a tree of up to 128 MiB, the largest pack that restic writes by its pack size
+	 * (MaxPackSize), the longest range of a data file that the plugin asks for
+	 * (Backend\RestBackend) and the most content that it decompresses (Format\Compression): the
+	 * listing of a folder of about 300,000 entries. Below that, the job's memory decides.
+	 */
+	public const int MAX_TREE_LENGTH = 134217728;
+
+	/**
+	 * The largest stored blob of a type that the plugin reads (MAX_BLOB_LENGTH, MAX_TREE_LENGTH).
+	 *
+	 * @param BlobType $type Blob type.
+	 * @return int Bytes.
+	 */
+	public static function max_length( BlobType $type ): int {
+		return BlobType::Tree === $type ? self::MAX_TREE_LENGTH : self::MAX_BLOB_LENGTH;
+	}
 
 	/**
 	 * Reads the header length from the last four bytes of a pack.
@@ -70,14 +91,15 @@ final class PackReader {
 				throw new FormatException( 'Pack header contains an invalid entry.' );
 			}
 
+			$type         = 1 === ( $type_byte & 1 ) ? BlobType::Tree : BlobType::Data;
 			$stored       = Bytes::read_uint32_le( $header, $cursor + 1 );
 			$uncompressed = $compressed ? Bytes::read_uint32_le( $header, $cursor + 5 ) : 0;
 			$id           = Id::from_bytes( substr( $header, $cursor + $entry_size - 32, 32 ) );
-			if ( $stored < Cipher::OVERHEAD || $stored > self::MAX_BLOB_LENGTH || $offset + $stored > $limit ) {
+			if ( $stored < Cipher::OVERHEAD || $stored > self::max_length( $type ) || $offset + $stored > $limit ) {
 				throw new FormatException( 'Pack header entry points outside the pack.' );
 			}
 
-			$entries[] = new PackEntry( 1 === ( $type_byte & 1 ) ? BlobType::Tree : BlobType::Data, $id, $offset, $stored, $uncompressed );
+			$entries[] = new PackEntry( $type, $id, $offset, $stored, $uncompressed );
 			$offset   += $stored;
 			$cursor   += $entry_size;
 		}

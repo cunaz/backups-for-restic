@@ -155,6 +155,34 @@ ends the same way.
   (`Format\Compression::buffers()`, `copies()`), which the guard, the index budget's check and
   the count of a blob read; with 0.15 such a file loads up to a baseline of 52 MiB and is
   `index_too_large` above (ADR 0019, As built 2026-12).
+- The listings of folders, trees, are read and written within the same budget since 2026-12
+  (#87). restic bounds a tree only by the 32-bit length of its pack header entry. The plugin
+  reads a tree of up to 128 MiB as stored and a data blob of up to 64 MiB, and refuses an index
+  entry beyond these, or one that claims more than 128 MiB decompressed, with `blob_too_large`
+  and the blob's ID before the blob is asked for (`Format\Pack\PackReader::max_length()`);
+  `Backend\RestBackend` refuses a range longer than a whole file of its kind, so that no
+  caller's length widens the cap of the answer. A tree takes the path of a data blob to be
+  downloaded and opened (`MemoryBudget::loaded_blob()`) and a check of its own to be decoded:
+  node by node (`Format\Tree\TreeCodec::decode()`), each node only where what decoding it
+  takes, counted from its characters (`TreeCodec::parsing()`, measured on PHP 8.3 to 8.6), fits
+  beside the memory in use (`Repository::tree_guard()`), since what a tree takes once decoded
+  grows with its entries rather than its bytes. Decoded as a whole, a tree held its text, every
+  node decoded and every `Node` at once, about 3.3 KiB for an entry of 400 bytes; node by node
+  about 1.4 KiB. Either refusal is `tree_memory` with the tree's ID; the snapshot browser keeps
+  its cache of trees within the request's memory. A backup counts what writing a folder's
+  listing takes, the listing and the three strings of sealing it (`MemoryBudget::tree_write()`),
+  once it has uploaded an open pack of listings that the listing would not join
+  (`BlobStore::make_room()`), and refuses the folder with `backup_folder_memory`, or with
+  `backup_folder_too_large` where its listing would be longer than the plugin reads back, both
+  with the folder's path and before its entries are read. It reads the folder's listing in the
+  parent snapshot only where three packs of its size fit beside its nodes and lets it go once the
+  folder is written; a listing that does not fit is no listing, and the folder's files are read
+  again. Under 128 MiB beside WordPress (34 MiB), a folder of 30,000 files is restored, checked,
+  pruned and browsed with up to 64 MiB in use, where it ended in PHP's fatal error from 42 MiB,
+  and backed up with up to 68 MiB, where the fatal error came from 62 MiB; one of 50,000 files
+  ended in the fatal error with WordPress alone on every path, and is now restored, checked,
+  pruned and browsed with up to 36 to 40 MiB in use, while a first backup of it, which holds an
+  open pack of its files beside the listing, stops with `backup_folder_memory` there.
 - The cache file has a new layout. A cache of the old layout is not recognised and is built
   again, once.
 - Prune and check now examine and rewrite index files pack by pack. Per-file summaries are
@@ -168,7 +196,8 @@ ends the same way.
   the common checkpoint-owner cleanup.
 - The tree and indexed-pack sets in checkpoints still cost about 150 bytes per ID and
   their JSON serialization grows with the repository. Moving these sets and traversal
-  state out of memory remains open in package 0.9, along with oversized decoded objects.
+  state out of memory remains open in package 0.9, along with oversized decoded objects other
+  than trees, which the budget covers since 2026-12 (above).
 - Pure-PHP sealing of the cache costs about a second per million blobs in every tick. A
   faster cipher for local files is possible later; it would add a second construction to
   review.

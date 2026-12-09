@@ -22,15 +22,18 @@ use BackupsForRestic\Exception\BackendException;
 use BackupsForRestic\Exception\CryptoException;
 use BackupsForRestic\Exception\FormatException;
 use BackupsForRestic\Exception\IndexTooLarge;
+use BackupsForRestic\Exception\InsufficientDecodingMemory;
 use BackupsForRestic\Exception\NotFound;
 use BackupsForRestic\Exception\UnsupportedRepository;
 use BackupsForRestic\Exception\WrongPassword;
 use BackupsForRestic\Format\BlobType;
+use BackupsForRestic\Format\Compression;
 use BackupsForRestic\Format\Config;
 use BackupsForRestic\Format\Id;
 use BackupsForRestic\Format\Index\IndexFile;
 use BackupsForRestic\Format\Index\IndexSet;
 use BackupsForRestic\Format\KeyFile;
+use BackupsForRestic\Format\Pack\PackEntry;
 use BackupsForRestic\Format\Pack\PackReader;
 use BackupsForRestic\Format\Snapshot;
 use BackupsForRestic\Format\Tree\Node;
@@ -359,31 +362,172 @@ final class Repository {
 	}
 
 	/**
-	 * Loads and verifies a blob.
+	 * Loads and verifies a blob. The numbers of its index entry come from the repository (threat
+	 * T-19) and are checked before anything is asked for: a blob whose stored bytes are longer than
+	 * the plugin reads for its type (PackReader::max_length()), or that claims more content than it
+	 * decompresses (Compression::MAX_DECOMPRESSED_SIZE), is refused with the code blob_too_large
+	 * and its ID. With a memory budget, what downloading and opening the blob take
+	 * (MemoryBudget::loaded_blob()) must then fit into what the job may still take, measured right
+	 * before, once more after PHP gave back what it keeps; a tree that does not fit is refused with
+	 * the code tree_memory, any other blob with restore_blob_memory, as a restore's data blobs are
+	 * (Restore\BlobBatch), and so is one whose decoding the decoder finds more than the memory
+	 * left. The downloaded bytes are a temporary value, which opening lets go before it decodes.
 	 *
 	 * @param IndexSet $index Index.
 	 * @param BlobType $type  Blob type.
 	 * @param Id       $id    Blob ID.
 	 * @return string Plaintext.
-	 * @throws FormatException If the blob is not indexed.
+	 * @throws NotFound If the pack that holds the blob does not exist.
+	 * @throws BackendException If the request fails.
+	 * @throws AuthenticationFailed If the blob does not authenticate.
+	 * @throws FormatException If the blob is not indexed, larger than the plugin reads, or not what its ID says.
+	 * @throws UnsupportedRepository If the blob is compressed and PHP lacks the zstd extension.
+	 * @throws IndexTooLarge With the code tree_memory or restore_blob_memory if the blob does not fit into the memory left.
 	 */
 	public function load_blob( IndexSet $index, BlobType $type, Id $id ): string {
 		$location = $index->find( $id, $type );
 		if ( null === $location ) {
 			FormatException::raise( 'A referenced blob is missing from the index.', [ 'blob' => $id->hex() ] );
 		}
-		$sealed = $this->backend->load( ObjectType::Data, $location->pack->hex(), $location->entry->offset, $location->entry->length );
-		return PackReader::open_blob( $this->cipher, $location->entry, $sealed );
+		$entry = $location->entry;
+		if ( $entry->length > PackReader::max_length( $type ) || $entry->uncompressed_length > Compression::MAX_DECOMPRESSED_SIZE ) {
+			FormatException::raise(
+				'The index names a blob larger than the plugin reads.',
+				[
+					'code'                => 'blob_too_large',
+					'blob'                => $id->hex(),
+					'length'              => $entry->length,
+					'uncompressed_length' => $entry->uncompressed_length,
+				]
+			);
+		}
+		$this->fit_blob( $type, $entry );
+		try {
+			return PackReader::open_blob( $this->cipher, $entry, $this->backend->load( ObjectType::Data, $location->pack->hex(), $entry->offset, $entry->length ) );
+		} catch ( InsufficientDecodingMemory $error ) {
+			// Not damage: decoding takes more than was counted for the entry, as for a frame
+			// without a declared size and with a large window, or other code took memory meanwhile.
+			self::refuse_unfit(
+				$type,
+				$entry,
+				[
+					'blob_bytes' => MemoryBudget::loaded_blob( $entry ),
+					'moment'     => 'decoding',
+				],
+				$error
+			);
+		}
 	}
 
 	/**
-	 * Loads a tree.
+	 * Makes sure that downloading and opening a blob fit into what the job may still take
+	 * (load_blob()). With memory enough a plain bound fits, and the blob is not counted.
 	 *
-	 * @param IndexSet $index Index.
-	 * @param Id       $id    Tree blob ID.
-	 * @return list<Node> Nodes.
+	 * @param BlobType  $type  Blob type.
+	 * @param PackEntry $entry Index entry of the blob.
+	 * @throws IndexTooLarge With the code tree_memory or restore_blob_memory if it does not fit.
 	 */
-	public function load_tree( IndexSet $index, Id $id ): array {
-		return TreeCodec::decode( $this->load_blob( $index, BlobType::Tree, $id ) );
+	private function fit_blob( BlobType $type, PackEntry $entry ): void {
+		if ( null === $this->memory ) {
+			return;
+		}
+		$room = $this->memory->measure();
+		if ( MemoryBudget::plainly_fits( $entry, $room ) ) {
+			return;
+		}
+		$need = MemoryBudget::loaded_blob( $entry, $room );
+		if ( $need > $room ) {
+			$room = $this->memory->measure( true );
+			$need = MemoryBudget::loaded_blob( $entry, $room );
+		}
+		if ( $need > $room ) {
+			self::refuse_unfit(
+				$type,
+				$entry,
+				[
+					'memory_limit' => $this->memory->limit,
+					'available'    => $room,
+					'blob_bytes'   => $need,
+					'moment'       => 'before_download',
+				]
+			);
+		}
+	}
+
+	/**
+	 * Refuses a blob that does not fit into the memory left: a tree as a folder listing of the
+	 * snapshot, with its ID (MemoryBudget::refuse_tree()), any other blob as the next blob of a
+	 * restore (MemoryBudget::refuse_blob()).
+	 *
+	 * @param BlobType                  $type     Blob type.
+	 * @param PackEntry                 $entry    Index entry of the blob.
+	 * @param array<string, int|string> $context  What was measured, and when.
+	 * @param \Throwable|null           $previous The decoder's refusal, if it refused.
+	 * @throws IndexTooLarge With the code tree_memory or restore_blob_memory, always.
+	 */
+	private static function refuse_unfit( BlobType $type, PackEntry $entry, array $context, ?\Throwable $previous = null ): never {
+		if ( BlobType::Tree === $type ) {
+			MemoryBudget::refuse_tree( [ 'tree' => $entry->id->hex() ] + $context, $previous );
+		}
+		MemoryBudget::refuse_blob( [ 'blob' => $entry->id->hex() ] + $context, $previous );
+	}
+
+	/**
+	 * Loads a tree. With a budget, the tree is downloaded and opened only where that fits
+	 * (load_blob()), and each of its nodes is decoded only where what that takes fits beside the
+	 * memory in use and what the caller keeps free beside the tree (tree_guard()).
+	 *
+	 * @param IndexSet $index  Index.
+	 * @param Id       $id     Tree blob ID.
+	 * @param int      $beside Bytes that the caller keeps free beside the tree's nodes, for what it does while it holds them.
+	 * @return list<Node> Nodes.
+	 * @throws NotFound If the pack that holds the tree does not exist.
+	 * @throws BackendException If the request fails.
+	 * @throws AuthenticationFailed If the tree does not authenticate.
+	 * @throws FormatException If the tree is not indexed, larger than the plugin reads, not what its ID says, or no tree.
+	 * @throws UnsupportedRepository If the tree is compressed and PHP lacks the zstd extension.
+	 * @throws IndexTooLarge With the code tree_memory, if the tree or one of its nodes does not fit into the memory left.
+	 */
+	public function load_tree( IndexSet $index, Id $id, int $beside = 0 ): array {
+		return TreeCodec::decode( $this->load_blob( $index, BlobType::Tree, $id ), $this->tree_guard( $id, $beside ) );
+	}
+
+	/**
+	 * What TreeCodec::decode() tells before each node of a tree what decoding that node takes:
+	 * where that and the bytes the caller keeps free beside the tree are more than the memory left
+	 * (MemoryBudget::measure()), PHP gives back what it keeps, once for the tree, and the tree is
+	 * refused as a folder listing that does not fit, with its ID (MemoryBudget::refuse_tree(),
+	 * moment parsing), before anything of the node is made. The nodes already made go with the
+	 * refusal. Null without a budget.
+	 *
+	 * @param Id  $id     Tree blob ID.
+	 * @param int $beside Bytes that the caller keeps free beside the tree's nodes.
+	 * @return (\Closure(int): void)|null The guard.
+	 */
+	public function tree_guard( Id $id, int $beside = 0 ): ?\Closure {
+		$memory = $this->memory;
+		if ( null === $memory ) {
+			return null;
+		}
+		$given = false;
+		return static function ( int $told ) use ( $memory, $id, $beside, &$given ): void {
+			$bytes = $told + $beside;
+			$room  = $memory->measure();
+			if ( $bytes > $room && ! $given ) {
+				$given = true;
+				$room  = $memory->measure( true );
+			}
+			if ( $bytes > $room ) {
+				MemoryBudget::refuse_tree(
+					[
+						'tree'          => $id->hex(),
+						'memory_limit'  => $memory->limit,
+						'available'     => $room,
+						'parsing_bytes' => $bytes,
+						'moment'        => 'parsing',
+					]
+				);
+			}
+		};
 	}
 }

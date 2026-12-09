@@ -1473,8 +1473,8 @@ downloaded, could not be written to the private file in the working directory, r
 or removed from it afterwards (a file that an earlier request left included): the disk is full,
 the account is over its quota, or PHP may not write, read or delete there. Where the download
 itself failed first, that failure is the one reported, and the next request removes the file. A
-restore's group is up to 16 MiB, a check's piece about 8 MiB, or one blob of up to 64 MiB where a
-blob is larger. Before every download, whichever way the answer then comes, the plugin asks that
+restore's group is up to 16 MiB, a check's piece about 8 MiB, or one blob where a blob is larger:
+up to 64 MiB of a file's data, up to 128 MiB of a folder's listing. Before every download, whichever way the answer then comes, the plugin asks that
 the working directory has free space for twice the part, a 64th of it, 4 KiB and two bytes more, beside what
 the restore stages: for a group of 16 MiB that is 32 MiB and about 260 KiB. An answer that the
 server sends in chunks (WordPress' fsockopen transport) is decoded into a second copy, so a part
@@ -1499,10 +1499,42 @@ counts about 23 MB for it before it reads the header: under 128 MiB its header i
 104 MiB are in use. Raise the memory limit for WordPress or
 PHP's `memory_limit` and check again; or verify such a pack with `restic check --read-data` on
 another computer ([ADR 0036](adr/0036-selected-file-staging.md)). A pack whose reading ends the
-request three times is the warning `pack_unverified`. An index file, a snapshot or a tree that the
-check cannot decode in the memory left stops the check with `decompression_limit`, since it cannot
-go on without them; the same guidance applies: raise the memory limit, or check the repository
-with restic on another computer.
+request three times is the warning `pack_unverified`. An index file or a snapshot that the check
+cannot decode in the memory left stops the check with `decompression_limit`, and the listing of a
+folder that does not fit with `tree_memory` (below), since it cannot go on without them; the same
+guidance applies: raise the memory limit, or check the repository with restic on another
+computer.
+
+### Folder listings
+
+restic stores the listing of a folder, its tree, as one part however many entries the folder has.
+The plugin reads such a part whole: an entry takes about 400 bytes in it and about 1.5 KiB of
+PHP's memory while the listing is read, and downloading and decrypting it takes about three times
+its size for a moment. `tree_memory` means that a listing does not fit into what PHP has left,
+found before the memory is taken; the job's log, or the message of the snapshot browser, names
+the listing by its ID. A restore, a check and a prune stop. A backup reads the files of a folder
+whose listing in its parent snapshot does not fit again instead, which takes longer but stores
+nothing twice, and its log says which folder; it reads such a listing only where the packs of the
+folder's files still fit beside it. It is a capacity limit, not damage: raise the memory limit for
+WordPress (`WP_MAX_MEMORY_LIMIT`) or PHP's `memory_limit`, or restore or check the snapshot with
+restic and the recovery kit on another computer (Scenario B, steps 1 to 3).
+
+A backup writes the listing of each folder whole, once the folder's files are saved, and writing
+and uploading it takes about four times its size for a moment. `backup_folder_memory` means that
+the listing of a folder does not fit into what PHP has left, and the job's log names the folder:
+raise the memory limit, leave the folder out with an exclude pattern in the backup settings, or
+back it up with restic on another computer. `backup_folder_too_large` means that a folder has more
+entries than the plugin lists in one snapshot: its listing would be longer than 128 MiB, some
+300,000 entries, the most that the plugin reads back. Leave the folder out, spread its files over
+several folders, or back it up with restic, which has no such limit. Both are found before the
+listing is made, so nothing of it is written.
+
+`blob_too_large` means that the repository's index names a part longer than the plugin reads: 64
+MiB of a file's data as stored, of which restic makes parts of at most 8 MiB, 128 MiB of a folder's
+listing, which restic does not bound, or 128 MiB decompressed. Either the repository is damaged,
+or it holds the listing of a folder of some 300,000 entries or more. Run `restic check` on another
+computer to find out which; restic there also reads such a listing. Do not prune or repair the
+repository because of this error alone.
 
 ## Scenario J — the plugin is inactive after a downgrade
 

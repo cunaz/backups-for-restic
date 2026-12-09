@@ -277,6 +277,22 @@ final class Messages {
 				'message' => __( 'A repository object is too large for PHP to decompress safely.', 'backups-for-restic' ),
 				'hint'    => __( 'For a trusted repository, ask your host to increase the PHP memory limit. You can also use restic on another computer to verify the repository and restore the snapshot.', 'backups-for-restic' ),
 			],
+			'tree_memory'                    => [
+				'message' => __( 'PHP has too little memory left to read the listing of a folder in the snapshot.', 'backups-for-restic' ),
+				'hint'    => __( 'A folder\'s listing is read whole. Its entries take about 1.5 KiB of PHP\'s memory each, and downloading and decrypting the listing takes about three times its size for a moment, so a folder of 50,000 files needs about 80 MiB. WordPress, the other plugins and the repository index share PHP\'s memory limit. The log names the listing by its ID. Raise the memory limit for WordPress (WP_MAX_MEMORY_LIMIT) or ask your host to increase memory_limit, then try again. You can also use restic on another computer.', 'backups-for-restic' ),
+			],
+			'blob_too_large'                 => [
+				'message' => __( 'The repository holds a blob that is larger than the plugin reads.', 'backups-for-restic' ),
+				'hint'    => __( 'The plugin reads the data of a file in blobs of up to 64 MiB as stored, the listing of a folder in a blob of up to 128 MiB, and up to 128 MiB decompressed. restic stores the data of files in blobs of at most 8 MiB, so only the listing of a folder with about 300,000 entries or more comes near these limits, or a damaged repository claims such a size. The log names the blob. Run "restic check" on another computer to find out which it is; restic there also reads such a listing.', 'backups-for-restic' ),
+			],
+			'backup_folder_memory'           => [
+				'message' => __( 'PHP has too little memory left to write the listing of a folder of the backup.', 'backups-for-restic' ),
+				'hint'    => __( 'The backup writes the listing of each folder whole, once the folder\'s files are saved. Its entries take about 400 bytes each in it, and writing and uploading it takes about four times its size for a moment, so a folder of 50,000 files needs about 80 MiB. WordPress, the other plugins and the repository index share PHP\'s memory limit. The log names the folder. Raise the memory limit for WordPress (WP_MAX_MEMORY_LIMIT) or ask your host to increase memory_limit, then start the backup again. You can also leave the folder out with an exclude pattern in the backup settings, or back it up with restic on another computer.', 'backups-for-restic' ),
+			],
+			'backup_folder_too_large'        => [
+				'message' => __( 'A folder of the backup has more entries than the plugin can list in one snapshot.', 'backups-for-restic' ),
+				'hint'    => __( 'The plugin writes the listing of a folder as one piece of up to 128 MiB, about 300,000 entries, the most that it reads back. The log names the folder. Leave the folder out with an exclude pattern in the backup settings, or spread its files over several folders, or back it up with restic on another computer, which has no such limit.', 'backups-for-restic' ),
+			],
 			'quota_exceeded'                 => [
 				'message' => __( 'The repository server has no space left.', 'backups-for-restic' ),
 				'hint'    => __( 'Increase the quota of the repository or remove old snapshots.', 'backups-for-restic' ),
@@ -327,7 +343,7 @@ final class Messages {
 			],
 			'download_write'                 => [
 				'message' => __( 'The data downloaded from the repository could not be written to the plugin\'s private working directory, read back from it, or removed from it.', 'backups-for-restic' ),
-				'hint'    => __( 'A restore and a check download each part of a pack into a private file in the working directory before they read it: up to 16 MiB at a time for a restore, about 8 MiB for a check, or one blob of up to 64 MiB where a blob is larger. Before each download the plugin asks for a little more than twice that of free space there, because an answer that the server sends in chunks is decoded into a second copy for a moment. The disk may be full or the account over its quota, or PHP may not write, read or delete there. Check the free disk space and the quota with your host and the working directory on the Environment tab, then start the job again.', 'backups-for-restic' ),
+				'hint'    => __( 'A restore and a check download each part of a pack into a private file in the working directory before they read it: up to 16 MiB at a time for a restore, about 8 MiB for a check, or one blob where a blob is larger: up to 64 MiB of a file\'s data, up to 128 MiB of a folder\'s listing. Before each download the plugin asks for a little more than twice that of free space there, because an answer that the server sends in chunks is decoded into a second copy for a moment. The disk may be full or the account over its quota, or PHP may not write, read or delete there. Check the free disk space and the quota with your host and the working directory on the Environment tab, then start the job again.', 'backups-for-restic' ),
 			],
 			'restore_path_missing'           => [
 				'message' => __( 'A selected file or directory does not exist in this snapshot.', 'backups-for-restic' ),
@@ -782,13 +798,15 @@ final class Messages {
 	/**
 	 * Message and hint for a code of a request: of a read of snapshots (Restore\SnapshotBrowser),
 	 * and of every other REST answer that has no text of its own. A locked or unreachable
-	 * repository says what to do about the request, which nothing tries again; every other
-	 * code is a job error.
+	 * repository says what to do about the request, which nothing tries again; a folder listing
+	 * that does not fit into PHP's memory is named in the message, as a request has no log;
+	 * every other code is a job error.
 	 *
 	 * @param string $code Error code.
+	 * @param string $tree ID of the folder listing that did not fit (tree_memory), or ''.
 	 * @return array{message: string, hint: string} Texts.
 	 */
-	public static function snapshot_error( string $code ): array {
+	public static function snapshot_error( string $code, string $tree = '' ): array {
 		return match ( $code ) {
 			'invalid_snapshot_id'     => [
 				'message' => __( 'This is not a snapshot ID.', 'backups-for-restic' ),
@@ -818,6 +836,13 @@ final class Messages {
 			'repository_unreachable'  => [
 				'message' => __( 'The repository server could not be reached.', 'backups-for-restic' ),
 				'hint'    => __( 'Check the URL and whether your host allows outgoing HTTPS connections to the server and its port, then try again.', 'backups-for-restic' ),
+			],
+			'tree_memory'             => [
+				'message' => '' === $tree
+					? __( 'PHP has too little memory left to read the listing of a folder on this path.', 'backups-for-restic' )
+					/* translators: %s: ID of a folder listing in the repository, 64 hexadecimal digits. */
+					: sprintf( __( 'PHP has too little memory left to read the listing of a folder on this path, the listing %s.', 'backups-for-restic' ), $tree ),
+				'hint'    => __( 'A folder\'s listing is read whole. Its entries take about 1.5 KiB of PHP\'s memory each, and downloading and decrypting the listing takes about three times its size for a moment, so a folder of 50,000 files needs about 80 MiB. WordPress, the other plugins and the repository index share PHP\'s memory limit. Raise the memory limit for WordPress (WP_MAX_MEMORY_LIMIT) or ask your host to increase memory_limit, then try again. You can also use restic on another computer.', 'backups-for-restic' ),
 			],
 			default                   => self::job_error( $code ),
 		};

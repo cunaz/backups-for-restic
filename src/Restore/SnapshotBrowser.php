@@ -350,6 +350,18 @@ final class SnapshotBrowser {
 	}
 
 	/**
+	 * The folder listing that a refusal of a read names: the ID of the tree that did not fit
+	 * into PHP's memory (tree_memory), which the answer of a request names, as a job's log does.
+	 *
+	 * @param PluginException $error Error.
+	 * @return string ID of the tree in hex, or '' if the refusal names none.
+	 */
+	public static function listing( PluginException $error ): string {
+		$tree = $error->context()['tree'] ?? null;
+		return is_string( $tree ) && 'tree_memory' === JobError::from_throwable( $error )->code ? $tree : '';
+	}
+
+	/**
 	 * Checks a full snapshot ID, so that a route refuses a malformed one before it opens
 	 * the repository.
 	 *

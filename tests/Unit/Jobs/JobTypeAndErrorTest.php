@@ -213,6 +213,8 @@ final class JobTypeAndErrorTest extends TestCase {
 		yield 'a backup of which a wp-config.php constant fails its checks' => [ new InvalidArgument( 'A constant in wp-config.php fails the checks of its setting.', [ 'code' => 'constant_invalid' ] ), JobType::Backup, 'constant_invalid', 'configuration' ];
 		yield 'a check of which a wp-config.php constant fails its checks' => [ new InvalidArgument( 'A constant in wp-config.php fails the checks of its setting.', [ 'code' => 'constant_invalid' ] ), JobType::Check, 'constant_invalid', 'configuration' ];
 		yield 'a restore whose next blob does not fit the memory left' => [ new IndexTooLarge( 'The next blob of the restore does not fit beside the memory already in use.', [ 'code' => 'restore_blob_memory' ] ), JobType::Restore, 'restore_blob_memory', 'index_too_large' ];
+		yield 'a restore whose folder listing does not fit the memory left' => [ new IndexTooLarge( 'A folder listing of the snapshot does not fit beside the memory already in use.', [ 'code' => 'tree_memory' ] ), JobType::Restore, 'tree_memory', 'index_too_large' ];
+		yield 'a restore whose index names a blob larger than the plugin reads' => [ new FormatException( 'The index names a blob larger than the plugin reads.', [ 'code' => 'blob_too_large' ] ), JobType::Restore, 'blob_too_large', 'repository_damaged' ];
 	}
 
 	#[DataProvider( 'own_codes' )]

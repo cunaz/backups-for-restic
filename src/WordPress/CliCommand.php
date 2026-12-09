@@ -440,7 +440,7 @@ final class CliCommand {
 				\WP_CLI::line( SnapshotBrowser::line( $entry ) );
 			}
 		} catch ( PluginException $e ) {
-			\WP_CLI::error( Messages::snapshot_error( SnapshotBrowser::failure( $e )[0] )['message'] );
+			\WP_CLI::error( Messages::snapshot_error( SnapshotBrowser::failure( $e )[0], SnapshotBrowser::listing( $e ) )['message'] );
 		}
 	}
 

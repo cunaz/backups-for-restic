@@ -2972,7 +2972,8 @@ final class CheckTest extends TestCase {
 	/**
 	 * An index file, a snapshot or a tree that the decoder cannot decode in the memory that PHP's
 	 * limit leaves ends the check, as an index that does not fit does: it is no damage, and a
-	 * job reports the decoder's refusal as decompression_limit.
+	 * job reports the decoder's refusal as decompression_limit, and that of a tree as a folder
+	 * listing that does not fit, with the tree's ID (tree_memory).
 	 */
 	#[DataProvider( 'undecodable' )]
 	public function test_what_the_check_cannot_decode_in_the_memory_left_ends_it_and_is_no_damage( string $kind ): void {
@@ -2999,8 +3000,17 @@ final class CheckTest extends TestCase {
 				continue;
 			}
 			self::fail( 'The check cannot go on without it.' );
-		} catch ( InsufficientDecodingMemory $refusal ) {
-			self::assertSame( 'decompression_limit', JobError::from_throwable( $refusal )->code );
+		} catch ( InsufficientDecodingMemory | IndexTooLarge $refusal ) {
+			if ( 'tree' === $kind ) {
+				self::assertInstanceOf( IndexTooLarge::class, $refusal );
+				self::assertInstanceOf( InsufficientDecodingMemory::class, $refusal->getPrevious() );
+				self::assertSame( 'tree_memory', JobError::from_throwable( $refusal )->code );
+				self::assertSame( Id::of( $tree )->hex(), $refusal->context()['tree'] ?? null );
+				self::assertSame( 'decoding', $refusal->context()['moment'] ?? null );
+			} else {
+				self::assertInstanceOf( InsufficientDecodingMemory::class, $refusal );
+				self::assertSame( 'decompression_limit', JobError::from_throwable( $refusal )->code );
+			}
 			self::assertSame( [], $run->result()['findings'], 'Nothing was reported as damage.' );
 		} finally {
 			unset( $this->backend->objects['data'][ $pack ] );

@@ -143,7 +143,9 @@ final class RestBackend implements Backend {
 	/**
 	 * Loads an object or a range of it (Backend::load()). The rest of an object from an offset
 	 * other than 0 is refused before any request: no length would tell whether an answer holds all
-	 * of it.
+	 * of it. So is a range longer than a whole file of its kind may be: the lengths that callers
+	 * give come from the repository, such as a blob's from the index, and a range is held in memory
+	 * as a whole file is, so a caller's length never widens the limit of the kind (threat T-19).
 	 *
 	 * @param ObjectType $type   Object type.
 	 * @param string     $name   Object name.
@@ -152,16 +154,27 @@ final class RestBackend implements Backend {
 	 * @return string Bytes.
 	 * @throws InvalidArgument If an offset other than 0 comes without a length.
 	 * @throws BackendException If the request fails, the object does not exist (NotFound), or the answer is not the range asked for.
-	 * @throws FormatException If the server sends more than a repository file of this kind can hold.
+	 * @throws FormatException If the range is longer than a repository file of this kind can hold, or the server sends more than such a file can hold.
 	 */
 	public function load( ObjectType $type, string $name, int $offset = 0, ?int $length = null ): string {
 		if ( null === $length && 0 !== $offset ) {
 			throw new InvalidArgument( 'A range that does not start at the first byte of the object must give its length.' );
 		}
+		$most = self::MAX_BYTES[ $type->value ];
+		if ( null !== $length && $length > $most ) {
+			FormatException::raise(
+				'A range longer than a repository file of this kind can hold was asked for.',
+				[
+					'type'   => $type->value,
+					'limit'  => $most,
+					'length' => $length,
+				]
+			);
+		}
 		$headers = null === $length ? [] : [ 'Range' => 'bytes=' . $offset . '-' . ( $offset + $length - 1 ) ];
 
 		// A range is as long as it was asked for; a whole file as long as its kind may be.
-		$limit    = $length ?? self::MAX_BYTES[ $type->value ];
+		$limit    = $length ?? $most;
 		$response = $this->send( 'GET', $this->url( $type, $name ), $headers, '', true, $limit );
 		$this->expect_success( $response, 'load' );
 		if ( null !== $length ) {

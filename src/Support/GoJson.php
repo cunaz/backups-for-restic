@@ -153,6 +153,22 @@ final class GoJson {
 	}
 
 	/**
+	 * Checks that a text is JSON that decode() takes, without making any of its values, so that
+	 * a large document can then be decoded part by part with every part known to be valid. It is
+	 * stricter in one point: decode() takes an integer beyond 64 bits where an object's name
+	 * belongs, as PHP's decoder reads such an integer as a string (JSON_BIGINT_AS_STRING), which is
+	 * no JSON and which Go's decoder refuses; this check refuses it too.
+	 *
+	 * @param string $json JSON text.
+	 * @throws FormatException If the text is not valid JSON, as decode() refuses it.
+	 */
+	public static function validate( string $json ): void {
+		if ( ! json_validate( $json, self::MAX_DEPTH ) ) {
+			FormatException::raise( 'Repository object is not valid JSON.', [ 'json_error' => json_last_error_msg() ] );
+		}
+	}
+
+	/**
 	 * Decodes JSON that must be an object.
 	 *
 	 * @param string $json   JSON text.

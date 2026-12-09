@@ -66,6 +66,14 @@ final class MemoryBudget {
 	/** How many times its size a pack takes while it is uploaded. */
 	public const int PACK_COPIES = 3;
 
+	/**
+	 * How many copies of an answer's body WordPress' HTTP API holds at once while it receives the
+	 * answer into memory: the body that the Requests library collected, the raw response with the
+	 * headers in front of it, and the body cut out of that (tests/Support/WordPressResponses.php).
+	 * The last is what the caller gets.
+	 */
+	public const int DOWNLOAD_COPIES = 3;
+
 	/** A block of PHP's memory manager: what it reserves at once for its smaller allocations. */
 	public const int BLOCK = PageSpace::BLOCK;
 
@@ -491,6 +499,119 @@ final class MemoryBudget {
 	 */
 	public static function refuse_blob( array $context, ?\Throwable $previous = null ): never {
 		IndexTooLarge::raise( 'The next blob of the restore does not fit beside the memory already in use.', $context + [ 'code' => 'restore_blob_memory' ], $previous );
+	}
+
+	/**
+	 * Refuses a tree, the listing of a folder of a snapshot: downloading, opening or parsing it
+	 * does not fit beside the memory in use. Raised before the tree is downloaded, when the decoder
+	 * found its decoding more than the memory left, or while its entries are parsed; the context's
+	 * moment says which (before_download, decoding or parsing), and its tree the tree's ID, which
+	 * the job's log shows.
+	 *
+	 * @param array<string, int|string> $context  The tree, what was measured, and when.
+	 * @param \Throwable|null           $previous The decoder's refusal, if it refused.
+	 * @throws IndexTooLarge With the code tree_memory, always.
+	 */
+	public static function refuse_tree( array $context, ?\Throwable $previous = null ): never {
+		IndexTooLarge::raise( 'A folder listing of the snapshot does not fit beside the memory already in use.', $context + [ 'code' => 'tree_memory' ], $previous );
+	}
+
+	/**
+	 * What downloading a stored blob into memory takes beside the memory in use, at most: the
+	 * copies of the answer's body that WordPress' HTTP API holds at once (DOWNLOAD_COPIES), each
+	 * with a page for the headers in front of it. Those that go into blocks count in new blocks,
+	 * as blob() counts the strings of opening a blob; the others as memory of their own.
+	 *
+	 * @param int $bytes Stored length of the blob.
+	 * @return int Bytes.
+	 */
+	public static function download( int $bytes ): int {
+		$bytes += self::BLOCK_PAGE;
+		if ( ! self::in_block( $bytes ) ) {
+			return self::DOWNLOAD_COPIES * self::own( $bytes );
+		}
+		$space = new PageSpace();
+		for ( $copy = 0; $copy < self::DOWNLOAD_COPIES; ++$copy ) {
+			$space->put( self::pages( $bytes ) );
+		}
+		return $space->blocks() * self::BLOCK;
+	}
+
+	/**
+	 * What loading a stored blob into memory and opening it takes beside the memory in use, at
+	 * most (Engine\Repository::load_blob()): its download (download()), whose copies but the one
+	 * that is opened are let go before it is opened, or opening it (blob()), whichever is more.
+	 * The plain bound of plainly_fits() holds both: four times the memory of the stored bytes, at
+	 * least a block each, is no less than the download's copies.
+	 *
+	 * @param PackEntry $entry Index entry of the blob.
+	 * @param int       $room  What may be taken (measure()).
+	 * @return int Bytes.
+	 */
+	public static function loaded_blob( PackEntry $entry, int $room = PHP_INT_MAX ): int {
+		return max( self::download( $entry->length ), self::blob( $entry, $room ) );
+	}
+
+	/**
+	 * What a backup's writing the listing of a folder (a tree) takes beside the memory in use, at
+	 * most (Engine\Backup\BackupRun): what sealing the listing holds at once (Crypto\Cipher::seal()),
+	 * the listing, its ciphertext, one byte longer as openssl_encrypt() makes it, the ciphertext
+	 * behind the nonce, and that with the tag, which can be a copy as it grows, beside Poly1305's
+	 * pages. The other moments of the write take no more: before, the folder's entries as saved,
+	 * a line each, and the listing made of them, two strings no longer than the listing; after,
+	 * where the sealed listing fills a pack by itself and is uploaded at once, the listing and
+	 * PACK_COPIES copies of the pack (the pack's blobs, the finished pack and the transport's
+	 * copy), each 73 bytes longer than the sealed listing, which Poly1305's pages outweigh. A pack
+	 * that the listing joins grows by it as by any blob, which the pack size leaves room for
+	 * (pack_size()); an open pack that it would not join is uploaded before the listing is made
+	 * (Engine\BlobStore::make_room()). The strings that go into blocks count in new blocks, as
+	 * download() counts them, the others as memory of their own.
+	 *
+	 * @param int $length Length of the listing: its entries' lines, and 12 bytes.
+	 * @return int Bytes.
+	 */
+	public static function tree_write( int $length ): int {
+		$space = new PageSpace();
+		$own   = 0;
+		foreach ( [ $length, $length + 1, $length + 16, $length + Cipher::OVERHEAD ] as $bytes ) {
+			if ( self::in_block( $bytes ) ) {
+				$space->put( self::pages( $bytes ) );
+			} else {
+				$own += self::own( $bytes );
+			}
+		}
+		$space->put( self::POLY1305_PAGES );
+		return $own + $space->blocks() * self::BLOCK;
+	}
+
+	/**
+	 * Makes sure that a backup's writing the listing of a folder fits beside the memory in use
+	 * (measure()), once more after PHP gave back what it keeps; otherwise the folder is refused as
+	 * one whose listing does not fit into the memory left, with its path, before the listing is
+	 * read (Engine\Backup\BackupRun). The job's log names the folder.
+	 *
+	 * @param string $folder Path of the folder.
+	 * @param int    $bytes  What writing its listing takes (tree_write()).
+	 * @throws IndexTooLarge With the code backup_folder_memory if it does not fit.
+	 */
+	public function fit_folder( string $folder, int $bytes ): void {
+		$room = $this->measure();
+		if ( $bytes > $room ) {
+			$room = $this->measure( true );
+		}
+		if ( $bytes > $room ) {
+			IndexTooLarge::raise(
+				'The listing of a folder does not fit beside the memory already in use.',
+				[
+					'folder'       => $folder,
+					'memory_limit' => $this->limit,
+					'available'    => $room,
+					'tree_bytes'   => $bytes,
+					'moment'       => 'writing',
+					'code'         => 'backup_folder_memory',
+				]
+			);
+		}
 	}
 
 	/**

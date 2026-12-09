@@ -592,6 +592,29 @@ All notable changes are documented here. The format follows
   kit. A file stored that way no longer reaches the kit: the kit is refused until the
   certificate is uploaded again, and a private key in the file was also in the kits shown
   before (issue #96).
+- A number from the repository no longer makes the plugin take memory before it is checked. An
+  index entry whose blob is longer than the plugin reads, 64 MiB of a file's data or 128 MiB of a
+  folder's listing as stored, or that claims more than 128 MiB decompressed, is refused with the
+  new code `blob_too_large` and the blob's ID before the blob is asked for; before, a restore, a
+  check, a prune and the snapshot browser asked for whatever length the index gave, up to 4 GiB,
+  and the server's answer was read up to that length, also beyond the 128 MiB of a whole pack. A
+  range longer than a whole file of its kind is now refused before it is asked for, whoever asks.
+  The listing of a folder, a tree, is downloaded and opened only where that fits into the memory
+  left, as the data of a file is, and its entries are then decoded one after the other, each only
+  where it fits; a listing that does not fit is refused with the new code `tree_memory` and the
+  listing's ID, where a restore, a check, a prune or the snapshot browser ended in PHP's fatal
+  error. Under 128 MiB beside WordPress, measured in steps of 2 MiB of memory in use, a folder of
+  20,000 files is restored, checked, pruned and browsed with up to 70 MiB in use (before: 68 MiB,
+  66 MiB in a compressed repository), of 30,000 files up to 64 MiB (before: 40 MiB; in a
+  compressed repository 60 to 62 MiB, before: 36 MiB), and of 50,000 files up to 36 to 40 MiB,
+  where each path ended in the fatal error with WordPress alone (34 MiB); above that they stop
+  with `index_too_large`. A listing takes about 1.5 KiB of memory for each entry, about 3.3 KiB
+  before. The snapshot browser's cache of listings keeps to the request's memory as well, and the
+  browser and `wp backups-for-restic ls` name a listing that does not fit. A tree's text decides
+  what it holds: a list at its top and a node list that is an object, which were read as an empty
+  tree or as a list, and an integer beyond 64 bits where a name belongs, which is no JSON, are
+  refused, as restic refuses them; an object without a node list is an empty tree as before, also
+  where it has a member named 0, which was refused.
 
 ### Fixed
 - A database rehearsal now imports the tables that MySQL 8.0 and 8.4 and MariaDB 10.6, 10.11 and
@@ -870,11 +893,32 @@ All notable changes are documented here. The format follows
   requires or what the buffers of PHP's zstd extension take, three times the content with
   version 0.15 of the extension. A refusal that the decoder still makes, for a frame without a
   declared size and with a large window, ends a restore with `restore_blob_memory` and leaves the
-  blob unverified in a check (`pack_memory`); an index file, a snapshot or a tree that a check
-  cannot decode in the memory left stops it with `decompression_limit` instead of being reported
-  as unreadable or its blobs as missing. A backup that cannot decode a folder of the parent
-  snapshot in the memory left says so, instead of calling the parent snapshot incomplete, and
-  reads the folder's files again as before.
+  blob unverified in a check (`pack_memory`); an index file or a snapshot that a check cannot
+  decode in the memory left stops it with `decompression_limit`, and a tree with `tree_memory`
+  (see Security), instead of being reported as unreadable or its blobs as missing. A backup that
+  cannot read a folder of the parent snapshot in the memory left says so, instead of calling the
+  parent snapshot incomplete, and reads the folder's files again as before.
+- A backup of a folder with very many files no longer ends in PHP's fatal error while it writes
+  the folder's listing. Before it reads the folder's entries, it uploads an open pack of listings
+  that the listing would not join and counts what writing the listing takes, about four times its
+  length for a moment, and stops with the new code `backup_folder_memory` and the folder's path
+  where that does not fit, or with `backup_folder_too_large` where the listing would be longer
+  than the 128 MiB that the plugin reads back, some 300,000 entries; the texts say to raise the
+  memory limit, to leave the folder out or to back it up with restic. Before, the folder's
+  entries, their lines and the listing were held at once while it was sealed. Under 128 MiB
+  beside WordPress, a folder of 20,000 files is backed up with up to 84 MiB in use (before:
+  80 MiB) and of 30,000 files up to 68 MiB (before: 60 MiB); a first backup of one of 50,000
+  files, which ended in the fatal error with WordPress alone (34 MiB), now stops there with
+  `backup_folder_memory`. A backup reads a folder's listing in the parent snapshot only where
+  three packs of its size still fit beside it, and lets it go once the folder is written; before,
+  it kept up to 65 listings at once. A parent listing that does not fit is no listing: the
+  folder's files are read again and the warning names the folder. Such a listing, or a damaged
+  one, is read once for its folder: the next slices of the run neither download it again nor
+  warn again, where before a damaged one was downloaded and warned of in each slice of the
+  folder. With a parent snapshot, a folder of 20,000 files is backed up with up to 70 MiB in use
+  (before: 46 MiB, 36 MiB in a compressed repository), one of 30,000 files up to 64 MiB (60 MiB
+  in a compressed repository) and one of 50,000 files up to 36 MiB, where both ended in the fatal
+  error with WordPress alone.
 - The check that an apply reviewed in the background makes before maintenance counts the space
   of each entry once when its job document no longer says how far the check went, or says that
   it is at the first entry. It begins again with the first entry, and before, it added the

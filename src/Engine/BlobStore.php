@@ -115,6 +115,22 @@ final class BlobStore {
 	}
 
 	/**
+	 * Uploads the open pack of a type before a blob of the given length is made, where the blob
+	 * would not join it: save() would upload the pack first, while the blob is held beside it. A
+	 * caller that makes a large blob, such as the listing of a folder, calls this before it makes
+	 * the blob, so that the pack's upload and the blob do not take memory at once.
+	 *
+	 * @param BlobType $type   Blob type.
+	 * @param int      $length Length of the blob's content.
+	 */
+	public function make_room( BlobType $type, int $length ): void {
+		$writer = $this->writers[ $type->value ] ?? null;
+		if ( null !== $writer && ( $writer->header_full() || $writer->size_with_blob( $length ) >= $this->pack_size ) ) {
+			$this->upload( $type, $writer );
+		}
+	}
+
+	/**
 	 * Stores a blob unless it exists already.
 	 *
 	 * @param BlobType $type      Blob type.

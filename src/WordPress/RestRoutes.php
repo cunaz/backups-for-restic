@@ -634,7 +634,7 @@ final class RestRoutes {
 			return $this->respond( $read( $browser ) );
 		} catch ( PluginException $e ) {
 			[ $code, $status ] = SnapshotBrowser::failure( $e );
-			return $this->error( $code, $status );
+			return $this->error( $code, $status, SnapshotBrowser::listing( $e ) );
 		}
 	}
 
@@ -2223,14 +2223,16 @@ final class RestRoutes {
 	}
 
 	/**
-	 * An error with a translated message and hint.
+	 * An error with a translated message and hint; one about a folder listing that did not fit
+	 * into PHP's memory names the listing in its message (Messages::snapshot_error()).
 	 *
 	 * @param string $code   Error code.
 	 * @param int    $status HTTP status.
+	 * @param string $tree   ID of the tree that the error is about, or ''.
 	 * @return \WP_Error Error.
 	 */
-	private function error( string $code, int $status ): \WP_Error {
-		$texts = self::texts( $code );
+	private function error( string $code, int $status, string $tree = '' ): \WP_Error {
+		$texts = '' === $tree ? self::texts( $code ) : Messages::snapshot_error( $code, $tree );
 		return new \WP_Error(
 			'backups_for_restic_' . $code,
 			$texts['message'],

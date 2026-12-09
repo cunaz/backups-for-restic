@@ -191,6 +191,52 @@ final class RestBackendTest extends TestCase {
 	}
 
 	/**
+	 * A caller's length does not widen the limit of the kind: a blob's length comes from the
+	 * index, and a range of a pack is held in memory as a whole file is. A range as long as the
+	 * limit is asked for; a longer one is refused before any request, whoever asks.
+	 */
+	public function test_a_range_is_never_longer_than_a_file_of_its_kind(): void {
+		$kinds = [
+			[ ObjectType::Data, 134217728 ],
+			[ ObjectType::Index, 134217728 ],
+			[ ObjectType::Snapshots, 16777216 ],
+			[ ObjectType::Locks, 1048576 ],
+			[ ObjectType::Keys, 65536 ],
+			[ ObjectType::Config, 65536 ],
+		];
+		foreach ( $kinds as [ $type, $limit ] ) {
+			foreach ( [ $limit + 1, 4294967295 ] as $length ) {
+				[ $backend, $log ] = $this->backend( [ new HttpResponse( 206, [], 'x' ) ] );
+				try {
+					$backend->load( $type, self::NAME, 4096, $length );
+					self::fail( 'A range of ' . $length . ' bytes of a file of the kind ' . $type->value . ' was asked for.' );
+				} catch ( FormatException $error ) {
+					self::assertSame( 'A range longer than a repository file of this kind can hold was asked for.', $error->getMessage() );
+					self::assertSame(
+						[
+							'type'   => $type->value,
+							'limit'  => $limit,
+							'length' => $length,
+						],
+						$error->context()
+					);
+				}
+				self::assertCount( 0, $log, 'No request was sent for ' . $type->value . '.' );
+			}
+
+			// As long as the limit, the range is asked for, and the client stops reading there.
+			[ $backend, $log ] = $this->backend( [ new HttpResponse( 206, [], 'x' ) ] );
+			try {
+				$backend->load( $type, self::NAME, 0, $limit );
+				self::fail( 'An answer of one byte is not the range.' );
+			} catch ( BackendException ) {
+				self::assertSame( 'bytes=0-' . ( $limit - 1 ), $log[0][2]['Range'] );
+				self::assertSame( $limit, $log[0][4] );
+			}
+		}
+	}
+
+	/**
 	 * A private file as RangeFile makes it before a range is downloaded into it.
 	 */
 	private static function range_file( string $directory ): string {
