@@ -1,4 +1,5 @@
-# The database suite on MariaDB (ci.yml, "Database dump and restore (MariaDB 11.4)"). MariaDB
+# The database suite on MariaDB (ci.yml, "Database dump and restore (MariaDB 11.4)", "(MariaDB
+# 10.11)" and "(MariaDB 10.6)"; the jobs of 10.x give their server a certificate). MariaDB
 # refuses the atomic exchange under WRITE locks, so its cases run on MySQL only; the refusal
 # itself is tested on MariaDB (ADR 0043). See tests/Skips/unit.txt for the format.
 BackupsForRestic\Tests\Database\DatabaseExchangeTest::test_ambiguous_admin_id_and_unchanged_name_with_a_different_physical_table_refuse

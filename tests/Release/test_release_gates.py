@@ -199,7 +199,7 @@ class ReleaseGates(unittest.TestCase):
         responses = protections()
         rules = responses[key("rules/branches/main")]["body"]
         rules[3]["parameters"]["required_status_checks"] = []
-        self.refused(self.protections(responses), "no active ruleset requires status checks on main; it must require the 30 checks of .github/required-checks.txt")
+        self.refused(self.protections(responses), f"no active ruleset requires status checks on main; it must require the {len(required_checks())} checks of .github/required-checks.txt")
 
     def test_every_listed_check_must_be_required(self):
         responses = protections()

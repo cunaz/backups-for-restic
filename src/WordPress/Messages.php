@@ -40,6 +40,28 @@ final class Messages {
 			/* translators: %s: name of a database table in double quotes, with what does not print escaped, such as "wp_po\u202ests". */
 			$texts['message'] = sprintf( __( 'The database dump of this backup has a table or view named %s, with a character that does not print as itself or with a dot, a slash or a backslash, so the database rehearsal did not import it.', 'backups-for-restic' ), $name );
 		}
+		$server = $job->data['database_server'] ?? null;
+		if ( 'database_server_unsupported' === $code && is_string( $server ) ) {
+			$texts['message'] = self::unsupported_server( $server )['message'];
+		}
+		return $texts;
+	}
+
+	/**
+	 * Message and hint of a database rehearsal or table exchange that was refused because the
+	 * database server is older than the oldest releases they run on (Database\Restore\ServerFloor),
+	 * with the version that the server reports: a rehearsal keeps it in its job, and the refusal
+	 * of a review carries it. Without a version, the texts of the code.
+	 *
+	 * @param string $server The version as the server reports it, in printable characters; empty where it is not known.
+	 * @return array{message: string, hint: string} Texts.
+	 */
+	public static function unsupported_server( string $server ): array {
+		$texts = self::job_error( 'database_server_unsupported' );
+		if ( '' !== $server ) {
+			/* translators: %s: version of the database server as the server reports it, such as 5.7.44-log or 10.5.29-MariaDB. */
+			$texts['message'] = sprintf( __( 'The database server of this site reports version %s, which is older than MySQL 8.0 and MariaDB 10.6, the oldest releases on which the plugin rehearses and exchanges a database.', 'backups-for-restic' ), $server );
+		}
 		return $texts;
 	}
 
@@ -322,6 +344,10 @@ final class Messages {
 			'database_not_in_snapshot'       => [
 				'message' => __( 'This snapshot holds no database dump, so there is no database to rehearse or restore.', 'backups-for-restic' ),
 				'hint'    => __( 'The backup that made it ran with the database switched off in its settings, or another program made the snapshot. The details of a snapshot say whether it includes the database. Restore its files without the database rehearsal, or choose a snapshot that includes the database.', 'backups-for-restic' ),
+			],
+			'database_server_unsupported'    => [
+				'message' => __( 'The database server of this site is older than MySQL 8.0 and MariaDB 10.6, the oldest releases on which the plugin rehearses and exchanges a database.', 'backups-for-restic' ),
+				'hint'    => __( 'Nothing was written to the database. Backups go on and keep the database as plain SQL files. To restore the database on this server, do it by hand with the command-line client, as the recovery guide describes: open the snapshot again, stage its database directory with the rehearsal switched off, and download the SQL files or request a ZIP. Or move the site to MySQL 8.0 or MariaDB 10.6 or later, where the rehearsal runs; the table exchange needs MySQL 8.0.22 or later.', 'backups-for-restic' ),
 			],
 			'database_restore_prefix'        => [
 				'message' => __( 'The database dump uses another table prefix.', 'backups-for-restic' ),
@@ -887,8 +913,38 @@ final class Messages {
 			),
 			'repository_server/reached'                  => self::pair( __( 'The repository server answers', 'backups-for-restic' ), '' ),
 			'repository_server/not_tested'               => self::pair( __( 'The repository server was not tested yet', 'backups-for-restic' ), '' ),
+			'database_server/supported'                  => self::pair(
+				__( 'The database server is supported', 'backups-for-restic' ),
+				/* translators: %s: version of the database server as the server reports it, such as 8.0.46 or 10.11.6-MariaDB. */
+				sprintf( __( 'It reports version %s.', 'backups-for-restic' ), self::server( $check ) )
+			),
+			'database_server/dump_only'                  => self::pair(
+				__( 'The database server is older than MySQL 8.0 and MariaDB 10.6', 'backups-for-restic' ),
+				/* translators: %s: version of the database server as the server reports it, such as 5.7.44-log. */
+				sprintf( __( 'It reports version %s. Backups go on and keep the database as plain SQL files, which the command-line client imports as the recovery guide describes; the database dump is tested on this release. A database rehearsal and a table exchange need MySQL 8.0 or MariaDB 10.6 or later, and the table exchange needs MySQL 8.0.22 or later.', 'backups-for-restic' ), self::server( $check ) )
+			),
+			'database_server/untested'                   => self::pair(
+				__( 'The database server is older than MySQL 8.0 and MariaDB 10.6', 'backups-for-restic' ),
+				/* translators: %s: version of the database server as the server reports it, such as 5.6.51-log or 10.5.29-MariaDB. */
+				sprintf( __( 'It reports version %s. Backups go on and keep the database as plain SQL files, which the command-line client imports as the recovery guide describes, but the database dump is not tested on this release; it is tested from MySQL 5.7 and MariaDB 10.6 on. A database rehearsal and a table exchange need MySQL 8.0 or MariaDB 10.6 or later, and the table exchange needs MySQL 8.0.22 or later.', 'backups-for-restic' ), self::server( $check ) )
+			),
+			'database_server/unknown'                    => self::pair(
+				__( 'The version of the database server is not known', 'backups-for-restic' ),
+				__( 'The server did not report a version that the plugin can read, so database rehearsals and table exchanges are not refused for it. They need MySQL 8.0 or MariaDB 10.6 or later, and the table exchange needs MySQL 8.0.22 or later.', 'backups-for-restic' )
+			),
 			default                                      => self::pair( __( 'Compression support is not needed', 'backups-for-restic' ), '' ),
 		};
+	}
+
+	/**
+	 * The version that the database server reported, as the check of the server carries it.
+	 *
+	 * @param Check $check Result of the check database_server.
+	 * @return string Version, in printable characters.
+	 */
+	private static function server( Check $check ): string {
+		$server = $check->values['server'] ?? null;
+		return is_string( $server ) ? $server : '';
 	}
 
 	/**

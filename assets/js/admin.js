@@ -2162,7 +2162,7 @@
 			persistent_object_cache: __( 'A persistent object cache prevents a verified database exchange on this site.', 'backups-for-restic' ),
 			check_constraints: __( 'Named CHECK constraints require manual handling.', 'backups-for-restic' ),
 			live_definition: __( 'The definitions of live tables require manual review.', 'backups-for-restic' ),
-			server_configuration: __( 'The database server configuration does not support a safe swap.', 'backups-for-restic' ),
+			server_configuration: __( 'The database server does not support a safe swap of the tables. The table exchange needs MySQL 8.0.22 or later, not a server that only speaks its protocol such as TiDB, with lower_case_table_names set to 0, a server_uuid and read_only switched off.', 'backups-for-restic' ),
 			performance_schema: __( 'The database server does not list every connection, so the exchange cannot wait for requests that are still running. It needs MySQL 8.0.22 or later with the Performance Schema enabled and enough of its thread instances.', 'backups-for-restic' ),
 			innodb_table_locks: __( 'InnoDB table locks are switched off for the database connection (innodb_table_locks).', 'backups-for-restic' ),
 			binlog_format: __( 'Binary logging uses the statement format for the database connection (binlog_format), under which the exchange cannot copy the protected tables.', 'backups-for-restic' ),

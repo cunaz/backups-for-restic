@@ -226,7 +226,9 @@ jobs:
         run: php bin/check-skipped-tests.php "$RUNNER_TEMP/unit.xml" "$EXPECTED"
 
   database:
-    name: Database dump and restore (${{ matrix.database }})
+    # A server below the oldest supported releases runs the dump's tests only, and its name says
+    # that nothing is restored there (ADR 0044).
+    name: Database ${{ matrix.dump_only && 'dump only, no restore' || 'dump and restore' }} (${{ matrix.database }})
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
@@ -243,6 +245,30 @@ jobs:
             image: mariadb:11.4.13@sha256:a8992b5e5404d11e03c54a31d0c1bdea3fd116d283aa6d1a627551f29045309b
             health: healthcheck.sh --connect --innodb_initialized
             skips: tests/Skips/database-mariadb.txt
+          # The oldest supported releases (ADR 0044): the last MySQL 8.0, and the latest 10.6 and
+          # 10.11 of MariaDB, whose images start without TLS (certificate below).
+          - database: MySQL 8.0
+            image: mysql:8.0.46@sha256:7dcddc01f13bab2f15cde676d44d01f61fc9f99fe7785e86196dfc07d358ae2b
+            health: mysqladmin ping -h 127.0.0.1 -proot --silent
+            skips: tests/Skips/database-mysql.txt
+          - database: MariaDB 10.6
+            image: mariadb:10.6.28@sha256:75079c0fb96894284d00d035bc4bef94234814f6f6c28b79877bc69d3285d760
+            health: healthcheck.sh --connect --innodb_initialized
+            skips: tests/Skips/database-mariadb.txt
+            certificate: true
+          - database: MariaDB 10.11
+            image: mariadb:10.11.20@sha256:aed943ea1f5904cc600bc1459fb25fe09b1a4cf76b6c1ef9a65af57a8b9f1738
+            health: healthcheck.sh --connect --innodb_initialized
+            skips: tests/Skips/database-mariadb.txt
+            certificate: true
+          # Below the floor the plugin backs the database up as plain SQL for the import by hand
+          # and refuses a rehearsal and an exchange: the dump's tests only, on the last 5.7.
+          - database: MySQL 5.7
+            image: mysql:5.7.44@sha256:4bc6bc963e6d8443453676cae56536f4b8156d78bae03c0145cbe47c2aad73bb
+            health: mysqladmin ping -h 127.0.0.1 -proot --silent
+            skips: tests/Skips/database-mysql.txt
+            dump_only: true
+            filter: '\\(DatabaseDumpTest|DedicatedConnectionTest)::'
     services:
       database:
         image: ${{ matrix.image }}
@@ -261,6 +287,36 @@ jobs:
       BFR_TEST_MYSQL_USER: root
       BFR_TEST_MYSQL_PASSWORD: root
     steps:
+      # DedicatedConnectionTest checks that the dump opens no connection in the clear beside an
+      # encrypted one, which needs a server that accepts TLS: a self-signed certificate in the
+      # image's conf.d, and a restart, as service containers take no server options.
+      - name: Give the server a certificate
+        if: matrix.certificate
+        env:
+          SERVICE: ${{ job.services.database.id }}
+        run: |
+          mkdir "$RUNNER_TEMP/tls"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=127.0.0.1 \
+            -keyout "$RUNNER_TEMP/tls/bfr-test.key" -out "$RUNNER_TEMP/tls/bfr-test.pem"
+          printf '[mariadb]\nssl_cert = /etc/mysql/conf.d/bfr-test.pem\nssl_key = /etc/mysql/conf.d/bfr-test.key\n' > "$RUNNER_TEMP/tls/bfr-test.cnf"
+          chmod 0644 "$RUNNER_TEMP"/tls/*
+          docker cp "$RUNNER_TEMP/tls/." "$SERVICE:/etc/mysql/conf.d/"
+          docker restart "$SERVICE"
+          for attempt in $(seq 60); do
+            if [ "$(docker exec "$SERVICE" mariadb -uroot -proot -N -e 'SELECT @@have_ssl' 2>/dev/null)" = YES ]; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs "$SERVICE" 2>&1 | tail -n 20
+          exit 1
+      # MySQL 5.7 starts with a max_allowed_packet of 4 MiB, MySQL 8.0 with the 64 MiB that the
+      # dump's tests assume; docs/06 says what an import by hand needs.
+      - name: Let the server take packets of 64 MiB
+        if: matrix.dump_only
+        env:
+          SERVICE: ${{ job.services.database.id }}
+        run: docker exec "$SERVICE" mysql -uroot -proot -e 'SET GLOBAL max_allowed_packet = 67108864'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -271,7 +327,9 @@ jobs:
           coverage: none
           tools: ${{ env.PHP_TOOLS }}
       - run: composer install --no-interaction --no-progress --prefer-dist
-      - run: vendor/bin/phpunit --testsuite database --log-junit "$RUNNER_TEMP/database.xml"
+      - run: vendor/bin/phpunit --testsuite database ${FILTER:+--filter "$FILTER"} --log-junit "$RUNNER_TEMP/database.xml"
+        env:
+          FILTER: ${{ matrix.filter }}
       # Every test of the suite skips when the server does not answer.
       - name: Skipped tests are the expected ones
         env:

@@ -629,7 +629,7 @@ final class RestoreSteps implements StepProvider {
 	 * @return RestoreRun Run.
 	 * @throws InvalidArgument If the master key is missing or the job holds no valid request.
 	 * @throws StorageFailed If the staging directory cannot be created.
-	 * @throws DatabaseFailed If a rehearsal is asked for and the snapshot holds no database dump.
+	 * @throws DatabaseFailed If a rehearsal is asked for and the snapshot holds no database dump, or the database server is older than the oldest releases that a rehearsal runs on (DatabasePreview::floor()).
 	 * @throws RepositoryChanged If a rehearsal is asked for and the repository does not hold the snapshot.
 	 */
 	private function run( Job $job, EventLog $log ): RestoreRun {
@@ -640,9 +640,11 @@ final class RestoreSteps implements StepProvider {
 		$resume     = is_file( $work . '/' . RestoreServices::CHECKPOINT );
 		$paths      = $request->paths;
 		if ( ! $resume && $request->database_preview ) {
-			// Before the first file is staged: a rehearsal of a snapshot without a database dump
-			// would otherwise stage the whole selection and then fail.
+			// Before the first file is staged: a rehearsal of a snapshot without a database dump,
+			// or on a server older than the oldest releases that it runs on, would otherwise stage
+			// the whole selection and then fail.
 			$this->database_manifest( $repository, $request->snapshot );
+			$this->preview()->floor( $job );
 		}
 		if ( $request->fresh_install && ( ! $resume || ! isset( $job->data['site_layout'] ) ) ) {
 			// A worker can stop after creating the engine checkpoint and before saving the

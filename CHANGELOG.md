@@ -7,6 +7,17 @@ All notable changes are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- The oldest supported database servers are MySQL 8.0 and MariaDB 10.6, the first releases
+  with atomic, crash-safe DDL ([ADR 0044](docs/adr/0044-oldest-supported-database-servers.md)).
+  On an older server a database rehearsal and the review of a table exchange are refused
+  before anything is written, with the code `database_server_unsupported` and a text that
+  names the server's version, the oldest supported releases and the manual SQL import of the
+  recovery guide. Backups go on there and keep the database as plain SQL, and each backup's
+  result says so. The Environment tab, Site Health and `wp backups-for-restic status` name the
+  server's version and say where it stands before a restore is asked for. The table exchange
+  still needs MySQL 8.0.22 or later, and its review now names what it needs from the server.
+  CI runs the database suite on MySQL 8.0.46 and MariaDB 10.6.28 and 10.11.20, whose jobs give
+  the server a certificate, and the dump's tests on MySQL 5.7.44.
 - Eligible MySQL installations can exchange a reviewed snapshot database in one atomic operation, preserve the destination administrator, address and backup configuration, bring back the snapshot's roles, active plugins and scheduled events, and undo the exchange for 24 hours. The database report explains manual recovery on MariaDB and other incompatible installations.
 - File review runs as a resumable job, serves entries in pages, and checks identities and contents before applying or reversing an approved change. WP-CLI can resume an interrupted job and undo file changes if an installed plugin breaks WordPress.
 - `wp backups-for-restic recovery-kit` exports an audited copy of the recovery instructions. Writing credentials to a file or pipe requires `--force`.

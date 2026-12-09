@@ -13,6 +13,7 @@ use BackupsForRestic\Database\Restore\Connection;
 use BackupsForRestic\Database\Restore\Manifest;
 use BackupsForRestic\Database\Restore\PluginList;
 use BackupsForRestic\Database\Restore\RoleMap;
+use BackupsForRestic\Database\Restore\ServerFloor;
 use BackupsForRestic\Database\Restore\Session;
 use BackupsForRestic\Database\Restore\SwapCatalog;
 use BackupsForRestic\Database\Restore\WordPressState;
@@ -92,6 +93,7 @@ final readonly class DatabaseReview {
 	 * @param bool         $retained Whether a queued change pins the source.
 	 * @return array{preview:Preview,source:StagedDatabase,path:string,content:string,authority:string,target:Target,capabilities:list<string>,copies:list<string>}
 	 * @throws JobConflict If the report or staging lacks its original verified binding, or the rehearsal predates the comparison of roles and plugins.
+	 * @throws DatabaseFailed With the code ServerFloor::UNSUPPORTED if the server is older than the oldest releases that the exchange runs on.
 	 */
 	public function read( Connection $connection, string $restore, int $user, array $policy, bool $retained ): array {
 		$job   = $this->jobs->get( $restore );
@@ -128,6 +130,9 @@ final readonly class DatabaseReview {
 		if ( $source->manifest->fingerprint !== ( $report['manifest_sha256'] ?? null ) ) {
 			JobConflict::raise( 'The source database manifest changed after rehearsal.', [ 'code' => 'database_exchange_changed' ] );
 		}
+		// On a server older than the oldest releases that the exchange runs on (ServerFloor), the
+		// review asks nothing more: the confirmation and the exchange's preflight go through here.
+		ServerFloor::read( $connection )->refuse( 'table exchange' );
 		$names      = array_column( $source->manifest->tables, 'name' );
 		$review     = ( new SwapCatalog( $connection ) )->review( $names );
 		$inspection = $review['inspection'];

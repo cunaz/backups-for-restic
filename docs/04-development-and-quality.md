@@ -281,7 +281,17 @@ stand-in for `wpdb`, its encryption, the end of a table's transaction under ever
 `BackupJobTest` runs the whole backup job without WordPress against a TLS rest-server and
 the database.
 
-The CI database matrix uses MySQL 8.4.13 and MariaDB 11.4.13, pinned by image digest. Every
+The CI database matrix uses MySQL 8.4.13 and MariaDB 11.4.13, and the oldest supported
+releases ([ADR 0044](adr/0044-oldest-supported-database-servers.md)): MySQL 8.0.46 and MariaDB
+10.6.28 and 10.11.20, all pinned by image digest. The MariaDB 10.x images start without TLS:
+their jobs give the server a self-signed certificate and restart it, so that
+`DedicatedConnectionTest`'s encrypted case runs there too. One more job, "Database dump only,
+no restore (MySQL 5.7)", runs `DatabaseDumpTest` and `DedicatedConnectionTest` alone on MySQL
+5.7.44 with the server's `max_allowed_packet` raised from 4 to 64 MiB: there the plugin backs
+the database up and refuses a rehearsal and an exchange. `ServerFloorRefusalTest` runs those
+refusals in each job of the whole suite, with the site's connection reporting MySQL 5.7.44
+(`tests/Support/ReportsOlderVersion.php`); on a server below the floor, such as a local MySQL
+5.7.37, its rehearsal's case runs against the server's own version. Every
 test of the suite skips when no server answers, so CI compares the skipped tests with
 `tests/Skips` (§6): none may skip on MySQL, and on MariaDB exactly the cases that
 `tests/Skips/database-mariadb.txt` lists, which need the atomic exchange, MySQL-only by
@@ -1320,7 +1330,8 @@ PHPStan PHAR is checked by Composer against the SHA-1 in `composer.json` and `co
 the only checksum Composer offers for a package repository; its signature by PHPStan's release
 key `CA7C 2C7A 30C8 E8E1 274A 8476 51C6 7305 FFC2 E5C0` was checked when it was recorded, and
 the release asset equals the PHAR in PHPStan's repository at tag 2.3.5. The MySQL and MariaDB
-service images are pinned by digest (MySQL 8.4.13, MariaDB 11.4.13). WordPress, WP-CLI, Plugin
+service images are pinned by digest (MySQL 8.4.13, 8.0.46 and 5.7.44, MariaDB 11.4.13, 10.11.20
+and 10.6.28). WordPress, WP-CLI, Plugin
 Check, restic, rest-server and Infection are checked against checksums in the repository.
 PyYAML, which the test of the release gates reads the workflows with, is pinned in
 `tests/Release/requirements.txt` by version and by the SHA-256 digests that PyPI lists for the
@@ -1344,7 +1355,8 @@ workflow uses its protected environment for SVN and a separate write token for r
 Checks that must be green before a merge are listed in `.github/required-checks.txt`, as
 GitHub names the jobs of a pull request: coding standards, ESLint, static analysis, Plugin
 Check, the translation template, the sign-off check, the unit tests, the database suite on
-MySQL and MariaDB, mutation testing (core and the four restore gates), and the WordPress
+MySQL 8.4 and 8.0 and MariaDB 11.4, 10.11 and 10.6 and the dump's tests on MySQL 5.7, mutation
+testing (core and the four restore gates), and the WordPress
 compatibility, memory and browser jobs of `integration.yml`; conformance when `Crypto`,
 `Format`, `Backend` or `Engine` are touched. The ruleset on `main` of §7.1 requires that list,
 and the release gate names every check of it that the ruleset does not require;
@@ -1456,7 +1468,12 @@ the repository, not files, so a pull request cannot make them.
    owner is the only maintainer, and the pull request is the record), and *Require status
    checks to pass* with every check listed in `.github/required-checks.txt` (§6). Merge
    through GitHub (the merge button or `gh pr merge`), because a merge pushed from a local
-   clone is refused.
+   clone is refused. A check that a pull request adds to that list goes into the ruleset after
+   its merge, not before: GitHub would hold every other pull request at a check that does not
+   run there. The jobs of the oldest supported database servers are such checks
+   ([ADR 0044](adr/0044-oldest-supported-database-servers.md)): "Database dump and restore
+   (MySQL 8.0)", "Database dump and restore (MariaDB 10.6)", "Database dump and restore
+   (MariaDB 10.11)" and "Database dump only, no restore (MySQL 5.7)".
 2. **Ruleset for release tags** (New tag ruleset): include the pattern `v*`, which GitHub
    stores as `refs/tags/v*`, and exclude nothing; enforcement *Active*; bypass list empty.
    Rules: *Restrict updates* and *Restrict deletions*. A published release tag can then neither

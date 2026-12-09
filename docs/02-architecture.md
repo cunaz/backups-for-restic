@@ -856,7 +856,11 @@ than one moment; and the report names a table read by position at more than one 
 (`read_by_position`). A table or view name with a character that does not print as itself,
 such as a right-to-left override or a zero-width space, or with a dot, a slash or a
 backslash, is refused before the import (`database_restore_name`), and a snapshot without a
-database dump before anything is staged (`database_not_in_snapshot`). Every part of the
+database dump before anything is staged (`database_not_in_snapshot`). On a server older than
+MySQL 8.0 and MariaDB 10.6, as its `VERSION()` reports it (`ServerFloor`), a rehearsal is
+refused before anything is staged and again when it binds, and the review of a table exchange
+before it asks the server anything else (`database_server_unsupported`); the dump runs there,
+and its manifest adds a warning to the backup's result ([ADR 0044](adr/0044-oldest-supported-database-servers.md)). Every part of the
 restore runs in one `Session`, which sets what the site's session could otherwise change
 without an error: the row limit, the completion type, whether notes count as warnings (on
 MariaDB through `note_verbosity`, and `sql_notes` where it is off), the safe-updates mode and,
@@ -1680,7 +1684,9 @@ completed, without a repository address, and `forget` and `prune` in retention m
 it failed ends with the message of the job's error code for that kind of job, as the admin
 page shows it (§14). A refused file preview, apply or undo (`apply-plan`, `undo`) prints the
 texts with which the file routes answer it (`RestRoutes::file_refusal()`), not the
-exception's technical message. `status` prints the last backup, the active job, and the
+exception's technical message. `status` prints the last backup, the active job, the version
+of the database server with the finding `database_server` of §13.4 as a warning below the
+oldest supported releases, and the
 newest five stored jobs that cannot be read with the texts that name them, as the page shows
 them, and how many more there are: each keeps every new job from starting.
 
@@ -1776,7 +1782,12 @@ compiler is on (with it PHP has crashed in backup ticks, §4.2), and `repository
 when the repository server did not answer a request from this host. The latter is asked
 only when the checks are run afresh, with one request that waits ten seconds at most, and
 is cached for a day for the address it was asked of; any answer counts, also a refusal of
-the credentials or an error status. The Doctor has no check of the PHP version, and before a
+the credentials or an error status. A third, `database_server`, is not one of the Doctor's
+pure checks: `Container::doctor()` reads `VERSION()` through the site's connection and adds
+where the server stands against the oldest releases that a rehearsal and an exchange run on
+(`supported`; below them `dump_only` on MySQL 5.7, whose dump CI tests, and `untested` on older
+releases and MariaDB before 10.6, both `recommended`; `unknown` where no version can be read,
+which refuses nothing) ([ADR 0044](adr/0044-oldest-supported-database-servers.md)). The Doctor has no check of the PHP version, and before a
 repository is configured none of outbound HTTPS: it asks no third party, and the wizard's
 connection test is what shows that the repository server can be reached. Debug information:
 plugin version, repository host and format version, append-only status, cache size, working
