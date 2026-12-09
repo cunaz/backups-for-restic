@@ -1226,7 +1226,9 @@ packs again into packs of its own size (16 MiB, or `--pack-size`) once ten of th
 than 80 % of 4 MiB, so that a pack holds tens of thousands of small blobs, more than the plugin
 reads under 96 MiB (25 packs of 2,000 files of 100 bytes became one of 50,000; see Index
 memory limit). With it, restic still deletes the packs that no snapshot uses, but keeps every
-data pack that is still in use as the plugin wrote it, and so reclaims less space.
+data pack that is still in use as the plugin wrote it, and so reclaims less space. Tree packs
+are still repacked with this option, so on a site with many directories a tree pack can exceed
+2,000 blobs; after the prune, list any such packs with the command under Index memory limit.
 
 With append-only enabled, temporarily disable it first (rest-server: restart without
 `--append-only`; BorgBase: repository settings) and re-enable it afterwards. The plugin notices
@@ -1417,7 +1419,7 @@ list the packs of more than 2,000 blobs with their number, run on a computer wit
 and the recovery kit:
 
 ```bash
-restic list index | while read -r id; do restic cat index "$id"; done | jq -r '.packs[] | select((.blobs | length) > 2000) | "\(.id) \(.blobs | length)"'
+(set -eo pipefail; restic list index | while IFS= read -r id; do restic cat index "$id" || exit 1; done | jq -r '.packs[] | select((.blobs | length) > 2000) | "\(.id) \(.blobs | length)"')
 ```
 
 Then either raise the memory limit for WordPress (`WP_MAX_MEMORY_LIMIT`) or PHP's
