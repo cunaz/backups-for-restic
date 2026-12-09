@@ -81,6 +81,28 @@
 		return __( 'Something went wrong. Please reload the page.', 'backups-for-restic' );
 	}
 
+	/**
+	 * The HTTP status of a JSON error from the REST API, or null when no REST error arrived
+	 * (a network failure, a proxy error page or WordPress's maintenance page). WordPress 7.2's
+	 * apiFetch adds data.status to invalid_json and to JSON objects without a code or data,
+	 * where earlier versions left data unset.
+	 *
+	 * @param {Object|null|undefined} error Error rejected by api().
+	 * @return {number|null} HTTP status of a REST error, or null.
+	 */
+	function restStatus( error ) {
+		if (
+			! error ||
+			'string' !== typeof error.code ||
+			[ 'invalid_json', 'fetch_error', 'offline_error' ].includes( error.code ) ||
+			! error.data ||
+			'number' !== typeof error.data.status
+		) {
+			return null;
+		}
+		return error.data.status;
+	}
+
 	function notice( type, text, announce = true ) {
 		const attributes = { className: 'notice inline notice-' + type };
 		if ( announce && 'error' === type ) {
@@ -638,7 +660,7 @@
 				} )
 				.catch( function ( error ) {
 					replace( activity, [ notice( 'error', errorText( error ) ) ] );
-					if ( ! error.data || ! [ 401, 403, 404 ].includes( error.data.status ) ) {
+					if ( ! [ 401, 403, 404 ].includes( restStatus( error ) ) ) {
 						window.setTimeout( poll, POLL_MS * 3 );
 					} else if ( unavailable ) {
 						unavailable( error );
@@ -1892,7 +1914,8 @@
 				started( response.job.id );
 			} ).catch( function ( error ) {
 				password.value = '';
-				if ( ( ! error || ! error.data || 'number' !== typeof error.data.status ) && options.lost ) {
+				const status = restStatus( error );
+				if ( null === status && options.lost ) {
 					// No answer of the REST API, and no job to look for: the page asks again what is the
 					// case. Until it knows, the form offers nothing, as the review stays busy: a second
 					// confirmation could meet the first one still at work. Where the page cannot find
@@ -1912,7 +1935,7 @@
 					}
 					return;
 				}
-				if ( ! error || ! error.data || 'number' !== typeof error.data.status ) {
+				if ( null === status ) {
 					// No answer of the REST API: the request may have reached the server.
 					replace( message, [ notice( 'info', __( 'The answer to the confirmation did not arrive. Looking for the job that it may have started…', 'backups-for-restic' ), false ) ] );
 					if ( 'number' === typeof plan.reviewed_at && 'string' === typeof plan.digest ) {
@@ -1926,7 +1949,7 @@
 				// A refusal that leaves the review valid, such as a lock held for a moment, keeps the form.
 				// One that says that the binding is gone or not as the review showed it ends the review,
 				// also where it is answered with 500, as a record that cannot be read is.
-				if ( ( 409 === error.data.status || BINDING_CHANGED.includes( error.code ) ) && ! ( options.retry || [] ).includes( error.code ) ) {
+				if ( ( 409 === status || BINDING_CHANGED.includes( error.code ) ) && ! ( options.retry || [] ).includes( error.code ) ) {
 					options.stale( error );
 				} else {
 					submit.disabled = false;
@@ -2120,7 +2143,7 @@
 				} else if ( 'succeeded' === job.state ) {
 					fetchPage( resume ).then( ( plan ) => display( plan, job.finished_at ) ).catch( function ( error ) {
 						// A preview that expired or whose staging is gone: the live site is inspected now.
-						if ( error.data && [ 400, 409 ].includes( error.data.status ) ) {
+						if ( [ 400, 409 ].includes( restStatus( error ) ) ) {
 							anew();
 						} else {
 							failed( error );
@@ -2767,7 +2790,7 @@
 			done.disabled = true;
 			api( '/database-changes/' + encodeURIComponent( entry.job ) + '/discarded-done', { method: 'POST' } ).then( reloaded ).catch( function ( error ) {
 				done.disabled = false;
-				const lost = ! error || ! error.data || 'number' !== typeof error.data.status;
+				const lost = null === restStatus( error );
 				replace( message, [ notice( 'error', lost ? __( 'The answer did not arrive, so the tables may or may not be marked as taken care of. This tab asks the server again: if they were, this binding is no longer listed; if not, mark them again.', 'backups-for-restic' ) : errorText( error ), false ) ] );
 				// A lost answer, or an end that another request made: the lists say what is the case.
 				if ( lost || 'backups_for_restic_database_discarded_missing' === error.code ) {
@@ -2845,7 +2868,7 @@
 			api( '/database-changes/' + encodeURIComponent( entry.job ) + '/left-done', { method: 'POST', data: { digest: entry.digest } } ).then( reloaded ).catch( function ( error ) {
 				confirmed.disabled = false;
 				done.disabled = ! confirmed.checked;
-				const lost = ! error || ! error.data || 'number' !== typeof error.data.status;
+				const lost = null === restStatus( error );
 				const text = lost ? __( 'The answer did not arrive, so the tables may or may not be marked as taken care of. This tab asks the server again: if they were, this restore is no longer listed; if not, mark them again.', 'backups-for-restic' ) : errorText( error );
 				replace( message, [ notice( 'error', text, false ) ] );
 				// Names that the job gained since the list was read: the card of the list read again
@@ -2923,7 +2946,7 @@
 					.then( submitDownload )
 					.catch( function ( error ) {
 						replace( message, [ notice( 'error', errorText( error ) ) ] );
-						if ( content && error.data && [ 403, 429 ].includes( error.data.status ) ) {
+						if ( content && [ 403, 429 ].includes( restStatus( error ) ) ) {
 							password.focus();
 						}
 					} )
@@ -3279,7 +3302,7 @@
 					place( foreignHistory, [ notice( 'error', errorText( error ) ) ] );
 					place( leftHistory, [] );
 				}
-				if ( error && error.data && [ 401, 403, 404 ].includes( error.data.status ) ) {
+				if ( [ 401, 403, 404 ].includes( restStatus( error ) ) ) {
 					refused();
 				}
 				return error || {};
