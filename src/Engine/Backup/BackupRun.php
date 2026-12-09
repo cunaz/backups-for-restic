@@ -255,6 +255,7 @@ final class BackupRun {
 		// Drop node lines written after the checkpoint.
 		foreach ( $run->frames() as $frame ) {
 			$file = $run->nodes_file( Decoded::int( $frame['sequence'] ) );
+			clearstatcache( true, $file );
 			$size = is_file( $file ) ? filesize( $file ) : false;
 			if ( false === $size || $size < Decoded::int( $frame['nodes_bytes'] ) ) {
 				StorageFailed::raise( 'The backup checkpoint lost entries.', [ 'file' => basename( $file ) ] );

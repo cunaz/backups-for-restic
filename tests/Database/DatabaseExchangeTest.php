@@ -4132,8 +4132,8 @@ final class DatabaseExchangeTest extends TestCase {
 		// had passed between the entry and the backdating; and then it put the marker back by the
 		// whole window less two seconds, so that a pause of two seconds before the request let the
 		// first renewal find the marker lapsed, and the job never ended.
-		$seen              = new \ArrayObject();
-		$site              = new \ArrayObject(
+		$seen = new \ArrayObject();
+		$site = new \ArrayObject(
 			[
 				'root'      => '',
 				'backdated' => 0,
