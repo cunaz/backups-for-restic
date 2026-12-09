@@ -15,10 +15,8 @@ use BackupsForRestic\Engine\Snapshot\Path;
 use BackupsForRestic\Engine\Snapshot\Reader;
 use BackupsForRestic\Exception\FormatException;
 use BackupsForRestic\Exception\InvalidArgument;
-use BackupsForRestic\Exception\ManifestNotLocated;
 use BackupsForRestic\Exception\NotFound;
 use BackupsForRestic\Exception\PluginException;
-use BackupsForRestic\Exception\UnreadableManifest;
 use BackupsForRestic\Format\Id;
 use BackupsForRestic\Format\Snapshot;
 use BackupsForRestic\Format\Tree\FileMode;
@@ -144,23 +142,21 @@ final class SnapshotBrowser {
 	 * @throws InvalidArgument If the ID is malformed or no snapshot has it.
 	 */
 	public function snapshot( string $id ): array {
-		$parsed   = self::id( $id );
-		$snapshot = $this->load( $parsed );
+		$parsed = self::id( $id );
+		$loaded = $this->reader->snapshot_with_manifest( $parsed );
+		if ( null === $loaded ) {
+			InvalidArgument::raise( 'The repository has no snapshot with this ID.', [ 'code' => 'snapshot_not_found' ] );
+		}
+		$snapshot = $loaded['snapshot'];
 		$manifest = null;
-		$state    = 'none';
-		try {
-			$found = $this->reader->manifest( $parsed );
-			if ( null !== $found ) {
-				$state    = 'found';
-				$manifest = [
-					'path'  => self::text( $found['path'] ),
-					'token' => self::token( $found['path'] ),
-					'data'  => $found['data'],
-				];
-			}
-		} catch ( ManifestNotLocated | UnreadableManifest ) {
-			// Several candidates, a search that is too large, or a file that is no valid manifest.
-			$state = 'unreadable';
+		$state    = $loaded['unreadable'] ? 'unreadable' : 'none';
+		if ( null !== $loaded['manifest'] ) {
+			$state    = 'found';
+			$manifest = [
+				'path'  => self::text( $loaded['manifest']['path'] ),
+				'token' => self::token( $loaded['manifest']['path'] ),
+				'data'  => $loaded['manifest']['data'],
+			];
 		}
 		return self::summary( $parsed->hex(), $snapshot ) + [
 			'paths'          => array_map( self::text( ... ), $snapshot->paths ),

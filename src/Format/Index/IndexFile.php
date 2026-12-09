@@ -88,12 +88,15 @@ final class IndexFile {
 	 * JSON and more than 40 megabytes once decoded as a whole; decoded this way, only one
 	 * pack's blobs are in memory at a time (ADR 0031).
 	 *
-	 * The text is first cut into the elements of its "packs" list, without interpreting it.
-	 * What is left, with a placeholder in the place of every element, and every element by
-	 * itself then go through the same strict decoder as any other repository file, so
-	 * whatever is wrong with the file is reported by one of them. An error in a later pack
-	 * shows only when the iteration gets there: a caller that cannot use half an index file
-	 * must not keep what it got before the exception.
+	 * The text is first cut into the elements of its "packs" list, verifying only that the
+	 * effective (last) "packs" member and each pack's last "blobs" member are JSON lists rather
+	 * than objects (which PHP decodes to the same empty or numerically-keyed arrays; for a
+	 * repeated key, as in PHP's json_decode, the last member decides, whereas restic keeps an
+	 * earlier member's type error). What is left, with a placeholder in the place of every
+	 * element, and every element by itself then go through the same strict decoder as any other
+	 * repository file, so whatever else is wrong with the file is reported by one of them. An
+	 * error in a later pack shows only when the iteration gets there: a caller that cannot use
+	 * half an index file must not keep what it got before the exception.
 	 *
 	 * @param string $json JSON.
 	 * @return \Generator<string, list<PackEntry>> Entries by hex pack ID; a pack that is listed twice comes twice.
@@ -133,8 +136,9 @@ final class IndexFile {
 	/**
 	 * Finds the objects that are elements of the list under the top-level key "packs" and
 	 * returns the text without them. Only quotes, backslashes and brackets are looked at, as
-	 * far as that is enough to tell where a string, a list or an object ends; nothing is
-	 * decided here about whether the text is valid.
+	 * far as that is enough to tell where a string, a list or an object ends and whether the
+	 * last "packs" member and each element's last "blobs" member are JSON lists rather than
+	 * objects; all other JSON validation is left to GoJson::decode_object().
 	 *
 	 * @param string $json JSON.
 	 * @return array{string, list<array{int, int, bool}>|null} The text with "true" in the place of each element, and for each element its start, its length and whether its "blobs" member is a list; null instead if "packs" is not a list.

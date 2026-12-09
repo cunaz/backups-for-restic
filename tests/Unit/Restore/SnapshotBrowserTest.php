@@ -36,6 +36,7 @@ use BackupsForRestic\Format\Tree\TreeCodec;
 use BackupsForRestic\Restore\SnapshotBrowser;
 use BackupsForRestic\Support\GoJson;
 use BackupsForRestic\Tests\Support\FrozenClock;
+use BackupsForRestic\Tests\Support\HookedBackend;
 use BackupsForRestic\Tests\Support\InMemoryBackend;
 use BackupsForRestic\Tests\Support\TempDir;
 
@@ -303,6 +304,34 @@ final class SnapshotBrowserTest extends TestCase {
 		$id   = $this->snapshot( $tree );
 
 		self::assertSame( [ 'repository_damaged', 502 ], self::refused( fn () => $this->browser()->snapshot( $id ) ) );
+	}
+
+	public function test_reading_snapshot_details_takes_one_shared_lock_and_distinguishes_missing_tree(): void {
+		$root  = $this->tree( [ new Node( 'spool', NodeType::Dir, subtree: $this->manifest_tree() ) ] );
+		$id    = $this->snapshot( $root, [ ...self::SITE_TAGS, Manifest::tag( '/spool/manifest.json' ) ] );
+		$locks = 0;
+		$loads = 0;
+		$hook  = new HookedBackend(
+			$this->backend,
+			static function ( string $method, ?ObjectType $type ) use ( &$locks, &$loads ): void {
+				if ( 'save' === $method && ObjectType::Locks === $type ) {
+					++$locks;
+				}
+				if ( 'load' === $method && ObjectType::Snapshots === $type ) {
+					++$loads;
+				}
+			}
+		);
+		$repo  = Repository::open( $hook, $this->repository->master_key(), new SystemRandom() );
+		$page  = new SnapshotBrowser( new Reader( $repo, new Identity( 'example.com' ), $this->clock ), 'example.com', self::SITE_TAGS, null, $this->clock );
+
+		$answer = $page->snapshot( $id );
+		self::assertSame( 'found', $answer['manifest_state'] );
+		self::assertSame( 1, $locks, 'Reading a snapshot and its manifest must acquire one shared lock.' );
+		self::assertSame( 1, $loads, 'The snapshot object must be loaded once.' );
+
+		$this->backend->objects['data'] = [];
+		self::assertSame( [ 'repository_missing', 502 ], self::refused( fn () => $this->browser()->snapshot( $id ) ) );
 	}
 
 	public function test_a_directory_lists_files_directories_links_and_special_files(): void {
