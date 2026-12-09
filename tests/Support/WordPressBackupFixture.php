@@ -41,7 +41,10 @@ final class WordPressBackupFixture {
 			$values = [];
 			$end    = min( $offset + 1000, $rows );
 			for ( $i = $offset; $i < $end; $i++ ) {
-				$values[] = sprintf( "(1, '_fixture', '%s')", str_repeat( hash( 'sha256', (string) $i ), 16 ) );
+				// Use post_id 0 (the column default) rather than post 1 ("Hello world!"), so
+				// front-page WP_Query/update_postmeta_cache() does not pull the 300 MiB acceptance
+				// fixture into PHP's memory limit on GET /.
+				$values[] = sprintf( "(0, '_fixture', '%s')", str_repeat( hash( 'sha256', (string) $i ), 16 ) );
 			}
 			$db->execute( 'INSERT INTO wp_postmeta (post_id, meta_key, meta_value) VALUES ' . implode( ',', $values ) );
 		}
