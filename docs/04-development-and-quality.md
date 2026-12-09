@@ -385,6 +385,28 @@ warning or deprecation reaches neither a response nor a test, only these logs. T
   refusal counts only with the plugin's stylesheet requested beside it; a setup
   that is not completed, and a backup that does not run, while the private directory is
   served.
+- **`ControlBeforeTheAnswerTest`**: a browser logged in through the login form
+  (`tests/Support/BrowserSession`) reviews a live apply and an undo, sends the confirmation and
+  drops its answer; with only what it held before, it finds the job in its maintenance, cancels
+  it and follows it to its end, while only the test ticks jobs. Where the answer to a review
+  arrives only after the confirmation of a later review has taken that review's job into
+  maintenance, and the answer to that confirmation is lost, the late answer leaves the browser
+  the control of the job. Every review of a login session sets the same control, also one that
+  presents no cookie or a value of no job, and a confirmation whose answer arrives sets it again
+  and carries no token; another login session of the user and a login of another administrator
+  get values of their own, which admit nothing to a job of the first session. A browser that
+  previews two restores follows and cancels each with the one control; a review while a job is
+  queued whose control is another value that the browser presents, that of a login session
+  before or the token of a client, sets nothing, and one while a backup is queued sets the
+  control of the session. A client that an application password or a plugin's header
+  authenticated next to the cookies of a login gets the token of its job in the answer; the
+  control cookie leaves a cookie that a must-use plugin sets in the same answer. Where a
+  must-use plugin's page begins its output and then dispatches the review and the confirmation,
+  so that neither answer can set a cookie, a browser that presents the control of its login
+  session gets no token, and that control is the job's grant; one that presents none, or another
+  value, gets a token of the job in the answer, which is the grant; the review sets nothing, and
+  whoever holds the grant follows and cancels the job in its maintenance. The control of the
+  session is in no answer, no job log and none of the site's logs (GitHub issue #93).
 - **`RestoreJobTest`**: after a backup of its own, a restore job started with `POST /jobs`
   stages one directory with bytes identical to the source, leaves no lock in the repository
   and nothing that the web server hands out; invalid snapshot IDs and paths are refused
@@ -532,11 +554,17 @@ The restore tests download the selected file, ZIP and report, and a restore of a
 that another client forgot after the page listed it says so in the restore's own words. On a
 disposable site they
 exercise rejected and accepted live-file confirmations, a stale preview, undo and staged
-deletion. After a confirmation whose answer is lost, the page looks for the job again while
-its lookups get no list of jobs: once while the apply keeps the site in maintenance, which a
-process of the test holds there with the runner lock from the moment the marker appears, until
-the page follows the job when the maintenance has ended; and on the page's clock, where every
-lookup gets WordPress's maintenance page, until the page says after eleven minutes that it
+deletion. After a confirmation whose answer is lost, with the control that the review set, the
+page follows the job at once while the apply keeps the site in maintenance, which a process of
+the test holds there with the runner lock from the moment the marker appears: on the page's
+clock, without a timer, and it cancels the job there; the route that loses the answer gives the
+browser back the cookies that it held before. Where its lookups get no list of jobs, the page
+looks for the job again: once where the test removes the cookie that the review set before it
+confirms, and the one that the answer to the confirmation sets, so that the browser holds no
+control while the apply keeps the site in maintenance, held in the same way, until the page
+follows the job when the maintenance has ended; and on the page's clock, where the test aborts
+the confirmation, so that no job starts, and answers every lookup with WordPress's maintenance
+page itself, until the page says after eleven minutes that it
 could not read the list of jobs and asks no more, also where the last lookup before that fails
 only a second before it. On the page's clock too: where no lookup ever answers, each is given
 up after thirty seconds and the next one sent, up to the same end, and so is one whose renewal

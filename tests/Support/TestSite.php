@@ -831,19 +831,15 @@ final class TestSite {
 	}
 
 	/**
-	 * Stages one new file as a finished restore and applies it as the command line does: the
-	 * plugin's own service reviews and starts the apply, and a WP-CLI tick runs it to its end,
-	 * journal included. Needs a site whose plugin is a copy of the package, as in CI: with the
-	 * plugin linked from the checkout, the site lies in the plugin's own directory, which no
-	 * apply changes.
+	 * Stages one new file as a finished restore, as a restore job leaves it: the job, the staged
+	 * file and the list of its entries, for a review of its live changes.
 	 *
 	 * @param string $restore Job ID of the restore.
 	 * @param string $file    Absolute path of the new live file.
 	 * @param string $content Its content.
-	 * @return string Job ID of the apply.
 	 */
-	public static function applied_file( string $restore, string $file, string $content ): string {
-		$printed = self::php(
+	public static function staged_file( string $restore, string $file, string $content ): void {
+		self::php(
 			'
 			$container = new BackupsForRestic\WordPress\Container( WP_PLUGIN_DIR . "/backups-for-restic/backups-for-restic.php" );
 			$container->private_dir()->ensure();
@@ -863,15 +859,37 @@ final class TestSite {
 			}
 			$lines[] = json_encode( [ "path" => $file, "type" => "file", "mode" => 0644 ] );
 			file_put_contents( $root . "/entries.jsonl", implode( "\n", $lines ) . "\n" );
-			$changes = $container->file_changes();
-			$review  = $changes->preview( $id );
+			',
+			[ $restore, $file, $content ]
+		);
+	}
+
+	/**
+	 * Stages one new file as a finished restore and applies it as the command line does: the
+	 * plugin's own service reviews and starts the apply, and a WP-CLI tick runs it to its end,
+	 * journal included. Needs a site whose plugin is a copy of the package, as in CI: with the
+	 * plugin linked from the checkout, the site lies in the plugin's own directory, which no
+	 * apply changes.
+	 *
+	 * @param string $restore Job ID of the restore.
+	 * @param string $file    Absolute path of the new live file.
+	 * @param string $content Its content.
+	 * @return string Job ID of the apply.
+	 */
+	public static function applied_file( string $restore, string $file, string $content ): string {
+		self::staged_file( $restore, $file, $content );
+		$printed = self::php(
+			'
+			$container = new BackupsForRestic\WordPress\Container( WP_PLUGIN_DIR . "/backups-for-restic/backups-for-restic.php" );
+			$changes   = $container->file_changes();
+			$review    = $changes->preview( $arguments[0] );
 			if ( true !== $review["applicable"] ) {
 				fwrite( STDERR, (string) json_encode( $review ) );
 				exit( 1 );
 			}
-			echo "\n", $changes->start_apply( $id, false, $review["digest"] )->id;
+			echo "\n", $changes->start_apply( $arguments[0], false, $review["digest"] )->id;
 			',
-			[ $restore, $file, $content ]
+			[ $restore ]
 		);
 		$apply   = self::last_line( $printed );
 		\PHPUnit\Framework\Assert::assertMatchesRegularExpression( '/\A\d{8}T\d{6}Z-[0-9a-f]{6}\z/', $apply, $printed );

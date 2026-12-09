@@ -254,11 +254,22 @@ final class Container {
 	 * @return EncryptedOptionStore Store.
 	 */
 	public function stored_secrets(): EncryptedOptionStore {
+		return $this->stored_secrets ??= new EncryptedOptionStore( $this->options(), $this->key_material(), $this->random(), $this->state_lock() );
+	}
+
+	/**
+	 * The key material of the plugin's secrets: the salt constants of wp-config.php, as they are,
+	 * empty where none is defined. It keys the secret store (EncryptedOptionStore) and the control
+	 * of a login session (SessionControl).
+	 *
+	 * @return Secret Key material.
+	 */
+	public function key_material(): Secret {
 		$material = '';
 		foreach ( self::SALT_CONSTANTS as $constant ) {
 			$material .= self::constant_string( $constant );
 		}
-		return $this->stored_secrets ??= new EncryptedOptionStore( $this->options(), new Secret( $material ), $this->random(), $this->state_lock() );
+		return new Secret( $material );
 	}
 
 	/**

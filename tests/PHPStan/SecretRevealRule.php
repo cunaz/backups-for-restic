@@ -33,6 +33,7 @@ final class SecretRevealRule implements Rule {
 	private const array ALLOWED = [
 		'BackupsForRestic\\Secrets\\Secret'               => 'compares and checks for emptiness',
 		'BackupsForRestic\\Secrets\\EncryptedOptionStore' => 'encrypts secrets at rest',
+		'BackupsForRestic\\Secrets\\SessionControl'       => 'keys the control of a login session',
 		'BackupsForRestic\\Backend\\RestBackend'          => 'builds the basic auth header',
 		'BackupsForRestic\\Connection\\RepositoryAccess'  => 'passes the REST password to the backend and reads the key cache',
 		'BackupsForRestic\\Connection\\ConnectionTester'  => 'passes the REST password to the backend',

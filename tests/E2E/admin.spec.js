@@ -602,11 +602,51 @@ function holdMaintenance() {
  */
 async function finishLiveJob( page, url, job ) {
 	await expect.poll( async () => {
-		const answered = await page.request.get( url + '/index.php?rest_route=' + encodeURIComponent( '/backups-for-restic/v1/jobs/' + job.id ), {
-			headers: { 'x-wp-nonce': job.nonce, 'x-backups-for-restic-control': job.token },
-		} );
+		const answered = await page.request.get( url + '/index.php?rest_route=' + encodeURIComponent( '/backups-for-restic/v1/jobs/' + job.id ), { headers: controlHeaders( job ) } );
 		return 200 === answered.status() ? ( await answered.json() ).job.state : answered.status();
 	}, { message: 'the job ends', timeout: 60 * 1000, intervals: [ 1000 ] } ).toBe( 'succeeded' );
+}
+
+/**
+ * The headers of a request that controls a live job: the REST nonce, and the job's control token
+ * where the test has it. Without one the browser's control cookie, which page.request sends,
+ * admits the request: maintenance takes a header before the cookie.
+ *
+ * @param {Object} job The job's control `token`, or none, and the REST `nonce`.
+ * @return {Object} Headers.
+ */
+function controlHeaders( job ) {
+	return 'string' === typeof job.token ? { 'x-wp-nonce': job.nonce, 'x-backups-for-restic-control': job.token } : { 'x-wp-nonce': job.nonce };
+}
+
+/**
+ * The control cookie that the browser holds, which a review or a confirmation set: the control of
+ * a job in its maintenance (GitHub issue #93). It is HttpOnly: the page's script cannot read it,
+ * the test reads it from the browser's store.
+ *
+ * @param {import('@playwright/test').Page} page Page.
+ * @return {Promise<string|undefined>} Its value, or undefined while the browser holds none.
+ */
+async function controlCookie( page ) {
+	const cookie = ( await page.context().cookies() ).find( ( entry ) => 'bfr_file_control' === entry.name );
+	return cookie ? cookie.value : undefined;
+}
+
+/**
+ * Ends a live job that a test left at work: asks for its cancellation and lets its own control
+ * requests take it to an end, whichever.
+ *
+ * @param {import('@playwright/test').Page} page Page.
+ * @param {string}                          url  Site address.
+ * @param {Object}                          job  The job's `id`, its control `token` or none, and the REST `nonce`.
+ */
+async function endLiveJob( page, url, job ) {
+	const route = ( rest ) => url + '/index.php?rest_route=' + encodeURIComponent( '/backups-for-restic/v1/jobs/' + job.id + rest );
+	await page.request.post( route( '/cancel' ), { headers: controlHeaders( job ) } );
+	await expect.poll( async () => {
+		const answered = await page.request.get( route( '' ), { headers: controlHeaders( job ) } );
+		return 200 === answered.status() ? ( await answered.json() ).job.state : answered.status();
+	}, { message: 'the job ends', timeout: 60 * 1000, intervals: [ 1000 ] } ).toMatch( /^(succeeded|failed|cancelled)$/ );
 }
 
 /**
@@ -630,7 +670,7 @@ async function undoLiveApply( page, url, job ) {
 		throw new Error( 'The confirmation of the undo was answered with ' + confirmed.status() + ': ' + await confirmed.text() );
 	}
 	const undo = await confirmed.json();
-	await finishLiveJob( page, url, { id: undo.job.id, token: undo.control_token, nonce: job.nonce } );
+	await finishLiveJob( page, url, { id: undo.job.id, token: undo.control_token || await controlCookie( page ), nonce: job.nonce } );
 }
 
 /**
@@ -1159,11 +1199,93 @@ test( 'a search for the job of a lost confirmation ends without a word once "Ins
 	}
 } );
 
-test( 'a confirmation whose answer was lost looks again while its job keeps the site in maintenance and follows the job once that has ended', async ( { page } ) => {
+test( 'the browser that confirmed a live apply whose answer was lost follows the job at once in its maintenance and cancels it there', async ( { page } ) => {
+	// The review set the control of this login session as the browser's cookie, which becomes the
+	// control of the job that its confirmation starts (GitHub issue #93). The server accepts the
+	// confirmation, and a proxy answers with an error page of its own: the answer is lost, and the
+	// browser keeps what it held before it. The job is held in its maintenance. On the page's clock,
+	// the first lookup gets through that maintenance and finds the job: the page follows it without
+	// waiting, shows its progress, and cancels it there. Before, each request of the page got
+	// WordPress's maintenance page until the maintenance had ended: the page could neither follow
+	// the job nor cancel it.
+	await page.clock.install();
+	await page.route( '**/*', ( route ) => route.fallback() );
+	await openBackups( page, 'restores' );
+	const staged = page.locator( 'section.bfr-card' ).filter( { hasText: 'Download ZIP' } );
+	const file = siteRoot() + '/license.txt';
+	const original = fs.readFileSync( file );
+	const url = new URL( page.url() ).origin;
+	const marker = path.join( siteRoot(), '.maintenance' );
+	let maintenance = null;
+	let job = null;
+	let ended = false;
+	try {
+		fs.writeFileSync( file, 'Changed before an apply whose answer is lost after its review gave the control.\n' );
+		await staged.getByText( 'Restore files to the live site', { exact: true } ).click();
+		await staged.getByRole( 'button', { name: 'Preview live file changes' } ).click();
+		await expect( staged.getByRole( 'cell', { name: 'Replace file', exact: true } ) ).toBeVisible();
+		maintenance = holdMaintenance();
+		let held = false;
+		let answered = null;
+		await page.route( isLiveApply, async ( route ) => {
+			const nonce = route.request().headers()[ 'x-wp-nonce' ];
+			// The browser keeps what it held before the confirmation: no cookie of the lost answer
+			// reaches it, also not through route.fetch(), which keeps the cookies of an answer.
+			const before = await page.context().cookies();
+			const response = await route.fetch();
+			answered = await response.json();
+			await page.context().clearCookies();
+			await page.context().addCookies( before );
+			held = await maintenance.held;
+			job = { id: answered.job.id, token: answered.control_token || await controlCookie( page ), nonce };
+			await route.fulfill( { status: 504, contentType: 'text/html', body: '<html><body>Gateway Timeout</body></html>' } );
+		}, { times: 1 } );
+		await pauseClock( page );
+		await confirmLiveChange( staged, 'Apply to live site', url, ADMIN.password );
+		await expect.poll( () => job, { message: 'the server accepts the confirmation and starts a job', timeout: 60 * 1000 } ).not.toBeNull();
+		expect( held, 'the job is held in its maintenance' ).toBe( true );
+		// No timer of the page has run: the first lookup found the job in its maintenance.
+		await expect( page, 'the page follows the job at once' ).toHaveURL( ( current ) => job.id === current.searchParams.get( 'job' ), { timeout: 30 * 1000 } );
+		expect( fs.existsSync( marker ), 'the job still holds the site in maintenance' ).toBe( true );
+		const cookie = ( await page.context().cookies() ).find( ( entry ) => 'bfr_file_control' === entry.name );
+		expect( cookie, 'the review gave the control as a cookie that no script reads' ).toMatchObject( { httpOnly: true, sameSite: 'Strict', path: '/' } );
+		expect( answered.control_token, 'the answer does not repeat it where script reads it' ).toBeUndefined();
+		const cancel = page.getByRole( 'button', { name: 'Cancel', exact: true } );
+		await expect( cancel ).toBeVisible();
+		await cancel.click();
+		await expect( page.getByText( 'Cancellation requested.' ) ).toBeVisible();
+		// The job's next tick, which the page's next request for it brings, ends it.
+		await maintenance.release();
+		await expect.poll( async () => {
+			await page.clock.runFor( POLL_MS );
+			return notice( page, 'info', 'Cancelled' ).isVisible();
+		}, { message: 'the job ends as cancelled', timeout: 60 * 1000 } ).toBe( true );
+		await expect( page.locator( '.bfr-apply-stopped' ) ).toHaveText( 'The apply stopped before it changed any live file.' );
+		expect( fs.existsSync( marker ) ).toBe( false );
+		ended = true;
+	} finally {
+		if ( maintenance ) {
+			await maintenance.release();
+		}
+		if ( job && ! ended ) {
+			try {
+				await endLiveJob( page, url, job );
+			} catch ( error ) {
+				await test.info().attach( 'clean-up after the failure', { body: String( error.stack || error ), contentType: 'text/plain' } );
+			}
+		}
+		fs.writeFileSync( file, original );
+	}
+} );
+
+test( 'a confirmation whose browser holds no control of its job, as after a review of the version before, looks again while its job keeps the site in maintenance and follows the job once that has ended', async ( { page } ) => {
 	// The server accepts the confirmation, and a proxy answers with an error page of its own, as
-	// in the test of live apply and undo below. Here the job is held in its maintenance, in which
-	// WordPress answers each request of the page with its maintenance page: the page has no control
-	// token, which came with the lost answer. The page looks again POLL_MS after each lookup and
+	// in the test of live apply and undo below. The browser holds no control of the job, as after
+	// a review that set none (one of the version before, or one made while the browser held the
+	// control of another job at work): the test removes the cookie that the review set before it
+	// confirms, and the one that the answer to the confirmation sets, which the lost answer does
+	// not bring. Here the job is held in its maintenance, in which WordPress answers each request
+	// of the page with its maintenance page. The page looks again POLL_MS after each lookup and
 	// follows the job once the maintenance has ended. Before, it said after its first lookup that
 	// no job of the confirmation was listed and asked no more, as in CI on 2026-11-30.
 	await page.route( '**/*', ( route ) => route.fallback() );
@@ -1193,13 +1315,17 @@ test( 'a confirmation whose answer was lost looks again while its job keeps the 
 			const nonce = route.request().headers()[ 'x-wp-nonce' ];
 			const response = await route.fetch();
 			const answer = await response.json();
-			// route.fetch() keeps the cookies of the answer in the browser, the control cookie among
-			// them, which a lost answer does not bring.
+			// The confirmation of a login session takes the session's control as the job's and sets
+			// it as the cookie, which route.fetch() keeps in the browser: the test's own requests for
+			// the job send it, and the browser loses it, as the lost answer does not bring it.
+			const token = answer.control_token || await controlCookie( page );
 			await page.context().clearCookies( { name: 'bfr_file_control' } );
 			held = await maintenance.held;
-			job = { id: answer.job.id, token: answer.control_token, nonce };
+			job = { id: answer.job.id, token, nonce };
 			await route.fulfill( { status: 504, contentType: 'text/html', body: '<html><body>Gateway Timeout</body></html>' } );
 		}, { times: 1 } );
+		// The review's control goes, as from a review that set none.
+		await page.context().clearCookies( { name: 'bfr_file_control' } );
 		await confirmLiveChange( staged, 'Apply to live site', url, ADMIN.password );
 		await expect.poll( () => job, { message: 'the server accepts the confirmation and starts a job', timeout: 60 * 1000 } ).not.toBeNull();
 		expect( held, 'the job is held in its maintenance' ).toBe( true );
@@ -1220,7 +1346,7 @@ test( 'a confirmation whose answer was lost looks again while its job keeps the 
 			const response = await route.fetch();
 			if ( 201 === response.status() ) {
 				const answer = await response.json();
-				undoJob = { id: answer.job.id, token: answer.control_token, nonce };
+				undoJob = { id: answer.job.id, token: answer.control_token || await controlCookie( page ), nonce };
 			}
 			await route.fulfill( { response } );
 		}, { times: 1 } );
