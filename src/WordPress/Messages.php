@@ -433,6 +433,10 @@ final class Messages {
 				'message' => __( 'The list of active plugins of the backup is larger than 256 KiB, the most that a database review reads, or would be with Backups for restic added to it.', 'backups-for-restic' ),
 				'hint'    => __( 'The live table exchange is not available for this backup. Restore the database by hand with the staged SQL files.', 'backups-for-restic' ),
 			],
+			'database_charset_lossy' => [
+				'message' => __( 'The user roles or the list of active plugins of the backup, or your account’s own record of roles and capabilities, hold a character that the character set of the site’s database connection lacks.', 'backups-for-restic' ),
+				'hint'    => __( 'WordPress receives each such character on this site as a question mark (DB_CHARSET in wp-config.php sets the character set), so the restore would read the value changed, and the exchange would store the change. Restore the database by hand with the staged SQL files.', 'backups-for-restic' ),
+			],
 			'database_wordpress_version' => [
 				'message' => __( 'The snapshot and destination use different WordPress database versions.', 'backups-for-restic' ),
 				'hint'    => __( 'Use a destination with a matching WordPress schema, or import the staged SQL into a separate database and run the WordPress upgrade there.', 'backups-for-restic' ),
@@ -725,6 +729,10 @@ final class Messages {
 			'database_plugins_too_large' => [
 				'message' => __( 'The list of active plugins of the earlier database is larger than 256 KiB, the most that a database review reads, or would be with Backups for restic added to it.', 'backups-for-restic' ),
 				'hint'    => $retained,
+			],
+			'database_charset_lossy' => [
+				'message' => __( 'The user roles or the list of active plugins of the earlier database, which the undo brings back, or your account’s own record of roles and capabilities, hold a character that the character set of the site’s database connection lacks.', 'backups-for-restic' ),
+				'hint'    => __( 'WordPress receives each such character on this site as a question mark (DB_CHARSET in wp-config.php sets the character set), so the undo would read the value changed, and the exchange would store the change.', 'backups-for-restic' ) . ' ' . $retained,
 			],
 			default => null,
 		};

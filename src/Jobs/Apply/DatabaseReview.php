@@ -239,19 +239,27 @@ final readonly class DatabaseReview {
 	 * exchange discards them: if one cannot be read, the review says so (readable: false) and
 	 * lists everything of the other generation instead.
 	 *
+	 * The running site's values are read as the exchange reads them, converted into the site's
+	 * character set in the statement itself (WordPressState::charset()), which tells a
+	 * character that the set lacks: the administrator's own record, which the exchange checks
+	 * again under the write barrier, is then refused here with database_charset_lossy, before
+	 * the confirmation, and the role map or the list is one that cannot be compared. Read as
+	 * the connection gives it, with MySQL's question marks, such a record would pass the review
+	 * and stop the exchange in its maintenance.
+	 *
 	 * An entry of that generation's list that names another copy of this plugin
 	 * (ExchangeSite::copies()) stays out of the active plugins: two copies would load each
 	 * other's code, the first one in the list for every class. The review lists such copies
 	 * apart, each with whether its file is on the site, and not among the plugins that start.
 	 *
-	 * @param Connection      $connection Current session.
-	 * @param int             $user Approving administrator.
-	 * @param string|int|null $roles Stored role map of the generation that becomes live, its length if too long, or null.
-	 * @param string|int|null $plugins Stored list of active plugins of that generation, its length if too long, or null.
+	 * @param Connection            $connection The site's connection, outside a Session.
+	 * @param int                   $user Approving administrator.
+	 * @param string|int|false|null $roles Stored role map of the generation that becomes live, its length if too long, false if the site's connection cannot carry it, or null.
+	 * @param string|int|false|null $plugins Stored list of active plugins of that generation, its length if too long, false if the site's connection cannot carry it, or null.
 	 * @return array{state:State,blockers:list<string>,capabilities:list<string>,copies:list<string>} Facts for the review, refusal codes, the capabilities checked and the copies that the exchange leaves out.
 	 */
-	public function state( Connection $connection, int $user, string|int|null $roles, string|int|null $plugins ): array {
-		$live    = new WordPressState( $connection );
+	public function state( Connection $connection, int $user, string|int|false|null $roles, string|int|false|null $plugins ): array {
+		$live    = new WordPressState( $connection, WordPressState::charset( $connection ) );
 		$options = $this->prefix . 'options';
 		$current = [
 			'roles'   => $live->option( $options, $this->prefix . 'user_roles', RoleMap::MAX_BYTES ),
@@ -271,9 +279,9 @@ final readonly class DatabaseReview {
 			];
 		}
 		$blockers = [];
-		$next     = self::required( static fn (): RoleMap => RoleMap::parse( $roles ), $blockers );
-		$own      = self::required( static fn (): array => RoleMap::own( $current['own'] ), $blockers );
-		$after    = self::required( static fn (): PluginList => PluginList::parse( $plugins ), $blockers );
+		$next     = self::required( static fn (): RoleMap => RoleMap::parse( WordPressState::carried( $roles ) ), $blockers );
+		$own      = self::required( static fn (): array => RoleMap::own( WordPressState::carried( $current['own'] ) ), $blockers );
+		$after    = self::required( static fn (): PluginList => PluginList::parse( WordPressState::carried( $plugins ) ), $blockers );
 		$plugin   = $continuity->plugin;
 		$copies   = null === $after ? [] : $this->site->copies( $after->entries );
 		if ( null !== $after ) {
@@ -286,8 +294,8 @@ final readonly class DatabaseReview {
 			$after = self::required( static fn (): PluginList => $list->with( $plugin ), $blockers );
 		}
 		// The running site's values: a refusal only means that they cannot be compared.
-		$now_roles                    = self::optional( static fn (): RoleMap => RoleMap::parse( $current['roles'] ) );
-		$now_plugins                  = self::optional( static fn (): PluginList => PluginList::parse( $current['plugins'] ) );
+		$now_roles                    = self::optional( static fn (): RoleMap => RoleMap::parse( WordPressState::carried( $current['roles'] ) ) );
+		$now_plugins                  = self::optional( static fn (): PluginList => PluginList::parse( WordPressState::carried( $current['plugins'] ) ) );
 		$state['roles']['readable']   = null !== $now_roles;
 		$state['plugins']['readable'] = null !== $now_plugins;
 		if ( null !== $next && null !== $own ) {
@@ -512,29 +520,29 @@ final readonly class DatabaseReview {
 
 	/**
 	 * Whether the report has a field that holds a stored value, the length of one too long to
-	 * read, or null, which says that the rehearsal found none. A report from before the
-	 * comparison lacks the field.
+	 * read, false for one that the site's connection cannot carry, or null, which says that the
+	 * rehearsal found none. A report from before the comparison lacks the field.
 	 *
 	 * @param array<mixed> $state The report's wordpress_state.
 	 * @param string       $field Field name.
-	 * @return bool Whether the field is present and null, a string or a positive integer.
+	 * @return bool Whether the field is present and null, false, a string or a positive integer.
 	 */
 	private static function encoded( array $state, string $field ): bool {
 		if ( ! array_key_exists( $field, $state ) ) {
 			return false;
 		}
 		$value = $state[ $field ];
-		return null === $value || is_string( $value ) || ( is_int( $value ) && $value > 0 );
+		return null === $value || false === $value || is_string( $value ) || ( is_int( $value ) && $value > 0 );
 	}
 
 	/**
 	 * Decodes a stored value of the report.
 	 *
-	 * @param mixed $value Base64 text, the length of a value too long to read, or null.
-	 * @return string|int|null Stored value or length, or null if there is none or it does not decode.
+	 * @param mixed $value Base64 text, the length of a value too long to read, false for one that the site's connection cannot carry, or null.
+	 * @return string|int|false|null Stored value or length, false as in the report, or null if there is none or it does not decode.
 	 */
-	private static function decoded( mixed $value ): string|int|null {
-		if ( is_int( $value ) ) {
+	private static function decoded( mixed $value ): string|int|false|null {
+		if ( is_int( $value ) || false === $value ) {
 			return $value;
 		}
 		if ( ! is_string( $value ) ) {

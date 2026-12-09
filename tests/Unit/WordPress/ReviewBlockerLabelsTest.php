@@ -109,7 +109,7 @@ final class ReviewBlockerLabelsTest extends TestCase {
 		};
 		$apply  = $labels( 'databaseFindings' );
 		$undo   = $labels( 'databaseUndoFindings' );
-		$codes  = [ 'database_admin_capabilities', 'database_roles_invalid', 'database_roles_too_large', 'database_plugins_invalid', 'database_plugins_too_large' ];
+		$codes  = [ 'database_admin_capabilities', 'database_roles_invalid', 'database_roles_too_large', 'database_plugins_invalid', 'database_plugins_too_large', 'database_charset_lossy' ];
 		foreach ( [ ...$codes, 'database_admin_capabilities_unreadable' ] as $code ) {
 			self::assertArrayHasKey( $code, $apply );
 		}
@@ -127,5 +127,10 @@ final class ReviewBlockerLabelsTest extends TestCase {
 			self::assertStringContainsString( 'or would be with Backups for restic added to it', $labelled['database_plugins_too_large'] );
 		}
 		self::assertStringContainsString( '64 KiB', $apply['database_admin_capabilities_unreadable'] );
+		// The review refuses the confirming administrator's own record with this code too.
+		foreach ( [ $apply, $undo ] as $labelled ) {
+			self::assertStringContainsString( 'your account’s own record of roles and capabilities', $labelled['database_charset_lossy'] );
+			self::assertStringContainsString( 'another administrator account', $labelled['database_charset_lossy'] );
+		}
 	}
 }

@@ -869,7 +869,10 @@ final class DatabaseExchangeTest extends TestCase {
 	/**
 	 * The site's connection as WordPress requests see it. A lost reply closes the session,
 	 * the rest of that request reaches only the closed handle, and the next request opens a
-	 * new session. While the server is down, no request gets one.
+	 * new session. While the server is down, no request gets one. While `locks` holds entries,
+	 * each statement that takes the restore's named lock, the first of the read that tells
+	 * whether the exchange ran (TableExchange::status()) and of the exchange, takes the next of
+	 * them: true lets it run, false has the server drop the session right before it.
 	 *
 	 * @return array{0:\Closure():Connection,1:\ArrayObject<string,mixed>} Provider and its switches.
 	 */
@@ -880,6 +883,7 @@ final class DatabaseExchangeTest extends TestCase {
 				'opened'  => 0,
 				'down'    => false,
 				'lose'    => null,
+				'locks'   => [],
 			]
 		);
 		$provider = function () use ( $wire ): Connection {
@@ -898,6 +902,14 @@ final class DatabaseExchangeTest extends TestCase {
 				public function __construct( private Direct $direct, private \mysqli $mysqli, private \ArrayObject $wire ) {}
 
 				public function rows( string $sql ): array {
+					$locks = $this->wire['locks'];
+					if ( is_array( $locks ) && [] !== $locks && str_starts_with( $sql, 'SELECT GET_LOCK(' ) ) {
+						$this->wire['locks'] = array_slice( $locks, 1 );
+						if ( false === $locks[0] ) {
+							$this->mysqli->close();
+							throw new DatabaseFailed( 'The connection was lost before the statement.', [ 'code' => 2013 ] );
+						}
+					}
 					return $this->direct->rows( $sql );
 				}
 
@@ -2110,6 +2122,36 @@ final class DatabaseExchangeTest extends TestCase {
 		}
 	}
 
+	public function test_a_report_whose_stored_value_is_none_that_a_read_gives_is_refused_as_one_from_before_the_comparison(): void {
+		$this->mysql_only();
+		$services = $this->services();
+		// A read gives the value, the length of one beyond its bound, false for one that the site's
+		// connection cannot carry, or null for none. A report with anything else in their place was
+		// not written by a rehearsal that compared, and the rehearsal has to be repeated: no length
+		// of a value beyond a bound is zero or less, and no value is a list.
+		$original = self::report( $services );
+		foreach ( [ 'user_roles', 'active_plugins' ] as $field ) {
+			foreach ( [ 0, -1, [] ] as $value ) {
+				self::rewrite_report(
+					$services,
+					static function () use ( $original, $field, $value ): array {
+						$report                              = $original;
+						$report['wordpress_state'][ $field ] = $value;
+						return $report;
+					}
+				);
+				try {
+					$services['changes']->preview( $services['source']->id, 1 );
+					self::fail( 'A report whose ' . $field . ' is ' . (string) json_encode( $value ) . ' was reviewed.' );
+				} catch ( JobConflict $refused ) {
+					self::assertSame( 'database_review_required', $refused->context()['code'] ?? null );
+				}
+			}
+		}
+		self::rewrite_report( $services, static fn (): array => $original );
+		self::assertTrue( $services['changes']->preview( $services['source']->id, 1 )['applicable'], 'The report as the rehearsal wrote it is reviewed.' );
+	}
+
 	/**
 	 * Services whose backup capability the test configures, as a filter of another plugin could.
 	 *
@@ -3291,6 +3333,231 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertSame( JobState::Succeeded, $applied->state, $applied->error?->message ?? '' );
 	}
 
+	/**
+	 * Whether the site requests itself for the entries into maintenance: off, where the tab with
+	 * the job's token is the driver and no request goes to the site itself, or on, where the entry
+	 * sends one that runs the attempt.
+	 *
+	 * @return array<string, array{bool}>
+	 */
+	public static function chaining(): array {
+		return [
+			'chaining off' => [ false ],
+			'chaining on'  => [ true ],
+		];
+	}
+
+	#[DataProvider( 'chaining' )]
+	public function test_an_admitted_request_that_loses_its_session_before_its_attempt_ends_the_maintenance_and_the_job_tries_again_from_a_new_entry( bool $chained ): void {
+		$this->mysql_only();
+		// The request that the maintenance admitted loses its session at the first statement of the
+		// read that tells whether the exchange ran, before its attempt began: twice in a row, so that
+		// the back-off of the second failure, a minute, outlasts the window. Each failure ends its
+		// entry: the site leaves maintenance at once, the attempt is counted, and after the back-off
+		// the job enters again. Before, the entry stood through the back-off, with the site in
+		// maintenance for a request that the runner told to wait, and with chaining off the tick
+		// after the second back-off ended the job as unadmitted, although a request had come.
+		[ $provider, $wire ] = $this->requests();
+		$services            = $this->services(
+			connection: $provider,
+			requests: static fn ( Job $job ): ?bool => $chained,
+			driver: static fn ( Job $job, bool $requests ): ?string => $requests ? 'loopback' : 'page'
+		);
+		$job                 = self::in_maintenance( $services );
+		$marker              = $services['site'] . '/.maintenance';
+		for ( $failure = 1; $failure <= 2; ++$failure ) {
+			self::assertSame( 'maintenance', DatabaseChanges::exchange( $job ) );
+			self::assertSame( $chained, isset( $job->data['database_chain'] ) );
+			++$wire['request'];
+			$wire['locks'] = [ false ];
+			$job           = $services['runner']->tick( 0.08 )->job;
+			self::assertNotNull( $job );
+			self::assertSame( [], $wire['locks'], 'The admitted request lost its session at the witness read.' );
+			self::assertSame( JobState::Running, $job->state, $job->error?->message ?? '' );
+			self::assertSame( 'swapping_database', $job->step );
+			// The site left maintenance at the failure: no back-off stands inside one.
+			self::assertFileDoesNotExist( $marker );
+			self::assertNull( DatabaseChanges::exchange( $job ) );
+			foreach ( [ 'database_maintenance', 'database_admitted', 'database_chain', 'database_swapping_at', 'database_waiting_since' ] as $key ) {
+				self::assertArrayNotHasKey( $key, $job->data );
+			}
+			// Counted as any failed attempt, with the runner's back-off.
+			self::assertSame( $failure, $job->data['database_exchange_failures'] ?? null );
+			self::assertSame( $failure, $job->consecutive_failures );
+			self::assertSame( $services['clock']->seconds + 30 * 2 ** ( $failure - 1 ), $job->not_before );
+			$errors = array_values( array_filter( $services['jobs']->log( $job )->read( 100 ), static fn ( array $entry ): bool => 'error' === $entry['level'] ) );
+			self::assertCount( $failure, $errors, (string) json_encode( $errors ) );
+			self::assertSame( 'database_restore_busy', $errors[ $failure - 1 ]['context']['code'] ?? null );
+			// A request in the back-off finds the site up, and the runner tells it to wait.
+			++$wire['request'];
+			self::assertSame( 'waiting', $services['runner']->tick( 0.08 )->status );
+			self::assertFileDoesNotExist( $marker );
+			// After the back-off, the next tick enters again.
+			$services['clock']->seconds = $job->not_before;
+			$job                        = $services['runner']->tick( 0.08 )->job;
+			self::assertNotNull( $job );
+			self::assertSame( JobState::Running, $job->state, $job->error?->message ?? '' );
+			self::assertFileExists( $marker );
+		}
+		self::assertSame( 'maintenance', DatabaseChanges::exchange( $job ) );
+		++$wire['request'];
+		$applied = self::advance( $services['runner'], $job );
+		self::assertSame( JobState::Succeeded, $applied->state, $applied->error?->message ?? '' );
+		self::assertSame( 'snapshot-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
+		$log = array_column( $services['jobs']->log( $applied )->read( 100 ), 'message' );
+		self::assertCount( 3, array_keys( $log, 'The site is in maintenance; the database exchange waits for a request that WordPress starts in it, which loads only this plugin.', true ) );
+		self::assertCount( 1, array_keys( $log, 'The database exchange ran in a request that WordPress started in maintenance.', true ) );
+	}
+
+	/**
+	 * A tick at the exchange that fails at the read of whether it ran, before an attempt of its
+	 * own: whether the maintenance admitted its request, whether the marker still held the site
+	 * then, whether the entry was made at an exact second (it comes back from the document as an
+	 * integer), and whether the tick ends the entry.
+	 *
+	 * @return array<string, array{bool, bool, bool, bool}>
+	 */
+	public static function failed_ticks(): array {
+		return [
+			'admitted, after its marker lapsed'     => [ true, false, false, true ],
+			'admitted, entered at an exact second'  => [ true, true, true, true ],
+			'from before the maintenance, while its marker holds' => [ false, true, false, true ],
+			'not admitted, after the marker lapsed' => [ false, false, false, false ],
+		];
+	}
+
+	#[DataProvider( 'failed_ticks' )]
+	public function test_a_tick_that_fails_before_an_attempt_ends_the_entry_where_it_runs_in_the_maintenance( bool $admitted, bool $holds, bool $exact, bool $ends ): void {
+		$this->mysql_only();
+		// With chaining off. A request that the maintenance admitted, which may have been held up
+		// beyond the window before its read, or one from before the maintenance while the marker
+		// holds the site: its failure ends the entry, and the job tries again. Before, the entry
+		// stood through the back-off, and where the marker had lapsed, the next tick ended the job
+		// as unadmitted although that request had come. A tick that the maintenance did not admit
+		// after the marker lapsed runs outside any maintenance: its back-off leaves the entry to the
+		// next tick, which ends it as it finds it, here without any request that came.
+		[ $provider, $wire ] = $this->requests();
+		$gate                = new \ArrayObject( [ 'admitted' => $admitted ] );
+		$services            = $this->services(
+			connection: $provider,
+			admitted: static fn ( string $job ): bool => $gate['admitted'],
+			requests: static fn ( Job $job ): ?bool => false,
+			driver: static fn ( Job $job, bool $requests ): ?string => 'page'
+		);
+		$job                 = self::in_maintenance( $services );
+		$marker              = $services['site'] . '/.maintenance';
+		if ( $exact ) {
+			$entered = $job->data['database_maintenance'] ?? null;
+			self::assertTrue( is_float( $entered ) || is_int( $entered ) );
+			$job->data['database_maintenance'] = (int) floor( (float) $entered );
+			$services['jobs']->save( $job );
+			self::assertIsInt( $services['jobs']->get( $job->id )?->data['database_maintenance'] ?? null );
+		}
+		if ( ! $holds ) {
+			self::assertTrue( touch( $marker, time() - DatabaseChanges::WINDOW ) );
+		}
+		++$wire['request'];
+		$wire['locks'] = [ false ];
+		$after         = $services['runner']->tick( 0.08 )->job;
+		self::assertNotNull( $after );
+		self::assertSame( [], $wire['locks'], 'The tick lost its session at the witness read.' );
+		self::assertSame( JobState::Running, $after->state, $after->error?->message ?? '' );
+		self::assertSame( 1, $after->consecutive_failures );
+		self::assertGreaterThan( $services['clock']->seconds, $after->not_before );
+		if ( $ends ) {
+			self::assertFileDoesNotExist( $marker );
+			self::assertNull( DatabaseChanges::exchange( $after ) );
+			self::assertSame( 1, $after->data['database_exchange_failures'] ?? null );
+			$services['clock']->seconds = $after->not_before;
+			++$wire['request'];
+			$entered = $services['runner']->tick( 0.08 )->job;
+			self::assertNotNull( $entered );
+			self::assertSame( 'maintenance', DatabaseChanges::exchange( $entered ), 'After the back-off the job entered again.' );
+			$gate['admitted'] = true;
+			$applied          = self::advance( $services['runner'], $entered );
+			self::assertSame( JobState::Succeeded, $applied->state, $applied->error?->message ?? '' );
+			return;
+		}
+		self::assertSame( 'maintenance', DatabaseChanges::exchange( $after ), 'The entry stands with its lapsed marker, which holds nothing.' );
+		self::assertFalse( ( new FileMaintenance( $services['site'] ) )->holds( $after->id, $services['jobs']->directory( $after ), DatabaseChanges::WINDOW ) );
+		self::assertArrayNotHasKey( 'database_exchange_failures', $after->data );
+		$services['clock']->seconds = $after->not_before;
+		++$wire['request'];
+		$stopped = self::advance( $services['runner'], $after );
+		self::assertSame( JobState::Failed, $stopped->state );
+		self::assertSame( 'database_exchange_unadmitted', $stopped->error?->code );
+		self::assertFileDoesNotExist( $marker );
+	}
+
+	public function test_a_tick_that_fails_where_the_jobs_marker_stands_without_its_entry_counts_no_attempt(): void {
+		$this->mysql_only();
+		// The entry writes the marker before it saves the job with the entry: a process stopped
+		// between the two leaves the job's marker without an entry. A request that this marker
+		// admits and that fails before an attempt has no entry to end: no attempt of the exchange is
+		// counted, the marker stops holding the site with its window, as before, and after the
+		// back-off the job enters again over it.
+		[ $provider, $wire ] = $this->requests();
+		$services            = $this->services(
+			connection: $provider,
+			admitted: static fn ( string $job ): bool => true,
+			requests: static fn ( Job $job ): ?bool => false,
+			driver: static fn ( Job $job, bool $requests ): ?string => 'page'
+		);
+		$job                 = self::in_maintenance( $services );
+		$marker              = $services['site'] . '/.maintenance';
+		unset( $job->data['database_maintenance'] );
+		$services['jobs']->save( $job );
+		++$wire['request'];
+		$wire['locks'] = [ false ];
+		$after         = $services['runner']->tick( 0.08 )->job;
+		self::assertNotNull( $after );
+		self::assertSame( [], $wire['locks'], 'The tick lost its session at the witness read.' );
+		self::assertSame( JobState::Running, $after->state, $after->error?->message ?? '' );
+		self::assertSame( 1, $after->consecutive_failures );
+		self::assertArrayNotHasKey( 'database_exchange_failures', $after->data );
+		self::assertFileExists( $marker );
+		$services['clock']->seconds = $after->not_before;
+		++$wire['request'];
+		$entered = $services['runner']->tick( 0.08 )->job;
+		self::assertNotNull( $entered );
+		self::assertSame( 'maintenance', DatabaseChanges::exchange( $entered ), 'After the back-off the job entered again.' );
+		$applied = self::advance( $services['runner'], $entered );
+		self::assertSame( JobState::Succeeded, $applied->state, $applied->error?->message ?? '' );
+		self::assertArrayNotHasKey( 'database_exchange_failures', $applied->data );
+	}
+
+	public function test_a_cleanup_that_completes_a_committed_exchange_counts_no_attempt_where_its_read_fails(): void {
+		$this->mysql_only();
+		// An admitted request ran the RENAME and was stopped before it recorded it, and the job is
+		// cancelled. Its cleanup finds the exchange committed and completes it (reconcile(), then
+		// swap()), whose read loses the session: the cleanup tries again in a later tick, and counts
+		// no attempt, since it ran none.
+		[ $provider, $wire ] = $this->requests();
+		$services            = $this->services( connection: $provider );
+		$job                 = self::in_maintenance( $services );
+		$entered             = $job->data['database_maintenance'] ?? null;
+		self::assertTrue( is_float( $entered ) || is_int( $entered ) );
+		$job->data['database_swapping_at'] = $services['clock']->now()[0];
+		$job->data['database_admitted']    = $entered;
+		$services['jobs']->save( $job );
+		$plan = DatabaseGeneration::load( $this->direct, $job )->exchange();
+		( new TableExchange( $this->direct ) )->run( $plan, 1, false, self::continuity( self::OWN ), self::no_copies( ... ) );
+		$services['jobs']->request_cancel( $job );
+		++$wire['request'];
+		$wire['locks'] = [ true, false ];
+		$after         = $services['runner']->tick( 5.0 )->job;
+		self::assertNotNull( $after );
+		self::assertSame( [], $wire['locks'], 'The cleanup found the exchange committed, and lost its session at the read of its completion.' );
+		self::assertSame( JobState::Running, $after->state, $after->error?->message ?? '' );
+		self::assertSame( 'cleaning_up', $after->step );
+		self::assertArrayNotHasKey( 'database_exchange_failures', $after->data );
+		++$wire['request'];
+		$done = self::advance( $services['runner'], $after );
+		self::assertSame( JobState::Succeeded, $done->state, $done->error?->message ?? '' );
+		self::assertArrayNotHasKey( 'database_exchange_failures', $done->data );
+		self::assertSame( 'snapshot-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
+	}
+
 	public function test_without_a_request_that_the_plugin_starts_the_exchange_waits_with_the_site_up_and_then_ends(): void {
 		$this->mysql_only();
 		// A cron service's requests to a site that does not request itself, with the page closed:
@@ -3577,11 +3844,12 @@ final class DatabaseExchangeTest extends TestCase {
 		self::assertSame( [ 'plügin/plügin.php' ], array_column( $review['plugins']['activated']['entries'], 'plugin' ) );
 	}
 
-	public function test_a_role_that_the_sites_connection_cannot_receive_is_refused_with_the_code_of_the_role_map_on_either_server(): void {
+	public function test_a_role_that_the_sites_connection_cannot_receive_is_refused_as_one_that_it_cannot_carry_on_either_server(): void {
 		// Tables in utf8mb4 and a connection in latin1, and a role whose name another client
 		// wrote in letters that latin1 lacks: WordPress reads them as question marks, and the
 		// lengths of the role map no longer match. MariaDB warns about the conversion, MySQL does
-		// not. Before, the warning ended MariaDB's rehearsal without a code.
+		// not. Before 2026-11-28 the warning ended MariaDB's rehearsal without a code; before
+		// 2026-12-07 both refused the role map as one that WordPress does not write.
 		$backup             = WordPressRoles::defaults();
 		$backup['redaktor'] = [
 			'name'         => 'Редактор',
@@ -3592,7 +3860,114 @@ final class DatabaseExchangeTest extends TestCase {
 		$services = $this->services();
 		$review   = $services['changes']->preview( $services['source']->id, 1 );
 		self::assertFalse( $review['applicable'] );
-		self::assertContains( 'database_roles_invalid', $review['blockers'] );
+		self::assertContains( 'database_charset_lossy', $review['blockers'] );
+		self::assertNotContains( 'database_roles_invalid', $review['blockers'] );
+		self::assertFalse( self::report( $services )['wordpress_state']['user_roles'], 'The rehearsal recorded the role map as one that the connection cannot carry.' );
+	}
+
+	public function test_a_list_whose_letters_the_sites_connection_turns_into_as_many_question_marks_is_refused_on_either_server(): void {
+		// Tables in latin1 that hold the UTF-8 bytes that WordPress wrote through a connection in
+		// latin1, and a site whose connection uses cp1251 now (DB_CHARSET), which lacks the
+		// letters that the two bytes of ü are in latin1: the server sends each of them as a
+		// question mark, MySQL without a warning, and plügin/plügin.php keeps its length as
+		// pl??gin/pl??gin.php. A role whose name has a question mark of its own is carried.
+		$backup          = WordPressRoles::defaults();
+		$backup['what?'] = [
+			'name'         => 'What?',
+			'capabilities' => [ 'read' => true ],
+		];
+		$this->build(
+			'latin1',
+			[
+				'wp_user_roles'  => serialize( $backup ),
+				'active_plugins' => serialize( [ 'plügin/plügin.php' ] ),
+			]
+		);
+		self::assertTrue( $this->db->mysqli->set_charset( 'cp1251' ) );
+		$services = $this->services();
+		$review   = $services['changes']->preview( $services['source']->id, 1 );
+		// Before, MySQL's review accepted pl??gin/pl??gin.php, listed it among the plugins that
+		// start and let the exchange write it into the list; MariaDB's refused the list as one that
+		// WordPress does not write.
+		self::assertFalse( $review['applicable'] );
+		self::assertContains( 'database_charset_lossy', $review['blockers'] );
+		self::assertSame( [], array_intersect( [ 'database_plugins_invalid', 'database_roles_invalid' ], $review['blockers'] ) );
+		self::assertFalse( self::report( $services )['wordpress_state']['active_plugins'] );
+		self::assertContains( 'what?', array_column( $review['roles']['entries'], 'role' ), 'The role map, which the connection carries, reads as before.' );
+	}
+
+	public function test_an_own_record_that_the_sites_connection_cannot_carry_is_refused_at_the_review_on_either_server(): void {
+		// Tables in latin1 with the UTF-8 bytes that WordPress wrote through a connection in
+		// latin1, and a site whose connection uses cp1251 now, as in the test of the list above.
+		// The approving administrator's own record names a capability with an ü: the server sends
+		// its two bytes as question marks, and the record keeps its lengths as pr??fen.
+		$this->build( 'latin1' );
+		$own = serialize(
+			[
+				'administrator' => true,
+				'prüfen'        => true,
+			]
+		);
+		$this->db->execute( 'UPDATE wp_usermeta SET meta_value=' . self::text( $own ) . " WHERE user_id=1 AND meta_key='wp_capabilities'" );
+		self::assertSame( 1, $this->db->mysqli->affected_rows );
+		self::assertTrue( $this->db->mysqli->set_charset( 'cp1251' ) );
+		$services = $this->services();
+		$review   = $services['changes']->preview( $services['source']->id, 1 );
+		// Before, the review read the record as the connection gave it, found the administrator's
+		// role in it and was applicable; the exchange, which reads the record converted, stopped
+		// at it in its maintenance, after the confirmation.
+		self::assertFalse( $review['applicable'] );
+		self::assertContains( 'database_charset_lossy', $review['blockers'] );
+		self::assertSame( [], array_intersect( [ 'database_admin_capabilities', 'database_admin_capabilities_unreadable', 'database_roles_invalid', 'database_plugins_invalid' ], $review['blockers'] ), implode( ',', $review['blockers'] ) );
+		// The same record through the connection that wrote it is carried.
+		self::assertTrue( $this->db->mysqli->set_charset( 'latin1' ) );
+		$carried = $services['changes']->preview( $services['source']->id, 1 );
+		self::assertNotContains( 'database_charset_lossy', $carried['blockers'] );
+	}
+
+	public function test_a_list_of_the_running_site_that_its_connection_cannot_carry_is_not_compared_on_either_server(): void {
+		// The running site's own list, which the exchange discards, with a path that the site's
+		// connection in cp1251 gives as pl??gin/pl??gin.php: it is read for the comparison only.
+		$this->build( 'latin1' );
+		$this->option( 'active_plugins', serialize( [ self::OWN, 'plügin/plügin.php' ] ) );
+		self::assertTrue( $this->db->mysqli->set_charset( 'cp1251' ) );
+		$services = $this->services();
+		$review   = $services['changes']->preview( $services['source']->id, 1 );
+		// Before, the review compared the path with its question marks and listed it as a plugin
+		// that the restore deactivates.
+		self::assertFalse( $review['plugins']['readable'] );
+		self::assertSame( [], $review['plugins']['deactivated']['entries'] );
+		self::assertTrue( $review['roles']['readable'], 'The role map, which the connection carries, is compared as before.' );
+		self::assertNotContains( 'database_charset_lossy', $review['blockers'] );
+	}
+
+	public function test_an_exchange_whose_site_cannot_carry_the_list_any_more_stops_before_it_writes_it(): void {
+		$this->mysql_only();
+		// The review in latin1, then the site's connection in cp1251, which lacks the letters that
+		// the two bytes of ü are in latin1, from the moment the tick that enters maintenance asks
+		// for the driver, right before it adds this plugin to the backup's list.
+		$this->build( 'latin1', [ 'active_plugins' => serialize( [ 'plügin/plügin.php' ] ) ] );
+		$site     = $this->db->mysqli;
+		$services = $this->services(
+			driver: static function () use ( $site ): string {
+				self::assertTrue( $site->set_charset( 'cp1251' ) );
+				return 'loopback';
+			}
+		);
+		$review   = $services['changes']->preview( $services['source']->id, 1 );
+		self::assertTrue( $review['applicable'], implode( ',', $review['blockers'] ) );
+		try {
+			$failed = self::advance( $services['runner'], $services['changes']->start_apply( $services['source']->id, 1, $review['digest'] ) );
+		} finally {
+			self::assertTrue( $this->db->mysqli->set_charset( 'latin1' ) );
+		}
+		// Before, MySQL read pl??gin/pl??gin.php, and the exchange wrote it with this plugin into the
+		// list of the generation that it brought live: the letters were gone for good.
+		self::assertSame( JobState::Failed, $failed->state );
+		self::assertSame( 'database_charset_lossy', $failed->error?->code );
+		self::assertFileDoesNotExist( $services['site'] . '/.maintenance' );
+		self::assertSame( 'live-post', $this->db->rows( 'SELECT title FROM wp_posts' )[0]['title'] );
+		self::assertSame( serialize( [ self::OWN, self::LATER_PLUGIN ] ), $this->options()['active_plugins'] );
 	}
 
 	public function test_a_retry_activates_again_and_keeps_the_reviewed_copy_of_this_plugin_out(): void {
@@ -3721,14 +4096,17 @@ final class DatabaseExchangeTest extends TestCase {
 
 	public function test_the_admitted_request_renews_the_maintenance_as_soon_as_it_begins(): void {
 		$this->mysql_only();
-		// The request comes in the last two seconds of the window, with time for the step from its
-		// start to the look at the marker; the wait begins with its grace of two seconds, in which
-		// the drain neither looks nor renews. The drain's first pause comes before its keeper can
-		// renew anything, so the marker's time must have changed from the one that the test gave it
-		// by then. Before, the test only looked whether the marker still held, which it did without
-		// the first renewal too where a second had passed between the entry and the backdating.
-		$seen = new \ArrayObject();
-		$site = new \ArrayObject(
+		// The request comes half a window after the marker's last renewal, so that a pause of the
+		// test's process before it leaves the marker holding; the wait begins with its grace of two
+		// seconds, in which the drain neither looks nor renews. The drain's first pause comes before
+		// its keeper can renew anything, so the marker's time must have changed from the one that
+		// the test gave it by then: that change is the first renewal. Before, the test only looked
+		// whether the marker still held, which it did without the first renewal too where a second
+		// had passed between the entry and the backdating; and then it put the marker back by the
+		// whole window less two seconds, so that a pause of two seconds before the request let the
+		// first renewal find the marker lapsed, and the job never ended.
+		$seen              = new \ArrayObject();
+		$site              = new \ArrayObject(
 			[
 				'root'      => '',
 				'backdated' => 0,
@@ -3757,7 +4135,7 @@ final class DatabaseExchangeTest extends TestCase {
 		$services          = $this->services( $drain );
 		$site['root']      = $services['site'];
 		$job               = self::in_maintenance( $services );
-		$site['backdated'] = time() - DatabaseChanges::WINDOW + 2;
+		$site['backdated'] = time() - intdiv( DatabaseChanges::WINDOW, 2 );
 		self::assertTrue( touch( $services['site'] . '/.maintenance', $site['backdated'] ) );
 		$applied = self::advance( $services['runner'], $job );
 		self::assertSame( JobState::Succeeded, $applied->state, $applied->error?->message ?? '' );

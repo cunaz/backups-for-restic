@@ -124,28 +124,69 @@ final readonly class WordPressState {
 	}
 
 	/**
-	 * One stored value, as bounded() gives it, in the bytes that WordPress receives on this site.
-	 * A value that this site's connection cannot receive as stored is given as an empty one,
-	 * which no reader accepts, so that it is refused with the code of the value: WordPress
-	 * receives it with a question mark for each character that the character set lacks, its
-	 * lengths no longer match, and it cannot read it either. Such a value holds a character of
-	 * four bytes for a connection in utf8mb3, or one that MariaDB does not convert into the
-	 * site's character set and warns about.
+	 * The question marks that the conversion of a column's value into the site's character set
+	 * adds, as a column of the read itself (stored_lost): the server gives one in place of each
+	 * character that the set lacks, MySQL without a warning, so a value converted with a question
+	 * mark more than it has as stored lost a character. In a character set of one byte for each
+	 * character the lengths stay as serialize() wrote them, and the readers would take the
+	 * changed value; the one statement that reads the value tells. None where the read converts
+	 * nothing.
 	 *
-	 * @param string $sql Query of stored_bytes and stored_value.
-	 * @return string|int|null Value, its length if too long, or null.
+	 * @param string $column Column name.
+	 * @return string SQL of a column for the read's select list, with its leading comma; empty where nothing is converted.
+	 */
+	private function lost( string $column ): string {
+		if ( null === $this->charset ) {
+			return '';
+		}
+		$converted = 'CONVERT(' . $column . ' USING ' . $this->converted() . ')';
+		return ',CHAR_LENGTH(' . $converted . ')-CHAR_LENGTH(REPLACE(' . $converted . ",'?',''))-(CHAR_LENGTH(" . $column . ')-CHAR_LENGTH(REPLACE(' . $column . ",'?',''))) AS stored_lost";
+	}
+
+	/**
+	 * One stored value, as bounded() gives it, in the bytes that WordPress receives on this site,
+	 * or false where this site's connection cannot carry it as stored: WordPress receives it with
+	 * a question mark for each character that the site's character set lacks, and an exchange
+	 * that wrote it back would store the question marks. Such a value holds a character of four
+	 * bytes for a connection in utf8mb3, which the read through utf8mb4 shows in its bytes, or one
+	 * that MariaDB does not convert into the site's character set and warns about, or one whose
+	 * conversion added a question mark (lost()), which MySQL gives without a warning. Until
+	 * 2026-12-07 such a value was given as an empty one, which the readers refused with the code
+	 * of the value, and MySQL's question marks were read as the value where its lengths still
+	 * matched.
+	 *
+	 * @param string $sql Query of stored_bytes, stored_value and, where the read converts, stored_lost.
+	 * @return string|int|false|null Value, its length if too long, false if the site's connection cannot carry it, or null.
 	 * @throws DatabaseFailed If the query fails otherwise.
 	 */
-	private function received( string $sql ): string|int|null {
+	private function received( string $sql ): string|int|false|null {
 		try {
-			$value = self::bounded( $this->connection->rows( $sql ) );
+			$rows = $this->connection->rows( $sql );
 		} catch ( DatabaseFailed $refused ) {
 			if ( null !== $this->charset && self::LOSSY === ( $refused->context()['warning'] ?? null ) ) {
-				return '';
+				return false;
 			}
 			throw $refused;
 		}
-		return 'utf8mb3' === $this->charset && is_string( $value ) && 1 === preg_match( '/[\xF0-\xF7]/', $value ) ? '' : $value;
+		$value = self::bounded( $rows );
+		if ( is_string( $value ) && ( '0' !== ( $rows[0]['stored_lost'] ?? '0' ) || ( 'utf8mb3' === $this->charset && 1 === preg_match( '/[\xF0-\xF7]/', $value ) ) ) ) {
+			return false;
+		}
+		return $value;
+	}
+
+	/**
+	 * A value that a read gave, where the site's connection can carry it.
+	 *
+	 * @param string|int|false|null $value What option() or capabilities() gave.
+	 * @return string|int|null The value, its length if too long, or null.
+	 * @throws DatabaseFailed With the code database_charset_lossy if the site's connection cannot carry it (false).
+	 */
+	public static function carried( string|int|false|null $value ): string|int|null {
+		if ( false === $value ) {
+			DatabaseFailed::raise( 'A stored WordPress value holds a character that the character set of the site\'s database connection lacks.', [ 'code' => 'database_charset_lossy' ] );
+		}
+		return $value;
 	}
 
 	/**
@@ -285,11 +326,11 @@ final readonly class WordPressState {
 	 * @param string $table Live or verified private options table.
 	 * @param string $name Option name.
 	 * @param int    $limit Longest value read, in bytes.
-	 * @return string|int|null Stored value; its length in bytes if longer than the limit; null if the table holds no such option or more than one.
+	 * @return string|int|false|null Stored value; its length in bytes if longer than the limit; false if the site's connection cannot carry it (received()); null if the table holds no such option or more than one.
 	 */
-	public function option( string $table, string $name, int $limit ): string|int|null {
+	public function option( string $table, string $name, int $limit ): string|int|false|null {
 		$value = $this->read( 'option_value' );
-		return $this->received( 'SELECT LENGTH(' . $value . ') AS stored_bytes,IF(LENGTH(' . $value . ')<=' . $limit . ',' . $value . ',NULL) AS stored_value FROM ' . SqlFormatter::identifier( $table ) . ' WHERE option_name=' . Session::literal( $name ) . ' LIMIT 2' );
+		return $this->received( 'SELECT LENGTH(' . $value . ') AS stored_bytes,IF(LENGTH(' . $value . ')<=' . $limit . ',' . $value . ',NULL) AS stored_value' . $this->lost( 'option_value' ) . ' FROM ' . SqlFormatter::identifier( $table ) . ' WHERE option_name=' . Session::literal( $name ) . ' LIMIT 2' );
 	}
 
 	/**
@@ -298,11 +339,11 @@ final readonly class WordPressState {
 	 *
 	 * @param string $prefix Current WordPress table prefix.
 	 * @param int    $admin Confirmed WordPress user ID.
-	 * @return string|int|null Stored value; its length in bytes if longer than RoleMap reads; null if absent or stored more than once.
+	 * @return string|int|false|null Stored value; its length in bytes if longer than RoleMap reads; false if the site's connection cannot carry it (received()); null if absent or stored more than once.
 	 */
-	public function capabilities( string $prefix, int $admin ): string|int|null {
+	public function capabilities( string $prefix, int $admin ): string|int|false|null {
 		$value = $this->read( 'meta_value' );
-		return $this->received( 'SELECT LENGTH(' . $value . ') AS stored_bytes,IF(LENGTH(' . $value . ')<=' . RoleMap::MAX_OWN_BYTES . ',' . $value . ',NULL) AS stored_value FROM ' . SqlFormatter::identifier( $prefix . 'usermeta' ) . ' WHERE user_id=' . $admin . ' AND meta_key=' . Session::literal( $prefix . 'capabilities' ) . ' LIMIT 2' );
+		return $this->received( 'SELECT LENGTH(' . $value . ') AS stored_bytes,IF(LENGTH(' . $value . ')<=' . RoleMap::MAX_OWN_BYTES . ',' . $value . ',NULL) AS stored_value' . $this->lost( 'meta_value' ) . ' FROM ' . SqlFormatter::identifier( $prefix . 'usermeta' ) . ' WHERE user_id=' . $admin . ' AND meta_key=' . Session::literal( $prefix . 'capabilities' ) . ' LIMIT 2' );
 	}
 
 	/**
@@ -328,11 +369,11 @@ final readonly class WordPressState {
 	 * @param int          $admin Confirmed WordPress user ID.
 	 * @param list<string> $required Capabilities that a database restore needs.
 	 * @return list<string> Missing capabilities.
-	 * @throws DatabaseFailed With the code database_roles_invalid or database_admin_capabilities if a stored value is not one that WordPress writes.
+	 * @throws DatabaseFailed With the code database_roles_invalid or database_admin_capabilities if a stored value is not one that WordPress writes, database_charset_lossy if the site's connection cannot carry one.
 	 */
 	public function missing( string $prefix, string $options, int $admin, array $required ): array {
-		$roles = RoleMap::parse( $this->option( $options, $prefix . 'user_roles', RoleMap::MAX_BYTES ) );
-		return $roles->missing( RoleMap::own( $this->capabilities( $prefix, $admin ) ), $required );
+		$roles = RoleMap::parse( self::carried( $this->option( $options, $prefix . 'user_roles', RoleMap::MAX_BYTES ) ) );
+		return $roles->missing( RoleMap::own( self::carried( $this->capabilities( $prefix, $admin ) ) ), $required );
 	}
 
 	/**
@@ -349,10 +390,10 @@ final readonly class WordPressState {
 	 * @param Continuity                          $continuity This plugin's path, null where WordPress loads it otherwise, and the reviewed copies.
 	 * @param \Closure(list<string>):list<string> $copies The entries of a list that name another copy of this plugin now.
 	 * @return bool Whether the list was written.
-	 * @throws DatabaseFailed With the code database_plugins_invalid if the list is not one that WordPress writes, database_plugins_too_large if it is or would become longer than PluginList reads, database_exchange_changed if it names a copy that the review did not find; without one if the write fails.
+	 * @throws DatabaseFailed With the code database_plugins_invalid if the list is not one that WordPress writes, database_plugins_too_large if it is or would become longer than PluginList reads, database_charset_lossy if the site's connection cannot carry it, database_exchange_changed if it names a copy that the review did not find; without one if the write fails.
 	 */
 	public function activate( string $table, Continuity $continuity, \Closure $copies ): bool {
-		$list = PluginList::parse( $this->option( $table, 'active_plugins', PluginList::MAX_BYTES ) );
+		$list = PluginList::parse( self::carried( $this->option( $table, 'active_plugins', PluginList::MAX_BYTES ) ) );
 		// Each reviewed copy may be listed or not: an earlier activation of the same job left them
 		// out already, and a retry of the exchange activates again.
 		if ( [] !== array_diff( $copies( $list->entries ), $continuity->copies ) ) {
@@ -393,7 +434,7 @@ final readonly class WordPressState {
 		if ( [] !== $this->missing( $prefix, $target, $admin, $continuity->capabilities ) ) {
 			DatabaseFailed::raise( 'Under the roles of the generation that the exchange brings live, the approving administrator would lack a capability that a database restore needs.', [ 'code' => 'database_admin_capabilities' ] );
 		}
-		$plugins = PluginList::parse( $this->option( $target, 'active_plugins', PluginList::MAX_BYTES ) );
+		$plugins = PluginList::parse( self::carried( $this->option( $target, 'active_plugins', PluginList::MAX_BYTES ) ) );
 		if ( null !== $continuity->plugin && ! $plugins->has( $continuity->plugin ) ) {
 			DatabaseFailed::raise( 'The active plugins of the generation that the exchange brings live lack this plugin.', [ 'code' => 'database_plugins_invalid' ] );
 		}

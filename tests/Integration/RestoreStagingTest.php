@@ -318,8 +318,13 @@ final class RestoreStagingTest extends TestCase {
 	#[Depends( 'test_the_site_has_a_snapshot_to_restore_from' )]
 	public function test_the_staging_of_a_restore_that_has_not_ended_is_not_removed( string $snapshot ): void {
 		TestSite::idle( 600 );
-		[ , $settings ] = TestSite::api( 'GET', '/settings' );
-		$before         = [ 'advanced.loopback_chaining' => (string) ( $settings['values']['advanced.loopback_chaining'] ?? 'auto' ) ];
+		// The setting is read before the test changes it, or the test does not run. Before, a
+		// reading that failed gave "auto", which the cleanup wrote to a site that may have had "off".
+		[ $status, $settings, $raw ] = TestSite::api( 'GET', '/settings' );
+		self::assertSame( 200, $status, 'The settings could not be read before the test: ' . $raw );
+		$chaining = $settings['values']['advanced.loopback_chaining'] ?? null;
+		self::assertIsString( $chaining, 'The settings name loopback chaining: ' . $raw );
+		$before = [ 'advanced.loopback_chaining' => $chaining ];
 		// Without chaining nothing but a heartbeat advances the new job: it stays active.
 		[ $status, , $raw ] = TestSite::api( 'PUT', '/settings', [ 'values' => [ 'advanced.loopback_chaining' => 'off' ] ] );
 		self::assertSame( 200, $status, $raw );

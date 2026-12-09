@@ -703,8 +703,30 @@ All notable changes are documented here. The format follows
   does not write; where the connection converts into latin1 tables, the list of active plugins
   that the exchange wrote held bytes that WordPress read as others. A value that the site's
   connection cannot receive as stored, a character of four bytes for a connection in utf8mb3 or
-  on MariaDB one that the site's character set lacks, is refused with the code of the value, as
-  WordPress cannot read it either.
+  one that the site's character set lacks, is refused, as WordPress cannot read it as stored
+  either.
+- A stored role map, list of active plugins or administrator's record that the site's database
+  connection cannot carry as stored is refused with a code of its own,
+  `database_charset_lossy`, at the review of a database restore or undo, and an exchange whose
+  site can no longer carry the list stops before it writes it. Where it is the confirming
+  administrator's own record, a review with another administrator account does not meet it; a
+  role map or a list of the running site that the connection cannot carry is shown as one that
+  the review cannot compare. On MySQL, which turns a character that the site's character set
+  lacks into a question mark without a warning, such a value was read with the question marks:
+  in a character set of one byte for each character the review accepted a plugin's changed
+  path, and the exchange wrote it into the restored list. A character of four bytes for a
+  connection in utf8mb3, and a character that MariaDB refuses to convert, were refused with the
+  code of the value.
+- A database exchange whose request in maintenance fails before its attempt begins, as for a
+  lost database connection, leaves maintenance at once, counts the attempt and enters
+  maintenance again after the pause before its retry. Before, the site stayed in maintenance
+  through that pause, and with loopback chaining off a second such failure in a row ended the
+  job as if no request had come (`database_exchange_unadmitted`).
+- A database exchange takes WordPress's maintenance marker changed in place, which keeps its
+  file and gets a fresh time while WordPress runs what was written into it, for a marker of
+  another, and stops with `maintenance_failed`; and each renewal of the marker looks at it again
+  afterwards, so that a marker removed in that moment no longer counts as one that held the
+  site. Before, both counted as the job's maintenance.
 - The review of a database undo that the site's policy blocks answers with its blockers, as the
   review of the restore does. Before, it compared the two generations first, and another request
   working on the private tables ended it with an error that hid the blockers.

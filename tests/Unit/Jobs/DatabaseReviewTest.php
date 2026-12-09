@@ -79,37 +79,58 @@ final class DatabaseReviewTest extends TestCase {
 
 	/**
 	 * The live site's options and the approving administrator's own capabilities, read as
-	 * WordPressState reads them: a value longer than the bound as its length.
+	 * WordPressState reads them on a site whose connection receives its results in utf8mb4: a
+	 * value longer than the bound as its length, and a value named in $lossy with a question
+	 * mark that the conversion into the site's character set added.
 	 *
 	 * @param array<string,string>     $options Stored option values by name.
 	 * @param string|list<string>|null $own The administrator's record of capabilities; a list for several records.
+	 * @param list<string>             $lossy Names of options, or wp_capabilities for the record, whose value the site's connection cannot carry.
 	 */
-	private static function site( array $options, string|array|null $own ): Connection {
-		return new class( $options, $own ) implements Connection {
+	private static function site( array $options, string|array|null $own, array $lossy = [] ): Connection {
+		return new class( $options, $own, $lossy ) implements Connection {
 			/**
 			 * @param array<string,string>     $options
 			 * @param string|list<string>|null $own
+			 * @param list<string>             $lossy
 			 */
-			public function __construct( private array $options, private string|array|null $own ) {}
+			public function __construct( private array $options, private string|array|null $own, private array $lossy ) {}
 
 			public function rows( string $sql ): array {
-				if ( 1 === preg_match( '/\ASELECT LENGTH\(option_value\) AS stored_bytes,IF\(LENGTH\(option_value\)<=(\d+),option_value,NULL\) AS stored_value FROM `wp_options` WHERE option_name=0x([0-9a-f]+) LIMIT 2\z/', $sql, $match ) ) {
-					$name = (string) hex2bin( $match[2] );
-					return array_key_exists( $name, $this->options ) ? [ self::bounded( $this->options[ $name ], (int) $match[1] ) ] : [];
+				if ( 'SELECT @@SESSION.character_set_results AS results LIMIT 1' === $sql ) {
+					return [ [ 'results' => 'utf8mb4' ] ];
 				}
-				if ( 1 === preg_match( '/\ASELECT LENGTH\(meta_value\) AS stored_bytes,IF\(LENGTH\(meta_value\)<=(\d+),meta_value,NULL\) AS stored_value FROM `wp_usermeta` WHERE user_id=1 AND meta_key=0x([0-9a-f]+) LIMIT 2\z/', $sql, $match ) ) {
+				if ( 1 === preg_match( self::read( 'option_value', '`wp_options` WHERE option_name' ), $sql, $match ) ) {
+					$name = (string) hex2bin( $match[2] );
+					return array_key_exists( $name, $this->options ) ? [ $this->bounded( $name, $this->options[ $name ], (int) $match[1] ) ] : [];
+				}
+				if ( 1 === preg_match( self::read( 'meta_value', '`wp_usermeta` WHERE user_id=1 AND meta_key' ), $sql, $match ) ) {
 					TestCase::assertSame( 'wp_capabilities', hex2bin( $match[2] ) );
 					$records = is_array( $this->own ) ? $this->own : ( null === $this->own ? [] : [ $this->own ] );
-					return array_map( static fn ( string $value ): array => self::bounded( $value, (int) $match[1] ), array_slice( $records, 0, 2 ) );
+					return array_map( fn ( string $value ): array => $this->bounded( 'wp_capabilities', $value, (int) $match[1] ), array_slice( $records, 0, 2 ) );
 				}
 				throw new \LogicException( 'Unexpected query: ' . $sql );
 			}
 
-			/** @return array{stored_bytes:string,stored_value:string|null} */
-			private static function bounded( string $value, int $limit ): array {
+			/**
+			 * The read of one stored value, as WordPressState asks for it where the site receives
+			 * its results in utf8mb4: the bytes of the value as converted, bounded, and the
+			 * question marks that the conversion added. The first group is the bound, the second
+			 * the name.
+			 */
+			private static function read( string $column, string $where ): string {
+				$converted = 'CONVERT(' . $column . ' USING utf8mb4)';
+				$value     = 'CAST(' . $converted . ' AS BINARY)';
+				$lost      = 'CHAR_LENGTH(' . $converted . ')-CHAR_LENGTH(REPLACE(' . $converted . ",'?',''))-(CHAR_LENGTH(" . $column . ')-CHAR_LENGTH(REPLACE(' . $column . ",'?','')))";
+				return '/\A' . preg_quote( 'SELECT LENGTH(' . $value . ') AS stored_bytes,IF(LENGTH(' . $value . ')<=', '/' ) . '(\d+)' . preg_quote( ',' . $value . ',NULL) AS stored_value,' . $lost . ' AS stored_lost FROM ' . $where . '=0x', '/' ) . '([0-9a-f]+) LIMIT 2\z/';
+			}
+
+			/** @return array{stored_bytes:string,stored_value:string|null,stored_lost:string} */
+			private function bounded( string $name, string $value, int $limit ): array {
 				return [
 					'stored_bytes' => (string) strlen( $value ),
 					'stored_value' => strlen( $value ) <= $limit ? $value : null,
+					'stored_lost'  => in_array( $name, $this->lossy, true ) ? '1' : '0',
 				];
 			}
 
@@ -417,6 +438,33 @@ final class DatabaseReviewTest extends TestCase {
 			self::assertSame( [ 'database_admin_capabilities_unreadable' ], $facts['blockers'], $case );
 			self::assertSame( [], $facts['state']['missing_capabilities'], $case . ': nothing was evaluated.' );
 		}
+	}
+
+	public function test_values_of_the_running_site_that_its_connection_cannot_carry_refuse_the_own_record_and_are_not_compared(): void {
+		// The exchange reads the administrator's own record again under the write barrier,
+		// converted into the site's character set, and refuses one with a character that the
+		// set lacks. The review reads it the same way and refuses it before the confirmation.
+		// The running site's role map and list, which the exchange discards, are not compared.
+		$options = [
+			'wp_user_roles'  => serialize( WordPressRoles::defaults() ),
+			'active_plugins' => serialize( [ self::OWN ] ),
+		];
+		$own     = serialize( [ 'administrator' => true ] );
+		$roles   = serialize( WordPressRoles::defaults() );
+		$plugins = serialize( [ self::OWN ] );
+		$facts   = $this->reviewer()->state( self::site( $options, $own, [ 'wp_capabilities' ] ), 1, $roles, $plugins );
+		self::assertSame( [ 'database_charset_lossy' ], $facts['blockers'] );
+		self::assertSame( [], $facts['state']['missing_capabilities'], 'Nothing was evaluated.' );
+		self::assertTrue( $facts['state']['roles']['readable'] );
+		self::assertTrue( $facts['state']['plugins']['readable'] );
+		$facts = $this->reviewer()->state( self::site( $options, $own, [ 'wp_user_roles' ] ), 1, $roles, $plugins );
+		self::assertSame( [], $facts['blockers'] );
+		self::assertFalse( $facts['state']['roles']['readable'] );
+		self::assertTrue( $facts['state']['plugins']['readable'] );
+		$facts = $this->reviewer()->state( self::site( $options, $own, [ 'active_plugins' ] ), 1, $roles, $plugins );
+		self::assertSame( [], $facts['blockers'] );
+		self::assertTrue( $facts['state']['roles']['readable'] );
+		self::assertFalse( $facts['state']['plugins']['readable'] );
 	}
 
 	public function test_a_capability_without_a_valid_name_refuses_the_account(): void {
