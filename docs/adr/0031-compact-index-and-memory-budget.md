@@ -98,7 +98,8 @@ ends the same way.
   so a truncated cache is rebuilt instead of producing a persistent capacity refusal.
   Complete pieces receive the same input check before reading. This prevents the measured
   failure while opening the next normal index file. An unusually large decoded pack still
-  needs a separate allocation bound; the input check does not establish it. A compressed
+  needs a separate allocation bound; the input check does not establish it (the plugin's own
+  packs have one since 2026-12, below). A compressed
   index file is checked once more before it is decoded. The decoder says what decoding
   takes: for the frames restic writes the copies of the declared size that the loaded zstd
   extension holds at once, two, or three with ext-zstd 0.15, or the new blocks of 2 MiB that
@@ -183,3 +184,58 @@ ends the same way.
   not require ([ADR 0027](0027-poly1305-in-pure-php.md)).
 - **Only a preflight estimate.** It would say clearly that a site is too large; it would
   not make the plugin work for it.
+
+## As built (2026-12)
+- **The writer closes a pack at 2,000 blobs as at its size**
+  (`Engine\BlobStore::MAX_PACK_ENTRIES`, for data and tree packs alike). Every job decodes the
+  record of a pack in an index file whole before the budget measures again (items 5 and 6), and
+  a check counts and holds every entry of the pack's header
+  ([ADR 0036](0036-selected-file-staging.md)): what reading a pack takes grows with its blobs,
+  not with its size, and files of 100 bytes filled a pack of the default size with 99,273
+  entries. Measured on PHP 8.3.37 for packs of 5,000 to 100,000 such files, in use at the peak
+  for each entry: 1.0 to 1.1 KB while the record is decoded into the index, 0.93 KB
+  while a check or a prune walks the index files, 1.83 to 1.86 KB while a prune writes an index
+  file again, 1.35 to 1.44 KB in the writer, and 330 to 350 bytes that a check holds for the
+  header, which it counts as 460 to 490 bytes before reading it
+  (`Check\CheckRun::header_fits()`). The bound keeps the most of these, 3.7 MB for 2,000
+  entries (2,255 would fill 4 MiB), within a pack of the smallest size, three of which the
+  budget keeps free beside the index: what a record takes before the budget measures again is
+  then within what the budget already counts.
+- Measured in a process of its own with PHP's real limit and opcache off, after small strings
+  filled the reserved memory to a baseline (`tests/Fixtures/memory/entries.php`), where
+  WordPress 7.1.5 reserves 34 MiB once loaded: 100,000 files of 100 bytes in one pack of 99,273
+  entries, as the writer made them before, ended the loading of the index and a check in PHP's
+  fatal error beside 34 MiB under 128 MiB and under 96 MiB, while the pack's record was decoded;
+  under 160 MiB both were `index_too_large`, and from 192 MiB they completed, with a peak of
+  143.7 and 144.4 MiB. A site of 60,000 such files in folders of 1,000 under 96 MiB: in one pack
+  of 60,000 entries, the index, a check and a prune ended in PHP's fatal error beside 34 MiB.
+  With packs of at most a given number of entries, a check of every pack completed up to these
+  baselines, in steps of 2 MiB, and was `index_too_large` one step above: 1,000 entries 48 MiB;
+  2,000, 2,500, 3,000 and 4,000 entries 46 MiB; 5,000 42 MiB; 7,500 40 MiB; 10,000 34 MiB;
+  with 15,000 it was `index_too_large` beside 34 MiB, where the index still loaded. With 2,000
+  the index loaded up to 52 MiB and a prune completed up to 50 MiB, both `index_too_large` from
+  54 MiB; beside 34 MiB the peaks were 50.7 MiB for the index, 54.7 for a check and 58.7 for a
+  prune. No run with a bound ended in PHP's fatal error. `PackEntriesMemoryTest` keeps the
+  site's packs at 2,000 entries, has the index, a check and a prune complete beside 44 MiB with
+  a sixth of the limit left, and has them refused with `index_too_large` beside 56 MiB.
+- What the bound costs, for a site of a million files of 100 bytes: 500 data packs of about
+  340 KB where the size alone made 11, and as many requests to upload them; 20 index files of
+  25 packs instead of 11; a check of every pack about 500 requests instead of 22; a restore of
+  every file about 8,000 requests instead of 7,800, in groups of at most 128 blobs of one pack.
+  The bound closes a pack before its size only where its stored blobs average less than about
+  8 KiB. restic 0.20.0 closes a pack only at its size (`--pack-size`, 4 to 128 MiB, 16 by
+  default) or once its header is full (16 MiB and 4 bytes, 409,199 entries); its index files
+  hold up to 50,000 blobs, as the plugin's do (`Format\Index\IndexFile::MAX_BLOBS`).
+- Packs that restic or an earlier version wrote are read as before: as far as PHP's memory
+  allows, and a record that takes more than PHP has left still ends the request in PHP's fatal
+  error before the budget can refuse it. restic does not keep the bound when it writes packs
+  again: its `prune` merges small packs, below 80 % of the larger of 4 MiB and the third
+  percentile of the pack sizes, once there are ten of them, into packs of its size, so 25 of
+  the plugin's packs of 2,000 entries became one of 50,000, which loads and is checked under
+  128 MiB beside 34 MiB and is `index_too_large` under 96 MiB; with `--repack-cacheable-only`
+  it keeps data packs that are still in use as they are. `restic --pack-size 4 repair packs`
+  made four packs of 17,647 to 31,776 entries out of the pack of 99,273, read under 128 MiB
+  beside 34 MiB and `index_too_large` under 96 MiB. The
+  [disaster-recovery guide](../06-disaster-recovery.md#index-memory-limit) says what an
+  operator with such packs does. Decoding a pack's record in pieces, which would bound other
+  writers' packs as well, stays open in phase 0.9 with the other oversized decoded objects.

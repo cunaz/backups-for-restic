@@ -735,6 +735,19 @@ All notable changes are documented here. The format follows
   sides, as restic does: a header that listed a blob that the index has in another pack, while
   the index listed another blob at its place, passed the check, and a blob in two packs was
   compared in one of them. Such a pack is now the error `pack_header`.
+- The plugin no longer writes packs that its own jobs cannot read. A pack closed only at its
+  size, 16 MiB by default, and a site of very many small files filled one with about 99,000
+  files of 100 bytes. Every job decodes a pack's entries in the index at once: beside WordPress,
+  loading the index of such a pack ended the request in PHP's fatal error under 128 MiB, for a
+  backup, a check, a prune and a restore alike, and under 160 MiB it was still
+  `index_too_large`. A pack now closes at 2,000 blobs as at its size; the index, a check and a
+  prune of a site of 60,000 such files complete under 96 MiB beside 44 MiB of other memory,
+  with a sixth of the limit left. A site of a million files of 100 bytes now has 500 packs
+  instead of 11, and a check of every pack sends about 500 requests instead of 22. Packs that
+  an earlier version or restic wrote stay as they are and are read as far as PHP's memory
+  allows; the recovery guide says how to find them, what to do (more memory, or restic's
+  `repair packs` with packs of 4 MiB on another computer), and why a prune with restic needs
+  `--repack-cacheable-only` for such a site on a host with less than 128 MiB (docs/06).
 - An entry whose staged files went away while an undo or its review ran is kept with the reason
   `staging_unavailable` ("Staging is unavailable"). Before, it was kept with
   `destination_changed` ("The site now maps this snapshot path to another live path"), although
