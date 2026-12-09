@@ -337,26 +337,46 @@ final class SessionDrainTest extends TestCase {
 	}
 
 	public function test_completeness_tolerates_two_spoiled_readings_but_not_three(): void {
+		$pauses = [];
+		$record = static function ( int $microseconds ) use ( &$pauses ): void {
+			$pauses[] = $microseconds;
+		};
 		$server = $this->server( [ [ '7' ] ], null, [ [ '4', '3' ], [ '4', '3' ], [ '4', '4' ] ] );
-		self::assertSame( [ '7' ], ( new SwapCatalog( $server ) )->sessions( 'site' ) );
+		self::assertSame( [ '7' ], ( new SwapCatalog( $server, $record ) )->sessions( 'site' ) );
 		self::assertSame( 4, count( array_keys( $server->queries, self::COUNTS, true ) ), 'Three readings before the sessions are read, one after.' );
+		self::assertSame( [ 50000, 50000 ], $pauses, 'Only the second and third readings pause; a clean reading afterwards does not.' );
+		$pauses = [];
+		$server = $this->server( [ [ '7' ] ], null, [ [ '4', '3' ], [ '4', '4' ] ] );
+		self::assertSame( [ '7' ], ( new SwapCatalog( $server, $record ) )->sessions( 'site' ) );
+		self::assertSame( [ 50000 ], $pauses, 'One spoiled reading pauses once.' );
+		$pauses = [];
 		$server = $this->server( [ [ '7' ] ], null, [ [ '4', '3' ], [ '4', '3' ], [ '4', '3' ], [ '4', '4' ] ] );
-		self::assertNull( ( new SwapCatalog( $server ) )->sessions( 'site' ) );
+		self::assertNull( ( new SwapCatalog( $server, $record ) )->sessions( 'site' ) );
 		self::assertSame( 3, count( array_keys( $server->queries, self::COUNTS, true ) ) );
+		self::assertSame( [ 50000, 50000 ], $pauses, 'Three spoiled readings pause twice, never after the third.' );
 		self::assertSame( [], $server->listed );
-		$catalog = new SwapCatalog( $this->server( [ [ '7' ] ], null, [ [ '4', '5' ] ] ) );
+		$pauses  = [];
+		$catalog = new SwapCatalog( $this->server( [ [ '7' ] ], null, [ [ '4', '5' ] ] ), $record );
 		self::assertSame( [ '7' ], $catalog->sessions( 'site' ), 'Listed threads that are no connection do not make the list incomplete.' );
+		self::assertSame( [], $pauses, 'A complete first reading does not pause.' );
 	}
 
 	public function test_a_session_that_connects_unlisted_while_the_sessions_are_read_spoils_the_listing(): void {
+		$pauses = [];
+		$record = static function ( int $microseconds ) use ( &$pauses ): void {
+			$pauses[] = $microseconds;
+		};
 		// Complete before the account's sessions are read, and one connection short afterwards.
 		$server = $this->server( [ [] ], null, [ [ '3', '3' ], [ '4', '3' ], [ '4', '3' ], [ '4', '3' ] ] );
-		self::assertNull( ( new SwapCatalog( $server ) )->sessions( 'site' ), 'An empty list read beside an unlisted connection is no empty list.' );
+		self::assertNull( ( new SwapCatalog( $server, $record ) )->sessions( 'site' ), 'An empty list read beside an unlisted connection is no empty list.' );
 		self::assertCount( 1, $server->listed );
 		self::assertSame( 4, count( array_keys( $server->queries, self::COUNTS, true ) ) );
-		// One spoiled reading afterwards is tolerated, as before the read.
+		self::assertSame( [], $pauses, 'The post-read check never pauses, so an authenticating client cannot finish while stale rows are held.' );
+		// One spoiled reading afterwards is tolerated, as before the read, still without pausing.
+		$pauses = [];
 		$server = $this->server( [ [ '7' ] ], null, [ [ '3', '3' ], [ '4', '3' ], [ '4', '4' ] ] );
-		self::assertSame( [ '7' ], ( new SwapCatalog( $server ) )->sessions( 'site' ) );
+		self::assertSame( [ '7' ], ( new SwapCatalog( $server, $record ) )->sessions( 'site' ) );
+		self::assertSame( [], $pauses, 'Even a passing post-read retry does not pause.' );
 	}
 
 	/** @return iterable<string, array{string,string}> */
@@ -380,13 +400,18 @@ final class SessionDrainTest extends TestCase {
 	}
 
 	public function test_the_preflight_names_an_incomplete_list_only_when_other_accounts_are_visible(): void {
-		$catalog = new SwapCatalog( $this->server( [ [] ], null, array_fill( 0, 3, [ '4', '3' ] ) ) );
+		$pauses  = [];
+		$record  = static function ( int $microseconds ) use ( &$pauses ): void {
+			$pauses[] = $microseconds;
+		};
+		$catalog = new SwapCatalog( $this->server( [ [] ], null, array_fill( 0, 3, [ '4', '3' ] ) ), $record );
 		self::assertSame( [ 'performance_schema' ], $catalog->visibility( 'site', true ) );
+		self::assertSame( [ 50000, 50000 ], $pauses );
 		$server = $this->server( [ [] ], null, array_fill( 0, 3, [ '4', '3' ] ) );
-		self::assertSame( [], ( new SwapCatalog( $server ) )->visibility( 'site', false ), 'Without PROCESS the dictionary blocker already explains it.' );
+		self::assertSame( [], ( new SwapCatalog( $server, $record ) )->visibility( 'site', false ), 'Without PROCESS the dictionary blocker already explains it.' );
 		self::assertSame( [ self::OWN ], $server->queries );
-		self::assertSame( [], ( new SwapCatalog( $this->server( [ [] ] ) ) )->visibility( 'site', true ) );
-		self::assertSame( [ 'performance_schema' ], ( new SwapCatalog( $this->server( [ [] ], [] ) ) )->visibility( 'site', false ) );
+		self::assertSame( [], ( new SwapCatalog( $this->server( [ [] ] ), $record ) )->visibility( 'site', true ) );
+		self::assertSame( [ 'performance_schema' ], ( new SwapCatalog( $this->server( [ [] ], [] ), $record ) )->visibility( 'site', false ) );
 	}
 
 	/** @return iterable<string, array{list<array<string,string|null>>}> */
