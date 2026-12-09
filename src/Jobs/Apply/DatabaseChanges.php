@@ -1408,7 +1408,6 @@ final readonly class DatabaseChanges implements StepProvider {
 			if ( ! $keep() ) {
 				DatabaseFailed::raise( 'The maintenance for the database exchange had ended when the request that WordPress started in it was to begin the exchange: it came, or was held up, too late.', [ 'code' => 'database_exchange_lapsed' ] );
 			}
-			$this->permitted( $plan, $user );
 			if ( $undo ) {
 				// The heartbeat can then recognise a committed undo after a lost reply, and
 				// every later step works with the identities that the undo moves.
@@ -1419,8 +1418,12 @@ final readonly class DatabaseChanges implements StepProvider {
 				];
 				$this->jobs->save( $owner );
 			}
-			// Only a few statements separate the quiet interval from the table locks.
+			// Only a few statements separate the quiet interval from the table locks: the check of
+			// the confirming administrator, as late as WordPress can make it, and under the locks the
+			// exchange's own check of the account, the roles and the plugins in the database. Until
+			// 2026-12-07 the first check came before the wait, up to a minute before the RENAME.
 			$this->drain->wait( $connection, $plan->document['database'], (float) $entered, $deadline, $keep );
+			$this->permitted( $plan, $user );
 			$attempted = true;
 			$exchange->run(
 				$plan,

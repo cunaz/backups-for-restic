@@ -407,6 +407,14 @@ warning or deprecation reaches neither a response nor a test, only these logs. T
   value, gets a token of the job in the answer, which is the grant; the review sets nothing, and
   whoever holds the grant follows and cancels the job in its maintenance. The control of the
   session is in no answer, no job log and none of the site's logs (GitHub issue #93).
+- **`StoredUserCheckTest`**: in one process that read an administrator's account and roles,
+  as a worker that runs many ticks does at its first, the checks of a database exchange and of a
+  live file change see what another connection took away since: the role of the account, the
+  account itself, and a capability of its role, also where the role map is not autoloaded,
+  and a role map emptied, deleted or damaged, which grants nothing; where the site's code
+  defines the roles in the global `$wp_user_roles`, a deleted stored map changes nothing. The
+  other connection writes the stored map back right after each such check, and the test
+  writes back the row it found, whatever happened (GitHub issue #94).
 - **`RestoreJobTest`**: after a backup of its own, a restore job started with `POST /jobs`
   stages one directory with bytes identical to the source, leaves no lock in the repository
   and nothing that the web server hands out; invalid snapshot IDs and paths are refused
