@@ -167,3 +167,41 @@ algorithm deduplicates against snapshots written by restic.
   50,000 blobs, as restic 0.17 and later write, loads with both versions at every baseline up to
   90 MiB, where the sweep ended, before and after this change; from 34 MiB its peak was 51.0 MiB
   with 0.18 and 58.2 MiB with 0.15.
+- What RFC 8878 bounds (2026-12-07). The window (Window_Descriptor, 1 KiB to 3.75 TB, or in a
+  single segment the declared size) is the history a decoder keeps; the RFC lets a decoder refuse
+  a window beyond its limit. libzstd refuses one beyond 128 MiB by default where it streams a
+  frame (`ZSTD_WINDOWLOG_LIMIT_DEFAULT`), as it does a frame without a declared size; a frame
+  that declares its size it decodes in one pass, whatever its window. A block regenerates at most
+  the smaller of the window and 128 KiB, and a compressed block more bytes than it holds. A
+  declared size (Frame_Content_Size) is exact: libzstd ends a frame whose blocks go beyond it or
+  fall short. The reader (`Format\ZstdFrame`) bounds a frame that declares its size by that size,
+  one without by its blocks, and compares the window of every frame with 128 MiB: no object needs
+  a larger one, and libzstd fits its window to a declared size (at level 22 it wrote 16 and
+  64 MiB in a single segment). Before, it added up the limits of the blocks for every frame and
+  compared the window with what the frames before it had left of 128 MiB, which refused a frame
+  of more than 1,024 compressed blocks under a window of 128 KiB or more whatever it declared,
+  and a last frame whose window exceeded what was left (#91).
+- What the extension takes for these frames, measured as above, in a process of each case with
+  ext-zstd 0.18.0 (PHP 8.3.37), 0.15.2 (8.3.31) and 0.13.3 (8.3.22), 552 cases. The extension
+  sizes its output buffer by the declared size of the first frame of its input and decodes only
+  that frame, so the reader hands it one frame at a time. libzstd decodes a frame that declares
+  its size in one pass into that buffer and keeps no window: five bytes under a declared window
+  of 128 MiB grew the process by nothing, and a frame of 1,100 to 32,000 compressed blocks of
+  4,000 bytes took the reserved peak of a frame of the same size from libzstd at level 3, at
+  4.4 to 128 MB. Under windows of 144 MiB, 256 MiB and 2 GiB such a frame decoded all the same.
+  Without a declared size libzstd allocates the window, two blocks and its context outside
+  PHP's limit: 128 MiB grew the process by 134,615,040 bytes, 8 MiB by 8,785,920; under the
+  three larger windows it refused the frame. The guard asks for a last frame under a window of
+  128 MiB what its content takes when it declares it and four times the window when not; at
+  that figure every frame decoded, and a byte less was refused, in every heap and with every
+  build.
+- Who writes these frames. restic 0.14.0, 0.18.1 and 0.20.0 at `--compression max` write one
+  frame per object and 128 KiB in every block but its last (a tree of 24.6 MB in 188 blocks, an
+  index file of 8.6 MB in 66), so neither refusal met an object restic wrote. libzstd 1.5.7 wrote
+  more than 1,024 compressed blocks for 80 MiB of mixed content at its default level (1,062) and
+  for a JSON tree of 123 MB at level 19 (1,066). The count follows the content: where every
+  other piece of 4 KiB repeated one JSON text, libzstd split hardly any block at the default
+  level and wrote 641 for 80 MiB and 1,025 for 128 MiB. The frames that restic 0.20.0 writes at
+  `--compression max` are in `tests/Fixtures/restic-0.20.0-zstd-max/`
+  (`bin/record-zstd-vectors.sh`), and the fuzz target `zstd-frame` starts from them and from
+  frames built for these edges.

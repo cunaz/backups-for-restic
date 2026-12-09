@@ -9,8 +9,10 @@ use BackupsForRestic\Format\Chunker\RabinChunker;
 use BackupsForRestic\Format\Compression;
 use BackupsForRestic\Format\Unpacked;
 use BackupsForRestic\Format\ZstdFrame;
+use BackupsForRestic\Tests\Support\BuiltFrame;
 use BackupsForRestic\Tests\Support\ResticFrame;
 use BackupsForRestic\Tests\Support\ResticIndexFile;
+use BackupsForRestic\Tests\Support\Vectors;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use PHPUnit\Framework\TestCase;
@@ -102,14 +104,16 @@ final class CompressionTest extends TestCase {
 
 	/** @return iterable<string, array{string, int}> */
 	public static function streamed_frame_limits(): iterable {
-		// A 2 KiB window plus one eighth, carrying just five raw bytes.
-		yield 'fractional window' => [ "\x28\xb5\x2f\xfd\x00\x09\x29\x00\x00books", 2304 ];
+		// A 2 KiB window plus one eighth, carrying just five raw bytes: the window takes memory,
+		// which Compression counts for a frame without a declared size (decoding_needs()), not
+		// output.
+		yield 'fractional window' => [ "\x28\xb5\x2f\xfd\x00\x09\x29\x00\x00books", 5 ];
 		// A 1 KiB window and two RLE blocks producing 600 and 700 bytes.
 		yield 'sum across blocks' => [ "\x28\xb5\x2f\xfd\x00\x00\xc2\x12\x00a\xe3\x15\x00b", 1300 ];
 	}
 
 	#[DataProvider( 'streamed_frame_limits' )]
-	public function test_streaming_preflight_accepts_the_exact_window_and_output_budget( string $data, int $budget ): void {
+	public function test_streaming_preflight_accepts_the_exact_output_budget( string $data, int $budget ): void {
 		$frame = ZstdFrame::read( $data, 0, $budget );
 		self::assertNull( $frame->size );
 		self::assertSame( strlen( $data ), $frame->end );
@@ -307,6 +311,94 @@ final class CompressionTest extends TestCase {
 	}
 
 	/**
+	 * A frame of 1,100 compressed blocks of 4,000 bytes declares 4.4 MB; under its window of
+	 * 512 KiB each block may regenerate 128 KiB, 137.5 MiB in all. The extension decodes it into a
+	 * buffer of the declared size, as any frame that declares its size, and libzstd ends a frame
+	 * whose blocks would go beyond it.
+	 */
+	public function test_a_frame_of_many_small_blocks_decodes_with_what_its_declared_size_takes(): void {
+		if ( ! Compression::available() ) {
+			self::markTestSkipped( 'Needs the zstd extension.' );
+		}
+		$frame   = BuiltFrame::small_blocks( 4400000, 4000, true, BuiltFrame::WINDOW_512_KIB );
+		$content = BuiltFrame::small_blocks_content( 4400000, 4000 );
+		$told    = [];
+		$exactly = static function ( int $bytes ) use ( &$told ): void {
+			$told[] = $bytes;
+			self::leave_free( $bytes );
+		};
+		self::assertSame( $content, Compression::decompress( $frame, 4400000, $exactly ) );
+		self::assertSame( [ Compression::decoding( 4400000 ) ], $told );
+
+		$short = static function ( int $bytes ): void {
+			self::leave_free( $bytes - 1 );
+		};
+		try {
+			Compression::decompress( $frame, 4400000, $short );
+			self::fail( 'The frame was decoded with a byte less than its declared size takes.' );
+		} catch ( InsufficientDecodingMemory $error ) {
+			self::assertSame( 'decompression_limit', $error->context()['code'] ?? null );
+		}
+
+		// One byte more than the frame declares, in a block of five bytes instead of four, ends
+		// the frame in libzstd.
+		$longer = BuiltFrame::header( 8, null ) . BuiltFrame::literals( 'a', 4, false ) . BuiltFrame::literals( 'b', 5, true );
+		self::assertSame( 8, ZstdFrame::read( $longer, 0, Compression::MAX_DECOMPRESSED_SIZE )->bound );
+		$this->expectException( FormatException::class );
+		$this->expectExceptionMessage( 'Compressed repository data is invalid.' );
+		Compression::decompress( $longer );
+	}
+
+	/**
+	 * A window takes memory for a frame without a declared size only: libzstd decodes a frame
+	 * that declares its size in one pass into the extension's buffer of that size, and keeps no
+	 * window of its own (measured with ext-zstd 0.18.0 and libzstd 1.5.7: decoding five bytes
+	 * under a window of 128 MiB grew the process by less than 1 MiB).
+	 */
+	public function test_a_last_frame_whose_window_exceeds_what_is_left_of_128_mib_decodes(): void {
+		if ( ! Compression::available() ) {
+			self::markTestSkipped( 'Needs the zstd extension.' );
+		}
+		$first = BuiltFrame::header( self::MIB, BuiltFrame::WINDOW_512_KIB ) . str_repeat( BuiltFrame::rle( 'x', 131072, false ), 7 ) . BuiltFrame::rle( 'x', 131072, true );
+		$last  = BuiltFrame::header( 5, BuiltFrame::WINDOW_128_MIB ) . BuiltFrame::raw( 'books', true );
+		$told  = [];
+		$tell  = static function ( int $bytes ) use ( &$told ): void {
+			$told[] = $bytes;
+		};
+		self::assertSame( str_repeat( 'x', self::MIB ) . 'books', Compression::decompress( $first . $last, null, $tell ) );
+		self::assertSame( [ strlen( $first ) + Compression::decoding( self::MIB ), strlen( $last ) + self::MIB + Compression::copies() * 5 ], $told );
+	}
+
+	/**
+	 * Without a declared size, libzstd keeps a window of its own, outside PHP's limit, which the
+	 * decoder counts four times: a capacity refusal where the memory left is short, not damage.
+	 */
+	public function test_a_last_frame_without_a_declared_size_counts_its_window_against_the_memory_left(): void {
+		if ( ! Compression::available() ) {
+			self::markTestSkipped( 'Needs the zstd extension.' );
+		}
+		$first = BuiltFrame::header( self::MIB, BuiltFrame::WINDOW_512_KIB ) . str_repeat( BuiltFrame::rle( 'x', 131072, false ), 7 ) . BuiltFrame::rle( 'x', 131072, true );
+		$last  = BuiltFrame::header( null, BuiltFrame::WINDOW_128_MIB ) . BuiltFrame::raw( 'books', true );
+		$told  = [];
+		$tell  = static function ( int $bytes ) use ( &$told ): void {
+			$told[] = $bytes;
+			if ( 2 === count( $told ) ) {
+				self::leave_free( $bytes - 1 );
+			}
+		};
+		try {
+			Compression::decompress( $first . $last, null, $tell );
+			self::fail( 'The window of 128 MiB was decoded with a byte less than four times its size free.' );
+		} catch ( InsufficientDecodingMemory $error ) {
+			self::assertSame( 'decompression_limit', $error->context()['code'] ?? null );
+		}
+		self::assertSame( strlen( $last ) + self::MIB + 4 * 128 * self::MIB, $told[1] );
+
+		self::limit_memory( -1 );
+		self::assertSame( str_repeat( 'x', self::MIB ) . 'books', Compression::decompress( $first . $last ) );
+	}
+
+	/**
 	 * Up front, a pack entry needs what a frame that declares its content asks for: the copies of
 	 * the content that the loaded zstd extension holds at once, two, or three with ext-zstd 0.15.
 	 */
@@ -489,6 +581,28 @@ final class CompressionTest extends TestCase {
 		$read = ZstdFrame::read( $frame, 0, Compression::MAX_DECOMPRESSED_SIZE );
 		self::assertSame( [ RabinChunker::MAX_SIZE, RabinChunker::MAX_SIZE, 524288 ], [ $read->size, $read->bound, $read->window ] );
 		self::assertSame( hash( 'sha256', $content ), hash( 'sha256', Compression::decompress( $frame, RabinChunker::MAX_SIZE ) ) );
+	}
+
+	/**
+	 * The frames that restic 0.20.0 wrote at --compression max (bin/record-zstd-vectors.sh) are
+	 * named by the SHA-256 of their content, for a blob its id, and decode to it with what each
+	 * frame takes free.
+	 */
+	public function test_the_frames_restic_writes_at_its_highest_compression_decode_to_what_they_are_named_by(): void {
+		if ( ! Compression::available() ) {
+			self::markTestSkipped( 'Needs the zstd extension.' );
+		}
+		$files = glob( Vectors::fixtures() . '/restic-0.20.0-zstd-max/*.zst' );
+		self::assertNotFalse( $files );
+		self::assertCount( 5, $files );
+		foreach ( $files as $file ) {
+			$name    = basename( $file, '.zst' );
+			$exactly = static function ( int $bytes ): void {
+				self::leave_free( $bytes );
+			};
+			$content = Compression::decompress( (string) file_get_contents( $file ), null, $exactly );
+			self::assertSame( substr( $name, (int) strpos( $name, '-' ) + 1 ), hash( 'sha256', $content ), $name );
+		}
 	}
 
 	public function test_an_unknown_encoding_byte_is_refused_before_anything_is_decompressed(): void {
