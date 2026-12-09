@@ -53,11 +53,13 @@ ends the same way.
    next load can reuse its valid coverage and download only newer index files. A cache
    already larger than the configured cap is removed before loading.
 5. **Index files are decoded pack by pack** (`IndexFile::packs()`). The text is cut into
-   the elements of its `packs` list by looking only at quotes, backslashes and brackets.
-   What is left, with a placeholder for each element, and each element by itself go through
-   the same strict JSON decoder as every other repository file, so nothing is accepted that
-   the decoder would refuse in the whole document. The fuzzer compares both ways of
-   decoding on every input.
+   the elements of its `packs` list by looking at quotes, backslashes and brackets, which
+   also records whether `packs` and each pack's `blobs` member are JSON lists rather than
+   objects (an empty or numerically-keyed JSON object decodes to the same PHP array as a list,
+   which restic rejects). What is left, with a placeholder for each element, and each element
+   by itself go through the same strict JSON decoder as every other repository file, so
+   nothing is accepted that the decoder would refuse in the whole document. The fuzzer
+   compares both ways of decoding on every input.
 6. **A job has a memory budget** (`Engine\MemoryBudget`, from PHP's `memory_limit` as it is
    during the tick). The index stops loading with the error `index_too_large` once it
    leaves less than 20 MiB and three packs of 4 MiB, the smallest pack size. A backup makes

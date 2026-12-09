@@ -21,6 +21,7 @@ use BackupsForRestic\Exception\IndexTooLarge;
 use BackupsForRestic\Exception\InvalidArgument;
 use BackupsForRestic\Exception\LockConflict;
 use BackupsForRestic\Exception\ManifestNotLocated;
+use BackupsForRestic\Exception\NotFound;
 use BackupsForRestic\Exception\UnreadableManifest;
 use BackupsForRestic\Format\BlobType;
 use BackupsForRestic\Format\Id;
@@ -163,32 +164,72 @@ final class Reader {
 		if ( null !== $path ) {
 			Path::parts( $path );
 		}
+		return $this->locked( fn (): ?array => $this->read_manifest( $this->load_snapshot( $id ), $path ) );
+	}
+
+	/**
+	 * Loads one snapshot and, under the same shared lock, attempts to read its site manifest.
+	 * Returns null when the snapshot itself does not exist so the caller can distinguish a
+	 * missing snapshot from a damaged repository tree encountered while reading the manifest.
+	 * A manifest that cannot be located or parsed does not discard the snapshot.
+	 *
+	 * @param Id $id Full snapshot ID.
+	 * @return array{snapshot: Snapshot, manifest: array{path: string, data: array<string, mixed>}|null, unreadable: bool}|null Snapshot and manifest state, or null if the snapshot does not exist.
+	 */
+	public function snapshot_with_manifest( Id $id ): ?array {
 		return $this->locked(
-			function () use ( $id, $path ): ?array {
-				$snapshot = $this->load_snapshot( $id );
+			function () use ( $id ): ?array {
 				try {
-					$path ??= Manifest::path( $snapshot->tags );
-				} catch ( FormatException $error ) {
-					UnreadableManifest::raise( 'The site manifest locator is invalid.', [], $error );
-				}
-				if ( null === $path ) {
-					$path = $this->find_manifest( $snapshot->tree );
-				}
-				if ( null === $path ) {
+					$snapshot = $this->load_snapshot( $id );
+				} catch ( NotFound ) {
 					return null;
 				}
-				$bytes = $this->file( $snapshot->tree, $path );
 				try {
-					$data = Manifest::decode( $bytes );
-				} catch ( FormatException $error ) {
-					UnreadableManifest::raise( 'The site manifest content is invalid.', $error->context(), $error );
+					return [
+						'snapshot'   => $snapshot,
+						'manifest'   => $this->read_manifest( $snapshot, null ),
+						'unreadable' => false,
+					];
+				} catch ( ManifestNotLocated | UnreadableManifest ) {
+					return [
+						'snapshot'   => $snapshot,
+						'manifest'   => null,
+						'unreadable' => true,
+					];
 				}
-				return [
-					'path' => $path,
-					'data' => $data,
-				];
 			}
 		);
+	}
+
+	/**
+	 * Reads the site's manifest for an already-loaded snapshot under the active shared lock.
+	 *
+	 * @param Snapshot    $snapshot Loaded snapshot metadata.
+	 * @param string|null $path     Explicit manifest path, or null to use the locator/search.
+	 * @return array{path: string, data: array<string, mixed>}|null Manifest, or null when none exists.
+	 */
+	private function read_manifest( Snapshot $snapshot, ?string $path ): ?array {
+		try {
+			$path ??= Manifest::path( $snapshot->tags );
+		} catch ( FormatException $error ) {
+			UnreadableManifest::raise( 'The site manifest locator is invalid.', [], $error );
+		}
+		if ( null === $path ) {
+			$path = $this->find_manifest( $snapshot->tree );
+		}
+		if ( null === $path ) {
+			return null;
+		}
+		$bytes = $this->file( $snapshot->tree, $path );
+		try {
+			$data = Manifest::decode( $bytes );
+		} catch ( FormatException $error ) {
+			UnreadableManifest::raise( 'The site manifest content is invalid.', $error->context(), $error );
+		}
+		return [
+			'path' => $path,
+			'data' => $data,
+		];
 	}
 
 	/**

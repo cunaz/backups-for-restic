@@ -21,6 +21,7 @@ use BackupsForRestic\Exception\BackendException;
 use BackupsForRestic\Exception\FormatException;
 use BackupsForRestic\Exception\InvalidArgument;
 use BackupsForRestic\Exception\LockConflict;
+use BackupsForRestic\Exception\NotFound;
 use BackupsForRestic\Format\BlobType;
 use BackupsForRestic\Format\Id;
 use BackupsForRestic\Format\Index\IndexSet;
@@ -490,5 +491,35 @@ final class SnapshotReaderTest extends TestCase {
 		$this->read_seconds = 0;
 		self::assertSame( [], $reader->directory( $id ) );
 		self::assertSame( [], $this->backend->objects['locks'] );
+	}
+
+	public function test_snapshot_with_manifest_reads_under_one_shared_lock(): void {
+		$root  = $this->tree( [ new Node( 'spool', NodeType::Dir, subtree: $this->manifest_tree() ) ] );
+		$id    = $this->snapshot( $root, [ Manifest::tag( '/spool/manifest.json' ) ] );
+		$saves = $this->lock_writes;
+
+		$loaded = $this->reader()->snapshot_with_manifest( $id );
+
+		self::assertNotNull( $loaded );
+		self::assertFalse( $loaded['unreadable'] );
+		self::assertSame( '/spool/manifest.json', $loaded['manifest']['path'] ?? null );
+		self::assertSame( 1, $this->lock_writes - $saves, 'Reading snapshot details and manifest must take one shared lock, not two.' );
+		self::assertSame( [], $this->backend->objects['locks'] );
+
+		$missing = Id::from_hex( str_repeat( 'f', 64 ) );
+		self::assertNull( $this->reader()->snapshot_with_manifest( $missing ) );
+		self::assertSame( [], $this->backend->objects['locks'] );
+
+		$bad_root = $this->tree( [ new Node( 'spool', NodeType::Dir, subtree: $this->manifest_tree( '{"format":"other/9"}' ) ) ] );
+		$bad_id   = $this->snapshot( $bad_root, [ Manifest::tag( '/spool/manifest.json' ) ] );
+		$bad      = $this->reader()->snapshot_with_manifest( $bad_id );
+		self::assertNotNull( $bad );
+		self::assertTrue( $bad['unreadable'] );
+		self::assertNull( $bad['manifest'] );
+		self::assertSame( [], $this->backend->objects['locks'] );
+
+		$this->backend->objects['data'] = [];
+		$this->expectException( NotFound::class );
+		$this->reader()->snapshot_with_manifest( $id );
 	}
 }
