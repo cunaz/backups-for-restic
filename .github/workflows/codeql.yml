@@ -34,13 +34,13 @@ jobs:
           persist-credentials: false
       # init and analyze run at the same version: with two versions the analysis ends with a
       # configuration error. Dependabot updates them in one pull request (dependabot.yml).
-      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+      - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           languages: javascript-typescript
           build-mode: none
           config: |
             paths:
               - assets/js
-      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+      - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           category: /language:javascript-typescript
