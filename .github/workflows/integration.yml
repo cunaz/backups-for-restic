@@ -92,7 +92,7 @@ jobs:
           subject: WordPress integration tests
           watched: '^(src/|assets/|tests/(Integration/|Hosting/|Support/|Fixtures/)|((backups-for-restic|uninstall)\.php|readme\.txt|\.distignore|bin/(build-package\.sh|install-test-tools\.sh|test-site\.sh|test-site-router\.php|test-site-hostile-filters\.php|check-skipped-tests\.php)|tests/Skips/integration\.txt|composer\.json|composer\.lock|phpunit-integration\.xml\.dist|\.github/actions/mutation-scope/action\.yml|\.github/workflows/integration\.yml)$)'
           label: packaged plugin files, integration/hosting tests, test-site scripts, composer, .github/workflows/integration.yml
-      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         if: steps.changes.outputs.run == 'true'
         with:
           php-version: ${{ matrix.php }}
@@ -235,7 +235,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: ${{ matrix.php }}
           extensions: mbstring, openssl, mysqli, curl
@@ -336,7 +336,7 @@ jobs:
           subject: WordPress memory benchmark
           watched: '^(src/|(backups-for-restic\.php|bin/(bench-wordpress-memory\.php|install-test-tools\.sh|test-site\.sh|test-site-router\.php)|composer\.json|composer\.lock|\.github/actions/mutation-scope/action\.yml|\.github/workflows/integration\.yml)$)'
           label: src/, backups-for-restic.php, bench-wordpress-memory, test-site scripts, composer, .github/workflows/integration.yml
-      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         if: steps.changes.outputs.run == 'true'
         with:
           php-version: '8.3'
@@ -407,7 +407,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: '8.3'
           extensions: mbstring, openssl, mysqli, curl
@@ -473,7 +473,7 @@ jobs:
           subject: Browser tests
           watched: '^(src/|assets/|tests/(E2E/|Support/|Fixtures/)|((backups-for-restic|uninstall)\.php|readme\.txt|\.distignore|bin/(build-package\.sh|install-test-tools\.sh|test-site\.sh|test-site-router\.php)|package\.json|package-lock\.json|playwright\.config\.js|\.github/actions/mutation-scope/action\.yml|\.github/workflows/integration\.yml)$)'
           label: packaged plugin files, assets/, tests/E2E, test-site scripts, package.json, package-lock.json, playwright.config.js, .github/workflows/integration.yml
-      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         if: steps.changes.outputs.run == 'true'
         with:
           php-version: '8.3'

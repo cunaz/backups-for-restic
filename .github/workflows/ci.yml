@@ -41,7 +41,7 @@ jobs:
           subject: Coding standards
           watched: '^((src|tests|bin)/|assets/js/|((backups-for-restic|uninstall)\.php|phpcs\.xml\.dist|composer\.json|composer\.lock|\.github/actions/mutation-scope/action\.yml|\.github/workflows/ci\.yml)$)'
           label: PHP files, assets/js, phpcs.xml.dist, composer.json, composer.lock, .github/actions/mutation-scope, .github/workflows/ci.yml
-      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         if: steps.changes.outputs.run == 'true'
         with:
           php-version: '8.3'
@@ -105,7 +105,7 @@ jobs:
           subject: Static analysis
           watched: '^((src|tests|bin)/|((backups-for-restic|uninstall)\.php|phpstan\.neon\.dist|composer\.json|composer\.lock|\.github/actions/mutation-scope/action\.yml|\.github/workflows/ci\.yml)$)'
           label: PHP files, phpstan.neon.dist, composer.json, composer.lock, .github/actions/mutation-scope, .github/workflows/ci.yml
-      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         if: steps.changes.outputs.run == 'true'
         with:
           php-version: '8.3'
@@ -176,7 +176,7 @@ jobs:
           subject: Translation template
           watched: '^(src/|assets/js/|((backups-for-restic|uninstall)\.php|readme\.txt|\.distignore|bin/(build-package\.sh|install-test-tools\.sh)|composer\.json|composer\.lock|\.github/actions/mutation-scope/action\.yml|\.github/workflows/ci\.yml)$)'
           label: src/, assets/js/, backups-for-restic.php, uninstall.php, readme.txt, .distignore, bin/build-package.sh, bin/install-test-tools.sh, composer.json, composer.lock, .github/workflows/ci.yml
-      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         if: steps.changes.outputs.run == 'true'
         with:
           php-version: '8.3'
@@ -288,7 +288,7 @@ jobs:
           subject: Unit tests
           watched: '^(src/|tests/(Unit/|Support/|Fixtures/|Mutation/|Skips/unit)|bin/|\.github/actions/(equating-folder|mutation-scope)/|((backups-for-restic|uninstall)\.php|tests/bootstrap.*\.php|composer\.json|composer\.lock|phpunit\.xml\.dist|infection.*\.json5\.dist|\.github/workflows/(ci|database-mutation|fuzz)\.yml)$)'
           label: src/, tests/Unit, tests/Support, tests/Fixtures, tests/Mutation, bin/, composer, phpunit.xml.dist, infection configs, workflows
-      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         if: steps.changes.outputs.run == 'true'
         with:
           php-version: ${{ matrix.php }}
@@ -343,7 +343,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: ${{ matrix.php }}
           extensions: mbstring, openssl, sodium
@@ -411,7 +411,7 @@ jobs:
           subject: Database suite
           watched: '^(src/(Database|Jobs|Restore|Storage|Support|Exception|WordPress|Crypto|Format|Engine|Backend|Secrets)/|tests/(Database/|Support/|Fixtures/|Skips/database)|(tests/bootstrap\.php|bin/check-skipped-tests\.php|composer\.json|composer\.lock|phpunit\.xml\.dist|\.github/actions/mutation-scope/action\.yml|\.github/workflows/ci\.yml)$)'
           label: database code and tests, composer, phpunit.xml.dist, .github/workflows/ci.yml
-      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         if: steps.changes.outputs.run == 'true'
         with:
           php-version: '8.3'
@@ -525,7 +525,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: '8.3'
           extensions: mbstring, openssl, mysqli
@@ -572,7 +572,7 @@ jobs:
         with:
           watched: '^(src/(Crypto|Format|Engine|Support|Exception|Backend|Storage|Secrets|Database|Restore|Jobs)/|tests/(Unit/(Crypto|Format|Support|Fuzz|Database)/|Unit/Engine/Forget|Support/|Fixtures/|Fuzz/)|(tests/bootstrap\.php|tests/Mutation/(phpunit\.xml\.dist|bootstrap\.php)|infection\.json5\.dist|composer\.json|composer\.lock|phpunit\.xml\.dist|bin/install-test-tools\.sh|bin/mutation-gate\.sh|\.github/actions/mutation-scope/action\.yml|\.github/actions/mutation-tmpdir/action\.yml|\.github/workflows/ci\.yml)$)'
           label: core src/, core mutation tests, infection.json5.dist, composer, mutation tooling, .github/workflows/ci.yml
-      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         if: steps.changes.outputs.run == 'true'
         with:
           php-version: '8.3'
@@ -646,7 +646,7 @@ jobs:
         with:
           watched: '^(src/(Crypto|Format|Engine|Support|Exception|Backend|Storage|Secrets|Database|Restore|Jobs)/|tests/(Unit/(Restore|Jobs|Storage)/|Support/|Fixtures/)|(src/WordPress/FileMaintenanceGate\.php|tests/bootstrap\.php|tests/Mutation/(phpunit\.xml\.dist|bootstrap\.php)|infection-(planner|restore|apply|zip)\.json5\.dist|composer\.json|composer\.lock|phpunit\.xml\.dist|bin/install-test-tools\.sh|bin/mutation-gate\.sh|\.github/actions/mutation-scope/action\.yml|\.github/actions/mutation-tmpdir/action\.yml|\.github/workflows/ci\.yml)$)'
           label: core/restore src/, restore/apply/storage unit tests, FileMaintenanceGate, infection restore configs, composer, mutation tooling, .github/workflows/ci.yml
-      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         if: steps.changes.outputs.run == 'true'
         with:
           php-version: '8.3'
